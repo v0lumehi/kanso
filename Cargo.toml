@@ -3,12 +3,14 @@ resolver = "2"
 members = [
     "crates/kanso-core",
     "crates/kanso-gl",
+    "crates/kanso-loader",
     "crates/kanso-switch",
     "crates/kanso-preview",
 ]
 default-members = [
     "crates/kanso-core",
     "crates/kanso-gl",
+    "crates/kanso-loader",
     "crates/kanso-preview",
 ]
 

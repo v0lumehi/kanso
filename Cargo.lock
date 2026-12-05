@@ -131,6 +131,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "kanso-loader"
+version = "0.1.0"
+dependencies = [
+ "kanso-core",
+]
+
+[[package]]
 name = "kanso-preview"
 version = "0.1.0"
 dependencies = [

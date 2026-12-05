@@ -485,7 +485,7 @@ impl LaunchMode {
     pub fn label(self) -> &'static str {
         match self {
             LaunchMode::Auto => "Auto (Direct / LayeredFS)",
-            LaunchMode::DirectNupLoader => "Direct NUP Loader",
+            LaunchMode::DirectNupLoader => "Kanso Direct (No Donor)",
             LaunchMode::LayeredFs => "kaiHEN LayeredFS",
         }
     }
@@ -504,6 +504,14 @@ impl LaunchMode {
             LaunchMode::DirectNupLoader => LaunchMode::LayeredFs,
             LaunchMode::LayeredFs => LaunchMode::Auto,
         }
+    }
+}
+
+pub fn find_kanso_loader(fs: &dyn PlatformFs) -> Option<&'static str> {
+    if fs.exists("/switch/kanso/kanso-loader.nro") {
+        Some("/switch/kanso/kanso-loader.nro")
+    } else {
+        None
     }
 }
 
@@ -656,6 +664,19 @@ pub fn launch_game(
 
     if !fs.is_dir(&format!("{}/exefs", game.path)) {
         return Err(String::from("Game folder needs unpacked exefs/ before LayeredFS launch"));
+    }
+
+    if game.format == GameFormat::GameFolder && mode == LaunchMode::DirectNupLoader {
+        let Some(loader) = find_kanso_loader(fs) else {
+            return Err(String::from(
+                "Missing /switch/kanso/kanso-loader.nro for donor-free launch",
+            ));
+        };
+        let argv = format!(
+            "\"sdmc:{loader}\" \"sdmc:{}\" menu=sdmc:/switch/kanso/kanso.nro",
+            game.path
+        );
+        return sys.launch_homebrew(loader, &argv);
     }
 
     restore_previous(fs)?;
@@ -2543,5 +2564,70 @@ mod tests {
             Some(game_npdm.as_slice())
         );
         assert!(!fs.exists("/games/switch1/OT2/exefs/main.npdm.kanso-game"));
+    }
+
+    #[test]
+    fn direct_mode_launches_kanso_loader_without_donor_or_kaihen_staging() {
+        use core::cell::RefCell;
+
+        struct DirectFs;
+        impl PlatformFs for DirectFs {
+            fn exists(&self, p: &str) -> bool {
+                p == "/switch/kanso/kanso-loader.nro" || p == "/games/switch2/Pokopia/exefs/main"
+            }
+            fn is_dir(&self, p: &str) -> bool {
+                p == "/games/switch2/Pokopia" || p == "/games/switch2/Pokopia/exefs"
+            }
+            fn read_dir(&self, _: &str) -> Vec<crate::platform::DirEntry> { Vec::new() }
+            fn read_file(&self, _: &str) -> Option<Vec<u8>> { None }
+            fn write_file(&self, _: &str, _: &[u8]) -> bool { panic!("should not touch SD") }
+            fn create_dir_all(&self, _: &str) -> bool { panic!("should not create /kaihen/contents") }
+            fn remove_file(&self, _: &str) -> bool { false }
+            fn remove_dir_all(&self, _: &str) -> bool { false }
+            fn rename(&self, _: &str, _: &str) -> bool { panic!("should not move game files") }
+        }
+
+        struct DirectSys(RefCell<Option<(String, String)>>);
+        impl PlatformSys for DirectSys {
+            fn log(&self, _: &str) {}
+            fn current_program_id(&self) -> u64 { 0 }
+            fn launch_application(&self, _: u64) -> Result<(), String> {
+                Err(String::from("should not launch donor app"))
+            }
+            fn launch_homebrew(&self, path: &str, argv: &str) -> Result<(), String> {
+                *self.0.borrow_mut() = Some((String::from(path), String::from(argv)));
+                Ok(())
+            }
+            fn request_exit(&self) {}
+        }
+
+        let entry = GameEntry {
+            id: String::from("pokopia"),
+            title_id: 0x0400a3a01ee4c000,
+            title: String::from("Pokopia"),
+            publisher: String::from("Nintendo"),
+            version: String::from("1.0.0"),
+            kind: GameKind::Switch2,
+            format: GameFormat::GameFolder,
+            status: GameStatus::Ready,
+            path: String::from("/games/switch2/Pokopia"),
+            update_path: None,
+            dlc_count: 0,
+            redundant_packages: Vec::new(),
+            cover_path: None,
+            embedded_icon: None,
+            mods: None,
+            last_played: String::new(),
+            play_time: String::new(),
+        };
+
+        let sys = DirectSys(RefCell::new(None));
+        launch_game(&DirectFs, &sys, &entry, "", LaunchMode::DirectNupLoader).unwrap();
+        let (path, argv) = sys.0.borrow().clone().unwrap();
+        assert_eq!(path, "/switch/kanso/kanso-loader.nro");
+        assert_eq!(
+            argv,
+            "\"sdmc:/switch/kanso/kanso-loader.nro\" \"sdmc:/games/switch2/Pokopia\" menu=sdmc:/switch/kanso/kanso.nro"
+        );
     }
 }

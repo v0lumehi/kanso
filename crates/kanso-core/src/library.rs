@@ -751,6 +751,7 @@ pub fn scan_tools(fs: &dyn PlatformFs) -> Vec<GameEntry> {
         for item in scanned {
             let lp = item.path.to_ascii_lowercase();
             if lp.ends_with("/nx2-game.nro")
+                || lp.ends_with("/kanso-loader.nro")
                 || lp.contains("/switch/kanso/")
                 || lp.ends_with("/emerald-nx.nro")
                 || seen_paths.contains(&lp)
@@ -888,7 +889,7 @@ fn scan_homebrew(
                         return false;
                     }
                     let l = sub.name.to_ascii_lowercase();
-                    l.ends_with(".nro") && l != "nx2-game.nro"
+                    l.ends_with(".nro") && l != "nx2-game.nro" && l != "kanso-loader.nro"
                 })
                 .collect();
             if let Some(best) = nros.iter().find(|s| s.name != "emerald-nx.nro").or(nros.first()) {
