@@ -154,6 +154,7 @@ jobs:
           tar -C dist -czf "dist/${{ matrix.artifact }}" kanso-companion-linux-x86_64
 
       - name: Upload artifact to GitHub Release
+        shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.prepare.outputs.tag }}
