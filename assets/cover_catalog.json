@@ -1,0 +1,976 @@
+{
+  "games": [
+    {
+      "title_id": "0100000000010000",
+      "title": "Super Mario Odyssey",
+      "slug": "super-mario-odyssey",
+      "url": "https://www.nintendo.com/eu/media/images/10_share_images/games_15/nintendo_switch_4/H2x1_NSwitch_SuperMarioOdyssey_image500w.jpg"
+    },
+    {
+      "title_id": "0100000011d90000",
+      "title": "Pok\u00e9mon Brilliant Diamond",
+      "slug": "pokemon-brilliant-diamond",
+      "url": "https://www.nintendo.com/eu/media/images/10_share_images/games_15/nintendo_switch_4/H2x1_NSwitch_PokemonBrilliantDiamond_enGB_image500w.jpg"
+    },
+    {
+      "title_id": "010005501e68c000",
+      "title": "Ace Attorney Investigations Collection",
+      "slug": "ace-attorney-investigations-collection",
+      "url": "https://www.nintendo.com/eu/media/images/10_share_images/games_15/nintendo_switch_download_software_1/2x1_NSwitchDS_AceAttorneyInvestigationsCollection_image500w.jpg"
+    },
+    {
+      "title_id": "010012101468c000",
+      "title": "Metroid Prime Remastered",
+      "slug": "metroid-prime-remastered",
+      "url": "https://www.nintendo.com/eu/media/images/10_share_images/games_15/nintendo_switch_4/2x1_NSwitch_MetroidPrimeRemastered_image500w.jpg"
+    },
+    {
+      "title_id": "010013c00e930000",
+      "title": "Hollow Knight: Silksong",
+      "slug": "hollow-knight-silksong",
+      "url": "https://img-eshop.cdn.nintendo.net/i/60eebc8f7133f685eddbffbe43c8da617ba0a5d699f2008f9c31c6119d1792af.jpg"
+    },
+    {
+      "title_id": "010014c011146000",
+      "title": "Subnautica: Below Zero",
+      "slug": "subnautica-below-zero",
+      "url": "https://www.nintendo.com/eu/media/images/10_share_images/games_15/nintendo_switch_4/H2x1_NSwitch_SubnauticaBelowZero_image500w.jpg"
+    },
+    {
+      "title_id": "010014e00db56000",
+      "title": "Digimon Story Cyber Sleuth: Complete Edition",
+      "slug": "digimon-story-cyber-sleuth-complete-edition",
+      "url": "https://www.nintendo.com/eu/media/images/10_share_images/games_15/nintendo_switch_4/H2x1_NSwitch_DigimonStoryCyberSleuthCompleteEdition_image500w.jpg"
+    },
+    {
+      "title_id": "010015100b514000",
+      "title": "Super Mario Bros. Wonder",
+      "slug": "super-mario-bros-wonder",
+      "url": "https://www.nintendo.com/eu/media/images/10_share_images/games_15/nintendo_switch_4/2x1_NSwitch_SuperMarioBrosWonder_image500w.jpg"
+    },
+    {
+      "title_id": "0100152000022000",
+      "title": "Mario Kart 8 Deluxe",
+      "slug": "mario-kart-8-deluxe",
+      "url": "https://www.nintendo.com/eu/media/images/10_share_images/games_15/nintendo_switch_4/H2x1_NSwitch_MarioKart8Deluxe_image500w.jpg"
+    },
+    {
+      "title_id": "010016100a186000",
+      "title": "SteamWorld Heist: Ultimate Edition",
+      "slug": "steamworld-heist-ultimate-edition",
+      "url": "https://img-eshop.cdn.nintendo.net/i/e0fa61fc34b2b044ffda1daa62d3c5a5e7548d99622307eff5abedd7b875e747.jpg"
+    },
+    {
+      "title_id": "0100199023b2e000",
+      "title": "Atelier Ryza: Ever Darkness & the Secret Hideout DX",
+      "slug": "atelier-ryza-ever-darkness-the-secret-hideout-dx",
+      "url": "https://img-eshop.cdn.nintendo.net/i/c7dcfae0398febc8586cc0fa1d6c0cb3485fdd460fa845f30c11058c65d4b577.jpg"
+    },
+    {
+      "title_id": "01001f5010dfa000",
+      "title": "Pok\u00e9mon Legends: Arceus",
+      "slug": "pokemon-legends-arceus",
+      "url": "https://www.nintendo.com/eu/media/images/10_share_images/games_15/nintendo_switch_4/H2x1_NSwitch_PokemonLegendsArceus_EN_image500w.jpg"
+    },
+    {
+      "title_id": "010020400e1c2000",
+      "title": "Raging Loop",
+      "slug": "raging-loop",
+      "url": "https://www.nintendo.com/eu/media/images/10_share_images/games_15/nintendo_switch_4/H2x1_NSwitch_RagingLoop_image500w.jpg"
+    },
+    {
+      "title_id": "010020d01ad24000",
+      "title": "ANIMAL WELL",
+      "slug": "animal-well",
+      "url": "https://www.nintendo.com/eu/media/images/10_share_images/games_15/nintendo_switch_download_software_1/2x1_NSwitchDS_AnimalWell_V3_image500w.jpg"
+    },
+    {
+      "title_id": "0100217023f6c000",
+      "title": "Well Dweller",
+      "slug": "well-dweller",
+      "url": "https://img-eshop.cdn.nintendo.net/i/80dcfc0b6cbd2c8949a35b8450210d35d3b027ccf935239af68fdd5b44264718.jpg"
+    },
+    {
+      "title_id": "0100276009872000",
+      "title": "\u014cKAMI HD",
+      "slug": "kami-hd",
+      "url": "https://www.nintendo.com/eu/media/images/10_share_images/games_15/nintendo_switch_download_software_1/H2x1_NSwitchDS_OkamiHD_image500w.jpg"
+    },
+    {
+      "title_id": "010028600ebda000",
+      "title": "Super Mario 3D World + Bowser's Fury",
+      "slug": "super-mario-3d-world-bowsers-fury",
+      "url": "https://www.nintendo.com/eu/media/images/10_share_images/games_15/nintendo_switch_4/H2x1_NSwitch_SuperMario3DWorldAndBowsersFury_image500w.jpg"
+    },
+    {
+      "title_id": "010029b0118e8000",
+      "title": "Need For Speed\u2122 Hot Pursuit Remastered",
+      "slug": "need-for-speed-hot-pursuit-remastered",
+      "url": "https://www.nintendo.com/eu/media/images/10_share_images/games_15/nintendo_switch_4/H2x1_NSwitch_NeedForSpeedHotPursuitRemastered_image500w.jpg"
+    },
+    {
+      "title_id": "010029b018432000",
+      "title": "Ghost Trick: Phantom Detective",
+      "slug": "ghost-trick-phantom-detective",
+      "url": "https://www.nintendo.com/eu/media/images/10_share_images/games_15/nintendo_switch_download_software_1/2x1_NSwitchDS_GhostTrickPhantomDetective_image500w.jpg"
+    },
+    {
+      "title_id": "01002b00111a2000",
+      "title": "Hyrule Warriors: Age of Calamity",
+      "slug": "hyrule-warriors-age-of-calamity",
+      "url": "https://www.nintendo.com/eu/media/images/10_share_images/games_15/nintendo_switch_4/H2x1_NSwitch_HyruleWarriorsAgeOfCalamity_enGB_image500w.jpg"
+    },
+    {
+      "title_id": "01002b30028f6000",
+      "title": "Celeste",
+      "slug": "celeste",
+      "url": "https://www.nintendo.com/eu/media/images/10_share_images/games_15/nintendo_switch_download_software_1/H2x1_NSwitchDS_Celeste_image500w.jpg"
+    },
+    {
+      "title_id": "01002cd00a51c000",
+      "title": "Baba Is You",
+      "slug": "baba-is-you",
+      "url": "https://www.nintendo.com/eu/media/images/10_share_images/games_15/nintendo_switch_download_software_1/H2x1_NSwitchDS_BabaIsYou_image500w.jpg"
+    },
+    {
+      "title_id": "01002da013484000",
+      "title": "The Legend of Zelda: Skyward Sword HD",
+      "slug": "the-legend-of-zelda-skyward-sword-hd",
+      "url": "https://www.nintendo.com/eu/media/images/10_share_images/games_15/nintendo_switch_4/H2x1_NSwitch_TheLegendOfZeldaSkywardSwordHD_image500w.jpg"
+    },
+    {
+      "title_id": "01002e7016c46000",
+      "title": "Cult of the Lamb",
+      "slug": "cult-of-the-lamb",
+      "url": "https://www.nintendo.com/eu/media/images/10_share_images/games_15/nintendo_switch_download_software_1/2x1_NSwitchDS_CultOfTheLamb_image500w.jpg"
+    },
+    {
+      "title_id": "0100300012f2a000",
+      "title": "Advance Wars 1+2: Re-Boot Camp",
+      "slug": "advance-wars-1-2-re-boot-camp",
+      "url": "https://www.nintendo.com/eu/media/images/10_share_images/games_15/nintendo_switch_4/H2x1_NSwitch_AdvanceWarsRebootCamp_image500w.jpg"
+    },
+    {
+      "title_id": "0100317013770000",
+      "title": "Mario + Rabbids\u00ae Sparks of Hope",
+      "slug": "mario-rabbids-sparks-of-hope",
+      "url": "https://www.nintendo.com/eu/media/images/10_share_images/games_15/nintendo_switch_4/H2x1_NSwitch_MarioAndRabbidsSparksOfHope_enGB_image500w.jpg"
+    },
+    {
+      "title_id": "010031f019294000",
+      "title": "Super Monkey Ball Banana Rumble",
+      "slug": "super-monkey-ball-banana-rumble",
+      "url": "https://www.nintendo.com/eu/media/images/10_share_images/games_15/nintendo_switch_4/2x1_NSwitch_SuperMonkeyBallBananaRumble_Logo_image500w.png"
+    },
+    {
+      "title_id": "010032e00e6e2000",
+      "title": "Return of the Obra Dinn",
+      "slug": "return-of-the-obra-dinn",
+      "url": "https://www.nintendo.com/eu/media/images/10_share_images/games_15/nintendo_switch_download_software_1/H2x1_NSwitchDS_ReturnOfTheObraDinn_image500w.jpg"
+    },
+    {
+      "title_id": "0100346017304000",
+      "title": "Taiko Risshiden V DX",
+      "slug": "taiko-risshiden-v-dx",
+      "url": "https://img-eshop.cdn.nintendo.net/i/48b2140ee6181ee47be31e546f5a9bd976bc3b1305f53f9b4d8ad4ee05e47516.jpg"
+    },
+    {
+      "title_id": "010035f022078000",
+      "title": "DRAGON BALL: Sparking! ZERO",
+      "slug": "dragon-ball-sparking-zero",
+      "url": "https://www.nintendo.com/eu/media/images/assets/nintendo_switch_games/dragonballsparkingzero/2x1_DragonBallSparkingZero_image500w.jpg"
+    },
+    {
+      "title_id": "010036e00fb20000",
+      "title": "The Great Ace Attorney Chronicles",
+      "slug": "the-great-ace-attorney-chronicles",
+      "url": "https://www.nintendo.com/eu/media/images/10_share_images/games_15/nintendo_switch_download_software_1/H2x1_NSwitchDS_TheGreatAceAttorneyChronicles_image500w.jpg"
+    },
+    {
+      "title_id": "010038600b27e000",
+      "title": "Bastion",
+      "slug": "bastion",
+      "url": "https://www.nintendo.com/eu/media/images/10_share_images/games_15/nintendo_switch_download_software_1/H2x1_NSwitchDS_Bastion_image500w.jpg"
+    },
+    {
+      "title_id": "010038b015560000",
+      "title": "FINAL FANTASY TACTICS - The Ivalice Chronicles",
+      "slug": "final-fantasy-tactics-the-ivalice-chronicles",
+      "url": "https://www.nintendo.com/eu/media/images/assets/nintendo_switch_games/finalfantasytacticstheivalicechronicles/2x1_FinalFantasyTacticsTheIvaliceChronicles_image500w.jpg"
+    },
+    {
+      "title_id": "01003e601e324000",
+      "title": "DRAGON QUEST III HD-2D Remake",
+      "slug": "dragon-quest-iii-hd-2d-remake",
+      "url": "https://www.nintendo.com/eu/media/images/10_share_images/games_15/nintendo_switch_4/2x1_NSwitch_DragonQuestIIIHD2DRemake_image500w.jpg"
+    },
+    {
+      "title_id": "01003fc01670c000",
+      "title": "13 Sentinels: Aegis Rim",
+      "slug": "13-sentinels-aegis-rim",
+      "url": "https://www.nintendo.com/eu/media/images/10_share_images/games_15/nintendo_switch_4/H2x1_NSwitch_13SentinelsAegisRim_image500w.jpg"
+    },
+    {
+      "title_id": "010040801a4c8000",
+      "title": "Blasphemous 2",
+      "slug": "blasphemous-2",
+      "url": "https://www.nintendo.com/eu/media/images/10_share_images/games_15/nintendo_switch_4/2x1_NSwitch_Blasphemous2_image500w.jpg"
+    },
+    {
+      "title_id": "010042000a986000",
+      "title": "DRAGON QUEST BUILDERS 2",
+      "slug": "dragon-quest-builders-2",
+      "url": "https://www.nintendo.com/eu/media/images/10_share_images/games_15/nintendo_switch_4/H2x1_NSwitch_DragonQuestBuilders2_image500w.jpg"
+    },
+    {
+      "title_id": "0100429011144000",
+      "title": "Subnautica",
+      "slug": "subnautica",
+      "url": "https://www.nintendo.com/eu/media/images/10_share_images/games_15/nintendo_switch_4/H2x1_NSwitch_Subnautica_image500w.jpg"
+    },
+    {
+      "title_id": "010045c014650000",
+      "title": "13 Sentinels: Aegis Rim (Japan)",
+      "slug": "13-sentinels-aegis-rim-japan",
+      "url": "https://img-eshop.cdn.nintendo.net/i/455466d36266b78af2a0e09332210717f2df0c54967cc10e0fcb94b7a076e98a.jpg"
+    },
+    {
+      "title_id": "010049900f546000",
+      "title": "Super Mario 3D All-Stars",
+      "slug": "super-mario-3d-all-stars",
+      "url": "https://www.nintendo.com/eu/media/images/10_share_images/games_15/nintendo_switch_4/H2x1_NSwitch_SuperMario3DAllstars_image500w.jpg"
+    },
+    {
+      "title_id": "010049900f546001",
+      "title": "Super Mario 3D All-Stars: Super Mario 64",
+      "slug": "super-mario-3d-all-stars-super-mario-64",
+      "url": "https://www.nintendo.com/eu/media/images/10_share_images/games_15/nintendo_switch_4/H2x1_NSwitch_SuperMario3DAllstars_image500w.jpg"
+    },
+    {
+      "title_id": "010049900f546002",
+      "title": "Super Mario 3D All-Stars: Super Mario Sunshine",
+      "slug": "super-mario-3d-all-stars-super-mario-sunshine",
+      "url": "https://www.nintendo.com/eu/media/images/10_share_images/games_15/nintendo_switch_4/H2x1_NSwitch_SuperMario3DAllstars_image500w.jpg"
+    },
+    {
+      "title_id": "01004a4010fea000",
+      "title": "Bayonetta 3",
+      "slug": "bayonetta-3",
+      "url": "https://www.nintendo.com/eu/media/images/10_share_images/games_15/nintendo_switch_4/2x1_NSwitch_Bayonetta3_image500w.jpg"
+    },
+    {
+      "title_id": "01004ab00a260000",
+      "title": "DARK SOULS: REMASTERED",
+      "slug": "dark-souls-remastered",
+      "url": "https://www.nintendo.com/eu/media/images/10_share_images/games_15/nintendo_switch_4/H2x1_NSwitch_DarkSoulsRemastered_image500w.jpg"
+    },
+    {
+      "title_id": "01004d300c5ae000",
+      "title": "Kirby and the Forgotten Land",
+      "slug": "kirby-and-the-forgotten-land",
+      "url": "https://www.nintendo.com/eu/media/images/10_share_images/games_15/nintendo_switch_4/H2x1_NSwitch_KirbyAndTheForgottenLand_onlylogo_enGB_image500w.jpg"
+    },
+    {
+      "title_id": "010051701fb46000",
+      "title": "Monster Train 2",
+      "slug": "monster-train-2",
+      "url": "https://www.nintendo.com/eu/media/images/assets/nintendo_switch_games/monstertrain2/2x1_MonsterTrain2_image500w.jpg"
+    },
+    {
+      "title_id": "01005270232f2000",
+      "title": "OCTOPATH TRAVELER 0",
+      "slug": "octopath-traveler-0",
+      "url": "https://img-eshop.cdn.nintendo.net/i/456a25e08dc3e0d2209cd1261a804e08d4eb939649df234da36752d874e9a7cb.jpg"
+    },
+    {
+      "title_id": "0100535012974000",
+      "title": "Hades",
+      "slug": "hades",
+      "url": "https://www.nintendo.com/eu/media/images/10_share_images/games_15/nintendo_switch_download_software_1/H2x1_NSwitchDS_Hades_image500w.png"
+    },
+    {
+      "title_id": "010054b01ad92000",
+      "title": "Unicorn Overlord (Asia)",
+      "slug": "unicorn-overlord-asia",
+      "url": "https://img-eshop.cdn.nintendo.net/i/3e4a3aa351350e21e7fbb1c65698aab0cd4b37c6d62fc838952c62cfb8f6ae03.jpg"
+    },
+    {
+      "title_id": "010055d009f78000",
+      "title": "Fire Emblem: Three Houses",
+      "slug": "fire-emblem-three-houses",
+      "url": "https://www.nintendo.com/eu/media/images/10_share_images/games_15/nintendo_switch_4/H2x1_NSwitch_FireEmblemThreeHouses_image500w.jpg"
+    },
+    {
+      "title_id": "010056b015fe8000",
+      "title": "NieR:Automata The End of YoRHa Edition",
+      "slug": "nier-automata-the-end-of-yorha-edition",
+      "url": "https://www.nintendo.com/eu/media/images/10_share_images/games_15/nintendo_switch_4/2x1_NSwitch_NierAutomataTheEndOfYorhaEdition_image500w.jpg"
+    },
+    {
+      "title_id": "010057d006492000",
+      "title": "OCTOPATH TRAVELER",
+      "slug": "octopath-traveler",
+      "url": "https://www.nintendo.com/eu/media/images/10_share_images/games_15/nintendo_switch_4/H2x1_NSwitch_OctopathTraveler_image500w.jpg"
+    },
+    {
+      "title_id": "01005ca01580e000",
+      "title": "Persona 5 Royal",
+      "slug": "persona-5-royal",
+      "url": "https://www.nintendo.com/eu/media/images/10_share_images/games_15/nintendo_switch_download_software_1/2x1_NSwitchDS_Persona5Royal_image500w.jpg"
+    },
+    {
+      "title_id": "01006000040c2000",
+      "title": "Yoshi's Crafted World",
+      "slug": "yoshis-crafted-world",
+      "url": "https://www.nintendo.com/eu/media/images/10_share_images/games_15/nintendo_switch_4/H2x1_NSwitch_YoshisCraftedWorld_image500w.jpg"
+    },
+    {
+      "title_id": "0100606026f12000",
+      "title": "FINAL FANTASY RESONANCE",
+      "slug": "final-fantasy-resonance",
+      "url": "https://img-eshop.cdn.nintendo.net/i/f32f745bc141f4b1f238254f9710c4269b26e315307b3263e558b20ef2c331ac.jpg"
+    },
+    {
+      "title_id": "010061d00db74000",
+      "title": "Ori and the Blind Forest: Definitive Edition",
+      "slug": "ori-and-the-blind-forest-definitive-edition",
+      "url": "https://www.nintendo.com/eu/media/images/10_share_images/games_15/nintendo_switch_download_software_1/H2x1_NSwitchDS_OriAndTheBlindForestDefinitiveEdition_image500w.jpg"
+    },
+    {
+      "title_id": "0100620012d6e000",
+      "title": "Big Brain Academy: Brain vs. Brain",
+      "slug": "big-brain-academy-brain-vs-brain",
+      "url": "https://www.nintendo.com/eu/media/images/10_share_images/games_15/nintendo_switch_4/H2x1_NSwitch_BigBrainAcademyBrainVsBrain_enGB_image500w.jpg"
+    },
+    {
+      "title_id": "010062b01525c000",
+      "title": "Persona 4 Golden",
+      "slug": "persona-4-golden",
+      "url": "https://www.nintendo.com/eu/media/images/10_share_images/games_15/nintendo_switch_download_software_1/2x1_NSwitchDS_Persona4Golden_image500w.jpg"
+    },
+    {
+      "title_id": "0100633007d48000",
+      "title": "Hollow Knight",
+      "slug": "hollow-knight",
+      "url": "https://www.nintendo.com/eu/media/images/10_share_images/games_15/wiiu_download_software_5/H2x1_WiiUDS_HollowKnight_image500w.jpg"
+    },
+    {
+      "title_id": "010063301bd50000",
+      "title": "SUPER ROBOT WARS Y",
+      "slug": "super-robot-wars-y",
+      "url": "https://www.nintendo.com/eu/media/images/assets/nintendo_switch_games/superrobotwarsy/2x1_SuperRobotWarsY_image500w.jpg"
+    },
+    {
+      "title_id": "0100646009fbe000",
+      "title": "Dead Cells",
+      "slug": "dead-cells",
+      "url": "https://www.nintendo.com/eu/media/images/10_share_images/games_15/nintendo_switch_4/H2x1_NSwitch_DeadCells_image500w.jpg"
+    },
+    {
+      "title_id": "010067300059a000",
+      "title": "Mario + Rabbids Kingdom Battle",
+      "slug": "mario-rabbids-kingdom-battle",
+      "url": "https://www.nintendo.com/eu/media/images/10_share_images/games_15/nintendo_switch_4/H2x1_NSwitch_MarioAndRabbidsKingdomBattle_EU_image500w.jpg"
+    },
+    {
+      "title_id": "010069401adb8000",
+      "title": "Unicorn Overlord",
+      "slug": "unicorn-overlord",
+      "url": "https://www.nintendo.com/eu/media/images/10_share_images/games_15/nintendo_switch_4/2x1_NSwitch_UnicornOverlord_image500w.jpg"
+    },
+    {
+      "title_id": "0100698009c6e000",
+      "title": "Blasphemous",
+      "slug": "blasphemous",
+      "url": "https://www.nintendo.com/eu/media/images/10_share_images/games_15/nintendo_switch_download_software_1/H2x1_NSwitchDS_Blasphemous_image500w.jpg"
+    },
+    {
+      "title_id": "010069c01ab82000",
+      "title": "SHIN MEGAMI TENSEI V: Vengeance",
+      "slug": "shin-megami-tensei-v-vengeance",
+      "url": "https://www.nintendo.com/eu/media/images/10_share_images/games_15/nintendo_switch_4/2x1_NSwitch_ShinMegamiTenseiVVengeance_image500w.jpg"
+    },
+    {
+      "title_id": "01006a800016e000",
+      "title": "Super Smash Bros. Ultimate",
+      "slug": "super-smash-bros-ultimate",
+      "url": "https://www.nintendo.com/eu/media/images/10_share_images/games_15/nintendo_switch_4/H2x1_NSwitch_SuperSmashBrosUltimate_02_image500w.jpg"
+    },
+    {
+      "title_id": "01006bb00c6f0000",
+      "title": "The Legend of Zelda: Link's Awakening",
+      "slug": "the-legend-of-zelda-links-awakening",
+      "url": "https://www.nintendo.com/eu/media/images/10_share_images/games_15/nintendo_switch_4/H2x1_NSwitch_TheLegendOfZeldaLinksAwakening_image500w.jpg"
+    },
+    {
+      "title_id": "01006c300e9f0000",
+      "title": "DRAGON QUEST XI S: Echoes of an Elusive Age \u2013 Definitive Edition",
+      "slug": "dragon-quest-xi-s-echoes-of-an-elusive-age-definitive-edition",
+      "url": "https://www.nintendo.com/eu/media/images/10_share_images/games_15/nintendo_switch_4/H2x1_NSwitch_DragonQuestXI_enGB_image500w.jpg"
+    },
+    {
+      "title_id": "01006d0017f7a000",
+      "title": "Mario & Luigi: Brothership",
+      "slug": "mario-luigi-brothership",
+      "url": "https://www.nintendo.com/eu/media/images/10_share_images/games_15/nintendo_switch_4/2x1_NSwitch_MarioLuigiBrothership_GB_en_image500w.jpg"
+    },
+    {
+      "title_id": "01006f8002326000",
+      "title": "Animal Crossing: New Horizons",
+      "slug": "animal-crossing-new-horizons",
+      "url": "https://www.nintendo.com/eu/media/images/10_share_images/games_15/nintendo_switch_4/H2x1_NSwitch_AnimalCrossingNewHorizons_image500w.jpg"
+    },
+    {
+      "title_id": "01006fe013472000",
+      "title": "Mario Party Superstars",
+      "slug": "mario-party-superstars",
+      "url": "https://www.nintendo.com/eu/media/images/10_share_images/games_15/nintendo_switch_4/H2x1_NSwitch_MarioPartySuperStars_image500w.jpg"
+    },
+    {
+      "title_id": "0100713016ccc000",
+      "title": "AI: THE SOMNIUM FILES - nirvanA Initiative",
+      "slug": "ai-the-somnium-files-nirvana-initiative",
+      "url": "https://www.nintendo.com/eu/media/images/10_share_images/games_15/nintendo_switch_4/2x1_NSwitch_AITheSomniumFilesnirvanaInitiative_image500w.jpg"
+    },
+    {
+      "title_id": "01007300020fa000",
+      "title": "ASTRAL CHAIN",
+      "slug": "astral-chain",
+      "url": "https://www.nintendo.com/eu/media/images/10_share_images/games_15/nintendo_switch_4/H2x1_NSwitch_AstralChain_image500w.jpg"
+    },
+    {
+      "title_id": "010074f013262000",
+      "title": "Xenoblade Chronicles 3",
+      "slug": "xenoblade-chronicles-3",
+      "url": "https://www.nintendo.com/eu/media/images/10_share_images/games_15/nintendo_switch_4/2x1_NSwitch_XenobladeChronicles3_image500w.jpg"
+    },
+    {
+      "title_id": "010076f0049a2000",
+      "title": "Bayonetta",
+      "slug": "bayonetta",
+      "url": "https://www.nintendo.com/eu/media/images/10_share_images/games_15/nintendo_switch_4/H2x1_NSwitch_Bayonetta1_image500w.jpg"
+    },
+    {
+      "title_id": "01007820196a6000",
+      "title": "Red Dead Redemption",
+      "slug": "red-dead-redemption",
+      "url": "https://www.nintendo.com/eu/media/images/10_share_images/games_15/nintendo_switch_4/2x1_NSwitch_RedDeadRedemption_image500w.jpg"
+    },
+    {
+      "title_id": "01007960049a0000",
+      "title": "Bayonetta 2",
+      "slug": "bayonetta-2",
+      "url": "https://www.nintendo.com/eu/media/images/10_share_images/games_15/nintendo_switch_4/H2x1_NSwitch_Bayonetta2_image500w.jpg"
+    },
+    {
+      "title_id": "01007a3009184000",
+      "title": "Princess Peach: Showtime!",
+      "slug": "princess-peach-showtime",
+      "url": "https://www.nintendo.com/eu/media/images/10_share_images/games_15/nintendo_switch_4/2x1_NSwitch_PrincessPeachShowtime_image500w.jpg"
+    },
+    {
+      "title_id": "01007bb017812000",
+      "title": "Portal",
+      "slug": "portal",
+      "url": "https://img-eshop.cdn.nintendo.net/i/122954ab00a225034fa09c8e5ba29b2f9fc0b371a8d550c34ebeecc2727522c3.jpg"
+    },
+    {
+      "title_id": "01007e3006dda000",
+      "title": "Kirby Star Allies",
+      "slug": "kirby-star-allies",
+      "url": "https://www.nintendo.com/eu/media/images/10_share_images/games_15/nintendo_switch_4/H2x1_NSwitch_KirbyStarAllies_image500w.jpg"
+    },
+    {
+      "title_id": "01007ef00011e000",
+      "title": "The Legend of Zelda: Breath of the Wild",
+      "slug": "the-legend-of-zelda-breath-of-the-wild",
+      "url": "https://www.nintendo.com/eu/media/images/10_share_images/games_15/wiiu_14/SI_WiiU_TheLegendOfZeldaBreathOfTheWild_image500w.jpg"
+    },
+    {
+      "title_id": "010086a022444000",
+      "title": "BALL x PIT",
+      "slug": "ball-x-pit",
+      "url": "https://img-eshop.cdn.nintendo.net/i/7ca9922741867dc8d55fcf9aabb0c84d4178096a77512a1beadb736288ac98f3.jpg"
+    },
+    {
+      "title_id": "010089b00d09c000",
+      "title": "AI: THE SOMNIUM FILES",
+      "slug": "ai-the-somnium-files",
+      "url": "https://www.nintendo.com/eu/media/images/10_share_images/games_15/nintendo_switch_4/H2x1_NSwitch_AiTheSomniumFiles_image500w.jpg"
+    },
+    {
+      "title_id": "010089c01e9ca000",
+      "title": "SteamWorld Heist II",
+      "slug": "steamworld-heist-ii",
+      "url": "https://www.nintendo.com/eu/media/images/10_share_images/games_15/nintendo_switch_download_software_1/2x1_NSwitchDS_SteamWorldHeist2_image500w.jpg"
+    },
+    {
+      "title_id": "01008bc024fde000",
+      "title": "STEINS;GATE RE:BOOT",
+      "slug": "steins-gate-re-boot",
+      "url": "https://img-eshop.cdn.nintendo.net/i/113f98d19861d9e71000f64e6069e783f177253fdb3e66853fc4ed4d2ffba462.jpg"
+    },
+    {
+      "title_id": "01008c0016544000",
+      "title": "Sea of Stars",
+      "slug": "sea-of-stars",
+      "url": "https://www.nintendo.com/eu/media/images/10_share_images/games_15/nintendo_switch_4/H2x1_NSwitch_SeaOfStars_image500w.jpg"
+    },
+    {
+      "title_id": "01008cf01baac000",
+      "title": "The Legend of Zelda: Echoes of Wisdom",
+      "slug": "the-legend-of-zelda-echoes-of-wisdom",
+      "url": "https://www.nintendo.com/eu/media/images/10_share_images/games_15/nintendo_switch_4/2x1_NSwitch_TheLegendofZeldaEchoesOfWisdom_image500w.jpg"
+    },
+    {
+      "title_id": "01008d7016438000",
+      "title": "13 Sentinels: Aegis Rim (Asia)",
+      "slug": "13-sentinels-aegis-rim-asia",
+      "url": "https://img-eshop.cdn.nintendo.net/i/0c3e270693e56f6765476b38b140b44178bf9ee06c8a0901bc46d127c1dd3cde.jpg"
+    },
+    {
+      "title_id": "01008d9022462000",
+      "title": "The Rogue Prince of Persia",
+      "slug": "the-rogue-prince-of-persia",
+      "url": "https://img-eshop.cdn.nintendo.net/i/8eded68993c30ede0035f814268632f0ff87a7c16fff4af40eec781cb807afa7.jpg"
+    },
+    {
+      "title_id": "01008db008c2c000",
+      "title": "Pok\u00e9mon Shield",
+      "slug": "pokemon-shield",
+      "url": "https://www.nintendo.com/eu/media/images/10_share_images/games_15/nintendo_switch_4/H2x1_NSwitch_PokemonShield_enGB_image500w.jpg"
+    },
+    {
+      "title_id": "01008f6008c5e000",
+      "title": "Pok\u00e9mon Violet",
+      "slug": "pokemon-violet",
+      "url": "https://www.nintendo.com/eu/media/images/10_share_images/games_15/nintendo_switch_4/2x1_NSwitch_PokemonScarletViolet_Violet_enGB_image500w.jpg"
+    },
+    {
+      "title_id": "01008f701c074000",
+      "title": "Sonic Superstars",
+      "slug": "sonic-superstars",
+      "url": "https://www.nintendo.com/eu/media/images/10_share_images/games_15/nintendo_switch_4/2x1_NSwitch_SonicSuperstars_image500w.jpg"
+    },
+    {
+      "title_id": "010092b0091d0000",
+      "title": "Team Sonic Racing",
+      "slug": "team-sonic-racing",
+      "url": "https://img-eshop.cdn.nintendo.net/i/fd89756d29d1f62bcda1f096e48070f1a19e3f503c0aeb86efc2323786cbcc63.jpg"
+    },
+    {
+      "title_id": "01009320084a4000",
+      "title": "SteamWorld Dig",
+      "slug": "steamworld-dig",
+      "url": "https://www.nintendo.com/eu/media/images/10_share_images/games_15/nintendo_switch_download_software_1/H2x1_NSwitchDS_SteamWorldDig_image500w.jpg"
+    },
+    {
+      "title_id": "010093801237c000",
+      "title": "Metroid Dread",
+      "slug": "metroid-dread",
+      "url": "https://www.nintendo.com/eu/media/images/10_share_images/games_15/nintendo_switch_4/H2x1_NSwitch_MetroidDread_image500w.jpg"
+    },
+    {
+      "title_id": "0100965017338000",
+      "title": "Super Mario Party Jamboree",
+      "slug": "super-mario-party-jamboree",
+      "url": "https://www.nintendo.com/eu/media/images/10_share_images/games_15/nintendo_switch_4/2x1_NSwitch_SuperMarioPartyJamboree_image500w.jpg"
+    },
+    {
+      "title_id": "010097f018538000",
+      "title": "DAVE THE DIVER",
+      "slug": "dave-the-diver",
+      "url": "https://www.nintendo.com/eu/media/images/10_share_images/games_15/nintendo_switch_download_software_1/2x1_NSwitchDS_DaveTheDiver_image500w.jpg"
+    },
+    {
+      "title_id": "010099c022b96000",
+      "title": "Super Mario Galaxy",
+      "slug": "super-mario-galaxy",
+      "url": "https://img-eshop.cdn.nintendo.net/i/e90d82826b3e3006cf55d534be5e96e0a53999e1d7f761ba90de40ec0055772a.jpg"
+    },
+    {
+      "title_id": "01009bf0072d4000",
+      "title": "Captain Toad: Treasure Tracker",
+      "slug": "captain-toad-treasure-tracker",
+      "url": "https://www.nintendo.com/eu/media/images/10_share_images/games_15/nintendo_switch_4/H2x1_NSwitch_CaptainToadTreasureTracker_image500w.png"
+    },
+    {
+      "title_id": "01009d901bc56000",
+      "title": "Donkey Kong Country Returns HD",
+      "slug": "donkey-kong-country-returns-hd",
+      "url": "https://www.nintendo.com/eu/media/images/10_share_images/games_15/nintendo_switch_4/2x1_NSwitch_DonkeyKongCountryReturnsHD_image500w.jpg"
+    },
+    {
+      "title_id": "0100a00019de0000",
+      "title": "Hades II",
+      "slug": "hades-ii",
+      "url": "https://img-eshop.cdn.nintendo.net/i/448cc7528c18f75cf3c49b63b0fbf9e05e0e0827735c22d60407fe5e6f64d451.jpg"
+    },
+    {
+      "title_id": "0100a3501946e000",
+      "title": "OCTOPATH TRAVELER II",
+      "slug": "octopath-traveler-ii",
+      "url": "https://www.nintendo.com/eu/media/images/10_share_images/games_15/nintendo_switch_4/2x1_NSwitch_OctopathTravelerII_image500w.jpg"
+    },
+    {
+      "title_id": "0100a3900c3e2000",
+      "title": "Paper Mario: The Origami King",
+      "slug": "paper-mario-the-origami-king",
+      "url": "https://www.nintendo.com/eu/media/images/10_share_images/games_15/nintendo_switch_4/H2x1_NSwitch_PaperMarioTheOrigamiKing_image500w.jpg"
+    },
+    {
+      "title_id": "0100a3d008c5c000",
+      "title": "Pok\u00e9mon Scarlet",
+      "slug": "pokemon-scarlet",
+      "url": "https://www.nintendo.com/eu/media/images/10_share_images/games_15/nintendo_switch_4/2x1_NSwitch_PokemonScarletViolet_Scarlet_enGB_image500w.jpg"
+    },
+    {
+      "title_id": "0100a5c00d162000",
+      "title": "Cuphead",
+      "slug": "cuphead",
+      "url": "https://www.nintendo.com/eu/media/images/10_share_images/games_15/nintendo_switch_download_software_1/H2x1_NSwitchDS_Cuphead_image500w.jpg"
+    },
+    {
+      "title_id": "0100a6301214e000",
+      "title": "Fire Emblem Engage",
+      "slug": "fire-emblem-engage",
+      "url": "https://www.nintendo.com/eu/media/images/10_share_images/games_15/nintendo_switch_4/2x1_NSwitch_FireEmblemEngage_EU_image500w.jpg"
+    },
+    {
+      "title_id": "0100a83022a22000",
+      "title": "Absolum",
+      "slug": "absolum",
+      "url": "https://img-eshop.cdn.nintendo.net/i/8757425a4deb56a81c1041075789c23b5ebbe89ae30e9dbf5e3025011d74e70a.jpg"
+    },
+    {
+      "title_id": "0100a9d01c446000",
+      "title": "DRAGON QUEST VII Reimagined",
+      "slug": "dragon-quest-vii-reimagined",
+      "url": "https://img-eshop.cdn.nintendo.net/i/78759e8c3ad458d67d31fae6519a364ef6eb6eda9d9dcebb19b72e7aa48290e0.jpg"
+    },
+    {
+      "title_id": "0100abd01785c000",
+      "title": "Portal 2",
+      "slug": "portal-2",
+      "url": "https://img-eshop.cdn.nintendo.net/i/75484f73fedd25cb830c5d93fbb3fca643a5ec0b09df2815291ead880bc7d6b1.jpg"
+    },
+    {
+      "title_id": "0100abf008968000",
+      "title": "Pok\u00e9mon Sword",
+      "slug": "pokemon-sword",
+      "url": "https://www.nintendo.com/eu/media/images/10_share_images/games_15/nintendo_switch_4/H2x1_NSwitch_PokemonSword_enGB_image500w.jpg"
+    },
+    {
+      "title_id": "0100acd0163d0000",
+      "title": "Batman: Arkham Knight",
+      "slug": "batman-arkham-knight",
+      "url": "https://www.nintendo.com/eu/media/images/assets/nintendo_switch_games/batmanarkhamknight/2x1_BatmanArkhamKnight_image500w.jpg"
+    },
+    {
+      "title_id": "0100ae00096ea000",
+      "title": "Hyrule Warriors: Definitive Edition",
+      "slug": "hyrule-warriors-definitive-edition",
+      "url": "https://www.nintendo.com/eu/media/images/10_share_images/games_15/nintendo_switch_4/H2x1_NSwitch_HyruleWarriorsDefinitiveEdition_image500w.jpg"
+    },
+    {
+      "title_id": "0100b04011742000",
+      "title": "Monster Hunter Rise",
+      "slug": "monster-hunter-rise",
+      "url": "https://www.nintendo.com/eu/media/images/10_share_images/games_15/nintendo_switch_4/H2x1_NSwitch_MonsterHunterRise_image500w.jpg"
+    },
+    {
+      "title_id": "0100b7c00933a000",
+      "title": "Pikmin 4",
+      "slug": "pikmin-4",
+      "url": "https://www.nintendo.com/eu/media/images/10_share_images/games_15/nintendo_switch_4/2x1_NSwitch_Pikmin4_image500w.jpg"
+    },
+    {
+      "title_id": "0100b8a026f14000",
+      "title": "FINAL FANTASY RESONANCE (Asian release)",
+      "slug": "final-fantasy-resonance-asian-release",
+      "url": "https://img-eshop.cdn.nintendo.net/i/f32f745bc141f4b1f238254f9710c4269b26e315307b3263e558b20ef2c331ac.jpg"
+    },
+    {
+      "title_id": "0100b8e016f76000",
+      "title": "NieR:Automata The End of YoRHa Edition",
+      "slug": "nier-automata-the-end-of-yorha-edition",
+      "url": "https://img-eshop.cdn.nintendo.net/i/40753a69061ff430337c62d37c3882629ed974f24bf89583098c618c4b609d3b.jpg"
+    },
+    {
+      "title_id": "0100b99019412000",
+      "title": "Mario vs. Donkey Kong",
+      "slug": "mario-vs-donkey-kong",
+      "url": "https://www.nintendo.com/eu/media/images/10_share_images/games_15/nintendo_switch_4/2x1_NSwitch_MarioVsDonkeyKong_image500w.jpg"
+    },
+    {
+      "title_id": "0100ba4026e94000",
+      "title": "Castlevania: Belmont's Curse",
+      "slug": "castlevania-belmonts-curse",
+      "url": "https://img-eshop.cdn.nintendo.net/i/62bf3d093962e1b50ebd7a3e6a8d438a58dc9e5a48a2d0549a43c4db0fd3166e.jpg"
+    },
+    {
+      "title_id": "0100bc0018138000",
+      "title": "Super Mario RPG",
+      "slug": "super-mario-rpg",
+      "url": "https://www.nintendo.com/eu/media/images/10_share_images/games_15/nintendo_switch_4/2x1_NSwitch_SuperMarioRPG_image500w.jpg"
+    },
+    {
+      "title_id": "0100bc300cb48000",
+      "title": "FINAL FANTASY X/X-2 HD Remaster",
+      "slug": "final-fantasy-x-x-2-hd-remaster",
+      "url": "https://www.nintendo.com/eu/media/images/10_share_images/games_15/nintendo_switch_4/H2x1_NSwitch_FinalFantasyXX2HDRemaster_image500w.jpg"
+    },
+    {
+      "title_id": "0100bf00112c0000",
+      "title": "Catherine: Full Body",
+      "slug": "catherine-full-body",
+      "url": "https://www.nintendo.com/eu/media/images/10_share_images/games_15/nintendo_switch_4/H2x1_NSwitch_CatherineFullBody_image500w.jpg"
+    },
+    {
+      "title_id": "0100c1f0051b6000",
+      "title": "Donkey Kong Country: Tropical Freeze",
+      "slug": "donkey-kong-country-tropical-freeze",
+      "url": "https://www.nintendo.com/eu/media/images/10_share_images/games_15/nintendo_switch_4/H2x1_NSwitch_DonkeyKongCountryTropicalFreeze_image500w.jpg"
+    },
+    {
+      "title_id": "0100c2a01a730000",
+      "title": "ROMANCE OF THE THREE KINGDOMS 8 REMAKE",
+      "slug": "romance-of-the-three-kingdoms-8-remake",
+      "url": "https://www.nintendo.com/eu/media/images/assets/nintendo_switch_games/romanceofthethreekingdoms8remake/2x1_RomanceOfTheThreeKingdoms8Remake_image500w.jpg"
+    },
+    {
+      "title_id": "0100c49025d3e000",
+      "title": "EA SPORTS FC 27",
+      "slug": "ea-sports-fc-27",
+      "url": "https://img-eshop.cdn.nintendo.net/i/e08884815dafeff3f8688181eb8766aa78333ae8fd49d7bcdb01a950e3087c1f.jpg"
+    },
+    {
+      "title_id": "0100ca9002322000",
+      "title": "SteamWorld Dig 2",
+      "slug": "steamworld-dig-2",
+      "url": "https://www.nintendo.com/eu/media/images/10_share_images/games_15/nintendo_switch_download_software_1/H2x1_NSwitchDS_SteamWorldDig2_image500w.jpg"
+    },
+    {
+      "title_id": "0100cc80140f8000",
+      "title": "TRIANGLE STRATEGY",
+      "slug": "triangle-strategy",
+      "url": "https://www.nintendo.com/eu/media/images/10_share_images/games_15/nintendo_switch_4/H2x1_NSwitch_TriangleStrategy_image500w.jpg"
+    },
+    {
+      "title_id": "0100cd801ce5e000",
+      "title": "Balatro",
+      "slug": "balatro",
+      "url": "https://www.nintendo.com/eu/media/images/10_share_images/games_15/nintendo_switch_download_software_1/2x1_NSwitchDS_Balatro_image500w.jpg"
+    },
+    {
+      "title_id": "0100ce4010aac000",
+      "title": "FINAL FANTASY CRYSTAL CHRONICLES Remastered Edition",
+      "slug": "final-fantasy-crystal-chronicles-remastered-edition",
+      "url": "https://img-eshop.cdn.nintendo.net/i/a138045cd1ef99d67758093e43de4a697591ef26a898e564d4dc2df08a8260b2.jpg"
+    },
+    {
+      "title_id": "0100d7c01f254000",
+      "title": "DRAGON QUEST I & II HD-2D Remake",
+      "slug": "dragon-quest-i-ii-hd-2d-remake",
+      "url": "https://img-eshop.cdn.nintendo.net/i/82b3fe12937d1a8484df338334f28870928b45bbebcdaf06c38117f94207900c.jpg"
+    },
+    {
+      "title_id": "0100d9f01d474000",
+      "title": "Rhythm Heaven Groove",
+      "slug": "rhythm-heaven-groove",
+      "url": "https://img-eshop.cdn.nintendo.net/i/25965d7880177867c41437e89361dfa87ac440a12fc5560064bad354692ba885.jpg"
+    },
+    {
+      "title_id": "0100da801624e000",
+      "title": "TUNIC",
+      "slug": "tunic",
+      "url": "https://www.nintendo.com/eu/media/images/10_share_images/games_15/nintendo_switch_download_software_1/2x1_NSwitchDS_Tunic_image500w.jpg"
+    },
+    {
+      "title_id": "0100dca0064a6000",
+      "title": "Luigi's Mansion 3",
+      "slug": "luigis-mansion-3",
+      "url": "https://www.nintendo.com/eu/media/images/10_share_images/games_15/nintendo_switch_4/H2x1_NSwitch_LuigisMansion3_image500w.jpg"
+    },
+    {
+      "title_id": "0100e44016c22000",
+      "title": "Patrick's Parabox",
+      "slug": "patricks-parabox",
+      "url": "https://www.nintendo.com/eu/media/images/10_share_images/games_15/nintendo_switch_download_software_1/2x1_NSwitchDS_PatricksParabox_image500w.jpg"
+    },
+    {
+      "title_id": "0100e65002bb8000",
+      "title": "Stardew Valley",
+      "slug": "stardew-valley",
+      "url": "https://www.nintendo.com/eu/media/images/10_share_images/games_15/nintendo_switch_download_software_1/H2x1_NSwitchDS_StardewValley_enGB_image500w.jpg"
+    },
+    {
+      "title_id": "0100e95004038000",
+      "title": "Xenoblade Chronicles 2",
+      "slug": "xenoblade-chronicles-2",
+      "url": "https://www.nintendo.com/eu/media/images/10_share_images/games_15/nintendo_switch_4/H2x1_NSwitch_XenobladeChronicles2_image500w.jpg"
+    },
+    {
+      "title_id": "0100ec9010258000",
+      "title": "Streets of Rage 4",
+      "slug": "streets-of-rage-4",
+      "url": "https://www.nintendo.com/eu/media/images/10_share_images/games_15/nintendo_switch_download_software_1/H2x1_NSwitchDS_StreetsOfRage4_image500w.jpg"
+    },
+    {
+      "title_id": "0100ecd018ebe000",
+      "title": "Paper Mario: The Thousand-Year Door",
+      "slug": "paper-mario-the-thousand-year-door",
+      "url": "https://www.nintendo.com/eu/media/images/10_share_images/games_15/nintendo_switch_4/2x1_NSwitch_PaperMarioTheThousandYearDoor_GB_en_image500w.jpg"
+    },
+    {
+      "title_id": "0100ed7012db2000",
+      "title": "ROMANCE OF THE THREE KINGDOMS XIV: Diplomacy and Strategy Expansion Pack",
+      "slug": "romance-of-the-three-kingdoms-xiv-diplomacy-and-strategy-expansion-pack",
+      "url": "https://www.nintendo.com/eu/media/images/10_share_images/games_15/nintendo_switch_download_software_1/H2x1_NSwitchDS_RomanceOfTheThreeKingdomsXIVDiplomacyAndStrategyExpansionPackBundle_image500w.jpg"
+    },
+    {
+      "title_id": "0100f2c0115b6000",
+      "title": "The Legend of Zelda: Tears of the Kingdom",
+      "slug": "the-legend-of-zelda-tears-of-the-kingdom",
+      "url": "https://www.nintendo.com/eu/media/images/10_share_images/games_15/nintendo_switch_4/2x1_NSwitch_TloZTearsOfTheKingdom_Gamepage_image500w.jpg"
+    },
+    {
+      "title_id": "0100f43008c44000",
+      "title": "Pok\u00e9mon Legends: Z-A",
+      "slug": "pokemon-legends-z-a",
+      "url": "https://www.nintendo.com/eu/media/images/assets/nintendo_switch_games/pokemonlegendsza/2x1_NSwitch2_PokemonLegendsZA_KV_GB_en_image500w.jpg"
+    },
+    {
+      "title_id": "0100f5d01da3a000",
+      "title": "Brain Memory Training Academy",
+      "slug": "brain-memory-training-academy",
+      "url": "https://www.nintendo.com/eu/media/images/10_share_images/games_15/nintendo_switch_download_software_1/2x1_NSwitchDS_BrainMemoryTrainingAcademy_image500w.jpg"
+    },
+    {
+      "title_id": "0100fd8022daa000",
+      "title": "Super Mario Galaxy 2",
+      "slug": "super-mario-galaxy-2",
+      "url": "https://img-eshop.cdn.nintendo.net/i/8bbdbdd29d7f552054aa65c07fcd3a9b3c3dafdb590ccbec28e97a582c69d4ad.jpg"
+    },
+    {
+      "title_id": "0100ff500e34a000",
+      "title": "Xenoblade Chronicles: Definitive Edition",
+      "slug": "xenoblade-chronicles-definitive-edition",
+      "url": "https://www.nintendo.com/eu/media/images/10_share_images/games_15/nintendo_switch_4/H2x1_NSwitch_XenobladeChroniclesDefinitiveEdition_image500w.jpg"
+    },
+    {
+      "title_id": "0400245021d2c000",
+      "title": "Yoshi and the Mysterious Book",
+      "slug": "yoshi-and-the-mysterious-book",
+      "url": "https://cdn2.steamgriddb.com/grid/4019460f699df3ca57bb36a6cc8b1ce5.png"
+    },
+    {
+      "title_id": "040032b023ca4000",
+      "title": "Orbitals",
+      "slug": "orbitals",
+      "url": "https://assets.nintendo.com/image/upload/q_auto/f_auto/store/software/switch2/70010000098973/4c02a7ceaaacde0b7f51cde1e58b3b575ff2ed94a7c7530e4631b40d0f26413d"
+    },
+    {
+      "title_id": "0400380020056000",
+      "title": "Splatoon Raiders",
+      "slug": "splatoon-raiders",
+      "url": "https://cdn2.steamgriddb.com/grid/220a08c045f283231e519ed83cd21466.png"
+    },
+    {
+      "title_id": "04003f40232de000",
+      "title": "Hyrule Warriors: Age of Imprisonment",
+      "slug": "hyrule-warriors-age-of-imprisonment",
+      "url": "https://cdn2.steamgriddb.com/grid/30430599d3640690ebddef63609c5f31.png"
+    },
+    {
+      "title_id": "040041e0212ae000",
+      "title": "Fast Fusion",
+      "slug": "fast-fusion",
+      "url": "https://assets.nintendo.com/image/upload/q_auto/f_auto/store/software/switch2/70010000096904/f10f7517f94ce8630b76b1654eb5a79d316e18d4e9bc279a74e6964fe3f8ce86"
+    },
+    {
+      "title_id": "0400486024dec000",
+      "title": "The Legend of Zelda: Ocarina of Time",
+      "slug": "the-legend-of-zelda-ocarina-of-time",
+      "url": "https://cdn2.steamgriddb.com/grid/925526bdfb5910517494acb4db2537d5.png"
+    },
+    {
+      "title_id": "040057c02159a000",
+      "title": "Nintendo Switch 2 Welcome Tour",
+      "slug": "nintendo-switch-2-welcome-tour",
+      "url": "https://assets.nintendo.com/image/upload/q_auto/f_auto/store/software/switch2/70010000096813/8a2fc51b02035bf067a473a66938322f1f1570bf21034f0ad2134ce93b0d1cac"
+    },
+    {
+      "title_id": "040074a01bf12000",
+      "title": "Donkey Kong Bananza",
+      "slug": "donkey-kong-bananza",
+      "url": "https://img-eshop.cdn.nintendo.net/i/3a40edb8fc1354911e0907f1494b5678c2fa37acb8925967e638bd63d06e4580.jpg"
+    },
+    {
+      "title_id": "040077201be50000",
+      "title": "Kirby Air Riders",
+      "slug": "kirby-air-riders",
+      "url": "https://assets.nintendo.com/image/upload/q_auto/f_auto/store/software/switch2/70010000103775/61c47511e5fc392c271d6f4736fa0575e2aed19c30e6fe73b50906cadb9b2996"
+    },
+    {
+      "title_id": "04007ef01f8ae000",
+      "title": "Fire Emblem Fortune's Weave",
+      "slug": "fire-emblem-fortunes-weave",
+      "url": "https://cdn2.steamgriddb.com/grid/f73cc1e0813d90b30a22ca9af2e9c8b0.png"
+    },
+    {
+      "title_id": "04008e001f098000",
+      "title": "Nintendo Switch Sports Resort",
+      "slug": "nintendo-switch-sports-resort",
+      "url": "https://assets.nintendo.com/image/upload/q_auto/f_auto/store/software/switch2/70010000125145/60f801a1d48a78691408a9ed7f51d87cb0279dc7419a616950b18b9016d9dbd0"
+    },
+    {
+      "title_id": "0400921025b32000",
+      "title": "Sonic Frontiers Definitive Edition",
+      "slug": "sonic-frontiers-definitive-edition",
+      "url": "https://assets.nintendo.com/image/upload/q_auto/f_auto/store/software/switch2/70010000108238/fac34531ef37ddb8652dbfdf6c718dc5eacc0e4869dc52cad9ab12c0433e2735"
+    },
+    {
+      "title_id": "0400a3a01ee4c000",
+      "title": "Pokemon Pokopia",
+      "slug": "pokemon-pokopia",
+      "url": "https://cdn2.steamgriddb.com/grid/00b97e285bef52b2826cfbeecd4d30f7.png"
+    },
+    {
+      "title_id": "0400c3f00006e000",
+      "title": "Mario Kart World",
+      "slug": "mario-kart-world",
+      "url": "https://www.nintendo.com/eu/media/images/assets/nintendo_switch_2_games/mariokartworld/2x1_NSwitch2_MarioKartWorld_image500w.jpg"
+    },
+    {
+      "title_id": "0400c76024710000",
+      "title": "PRAGMATA",
+      "slug": "pragmata",
+      "url": "https://assets.nintendo.com/image/upload/q_auto/f_auto/store/software/switch2/70010000101665/3a8331b2f7b73d1fdb9b92dd9afdb2aff9602f1d89a9cfa171bf2561e480076e"
+    },
+    {
+      "title_id": "0400d4201c6ea000",
+      "title": "Mario Tennis Fever",
+      "slug": "mario-tennis-fever",
+      "url": "https://cdn2.steamgriddb.com/grid/eb3353d1afeb0b6b1c6507bb5d39c757.png"
+    },
+    {
+      "title_id": "0400e88025b1a000",
+      "title": "Star Fox",
+      "slug": "star-fox",
+      "url": "https://cdn2.steamgriddb.com/grid/a82908cc940793dc1d63acfc0218b2f9.jpg"
+    }
+  ],
+  "aliases": {
+    "octopath-traveler-2": "0100a3501946e000",
+    "super-mario-galaxy-1-2": "010099c022b96000",
+    "pok-mon-pokopia": "0400a3a01ee4c000",
+    "pokemon-scarlet": "0100a3d008c5c000",
+    "pokemon-brilliant-diamond": "0100000011d90000",
+    "fire-emblem-fortunes-weave": "04007ef01f8ae000",
+    "mario-kart-world": "0400c3f00006e000",
+    "hades": "0100535012974000",
+    "octopath-traveler": "010057d006492000",
+    "octopath-traveler-ii": "0100a3501946e000"
+  }
+}

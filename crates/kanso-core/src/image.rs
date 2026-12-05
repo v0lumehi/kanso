@@ -31,10 +31,30 @@ impl RgbaImage {
         let mut decoder = JpegDecoder::new_with_options(bytes, opts);
         let pixels = decoder.decode().ok()?;
         let info = decoder.info()?;
+        let w = info.width as u32;
+        let h = info.height as u32;
+        let expected_rgba = (w as usize) * (h as usize) * 4;
+        let rgba = if pixels.len() == expected_rgba {
+            pixels
+        } else if pixels.len() == (w as usize) * (h as usize) * 3 {
+            let mut out = Vec::with_capacity(expected_rgba);
+            for rgb in pixels.chunks_exact(3) {
+                out.extend_from_slice(&[rgb[0], rgb[1], rgb[2], 255]);
+            }
+            out
+        } else if pixels.len() == (w as usize) * (h as usize) {
+            let mut out = Vec::with_capacity(expected_rgba);
+            for &g in &pixels {
+                out.extend_from_slice(&[g, g, g, 255]);
+            }
+            out
+        } else {
+            return None;
+        };
         Some(Self {
-            width: info.width as u32,
-            height: info.height as u32,
-            pixels,
+            width: w,
+            height: h,
+            pixels: rgba,
         })
     }
 
@@ -238,5 +258,19 @@ fn paeth(a: u8, b: u8, c: u8) -> u8 {
         b as u8
     } else {
         c as u8
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bundled_hbmenu_icon_decodes_at_256x256() {
+        let icon_bytes = include_bytes!("../../../assets/icon.jpg");
+        let img = RgbaImage::decode(icon_bytes).expect("icon.jpg must decode");
+        assert_eq!(img.width, 256);
+        assert_eq!(img.height, 256);
+        assert_eq!(img.pixels.len(), 256 * 256 * 4);
     }
 }

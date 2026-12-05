@@ -134,7 +134,24 @@ fn scan_dir(fs: &dyn PlatformFs, dir: &str, depth: usize, out: &mut Vec<GameEntr
         }
     }
 
-    for item in fs.read_dir(dir) {
+    let items = fs.read_dir(dir);
+    let has_nameless_parts = depth > 0
+        && items.iter().any(|e| !e.is_dir && e.name == "00")
+        && items.iter().any(|e| !e.is_dir && e.name == "01");
+    if has_nameless_parts {
+        let first_part = format!("{}/00", dir.trim_end_matches('/'));
+        let folder_name = dir.rsplit('/').next().unwrap_or("Game");
+        out.push(entry_from_package(
+            fs,
+            &first_part,
+            folder_name,
+            dir,
+            GameFormat::Nup,
+        ));
+        return;
+    }
+
+    for item in items {
         if item.name.starts_with('.') {
             continue;
         }
@@ -143,11 +160,13 @@ fn scan_dir(fs: &dyn PlatformFs, dir: &str, depth: usize, out: &mut Vec<GameEntr
             scan_dir(fs, &full, depth + 1, out);
         } else {
             let lower = item.name.to_ascii_lowercase();
-            let format = if lower.ends_with(".nup") {
+            let format = if lower.ends_with(".nup") && !is_secondary_split_part(&lower) {
                 Some(GameFormat::Nup)
-            } else if lower.ends_with(".nsp") {
+            } else if is_first_split_nup_part(&lower) {
+                Some(GameFormat::Nup)
+            } else if lower.ends_with(".nsp") && !is_secondary_split_part(&lower) {
                 Some(GameFormat::Nsp)
-            } else if lower.ends_with(".nsz") {
+            } else if lower.ends_with(".nsz") && !is_secondary_split_part(&lower) {
                 Some(GameFormat::Nsz)
             } else {
                 None
@@ -157,6 +176,37 @@ fn scan_dir(fs: &dyn PlatformFs, dir: &str, depth: usize, out: &mut Vec<GameEntr
             }
         }
     }
+}
+
+fn is_first_split_nup_part(lower: &str) -> bool {
+    lower.ends_with(".nup.00")
+        || lower.ends_with(".nup.000")
+        || lower.ends_with(".nup.001")
+        || lower.ends_with(".nup.part1")
+        || lower.ends_with(".nup.part01")
+        || lower.ends_with(".nup.aa")
+}
+
+fn is_secondary_split_part(lower: &str) -> bool {
+    // Handles *.part2.nup, *.002.nup, *.02.nup, etc.
+    for sep in [".part", ".0"] {
+        if let Some(idx) = lower.rfind(sep) {
+            let rest = &lower[idx + 1..];
+            if rest.ends_with(".nup") || rest.ends_with(".nsp") || rest.ends_with(".nsz") {
+                let digits: String = rest
+                    .chars()
+                    .take_while(|c| c.is_ascii_digit() || c.is_ascii_alphabetic())
+                    .collect();
+                if digits == "00" || digits == "000" || digits == "001" || digits == "part1" || digits == "part01" {
+                    return false;
+                }
+                if rest.starts_with("part") || rest.chars().next().is_some_and(|c| c.is_ascii_digit()) {
+                    return true;
+                }
+            }
+        }
+    }
+    false
 }
 
 fn scan_homebrew(fs: &dyn PlatformFs, switch_dir: &str, out: &mut Vec<GameEntry>) {
@@ -198,6 +248,9 @@ fn entry_from_nro(fs: &dyn PlatformFs, nro_path: &str, filename: &str) -> GameEn
         embedded_icon = meta.icon_bytes;
     }
 
+    let parent_dir = nro_path.rsplit_once('/').map(|(d, _)| d);
+    let cover_path = find_cover_path(fs, parent_dir, "", &title, None);
+
     GameEntry {
         id: nro_path.to_string(),
         title_id: 0,
@@ -208,7 +261,7 @@ fn entry_from_nro(fs: &dyn PlatformFs, nro_path: &str, filename: &str) -> GameEn
         format: GameFormat::Nro,
         status: GameStatus::Ready,
         path: nro_path.to_string(),
-        cover_path: None,
+        cover_path,
         embedded_icon,
         mods: None,
         last_played: String::from("Ready"),
@@ -272,7 +325,7 @@ fn parse_game_folder(fs: &dyn PlatformFs, dir: &str) -> Option<GameEntry> {
     }
 
     let tid_hex = format!("{title_id:016x}");
-    let cover_path = find_cover_path(fs, Some(dir), &tid_hex);
+    let cover_path = find_cover_path(fs, Some(dir), &tid_hex, &title, None);
     let mods = detect_mods(fs, &tid_hex);
 
     Some(GameEntry {
@@ -331,12 +384,15 @@ fn entry_from_package(
         }
     }
 
+    let parent_name = parent_dir.rsplit('/').next().map(clean_package_title);
     let tid_hex = format!("{title_id:016x}");
-    let cover_path = if title_id != 0 {
-        find_cover_path(fs, Some(parent_dir), &tid_hex)
-    } else {
-        find_cover_path(fs, Some(parent_dir), "")
-    };
+    let cover_path = find_cover_path(
+        fs,
+        Some(parent_dir),
+        if title_id != 0 { &tid_hex } else { "" },
+        &title,
+        parent_name.as_deref(),
+    );
     let mods = if title_id != 0 {
         detect_mods(fs, &tid_hex)
     } else {
@@ -367,9 +423,47 @@ fn entry_from_package(
     }
 }
 
-pub fn find_cover_path(fs: &dyn PlatformFs, folder: Option<&str>, tid_hex: &str) -> Option<String> {
+pub fn title_slug(title: &str) -> String {
+    let mut slug = String::new();
+    let mut prev_dash = false;
+    for ch in title.chars() {
+        let mapped = match ch {
+            'é' | 'è' | 'ê' | 'ë' | 'É' | 'È' | 'Ê' | 'Ë' => Some('e'),
+            'á' | 'à' | 'â' | 'ä' | 'Á' | 'À' | 'Â' | 'Ä' => Some('a'),
+            'ó' | 'ò' | 'ô' | 'ö' | 'Ó' | 'Ò' | 'Ô' | 'Ö' => Some('o'),
+            'ú' | 'ù' | 'û' | 'ü' | 'Ú' | 'Ù' | 'Û' | 'Ü' => Some('u'),
+            'í' | 'ì' | 'î' | 'ï' | 'Í' | 'Ì' | 'Î' | 'Ï' => Some('i'),
+            '\'' | '’' => None,
+            c if c.is_ascii_alphanumeric() => Some(c.to_ascii_lowercase()),
+            _ => Some('-'),
+        };
+        if let Some(c) = mapped {
+            if c == '-' {
+                if !slug.is_empty() && !prev_dash {
+                    slug.push('-');
+                    prev_dash = true;
+                }
+            } else {
+                slug.push(c);
+                prev_dash = false;
+            }
+        }
+    }
+    while slug.ends_with('-') {
+        slug.pop();
+    }
+    slug
+}
+
+pub fn find_cover_path(
+    fs: &dyn PlatformFs,
+    folder: Option<&str>,
+    tid_hex: &str,
+    title: &str,
+    alt_title: Option<&str>,
+) -> Option<String> {
     if let Some(dir) = folder {
-        for name in ["cover.jpg", "cover.png", "icon.jpg", "icon.png"] {
+        for name in ["cover.jpg", "cover.png", "banner.jpg", "banner.png"] {
             let p = format!("{dir}/{name}");
             if fs.exists(&p) {
                 return Some(p);
@@ -377,12 +471,35 @@ pub fn find_cover_path(fs: &dyn PlatformFs, folder: Option<&str>, tid_hex: &str)
         }
     }
     if !tid_hex.is_empty() && tid_hex != "0000000000000000" {
+        let lower = tid_hex.to_ascii_lowercase();
+        let upper = tid_hex.to_ascii_uppercase();
         for base in ["/kanso/covers", "/nx2-flow/covers"] {
+            for tid in [&lower, &upper] {
+                for ext in ["jpg", "png"] {
+                    let p = format!("{base}/{tid}.{ext}");
+                    if fs.exists(&p) {
+                        return Some(p);
+                    }
+                }
+            }
+        }
+    }
+    for candidate_title in core::iter::once(title).chain(alt_title.into_iter()) {
+        let slug = title_slug(candidate_title);
+        if !slug.is_empty() {
             for ext in ["jpg", "png"] {
-                let p = format!("{base}/{tid_hex}.{ext}");
+                let p = format!("/kanso/covers/{slug}.{ext}");
                 if fs.exists(&p) {
                     return Some(p);
                 }
+            }
+        }
+    }
+    if let Some(dir) = folder {
+        for name in ["icon.jpg", "icon.png"] {
+            let p = format!("{dir}/{name}");
+            if fs.exists(&p) {
+                return Some(p);
             }
         }
     }
@@ -695,6 +812,13 @@ mod tests {
         assert_eq!(meta.title, "Mario Kart World");
         assert_eq!(meta.publisher, "Nintendo");
         assert_eq!(meta.version, "1.2.0");
+    }
+
+    #[test]
+    fn title_slug_normalizes_punctuation_and_accents() {
+        assert_eq!(title_slug("Fire Emblem: Fortune's Weave"), "fire-emblem-fortunes-weave");
+        assert_eq!(title_slug("Pokémon Scarlet"), "pokemon-scarlet");
+        assert_eq!(title_slug("Super Mario Galaxy 1-2"), "super-mario-galaxy-1-2");
     }
 
     #[test]
