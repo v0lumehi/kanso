@@ -790,7 +790,7 @@ impl KansoApp {
 
         if let Some(f) = &mut self.startup_fade {
             *f += dt;
-            if *f >= 0.22 {
+            if *f >= 0.30 {
                 self.startup_fade = None;
             }
         }
@@ -1021,7 +1021,7 @@ impl KansoApp {
 
         let fade_start = if self.startup_fade.is_some() {
             self.draw_list
-                .rect(Rect::new(0.0, 0.0, vw, vh), 0.0, color::BACKGROUND);
+                .rect(Rect::new(0.0, 0.0, vw, vh), 0.0, crate::tokens::Color::rgba_u8(0x00, 0x00, 0x00, 0xFF));
             Some(self.draw_list.cmds.len())
         } else {
             None
@@ -1067,7 +1067,7 @@ impl KansoApp {
         let modal_hits = self.draw_active_modal();
 
         if let (Some(f), Some(start_idx)) = (self.startup_fade, fade_start) {
-            let t = (f / 0.22).clamp(0.0, 1.0);
+            let t = (f / 0.30).clamp(0.0, 1.0);
             let inv = 1.0 - t;
             let eased = 1.0 - inv * inv * inv;
             self.draw_list

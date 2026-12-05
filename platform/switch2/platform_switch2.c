@@ -17,6 +17,9 @@
 #include <time.h>
 #include <unistd.h>
 
+// Keep Horizon OS's black Nintendo / Switch launch logo active until Kanso swaps its first black frame.
+bool __nx_applet_auto_notifyrunning = false;
+
 typedef struct {
     bool is_gles;
     const void* viewport;
@@ -890,6 +893,7 @@ int main(int argc, char* argv[]) {
     float stick_timer_x = 0.0f, stick_timer_y = 0.0f;
     bool prev_touch_down = false;
     float last_touch_x = 0.0f, last_touch_y = 0.0f;
+    bool notified_running = false;
 
     while (appletMainLoop() && !g_should_exit) {
         u32 nw_w = win_w, nw_h = win_h;
@@ -1048,6 +1052,10 @@ int main(int argc, char* argv[]) {
         kanso_frame(ctx, &frame_in);
         if (g_should_exit) break;
         eglSwapBuffers(display, surface);
+        if (!notified_running) {
+            appletNotifyRunning(NULL);
+            notified_running = true;
+        }
     }
 
     if (g_cover_thread_alive) {

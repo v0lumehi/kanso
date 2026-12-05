@@ -1295,14 +1295,8 @@ pub fn draw_startup_screen(
     let w = dl.width;
     let h = dl.height;
 
-    dl.rect(Rect::new(0.0, 0.0, w, h), 0.0, color::BACKGROUND);
-    dl.gradient(
-        Rect::new(0.0, 0.0, w, h * 0.55),
-        0.0,
-        Color::rgba_u8(0x1E, 0x1D, 0x20, 0x70),
-        color::BACKGROUND.with_alpha(0.0),
-        GradientDir::Vertical,
-    );
+    // Pure OLED black matches Horizon OS's Nintendo / Switch launch splash cleanly
+    dl.rect(Rect::new(0.0, 0.0, w, h), 0.0, Color::rgba_u8(0x00, 0x00, 0x00, 0xFF));
 
     let wordmark_y = (h * 0.40 - 30.0).max(160.0);
     dl.text_weighted(
