@@ -206,6 +206,8 @@ pub fn draw_game_page(
                     "Unpack Package",
                     "Opens unpack options for encrypted .nsp/.nsz packages",
                 )
+            } else if game.format == crate::library::GameFormat::Rom {
+                ("Play ROM", game.last_played.as_str())
             } else if game.format == crate::library::GameFormat::Nup {
                 (
                     "Play Game",
@@ -228,13 +230,26 @@ pub fn draw_game_page(
             ));
             cy += console::ROW_HEIGHT + space::S;
 
+            let (mode_title, mode_sub, mode_val) = if game.format == crate::library::GameFormat::Rom {
+                (
+                    "Emulator Core",
+                    "Cycle Auto / Standalone / RetroArch core",
+                    launch_mode.rom_label(),
+                )
+            } else {
+                (
+                    "Launch Mode",
+                    "Switch between direct NUP loader and kaiHEN LayeredFS",
+                    launch_mode.label(),
+                )
+            };
             row_hits.push(draw_grouped_row(
                 dl,
                 fonts,
                 Rect::new(right_x, cy, right_w, console::ROW_HEIGHT),
-                "Launch Mode",
-                "Switch between direct NUP loader and kaiHEN LayeredFS",
-                Some(launch_mode.label()),
+                mode_title,
+                mode_sub,
+                Some(mode_val),
                 focused_row == 1,
                 false,
             ));
@@ -303,13 +318,18 @@ pub fn draw_game_page(
             ));
         }
         GameTab::Launch => {
+            let is_rom = game.format == crate::library::GameFormat::Rom;
             row_hits.push(draw_grouped_row(
                 dl,
                 fonts,
                 Rect::new(right_x, cy, right_w, console::ROW_HEIGHT),
-                "Launch Mode",
-                "Cycle Auto / Direct NUP Loader / kaiHEN LayeredFS",
-                Some(launch_mode.label()),
+                if is_rom { "Emulator Preference" } else { "Launch Mode" },
+                if is_rom {
+                    "Cycle Auto / Standalone Emulator / RetroArch Core"
+                } else {
+                    "Cycle Auto / Direct NUP Loader / kaiHEN LayeredFS"
+                },
+                Some(if is_rom { launch_mode.rom_label() } else { launch_mode.label() }),
                 focused_row == 0,
                 false,
             ));

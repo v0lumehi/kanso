@@ -194,6 +194,17 @@ impl GlRenderer {
         }
     }
 
+    pub fn reset_textures(&mut self) {
+        unsafe {
+            if !self.textures.is_empty() {
+                (self.gl.delete_textures)(self.textures.len() as GLsizei, self.textures.as_ptr());
+                self.textures.clear();
+                self.tex_sizes.clear();
+            }
+            self.last_blur_src = None;
+        }
+    }
+
     pub fn sync_textures(&mut self, images: &[RgbaImage]) -> Vec<TextureId> {
         if self.textures.len() == images.len() {
             return (0..self.textures.len()).map(|i| TextureId(i as u32)).collect();

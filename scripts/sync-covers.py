@@ -212,17 +212,19 @@ def resolve_cover_urls(entry: dict, tid: str, eu_cache: dict) -> list:
         for u in expand_eu_highres(cat_url):
             if u not in candidates:
                 candidates.append(u)
-    # 4. Direct US Store fallback
-    us_url = fetch_us_store_banner_url(tid)
-    if us_url and us_url not in candidates:
-        candidates.append(us_url)
+    # 4. Direct US Store fallback (only for Switch games with TID)
+    if tid:
+        us_url = fetch_us_store_banner_url(tid)
+        if us_url and us_url not in candidates:
+            candidates.append(us_url)
     # 5. Catalog fallback (for non-Chinese fallback entries)
     if cat_url and "cdn2.steamgriddb.com" not in cat_url and cat_url not in candidates:
         candidates.append(cat_url)
     # 6. blawar/titledb EU/EN fallback
-    tdb_url = fetch_titledb_eu_url(tid)
-    if tdb_url and tdb_url not in candidates:
-        candidates.append(tdb_url)
+    if tid:
+        tdb_url = fetch_titledb_eu_url(tid)
+        if tdb_url and tdb_url not in candidates:
+            candidates.append(tdb_url)
     if cat_url and cat_url not in candidates:
         candidates.append(cat_url)
     return candidates
@@ -422,8 +424,16 @@ class SwitchMtp:
         assert ct2 == 3 and code2 == 0x2001
 
 
+def clean_query_slug(query: str) -> str:
+    stripped = re.sub(r"\.(?:gba|gbc|gb|nds|dsi|iso|cso|pbp|nsp|nsz|nup|nro)$", "", query, flags=re.I)
+    stripped = re.sub(r"\[[^\]]*\]|\([^\)]*\)", "", stripped).strip()
+    stripped = re.sub(r"\s+v\d+(?:\.\d+)*(?:-[A-Za-z0-9]+)?$", "", stripped, flags=re.I)
+    return slugify(stripped)
+
+
 def match_catalog(catalog: dict, query: str):
-    by_tid = {g["title_id"]: g for g in catalog["games"]}
+    all_entries = catalog["games"] + catalog.get("roms", [])
+    by_tid = {g["title_id"]: g for g in catalog["games"] if g.get("title_id")}
     m_tid = re.search(r"([0-9a-fA-F]{16})", query)
     if m_tid:
         ctid = canonical_tid(m_tid.group(1))
@@ -431,15 +441,15 @@ def match_catalog(catalog: dict, query: str):
             return by_tid[ctid]
         if m_tid.group(1).lower() in by_tid:
             return by_tid[m_tid.group(1).lower()]
-    q_slug = slugify(re.sub(r"\[[^\]]*\]|\([^\)]*\)", "", query))
+    q_slug = clean_query_slug(query)
     if q_slug in catalog.get("aliases", {}):
         tid = catalog["aliases"][q_slug]
         if tid in by_tid:
             return by_tid[tid]
-    for g in catalog["games"]:
+    for g in all_entries:
         if g["slug"] == q_slug:
             return g
-    for g in catalog["games"]:
+    for g in all_entries:
         if q_slug and (q_slug in g["slug"] or g["slug"] in q_slug):
             return g
     return None
@@ -464,20 +474,24 @@ def main():
 
     if args.usb:
         with SwitchMtp() as mtp:
-            games_dir = mtp.resolve("/games")
-            if games_dir:
-                def collect(handle, depth=0):
-                    if depth > 3:
-                        return
-                    for e in mtp.ls(handle):
-                        if e["name"].startswith(".") or e["name"] in ("exefs", "romfs"):
-                            continue
-                        if e["is_dir"]:
-                            queries.append(e["name"])
-                            collect(e["handle"], depth + 1)
-                        elif e["name"].lower().endswith((".nup", ".nsp", ".nsz")):
-                            queries.append(e["name"])
-                collect(games_dir["handle"])
+            for root_dir, exts in [
+                ("/games", (".nup", ".nsp", ".nsz")),
+                ("/roms", (".gba", ".gbc", ".gb", ".nds", ".dsi", ".iso", ".cso", ".pbp")),
+            ]:
+                d_info = mtp.resolve(root_dir)
+                if d_info:
+                    def collect(handle, exts=exts, depth=0):
+                        if depth > 3:
+                            return
+                        for e in mtp.ls(handle):
+                            if e["name"].startswith(".") or e["name"] in ("exefs", "romfs"):
+                                continue
+                            if e["is_dir"]:
+                                queries.append(e["name"])
+                                collect(e["handle"], exts, depth + 1)
+                            elif e["name"].lower().endswith(exts):
+                                queries.append(e["name"])
+                    collect(d_info["handle"])
 
     matched = []
     for q in queries:
@@ -485,32 +499,35 @@ def main():
         if entry:
             matched.append((q, entry))
 
-    eu_cache = query_nintendo_eu([entry["title_id"] for _, entry in matched])
+    eu_cache = query_nintendo_eu([entry["title_id"] for _, entry in matched if entry.get("title_id")])
 
     downloaded = {}
-    fetched_tids = set()
+    fetched_keys = set()
     for q, entry in matched:
-        tid = canonical_tid(entry["title_id"])
-        q_slug = slugify(re.sub(r"\[[^\]]*\]|\([^\)]*\)", "", q))
-        tid_path = os.path.join(args.out, f"{tid}.jpg")
-        need_fetch = tid not in fetched_tids and (args.force or not os.path.exists(tid_path))
+        raw_tid = entry.get("title_id") or ""
+        tid = canonical_tid(raw_tid) if raw_tid else ""
+        key = tid or entry["slug"]
+        q_slug = clean_query_slug(q)
+        primary_path = os.path.join(args.out, f"{key}.jpg")
+        need_fetch = key not in fetched_keys and (args.force or not os.path.exists(primary_path))
         if need_fetch:
             urls = resolve_cover_urls(entry, tid, eu_cache)
             try:
-                src_dims, used_url = fetch_and_normalize_cover(urls, tid_path, args.width, args.height)
+                src_dims, used_url = fetch_and_normalize_cover(urls, primary_path, args.width, args.height)
                 dims_s = f"{src_dims[0]}x{src_dims[1]}" if src_dims else "unknown"
                 print(
-                    f"Downloaded {entry['title']} ({tid}) {dims_s} -> {args.width}x{args.height} [{used_url}]"
+                    f"Downloaded {entry['title']} ({key}) {dims_s} -> {args.width}x{args.height} [{used_url}]"
                 )
             except Exception as exc:
                 print(f"WARN failed {entry['title']}: {exc}", file=sys.stderr)
                 continue
-        fetched_tids.add(tid)
-        if not os.path.exists(tid_path):
+        fetched_keys.add(key)
+        if not os.path.exists(primary_path):
             continue
-        with open(tid_path, "rb") as f:
+        with open(primary_path, "rb") as f:
             jpg_data = f.read()
-        downloaded[f"{tid}.jpg"] = jpg_data
+        if tid:
+            downloaded[f"{tid}.jpg"] = jpg_data
         downloaded[f"{entry['slug']}.jpg"] = jpg_data
         entry_slug_path = os.path.join(args.out, f"{entry['slug']}.jpg")
         if args.force or not os.path.exists(entry_slug_path):

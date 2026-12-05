@@ -17,6 +17,7 @@ use crate::views::common::{
 
 pub struct CoverFlowHits {
     pub top_bar: TopBarHits,
+    pub apps_pill: Option<Rect>,
     pub settings_pill: Option<Rect>,
     pub play_pill: Rect,
     pub details_pill: Rect,
@@ -71,9 +72,26 @@ pub fn draw_cover_flow(
     );
 
     if games.is_empty() {
+        let hints = draw_hint_bar(
+            dl,
+            fonts,
+            h - 76.0,
+            inset,
+            &[HintItem {
+                key: "-",
+                label: "Apps",
+                primary: false,
+            }],
+            &[HintItem {
+                key: "+",
+                label: "Settings",
+                primary: false,
+            }],
+        );
         return CoverFlowHits {
             top_bar,
-            settings_pill: None,
+            apps_pill: hints.left.first().copied(),
+            settings_pill: hints.right.first().copied(),
             play_pill: Rect::default(),
             details_pill: Rect::default(),
             cards: Vec::new(),
@@ -276,7 +294,7 @@ pub fn draw_cover_flow(
     );
 
     // 5. Bottom Hint Bar
-    let settings_pill = draw_hint_bar(
+    let hints = draw_hint_bar(
         dl,
         fonts,
         h - 76.0,
@@ -293,8 +311,8 @@ pub fn draw_cover_flow(
                 primary: false,
             },
             HintItem {
-                key: "L/R",
-                label: "Console Home",
+                key: "-",
+                label: "Apps",
                 primary: false,
             },
         ],
@@ -307,7 +325,8 @@ pub fn draw_cover_flow(
 
     CoverFlowHits {
         top_bar,
-        settings_pill,
+        apps_pill: hints.left.get(2).copied(),
+        settings_pill: hints.right.first().copied(),
         play_pill: play_rect,
         details_pill: details_rect,
         cards: card_hits,

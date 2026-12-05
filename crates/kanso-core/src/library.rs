@@ -15,6 +15,10 @@ pub enum GameKind {
     Switch2,
     EnhancedEdition,
     Homebrew,
+    Gba,
+    Gbc,
+    Nds,
+    Psp,
 }
 
 impl GameKind {
@@ -24,6 +28,10 @@ impl GameKind {
             GameKind::Switch2 => "Switch 2",
             GameKind::EnhancedEdition => "Switch 2 Ed.",
             GameKind::Homebrew => "Homebrew",
+            GameKind::Gba => "GBA",
+            GameKind::Gbc => "GBC",
+            GameKind::Nds => "NDS",
+            GameKind::Psp => "PSP",
         }
     }
 }
@@ -35,6 +43,7 @@ pub enum GameFormat {
     Nsp,
     Nsz,
     Nro,
+    Rom,
 }
 
 impl GameFormat {
@@ -45,6 +54,7 @@ impl GameFormat {
             GameFormat::Nsp => "NSP",
             GameFormat::Nsz => "NSZ",
             GameFormat::Nro => "NRO",
+            GameFormat::Rom => "ROM",
         }
     }
 }
@@ -130,6 +140,7 @@ pub fn scan_library(fs: &dyn PlatformFs, games_root: &str, include_homebrew: boo
         }
     }
     let mut out = deduplicate_entries(fs, raw_items);
+    scan_roms(fs, &mut out);
     if include_homebrew && fs.is_dir("/switch") {
         scan_homebrew(fs, "/switch", &mut out);
     }
@@ -138,7 +149,7 @@ pub fn scan_library(fs: &dyn PlatformFs, games_root: &str, include_homebrew: boo
 }
 
 fn classify_package(format: GameFormat, title_id: u64, filename: &str) -> PackageRole {
-    if matches!(format, GameFormat::GameFolder | GameFormat::Nro) {
+    if matches!(format, GameFormat::GameFolder | GameFormat::Nro | GameFormat::Rom) {
         return PackageRole::Base;
     }
     if title_id != 0 {
@@ -227,10 +238,11 @@ fn is_better_primary(candidate_role: PackageRole, candidate_fmt: GameFormat, bes
     }
     fn fmt_rank(f: GameFormat) -> u8 {
         match f {
-            GameFormat::GameFolder => 4,
-            GameFormat::Nup => 3,
-            GameFormat::Nsp => 2,
-            GameFormat::Nsz => 1,
+            GameFormat::GameFolder => 5,
+            GameFormat::Nup => 4,
+            GameFormat::Nsp => 3,
+            GameFormat::Nsz => 2,
+            GameFormat::Rom => 1,
             GameFormat::Nro => 0,
         }
     }
@@ -552,6 +564,160 @@ fn is_secondary_split_part(lower: &str) -> bool {
     false
 }
 
+pub fn is_emulator_tool(entry: &GameEntry) -> bool {
+    let lp = entry.path.to_ascii_lowercase();
+    let lt = entry.title.to_ascii_lowercase();
+    [
+        "mgba",
+        "melonds",
+        "retroarch",
+        "ppsspp",
+        "snes9x",
+        "nes",
+        "flycast",
+        "dolphin",
+        "citra",
+        "duckstation",
+    ]
+    .iter()
+    .any(|kw| lp.contains(kw) || lt.contains(kw))
+}
+
+pub fn scan_tools(fs: &dyn PlatformFs) -> Vec<GameEntry> {
+    let mut out: Vec<GameEntry> = Vec::new();
+    let mut seen_paths: Vec<String> = Vec::new();
+
+    if fs.exists("/switch/hbmenu/hbmenu.nro") {
+        let mut hb = entry_from_nro(fs, "/switch/hbmenu/hbmenu.nro", "hbmenu.nro");
+        hb.title = String::from("hbmenu (Original)");
+        if hb.publisher == "Homebrew" || hb.publisher.is_empty() {
+            hb.publisher = String::from("SwitchBrew");
+        }
+        seen_paths.push(hb.path.to_ascii_lowercase());
+        out.push(hb);
+    } else if fs.exists("/hbmenu.nro") && !crate::layeredfs::is_kanso_default_launcher(fs) {
+        let mut hb = entry_from_nro(fs, "/hbmenu.nro", "hbmenu.nro");
+        hb.title = String::from("hbmenu (Original)");
+        if hb.publisher == "Homebrew" || hb.publisher.is_empty() {
+            hb.publisher = String::from("SwitchBrew");
+        }
+        seen_paths.push(hb.path.to_ascii_lowercase());
+        out.push(hb);
+    }
+
+    if fs.is_dir("/switch") {
+        let mut scanned = Vec::new();
+        scan_homebrew(fs, "/switch", &mut scanned);
+        for item in scanned {
+            let lp = item.path.to_ascii_lowercase();
+            if lp.ends_with("/nx2-game.nro")
+                || lp.contains("/switch/kanso/")
+                || lp.ends_with("/emerald-nx.nro")
+                || seen_paths.contains(&lp)
+            {
+                continue;
+            }
+            seen_paths.push(lp);
+            out.push(item);
+        }
+    }
+
+    out.sort_by(|a, b| {
+        let a_hb = a.path.to_ascii_lowercase().contains("hbmenu");
+        let b_hb = b.path.to_ascii_lowercase().contains("hbmenu");
+        match (a_hb, b_hb) {
+            (true, false) => core::cmp::Ordering::Less,
+            (false, true) => core::cmp::Ordering::Greater,
+            _ => a.title.to_ascii_lowercase().cmp(&b.title.to_ascii_lowercase()),
+        }
+    });
+    out
+}
+
+pub fn scan_roms(fs: &dyn PlatformFs, out: &mut Vec<GameEntry>) {
+    let specs: &[(&str, GameKind, &[&str], &str)] = &[
+        ("/roms/gba", GameKind::Gba, &[".gba"], "Game Boy Advance"),
+        ("/roms/gbc", GameKind::Gbc, &[".gbc", ".gb"], "Game Boy Color"),
+        ("/roms/gb", GameKind::Gbc, &[".gb", ".gbc"], "Game Boy"),
+        ("/roms/nds", GameKind::Nds, &[".nds", ".dsi"], "Nintendo DS"),
+        ("/roms/psp", GameKind::Psp, &[".iso", ".cso", ".pbp"], "PlayStation Portable"),
+    ];
+
+    for &(dir, kind, exts, platform_name) in specs {
+        if !fs.is_dir(dir) {
+            continue;
+        }
+        for item in fs.read_dir(dir) {
+            if item.is_dir || item.name.starts_with('.') {
+                continue;
+            }
+            let lower = item.name.to_ascii_lowercase();
+            if !exts.iter().any(|ext| lower.ends_with(ext)) {
+                continue;
+            }
+            let full = format!("{dir}/{}", item.name);
+            let stem = clean_stem(&item.name);
+            let (title, version) = split_rom_title_version(&stem);
+            let cover_path = find_cover_path(fs, Some(dir), "", &title, Some(&stem));
+            let emu = crate::layeredfs::find_emulator_for_rom(fs, kind, crate::layeredfs::LaunchMode::Auto);
+            let status = if emu.is_some() {
+                GameStatus::Ready
+            } else {
+                GameStatus::NeedsDonor
+            };
+            let emu_note = emu
+                .map(|(_, label)| format!("Via {label}"))
+                .unwrap_or_else(|| String::from("Emulator .nro missing"));
+            out.push(GameEntry {
+                id: full.clone(),
+                title_id: 0,
+                title,
+                publisher: String::from(platform_name),
+                version,
+                kind,
+                format: GameFormat::Rom,
+                status,
+                path: full,
+                update_path: None,
+                dlc_count: 0,
+                redundant_packages: Vec::new(),
+                cover_path,
+                embedded_icon: None,
+                mods: None,
+                last_played: emu_note,
+                play_time: String::from("On SD card"),
+            });
+        }
+    }
+}
+
+fn split_rom_title_version(stem: &str) -> (String, String) {
+    let mut out = String::new();
+    let mut in_bracket = false;
+    for ch in stem.chars() {
+        match ch {
+            '[' | '(' => in_bracket = true,
+            ']' | ')' => in_bracket = false,
+            _ if !in_bracket => out.push(ch),
+            _ => {}
+        }
+    }
+    let cleaned = out.trim().replace('_', " ");
+    let cleaned = if cleaned.is_empty() { String::from(stem) } else { cleaned };
+    // Split trailing " v1.2.3..." or " v0.95..." into clean title + version
+    let lower = cleaned.to_ascii_lowercase();
+    if let Some(pos) = lower.rfind(" v") {
+        let after = &cleaned[pos + 2..];
+        if after.chars().next().is_some_and(|c| c.is_ascii_digit()) {
+            let t = cleaned[..pos].trim();
+            if !t.is_empty() {
+                return (String::from(t), format!("v{after}"));
+            }
+        }
+    }
+    (cleaned, String::new())
+}
+
 fn scan_homebrew(fs: &dyn PlatformFs, switch_dir: &str, out: &mut Vec<GameEntry>) {
     for item in fs.read_dir(switch_dir) {
         if item.name.starts_with('.') || item.name == "kanso" {
@@ -559,12 +725,20 @@ fn scan_homebrew(fs: &dyn PlatformFs, switch_dir: &str, out: &mut Vec<GameEntry>
         }
         let full = format!("{switch_dir}/{}", item.name);
         if item.is_dir {
-            for sub in fs.read_dir(&full) {
-                if !sub.is_dir && sub.name.to_ascii_lowercase().ends_with(".nro") {
-                    let nro_path = format!("{full}/{}", sub.name);
-                    out.push(entry_from_nro(fs, &nro_path, &sub.name));
-                    break;
-                }
+            let nros: Vec<_> = fs
+                .read_dir(&full)
+                .into_iter()
+                .filter(|sub| {
+                    if sub.is_dir {
+                        return false;
+                    }
+                    let l = sub.name.to_ascii_lowercase();
+                    l.ends_with(".nro") && l != "nx2-game.nro"
+                })
+                .collect();
+            if let Some(best) = nros.iter().find(|s| s.name != "emerald-nx.nro").or(nros.first()) {
+                let nro_path = format!("{full}/{}", best.name);
+                out.push(entry_from_nro(fs, &nro_path, &best.name));
             }
         } else if item.name.to_ascii_lowercase().ends_with(".nro") {
             out.push(entry_from_nro(fs, &full, &item.name));
@@ -1129,6 +1303,38 @@ pub fn preview_sample_library() -> Vec<GameEntry> {
     ]
 }
 
+pub fn preview_sample_tools() -> Vec<GameEntry> {
+    let mk = |title: &str, publisher: &str, version: &str, path: &str| GameEntry {
+        id: String::from(path),
+        title_id: 0,
+        title: String::from(title),
+        publisher: String::from(publisher),
+        version: String::from(version),
+        kind: GameKind::Homebrew,
+        format: GameFormat::Nro,
+        status: GameStatus::Ready,
+        path: String::from(path),
+        update_path: None,
+        dlc_count: 0,
+        redundant_packages: Vec::new(),
+        cover_path: None,
+        embedded_icon: None,
+        mods: None,
+        last_played: String::from("Ready"),
+        play_time: String::from("--"),
+    };
+    vec![
+        mk("hbmenu (Original)", "SwitchBrew", "3.6.0", "/switch/hbmenu/hbmenu.nro"),
+        mk("mGBA", "endrift", "1.0.0", "/switch/mgba.nro"),
+        mk("melonDS", "Hydr8gon / S2", "0.8.3", "/switch/melonds/melonds-switch2.nro"),
+        mk("RetroArch", "Libretro", "0.5.4", "/switch/retroarch/retroarch_switch.nro"),
+        mk("PPSSPP", "Henrik Rydgard", "1.17", "/switch/ppsspp-nx/PPSSPP-switch2.nro"),
+        mk("NS2xUSBDirect", "MTP Server", "1.0", "/switch/NS2xUSBDirect/NS2xUSBDirect.nro"),
+        mk("OunceShell", "File Manager", "0.4", "/switch/ounceshell/ounceshell.nro"),
+        mk("nx2-flow", "Launcher", "0.6.6", "/switch/nx2-flow/nx2-flow.nro"),
+    ]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1335,5 +1541,52 @@ mod tests {
 
         let games = scan_library(&fs, "/games", false);
         assert_eq!(games.len(), 2);
+    }
+
+    #[test]
+    fn scan_roms_parses_gba_gbc_nds_and_ignores_saves() {
+        let mut fs = MockFs::new();
+        fs.add_file("/switch/mgba.nro", b"NRO");
+        fs.add_file("/retroarch/cores/gambatte_libretro_libnx.nro", b"NRO");
+        fs.add_file("/retroarch/cores/melonds_libretro_libnx.nro", b"NRO");
+        fs.add_file("/kanso/covers/pokemon-unbound.jpg", b"jpg");
+        fs.add_file("/roms/gba/Pokemon Unbound v2.1.1.1.gba", b"rom");
+        fs.add_file("/roms/gba/Pokemon Unbound v2.1.1.1.sav", b"sav");
+        fs.add_file("/roms/gba/Pokemon Unbound v2.1.1.1.ss0", b"ss0");
+        fs.add_file("/roms/gba/._Pokemon Unbound v2.1.1.1.gba", b"dot");
+        fs.add_file("/roms/gbc/Pokemon Prism (v0.95 b0254).gbc", b"rom");
+        fs.add_file("/roms/nds/Pokemon Blaze Black 2 Redux v1.4.1.nds", b"rom");
+
+        let games = scan_library(&fs, "/games", false);
+        assert_eq!(games.len(), 3);
+        let unbound = games.iter().find(|g| g.title == "Pokemon Unbound").unwrap();
+        assert_eq!(unbound.kind, GameKind::Gba);
+        assert_eq!(unbound.format, GameFormat::Rom);
+        assert_eq!(unbound.version, "v2.1.1.1");
+        assert_eq!(unbound.status, GameStatus::Ready);
+        assert_eq!(unbound.cover_path.as_deref(), Some("/kanso/covers/pokemon-unbound.jpg"));
+
+        let bb2 = games.iter().find(|g| g.kind == GameKind::Nds).unwrap();
+        assert_eq!(bb2.title, "Pokemon Blaze Black 2 Redux");
+        assert_eq!(bb2.version, "v1.4.1");
+        assert_eq!(bb2.status, GameStatus::Ready);
+    }
+
+    #[test]
+    fn scan_tools_pins_hbmenu_and_skips_helper_nros() {
+        let mut fs = MockFs::new();
+        fs.add_file("/switch/hbmenu/hbmenu.nro", b"hb");
+        fs.add_file("/switch/mgba.nro", b"mgba");
+        fs.add_file("/switch/nx2-flow/nx2-game.nro", b"helper");
+        fs.add_file("/switch/nx2-flow/nx2-flow.nro", b"flow");
+        fs.add_file("/switch/kanso/kanso.nro", b"self");
+
+        let tools = scan_tools(&fs);
+        assert_eq!(tools.len(), 3);
+        assert_eq!(tools[0].title, "hbmenu (Original)");
+        assert!(tools.iter().any(|t| t.path == "/switch/mgba.nro"));
+        assert!(tools.iter().any(|t| t.path == "/switch/nx2-flow/nx2-flow.nro"));
+        assert!(!tools.iter().any(|t| t.path.contains("nx2-game.nro")));
+        assert!(!tools.iter().any(|t| t.path.contains("kanso.nro")));
     }
 }

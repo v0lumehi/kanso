@@ -1,3 +1,4 @@
+pub mod apps;
 pub mod common;
 pub mod console_home;
 pub mod cover_flow;

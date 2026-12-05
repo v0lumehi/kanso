@@ -109,6 +109,90 @@ pub fn draw_top_bar(
     let pill_border = Color::rgba_u8(0xFF, 0xFF, 0xFF, 0x26);
 
     // 1. Rightmost pill: Battery ([🔋 88%])
+    let bat_rect = draw_battery_pill(dl, fonts, input, right_x, y, h);
+
+    // 2. Left pill: View Toggle ([🏠 Home  L/R] / [◫ Cover Flow  L/R])
+    let mode_text = if mode == HomeMode::ConsoleHome {
+        "Cover Flow"
+    } else {
+        "Home"
+    };
+    let mode_tw = fonts.measure_line(mode_text, pill_text_size, 0.0, FontWeight::Medium);
+    let lr_kw = fonts.measure_line("L/R", 13.0, 0.0, FontWeight::SemiBold) + 16.0;
+    let mode_icon_w = if mode == HomeMode::CoverFlow { 20.0 } else { 22.0 };
+    let mode_w = 20.0 + mode_icon_w + 10.0 + mode_tw + 12.0 + lr_kw + 16.0;
+    let mode_rect = Rect::new(bat_rect.x - pill_gap - mode_w, y, mode_w, h);
+    let mode_focused = top_focus == Some(0);
+    dl.stroked_rect(
+        mode_rect,
+        h * 0.5,
+        if mode_focused { color::SURFACE_RAISED } else { pill_fill },
+        if mode_focused { color::ACCENT } else { pill_border },
+        if mode_focused { console::FOCUS_RING } else { 1.2 },
+    );
+    let glyph_col = if mode_focused { color::ACCENT } else { color::TEXT_PRIMARY };
+    if mode == HomeMode::CoverFlow {
+        draw_home_glyph(dl, mode_rect.x + 20.0, mode_rect.y + (h - 19.0) * 0.5, glyph_col);
+    } else {
+        draw_coverflow_glyph(dl, mode_rect.x + 20.0, mode_rect.y + (h - 16.0) * 0.5, glyph_col);
+    }
+    let mode_ty = fonts.center_y_in(mode_rect.y, mode_rect.h, pill_text_size, FontWeight::Medium);
+    let text_x = mode_rect.x + 20.0 + mode_icon_w + 10.0;
+    dl.text_weighted(
+        mode_text,
+        text_x,
+        mode_ty,
+        pill_text_size,
+        0.0,
+        FontWeight::Medium,
+        color::TEXT_PRIMARY,
+        mode_tw + 10.0,
+        1,
+        TextAlign::Left,
+    );
+    let lr_rect = Rect::new(
+        mode_rect.right() - 16.0 - lr_kw,
+        mode_rect.y + (h - 28.0) * 0.5,
+        lr_kw,
+        28.0,
+    );
+    dl.stroked_rect(
+        lr_rect,
+        14.0,
+        Color::rgba_u8(255, 255, 255, 22),
+        color::GLASS_BORDER,
+        1.0,
+    );
+    let lr_ty = fonts.center_y_in(lr_rect.y, lr_rect.h, 13.0, FontWeight::SemiBold);
+    dl.text_weighted(
+        "L/R",
+        lr_rect.x,
+        lr_ty,
+        13.0,
+        0.0,
+        FontWeight::SemiBold,
+        color::TEXT_SECONDARY,
+        lr_kw,
+        1,
+        TextAlign::Center,
+    );
+
+    TopBarHits {
+        toggle_mode: mode_rect,
+    }
+}
+
+pub fn draw_battery_pill(
+    dl: &mut DrawList,
+    fonts: &mut FontAtlas,
+    input: &FrameInput,
+    right_x: f32,
+    y: f32,
+    h: f32,
+) -> Rect {
+    let pill_text_size = 20.0;
+    let pill_fill = Color::rgba_u8(0x16, 0x16, 0x19, 0xD4);
+    let pill_border = Color::rgba_u8(0xFF, 0xFF, 0xFF, 0x26);
     let bat_label = if let Some(bat) = input.battery_percent {
         format!("{bat}%")
     } else {
@@ -140,48 +224,7 @@ pub fn draw_top_bar(
         1,
         TextAlign::Left,
     );
-
-    // 2. Left pill: View Toggle ([🏠 Home] / [◫ Cover Flow])
-    let mode_text = if mode == HomeMode::ConsoleHome {
-        "Cover Flow"
-    } else {
-        "Home"
-    };
-    let mode_tw = fonts.measure_line(mode_text, pill_text_size, 0.0, FontWeight::Medium);
-    let mode_icon_w = if mode == HomeMode::CoverFlow { 20.0 } else { 22.0 };
-    let mode_w = 22.0 + mode_icon_w + 12.0 + mode_tw + 24.0;
-    let mode_rect = Rect::new(bat_rect.x - pill_gap - mode_w, y, mode_w, h);
-    let mode_focused = top_focus == Some(0);
-    dl.stroked_rect(
-        mode_rect,
-        h * 0.5,
-        if mode_focused { color::SURFACE_RAISED } else { pill_fill },
-        if mode_focused { color::ACCENT } else { pill_border },
-        if mode_focused { console::FOCUS_RING } else { 1.2 },
-    );
-    let glyph_col = if mode_focused { color::ACCENT } else { color::TEXT_PRIMARY };
-    if mode == HomeMode::CoverFlow {
-        draw_home_glyph(dl, mode_rect.x + 22.0, mode_rect.y + (h - 19.0) * 0.5, glyph_col);
-    } else {
-        draw_coverflow_glyph(dl, mode_rect.x + 22.0, mode_rect.y + (h - 16.0) * 0.5, glyph_col);
-    }
-    let mode_ty = fonts.center_y_in(mode_rect.y, mode_rect.h, pill_text_size, FontWeight::Medium);
-    dl.text_weighted(
-        mode_text,
-        mode_rect.x + 22.0 + mode_icon_w + 12.0,
-        mode_ty,
-        pill_text_size,
-        0.0,
-        FontWeight::Medium,
-        color::TEXT_PRIMARY,
-        mode_tw + 10.0,
-        1,
-        TextAlign::Left,
-    );
-
-    TopBarHits {
-        toggle_mode: mode_rect,
-    }
+    bat_rect
 }
 
 pub fn draw_glass_pill(dl: &mut DrawList, rect: Rect, r: f32, focused: bool) {
@@ -344,6 +387,11 @@ pub struct HintItem<'a> {
     pub primary: bool,
 }
 
+pub struct HintBarHits {
+    pub left: Vec<Rect>,
+    pub right: Vec<Rect>,
+}
+
 pub fn draw_hint_bar(
     dl: &mut DrawList,
     fonts: &mut FontAtlas,
@@ -351,24 +399,26 @@ pub fn draw_hint_bar(
     inset: f32,
     left_hints: &[HintItem<'_>],
     right_hints: &[HintItem<'_>],
-) -> Option<Rect> {
+) -> HintBarHits {
     let pill_h = 48.0;
     let mut x = inset;
+    let mut left = Vec::with_capacity(left_hints.len());
     for h in left_hints {
-        x += draw_single_hint(dl, fonts, x, y, pill_h, h, false) + space::M;
+        let w = draw_single_hint(dl, fonts, x, y, pill_h, h, false);
+        left.push(Rect::new(x, y, w, pill_h));
+        x += w + space::M;
     }
     let mut rx = dl.width - inset;
-    let mut rightmost: Option<Rect> = None;
+    let mut right = Vec::with_capacity(right_hints.len());
     for h in right_hints.iter().rev() {
         let w = measure_hint(fonts, h);
         rx -= w;
         draw_single_hint(dl, fonts, rx, y, pill_h, h, true);
-        if rightmost.is_none() {
-            rightmost = Some(Rect::new(rx, y, w, pill_h));
-        }
+        right.push(Rect::new(rx, y, w, pill_h));
         rx -= space::M;
     }
-    rightmost
+    right.reverse();
+    HintBarHits { left, right }
 }
 
 fn measure_hint(fonts: &mut FontAtlas, h: &HintItem<'_>) -> f32 {
@@ -584,6 +634,7 @@ pub fn draw_grouped_row(
 
 pub struct ModalHits {
     pub card: Rect,
+    pub checkbox: Option<Rect>,
     pub buttons: Vec<Rect>,
 }
 
@@ -593,6 +644,20 @@ pub fn draw_modal_dialog(
     title: &str,
     subtitle: &str,
     body: &str,
+    buttons: &[(&str, bool, bool)],
+    focused_btn: usize,
+) -> ModalHits {
+    draw_modal_dialog_ex(dl, fonts, title, subtitle, body, None, buttons, focused_btn)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn draw_modal_dialog_ex(
+    dl: &mut DrawList,
+    fonts: &mut FontAtlas,
+    title: &str,
+    subtitle: &str,
+    body: &str,
+    checkbox: Option<(&str, bool, bool)>,
     buttons: &[(&str, bool, bool)],
     focused_btn: usize,
 ) -> ModalHits {
@@ -609,8 +674,10 @@ pub fn draw_modal_dialog(
     let title_h = (title_lines.len() as f32) * 34.0;
     let sub_h = if subtitle.is_empty() { 0.0 } else { 26.0 };
     let body_h = (body_lines.len() as f32) * 24.0;
+    let chk_h = if checkbox.is_some() { 52.0 } else { 0.0 };
+    let chk_gap = if checkbox.is_some() { 18.0 } else { 0.0 };
     let btn_h = 50.0;
-    let card_h = pad + title_h + sub_h + 16.0 + body_h + 28.0 + btn_h + pad;
+    let card_h = pad + title_h + sub_h + 16.0 + body_h + chk_gap + chk_h + 28.0 + btn_h + pad;
 
     let card = Rect::new((w - card_w) * 0.5, (h - card_h) * 0.5, card_w, card_h);
     dl.stroked_rect(card, 22.0, color::SURFACE, color::GLASS_BORDER, 1.5);
@@ -662,6 +729,46 @@ pub fn draw_modal_dialog(
         cy += 24.0;
     }
 
+    let mut chk_hit = None;
+    if let Some((chk_label, checked, chk_focused)) = checkbox {
+        cy += chk_gap;
+        let chk_rect = Rect::new(card.x + pad, cy, body_w, chk_h);
+        dl.stroked_rect(
+            chk_rect,
+            14.0,
+            if chk_focused { color::SURFACE_RAISED } else { color::GLASS_FILL },
+            if chk_focused { color::ACCENT } else { color::SEPARATOR },
+            if chk_focused { console::FOCUS_RING } else { 1.0 },
+        );
+        let box_rect = Rect::new(chk_rect.x + 16.0, chk_rect.y + (chk_h - 24.0) * 0.5, 24.0, 24.0);
+        if checked {
+            dl.rect(box_rect, 6.0, color::ACCENT);
+            draw_check_glyph(dl, box_rect.x + 5.0, box_rect.y + 7.0, color::ACCENT_ON);
+        } else {
+            dl.stroked_rect(
+                box_rect,
+                6.0,
+                Color::rgba_u8(0, 0, 0, 0),
+                color::GLASS_BORDER,
+                1.8,
+            );
+        }
+        let lbl_ty = fonts.center_y_in(chk_rect.y, chk_rect.h, 18.0, FontWeight::Medium);
+        dl.text_weighted(
+            chk_label,
+            box_rect.right() + 14.0,
+            lbl_ty,
+            18.0,
+            0.0,
+            FontWeight::Medium,
+            color::TEXT_PRIMARY,
+            chk_rect.w - 64.0,
+            1,
+            TextAlign::Left,
+        );
+        chk_hit = Some(chk_rect);
+    }
+
     let btn_y = card.bottom() - pad - btn_h;
     let mut btn_widths = Vec::with_capacity(buttons.len());
     let mut total_w = 0.0;
@@ -680,10 +787,11 @@ pub fn draw_modal_dialog(
     }
 
     let mut hits = Vec::with_capacity(buttons.len());
+    let suppress_btn_ring = checkbox.is_some_and(|(_, _, chk_f)| chk_f);
     for (idx, &(label, primary, destructive)) in buttons.iter().enumerate() {
         let bw = btn_widths[idx];
         let br = Rect::new(bx, btn_y, bw, btn_h);
-        let is_focused = idx == focused_btn;
+        let is_focused = !suppress_btn_ring && idx == focused_btn;
         let fill = if destructive {
             color::STATUS_ERROR_FILL.with_alpha(if is_focused { 0.55 } else { 0.25 })
         } else if primary {
@@ -742,7 +850,23 @@ pub fn draw_modal_dialog(
         bx += bw + space::M;
     }
 
-    ModalHits { card, buttons: hits }
+    ModalHits {
+        card,
+        checkbox: chk_hit,
+        buttons: hits,
+    }
+}
+
+fn draw_check_glyph(dl: &mut DrawList, x: f32, y: f32, col: Color) {
+    // Downward left leg (0,5) -> (5,10), upward right leg (5,10) -> (14,1)
+    for i in 0..=6 {
+        let t = i as f32 / 6.0;
+        dl.rect(Rect::new(x + 4.5 * t - 1.15, y + 4.5 + 4.5 * t - 1.15, 2.3, 2.3), 1.15, col);
+    }
+    for i in 0..=10 {
+        let t = i as f32 / 10.0;
+        dl.rect(Rect::new(x + 4.5 + 9.0 * t - 1.15, y + 9.0 - 9.0 * t - 1.15, 2.3, 2.3), 1.15, col);
+    }
 }
 
 fn format_bytes(bytes: u64) -> String {
@@ -868,6 +992,7 @@ pub fn draw_progress_modal(
 
     ModalHits {
         card,
+        checkbox: None,
         buttons: alloc::vec![br],
     }
 }

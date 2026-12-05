@@ -344,7 +344,8 @@ pub unsafe extern "C" fn kanso_create(
     let sys = CSysBridge(*sys_vt);
     let mut renderer = GlRenderer::new(*gl_api);
     let mut app = KansoApp::new(&fs, &sys, false);
-    app.textures = renderer.sync_textures(&app.cover_images);
+    let texs = renderer.sync_textures(&app.cover_images);
+    app.apply_synced_textures(texs);
     Box::into_raw(Box::new(SwitchContext {
         app,
         renderer,
@@ -407,8 +408,10 @@ pub unsafe extern "C" fn kanso_frame(ctx: *mut SwitchContext, input: *const CFra
     };
 
     ctx.app.update(&frame_input, &ctx.fs, &ctx.sys);
-    if ctx.app.textures.len() != ctx.app.cover_images.len() {
-        ctx.app.textures = ctx.renderer.sync_textures(&ctx.app.cover_images);
+    if ctx.app.textures_dirty {
+        ctx.renderer.reset_textures();
+        let texs = ctx.renderer.sync_textures(&ctx.app.cover_images);
+        ctx.app.apply_synced_textures(texs);
     }
     ctx.renderer
         .render(&ctx.app.draw_list, &mut ctx.app.fonts, inp.width, inp.height, 0);

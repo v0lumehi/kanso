@@ -576,8 +576,8 @@ int main(int argc, char* argv[]) {
         if (down & HidNpadButton_B) PUSH_EV(6);
         if (down & HidNpadButton_Y) PUSH_EV(7);
         if (down & HidNpadButton_X) PUSH_EV(8);
-        if (down & HidNpadButton_L) PUSH_EV(9);
-        if (down & HidNpadButton_R) PUSH_EV(10);
+        if (down & (HidNpadButton_L | HidNpadButton_ZL)) PUSH_EV(9);
+        if (down & (HidNpadButton_R | HidNpadButton_ZR)) PUSH_EV(10);
         if (down & HidNpadButton_Minus) PUSH_EV(11);
         if (down & HidNpadButton_Plus) PUSH_EV(12);
 

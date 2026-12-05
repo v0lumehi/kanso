@@ -163,7 +163,8 @@ fn render_snapshot(out_path: &str, view: &str, select: usize, is_handheld: bool)
     let sys = HostSys;
 
     let mut app = KansoApp::new(&fs, &sys, true);
-    app.textures = renderer.sync_textures(&app.cover_images);
+    let texs = renderer.sync_textures(&app.cover_images);
+    app.apply_synced_textures(texs);
     app.select_game(select, true);
     let mut events = Vec::new();
     match view {
@@ -175,6 +176,14 @@ fn render_snapshot(out_path: &str, view: &str, select: usize, is_handheld: bool)
             app.screen = Screen::Home;
             app.home_mode = HomeMode::CoverFlow;
             events.push(InputAction::Down);
+        }
+        "apps" => {
+            app.screen = Screen::Apps;
+        }
+        "default_prompt" => {
+            app.screen = Screen::Home;
+            app.home_mode = HomeMode::CoverFlow;
+            app.modal = Some(kanso_core::app::ModalState::DefaultLauncherPrompt { focused: 0 });
         }
         "unpack" => {
             app.screen = Screen::Home;

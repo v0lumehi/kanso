@@ -961,6 +961,83 @@
       "url": "https://cdn2.steamgriddb.com/grid/a82908cc940793dc1d63acfc0218b2f9.jpg"
     }
   ],
+  "roms": [
+    {
+      "title": "Pokemon Unbound",
+      "slug": "pokemon-unbound",
+      "url": "https://www.nintendo.com/eu/media/images/assets/nintendo_switch_games/pokemonlegendsza/2x1_NSwitch2_PokemonLegendsZA_KV_GB_en.jpg"
+    },
+    {
+      "title": "Pokemon Odyssey",
+      "slug": "pokemon-odyssey",
+      "url": "https://www.nintendo.com/eu/media/images/10_share_images/games_15/nintendo_switch_4/H2x1_NSwitch_PokemonLegendsArceus_EN.jpg"
+    },
+    {
+      "title": "Pokemon Radical Red",
+      "slug": "pokemon-radical-red",
+      "url": "https://www.nintendo.com/eu/media/images/assets/nintendo_switch_games/pokemonfireredleafgreen/16x9_NSwitch_PokemonFireRed_UK.jpg"
+    },
+    {
+      "title": "Pokemon FireRed - Rocket Edition",
+      "slug": "pokemon-firered-rocket-edition",
+      "url": "https://www.nintendo.com/eu/media/images/10_share_images/games_15/game_boy_4/H2x1_GB_PokemonRed_enGB.jpg"
+    },
+    {
+      "title": "Pokemon Gaia",
+      "slug": "pokemon-gaia",
+      "url": "https://www.nintendo.com/eu/media/images/10_share_images/games_15/game_boy_advance_7/SI_GBA_PokemonRuby_enGB.jpg"
+    },
+    {
+      "title": "Pokemon Emerald Rogue",
+      "slug": "pokemon-emerald-rogue",
+      "url": "https://www.nintendo.com/eu/media/images/10_share_images/games_15/nintendo_3ds_25/H2x1_3DS_PokemonUltraSun_enGB.jpg"
+    },
+    {
+      "title": "Pokemon Emerald Seaglass",
+      "slug": "pokemon-emerald-seaglass",
+      "url": "https://www.nintendo.com/eu/media/images/10_share_images/games_15/game_boy_advance_7/H2x1_GBA_PokemonEmerald_enGB.jpg"
+    },
+    {
+      "title": "Pokemon Lazarus",
+      "slug": "pokemon-lazarus",
+      "url": "https://www.nintendo.com/eu/media/images/10_share_images/games_15/game_boy_advance_7/SI_GBA_PokemonSapphire_enGB.jpg"
+    },
+    {
+      "title": "Pokemon Prism",
+      "slug": "pokemon-prism",
+      "url": "https://www.nintendo.com/eu/media/images/10_share_images/games_15/game_boy_color_5/H2x1_GBC_PokemonCrystal_enGB.jpg"
+    },
+    {
+      "title": "Pokemon Fools Gold",
+      "slug": "pokemon-fools-gold",
+      "url": "https://www.nintendo.com/eu/media/images/10_share_images/games_15/game_boy_color_5/H2x1_GBC_PokemonGold_enGB.jpg"
+    },
+    {
+      "title": "Pokemon Renegade Platinum",
+      "slug": "pokemon-renegade-platinum",
+      "url": "https://www.nintendo.com/eu/media/images/10_share_images/games_15/nintendo_ds_22/H2x1_NDS_PokemonPlatinum_enGB.jpg"
+    },
+    {
+      "title": "Pokemon Sacred Gold",
+      "slug": "pokemon-sacred-gold",
+      "url": "https://www.nintendo.com/eu/media/images/10_share_images/games_15/nintendo_ds_22/SI_NDS_PokemonHeartGold_enGB.jpg"
+    },
+    {
+      "title": "Pokemon Storm Silver",
+      "slug": "pokemon-storm-silver",
+      "url": "https://www.nintendo.com/eu/media/images/10_share_images/games_15/nintendo_ds_22/SI_NDS_PokemonSoulSilver_enGB.jpg"
+    },
+    {
+      "title": "Pokemon Blaze Black 2 Redux",
+      "slug": "pokemon-blaze-black-2-redux",
+      "url": "https://www.nintendo.com/eu/media/images/10_share_images/games_15/nintendo_ds_22/SI_NDS_PokemonBlackAndWhite2_Black_enGB.jpg"
+    },
+    {
+      "title": "Pokemon Volt White 2 Redux",
+      "slug": "pokemon-volt-white-2-redux",
+      "url": "https://www.nintendo.com/eu/media/images/10_share_images/games_15/nintendo_ds_22/SI_NDS_PokemonBlackAndWhite2_White_enGB.jpg"
+    }
+  ],
   "aliases": {
     "octopath-traveler-2": "0100a3501946e000",
     "super-mario-galaxy-1-2": "010099c022b96000",

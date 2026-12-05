@@ -16,6 +16,7 @@ use crate::views::common::{
 
 pub struct ConsoleHomeHits {
     pub top_bar: TopBarHits,
+    pub apps_pill: Option<Rect>,
     pub settings_pill: Option<Rect>,
     pub tiles: Vec<(usize, Rect)>,
 }
@@ -118,12 +119,16 @@ pub fn draw_console_home(
             2,
             TextAlign::Center,
         );
-        let settings_pill = draw_hint_bar(
+        let hints = draw_hint_bar(
             dl,
             fonts,
             h - console::HINT_BAR_HEIGHT - 16.0,
             inset,
-            &[],
+            &[HintItem {
+                key: "-",
+                label: "Apps",
+                primary: false,
+            }],
             &[HintItem {
                 key: "+",
                 label: "Settings",
@@ -132,7 +137,8 @@ pub fn draw_console_home(
         );
         return ConsoleHomeHits {
             top_bar,
-            settings_pill,
+            apps_pill: hints.left.first().copied(),
+            settings_pill: hints.right.first().copied(),
             tiles: Vec::new(),
         };
     }
@@ -306,7 +312,7 @@ pub fn draw_console_home(
     dl.cmds.push(crate::draw::DrawCmd::PopClip);
 
     // 6. Bottom Hint Bar
-    let settings_pill = draw_hint_bar(
+    let hints = draw_hint_bar(
         dl,
         fonts,
         hint_y,
@@ -323,8 +329,8 @@ pub fn draw_console_home(
                 primary: false,
             },
             HintItem {
-                key: "L/R",
-                label: "Cover Flow",
+                key: "-",
+                label: "Apps",
                 primary: false,
             },
         ],
@@ -337,7 +343,8 @@ pub fn draw_console_home(
 
     ConsoleHomeHits {
         top_bar,
-        settings_pill,
+        apps_pill: hints.left.get(2).copied(),
+        settings_pill: hints.right.first().copied(),
         tiles: tile_hits,
     }
 }
