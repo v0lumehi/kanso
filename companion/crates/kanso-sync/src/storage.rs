@@ -438,20 +438,21 @@ impl UsbMtpBackend {
 
     fn build_obj_info(parent: u32, name: &str, fmt: u16, size32: u32) -> Vec<u8> {
         let mut buf = Vec::with_capacity(64 + name.len() * 2);
-        buf.extend_from_slice(&STORAGE_ID.to_le_bytes());
-        buf.extend_from_slice(&fmt.to_le_bytes());
-        buf.extend_from_slice(&0u16.to_le_bytes()); // protection
-        buf.extend_from_slice(&size32.to_le_bytes());
-        buf.extend_from_slice(&0u16.to_le_bytes()); // thumb fmt
-        for _ in 0..7 {
+        buf.extend_from_slice(&STORAGE_ID.to_le_bytes()); // +0x00 storage
+        buf.extend_from_slice(&fmt.to_le_bytes()); // +0x04 object format
+        buf.extend_from_slice(&0u16.to_le_bytes()); // +0x06 protection status
+        buf.extend_from_slice(&size32.to_le_bytes()); // +0x08 compressed size
+        buf.extend_from_slice(&0u16.to_le_bytes()); // +0x0C thumb format
+        for _ in 0..6 {
+            // +0x0E..0x26 thumb size/w/h + img w/h/bitdepth (6 x u32 = 24B)
             buf.extend_from_slice(&0u32.to_le_bytes());
         }
-        buf.extend_from_slice(&0u16.to_le_bytes()); // sequence
-        buf.extend_from_slice(&parent.to_le_bytes());
-        let assoc: u32 = if fmt == 0x3001 { 1 } else { 0 };
-        buf.extend_from_slice(&assoc.to_le_bytes());
-        buf.extend_from_slice(&0u32.to_le_bytes());
-        buf.extend_from_slice(&0u32.to_le_bytes());
+        buf.extend_from_slice(&parent.to_le_bytes()); // +0x26 parent object
+        let assoc: u16 = if fmt == 0x3001 { 1 } else { 0 };
+        buf.extend_from_slice(&assoc.to_le_bytes()); // +0x2A association type
+        buf.extend_from_slice(&0u32.to_le_bytes()); // +0x2C association desc
+        buf.extend_from_slice(&0u32.to_le_bytes()); // +0x30 sequence number
+        // +0x34 (offset 52): filename MTP string
         let utf16: Vec<u16> = name.encode_utf16().collect();
         buf.push((utf16.len() + 1) as u8);
         for cu in utf16 {
@@ -819,3 +820,25 @@ impl StorageBackend for UsbMtpBackend {
 
 #[allow(dead_code)]
 fn _assert_seekable<T: Seek>(_: &mut T, _: SeekFrom) {}
+
+#[cfg(test)]
+mod tests {
+    use super::UsbMtpBackend;
+
+    #[test]
+    fn build_obj_info_matches_mtp_52_byte_header_layout() {
+        let name = "kanso.nro";
+        let buf = UsbMtpBackend::build_obj_info(7, name, 0x3000, 1234);
+        // Header before filename string is 52 bytes per MTP 1.1 ObjectInfo dataset
+        assert_eq!(buf[52], (name.len() + 1) as u8);
+        let parent = u32::from_le_bytes(buf[38..42].try_into().unwrap());
+        let assoc = u16::from_le_bytes(buf[42..44].try_into().unwrap());
+        assert_eq!(parent, 7);
+        assert_eq!(assoc, 0);
+        let decoded: Vec<u16> = buf[53..53 + name.len() * 2]
+            .chunks_exact(2)
+            .map(|c| u16::from_le_bytes([c[0], c[1]]))
+            .collect();
+        assert_eq!(String::from_utf16(&decoded).unwrap(), name);
+    }
+}

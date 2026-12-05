@@ -19,7 +19,7 @@ use rune::{App, AppSpec, ColorScheme, Cx, El};
 use rune_kit::CalloutVariant;
 
 use theme::kanso_kit;
-use views::{CompanionState, NavTab, build_view};
+use views::{CompanionState, NavTab, SetupStep, SetupWizardState, build_view};
 use worker::{DeviceTarget, WorkerMsg, run_worker};
 
 fn init_state() -> CompanionState {
@@ -27,12 +27,13 @@ fn init_state() -> CompanionState {
     let selected_ids: Vec<String> = registry
         .packages
         .iter()
-        .filter(|p| p.default_selected)
+        .filter(|p| p.default_selected || p.id == "kaihen")
         .map(|p| p.id.clone())
         .collect();
 
     CompanionState {
-        tab: NavTab::Setup,
+        tab: NavTab::Transfer,
+        setup_wizard: None,
         registry,
         selected_ids,
         set_default_launcher: true,
@@ -72,6 +73,9 @@ fn apply_worker_msg(s: &mut CompanionState, msg: WorkerMsg) {
                 });
             }
         }
+        WorkerMsg::RegistryUpdated(reg) => {
+            s.registry = reg;
+        }
         WorkerMsg::Progress { label, frac } => {
             s.progress_label = label;
             s.progress_frac = frac;
@@ -82,6 +86,9 @@ fn apply_worker_msg(s: &mut CompanionState, msg: WorkerMsg) {
                 Ok(report) => {
                     s.progress_frac = 1.0;
                     s.requires_reboot |= report.requires_reboot;
+                    if let Some(wiz) = &mut s.setup_wizard {
+                        wiz.completed = true;
+                    }
                     let mut desc = format!(
                         "Installed {} package(s): {}.",
                         report.installed_ids.len(),
@@ -140,9 +147,13 @@ fn apply_worker_msg(s: &mut CompanionState, msg: WorkerMsg) {
 }
 
 fn scene_setup(s: &mut CompanionState) {
-    s.tab = NavTab::Setup;
+    s.tab = NavTab::Transfer;
     s.target = DeviceTarget::UsbSwitch2;
     s.device_label = String::from("Switch 2 (USB 3.0 MTP)");
+    s.setup_wizard = Some(SetupWizardState {
+        step: SetupStep::System,
+        completed: false,
+    });
     s.selected_ids = vec![
         String::from("kaihen"),
         String::from("kanso"),
@@ -160,6 +171,7 @@ fn scene_setup(s: &mut CompanionState) {
 
 fn scene_transfer(s: &mut CompanionState) {
     scene_setup(s);
+    s.setup_wizard = None;
     s.tab = NavTab::Transfer;
     s.queue = vec![
         classify_path(&PathBuf::from(
@@ -181,25 +193,59 @@ fn scene_transfer(s: &mut CompanionState) {
     s.queue[3].size_bytes = 1_484_000_000;
 }
 
-fn scene_updates(s: &mut CompanionState) {
+fn scene_apps(s: &mut CompanionState) {
     scene_setup(s);
-    s.tab = NavTab::Updates;
+    s.setup_wizard = None;
+    s.tab = NavTab::Apps;
     s.requires_reboot = true;
     s.preflight.installed = InstalledManifest {
         packages: vec![
             InstalledRecord {
                 id: String::from("kaihen"),
                 version: String::from("20261128.0"),
+                nacp_version: None,
                 requires_reboot: true,
             },
             InstalledRecord {
                 id: String::from("kanso"),
                 version: String::from("0.2.0"),
+                nacp_version: Some(String::from("0.2.0")),
+                requires_reboot: false,
+            },
+            InstalledRecord {
+                id: String::from("hbmenu"),
+                version: String::from("3.6.1"),
+                nacp_version: None,
                 requires_reboot: false,
             },
             InstalledRecord {
                 id: String::from("mgba"),
-                version: String::from("1.0.0"),
+                version: String::from("0.11-1-d58ea8a-"),
+                nacp_version: None,
+                requires_reboot: false,
+            },
+            InstalledRecord {
+                id: String::from("melonds"),
+                version: String::from("0.8.3-s2-test"),
+                nacp_version: None,
+                requires_reboot: false,
+            },
+            InstalledRecord {
+                id: String::from("ppsspp"),
+                version: String::from("1.1.9"),
+                nacp_version: None,
+                requires_reboot: false,
+            },
+            InstalledRecord {
+                id: String::from("retroarch"),
+                version: String::from("installed"),
+                nacp_version: None,
+                requires_reboot: false,
+            },
+            InstalledRecord {
+                id: String::from("ns2xusbdirect"),
+                version: String::from("0.4.0-rc14"),
+                nacp_version: None,
                 requires_reboot: false,
             },
         ],
@@ -217,9 +263,9 @@ fn app_spec() -> AppSpec<CompanionState> {
         fonts: theme::FONTS,
         families: ("Manrope", "ui-monospace"),
         scenes: &[
-            ("setup", scene_setup),
             ("transfer", scene_transfer),
-            ("updates", scene_updates),
+            ("apps", scene_apps),
+            ("setup", scene_setup),
         ],
         ..AppSpec::new("Kanso Companion", (1020.0, 680.0), init_state, render)
     }
@@ -281,32 +327,45 @@ mod tests {
     #[test]
     fn setup_toggles_packages_and_kaihen_entrypoint() {
         let mut rt = runtime();
-        assert_eq!(rt.state.tab, NavTab::Setup);
+        assert_eq!(rt.state.tab, NavTab::Transfer);
+        assert!(rt.state.setup_wizard.is_none());
+
+        let (x, y) = rt.find("setup-wizard-btn").unwrap();
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(1.0 / 60.0);
+        assert!(rt.state.setup_wizard.is_some());
+
+        let (x, y) = rt.find("wizard-next-btn").unwrap();
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(2.0 / 60.0);
+
+        let (x, y) = rt.find("pkg-kaihen").unwrap();
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(3.0 / 60.0);
         assert!(!rt.state.selected_ids.iter().any(|id| id == "kaihen"));
 
         let (x, y) = rt.find("pkg-kaihen").unwrap();
         rt.pointer_down(x, y);
         rt.pointer_up(x, y);
-        rt.frame(1.0 / 60.0);
+        rt.frame(4.0 / 60.0);
         assert!(rt.state.selected_ids.iter().any(|id| id == "kaihen"));
 
         // Click SmileBASIC segment inside SegmentedControl
         assert!(rt.find("kaihen-entrypoint").is_some());
         rt.update(|s, _| s.kaihen_entrypoint = KaiHenEntrypoint::SmileBasic);
-        rt.frame(2.0 / 60.0);
+        rt.frame(5.0 / 60.0);
         assert_eq!(rt.state.kaihen_entrypoint, KaiHenEntrypoint::SmileBasic);
     }
 
     #[test]
     fn dropping_games_roms_and_mods_populates_transfer_queue() {
         let mut rt = runtime();
-        let (x, y) = rt.find("nav-transfer").unwrap();
-        rt.pointer_down(x, y);
-        rt.pointer_up(x, y);
-        rt.frame(1.0 / 60.0);
         assert_eq!(rt.state.tab, NavTab::Transfer);
-
         let drop_at = rt.find("drop-zone");
+        assert!(drop_at.is_some());
         rt.drop_files(
             vec![
                 PathBuf::from("/tmp/Celeste [01002B30028F6000][v0].nsz"),
@@ -315,6 +374,7 @@ mod tests {
             ],
             drop_at,
         );
+        rt.frame(1.0 / 60.0);
         rt.frame(2.0 / 60.0);
         assert_eq!(rt.state.queue.len(), 3);
         assert_eq!(

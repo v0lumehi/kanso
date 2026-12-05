@@ -17,14 +17,14 @@ pub const FONTS: &[&[u8]] = &[
     include_bytes!("../../../../assets/fonts/Manrope-ExtraBold.ttf"),
 ];
 
-pub const PAGE_TITLE: TextStyle = TextStyle::new(24.0, 700.0).tracking(-0.4);
-pub const BRAND: TextStyle = TextStyle::new(20.0, 800.0).tracking(-0.5);
-pub const HEADLINE: TextStyle = TextStyle::new(15.0, 600.0);
-pub const BODY: TextStyle = TextStyle::new(13.0, 500.0).lh(20.0);
+pub const PAGE_TITLE: TextStyle = TextStyle::new(24.0, 700.0).tracking(-0.5);
+pub const BRAND: TextStyle = TextStyle::new(19.0, 700.0).tracking(-0.4);
+pub const HEADLINE: TextStyle = TextStyle::new(14.0, 600.0).lh(20.0);
+pub const BODY: TextStyle = TextStyle::new(13.0, 400.0).lh(20.0);
 pub const BODY_STRONG: TextStyle = TextStyle::new(13.0, 600.0).lh(20.0);
 pub const CAPTION: TextStyle = TextStyle::new(12.0, 400.0).lh(18.0);
 pub const FOOTNOTE: TextStyle = TextStyle::new(11.0, 400.0).lh(16.0);
-pub const CARD_RADIUS: f32 = 12.0;
+pub const CARD_RADIUS: f32 = 14.0;
 pub const CONTENT_WIDTH: f32 = 960.0;
 
 pub fn color(hex: &str) -> Color {
@@ -53,13 +53,13 @@ fn status(hex: &str) -> StateColors {
 
 pub fn kanso_kit() -> Kit {
     let bg = color("#0E0E0F");
-    let surface = color("#1A1A1C");
-    let raised = color("#202023");
+    let surface = color("#17171A");
+    let raised = color("#202024");
     let cream = color("#FFF0D6");
-    let primary = Color::WHITE.alpha(0.90);
-    let secondary = Color::WHITE.alpha(0.60);
-    let tertiary = Color::WHITE.alpha(0.40);
-    let rule = Color::WHITE.alpha(0.10);
+    let primary = Color::WHITE.alpha(0.92);
+    let secondary = Color::WHITE.alpha(0.62);
+    let tertiary = Color::WHITE.alpha(0.42);
+    let rule = Color::WHITE.alpha(0.11);
     let mut k = Kit::from_palette_focus(
         PaletteSeed {
             bg,
@@ -100,10 +100,10 @@ pub fn kanso_kit() -> Kit {
     c.surface_hover = raised;
     c.border_base = rule;
     c.border_muted = rule;
-    c.border_weak = Color::WHITE.alpha(0.06);
+    c.border_weak = Color::WHITE.alpha(0.07);
     c.border_focus = cream;
     c.border_active = cream;
-    c.border_strong = rule;
+    c.border_strong = Color::WHITE.alpha(0.16);
     c.std_border = rule;
     c.std_icon = primary;
     c.hover = Color::WHITE.alpha(0.06);
@@ -135,7 +135,7 @@ pub fn kanso_kit() -> Kit {
     k.ty.small = FOOTNOTE;
     k.ty.small_medium = FOOTNOTE;
     k.radius.sm = 4.0;
-    k.radius.md = 6.0;
+    k.radius.md = 8.0;
     k.radius.lg = CARD_RADIUS;
     k.radius.xl = 18.0;
     let button = |height, padding_x| ButtonMetrics {

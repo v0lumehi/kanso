@@ -371,26 +371,34 @@ fn draw_usb_glyph(dl: &mut DrawList, x: f32, y: f32, col: Color) {
 fn draw_usb3_bolt_glyph(dl: &mut DrawList, x: f32, y: f32, col: Color) {
     let x = snap_px(x);
     let y = snap_px(y);
-    // Sleek SF Symbols bolt.fill silhouette via fine 1px interpolated horizontal spans
-    for i in 0..=10 {
-        let t = i as f32 / 10.0;
-        let lx = x + 12.5 + (4.5 - 12.5) * t;
+    // Compact 16px-tall bolt silhouette centered vertically to match coverflow icon scale
+    for i in 0..=8 {
+        let t = i as f32 / 8.0;
+        let lx = x + 12.2 + (5.8 - 12.2) * t;
         let rx = if t < 0.85 {
-            x + 14.0 + (11.5 - 14.0) * (t / 0.85)
+            x + 13.4 + (11.2 - 13.4) * (t / 0.85)
         } else {
-            x + 11.5 + (17.5 - 11.5) * ((t - 0.85) / 0.15)
+            x + 11.2 + (16.2 - 11.2) * ((t - 0.85) / 0.15)
         };
-        dl.rect(Rect::new(lx, y + 1.0 + i as f32, (rx - lx).max(1.5), 1.25), 0.4, col);
+        dl.rect(
+            Rect::new(lx, y + 3.0 + i as f32, (rx - lx).max(1.4), 1.25),
+            0.4,
+            col,
+        );
     }
-    for i in 0..=10 {
-        let t = i as f32 / 10.0;
-        let lx = if t < 0.1 {
-            x + 4.5 + (10.5 - 4.5) * (t / 0.1)
+    for i in 0..=8 {
+        let t = i as f32 / 8.0;
+        let lx = if t < 0.12 {
+            x + 5.8 + (10.6 - 5.8) * (t / 0.12)
         } else {
-            x + 10.5 + (8.0 - 10.5) * ((t - 0.1) / 0.9)
+            x + 10.6 + (8.6 - 10.6) * ((t - 0.12) / 0.88)
         };
-        let rx = x + 17.5 + (9.5 - 17.5) * t;
-        dl.rect(Rect::new(lx, y + 11.0 + i as f32, (rx - lx).max(1.5), 1.25), 0.4, col);
+        let rx = x + 16.2 + (9.8 - 16.2) * t;
+        dl.rect(
+            Rect::new(lx, y + 11.0 + i as f32, (rx - lx).max(1.4), 1.25),
+            0.4,
+            col,
+        );
     }
 }
 

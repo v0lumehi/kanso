@@ -4,8 +4,9 @@ use std::time::Duration;
 
 use kanso_sync::{
     detect_sd_mounts, inspect_preflight, install_packages, is_usb_mtp_available,
-    load_bundled_registry, transfer_items, InstallOptions, InstallReport, KaiHenEntrypoint,
-    PreflightStatus, SdCardBackend, StorageBackend, TransferItem, UsbMtpBackend,
+    load_bundled_registry, refresh_registry_from_github, transfer_items, InstallOptions,
+    InstallReport, KaiHenEntrypoint, PackageRegistry, PreflightStatus, SdCardBackend,
+    StorageBackend, TransferItem, UsbMtpBackend,
 };
 use rune::AppHandle;
 
@@ -20,6 +21,7 @@ pub enum WorkerCmd {
     Scan(Option<PathBuf>),
     Install {
         target: DeviceTarget,
+        registry: Option<PackageRegistry>,
         selected_ids: Vec<String>,
         set_default_launcher: bool,
         kaihen_entrypoint: KaiHenEntrypoint,
@@ -40,6 +42,7 @@ pub enum WorkerMsg {
         preflight: PreflightStatus,
         available_sds: Vec<PathBuf>,
     },
+    RegistryUpdated(PackageRegistry),
     Progress {
         label: String,
         frac: f32,
@@ -65,6 +68,19 @@ pub fn run_worker<S: 'static>(
     let initial = detect_best_target(None, &mut live_usb);
     emit(initial);
 
+    // Refresh package versions/release availability from GitHub in the background without blocking startup
+    {
+        let emit_reg = handle.clone();
+        std::thread::spawn(move || {
+            if let Ok(mut reg) = load_bundled_registry() {
+                refresh_registry_from_github(&mut reg);
+                emit_reg.update(move |s, _| {
+                    apply(s, WorkerMsg::RegistryUpdated(reg));
+                });
+            }
+        });
+    }
+
     loop {
         match rx.recv_timeout(Duration::from_secs(2)) {
             Ok(WorkerCmd::Scan(forced_sd)) => {
@@ -75,6 +91,7 @@ pub fn run_worker<S: 'static>(
             }
             Ok(WorkerCmd::Install {
                 target,
+                registry,
                 selected_ids,
                 set_default_launcher,
                 kaihen_entrypoint,
@@ -112,7 +129,10 @@ pub fn run_worker<S: 'static>(
                         (_, Some(b)) => b,
                         _ => unreachable!(),
                     };
-                    let reg = load_bundled_registry()?;
+                    let reg = match registry {
+                        Some(r) => r,
+                        None => load_bundled_registry()?,
+                    };
                     install_packages(
                         backend,
                         &reg,

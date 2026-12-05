@@ -17,16 +17,48 @@ fn runtime(size: (f32, f32), scene: fn(&mut CompanionState)) -> Runtime<Companio
 }
 
 fn updating(s: &mut CompanionState) {
-    scene_updates(s);
+    scene_apps(s);
     s.busy = true;
     s.progress_frac = 0.42;
-    s.progress_label = String::from("Downloading Kanso Launcher…");
+    s.progress_label = String::from("Updating NS2xUSBDirect…");
+}
+
+fn scene_wizard_connect(s: &mut CompanionState) {
+    scene_setup(s);
+    s.setup_wizard = Some(SetupWizardState {
+        step: SetupStep::Connect,
+        completed: false,
+    });
+}
+
+fn scene_wizard_apps(s: &mut CompanionState) {
+    scene_setup(s);
+    s.setup_wizard = Some(SetupWizardState {
+        step: SetupStep::Apps,
+        completed: false,
+    });
+}
+
+fn scene_wizard_review(s: &mut CompanionState) {
+    scene_setup(s);
+    s.setup_wizard = Some(SetupWizardState {
+        step: SetupStep::Review,
+        completed: false,
+    });
 }
 
 #[test]
 fn all_views_fit_the_minimum_and_default_windows() {
     for size in [(800.0, 640.0), (1080.0, 840.0), (1440.0, 900.0)] {
-        for scene in [scene_setup, scene_transfer, scene_updates, updating] {
+        for scene in [
+            scene_transfer,
+            scene_apps,
+            updating,
+            scene_wizard_connect,
+            scene_setup,
+            scene_wizard_apps,
+            scene_wizard_review,
+        ] {
             let rt = runtime(size, scene);
             for element in rt.elements() {
                 let [x, _, w, _] = element.rect;
@@ -37,15 +69,20 @@ fn all_views_fit_the_minimum_and_default_windows() {
                     element.rect
                 );
             }
-            for key in [
-                "nav-setup",
-                "nav-transfer",
-                "nav-updates",
-                "scan-device",
-                "pick-sd",
-            ] {
+            for key in ["scan-device", "pick-sd"] {
                 let (x, y) = rt.find(key).expect("persistent shell control");
                 assert!(x > 0.0 && x < size.0 && y > 0.0 && y < size.1, "{key}");
+            }
+            if rt.state.setup_wizard.is_some() {
+                for key in ["setup-close-btn", "wizard-pill"] {
+                    let (x, y) = rt.find(key).expect("wizard shell control");
+                    assert!(x > 0.0 && x < size.0 && y > 0.0 && y < size.1, "{key}");
+                }
+            } else {
+                for key in ["nav-transfer", "nav-apps", "setup-wizard-btn"] {
+                    let (x, y) = rt.find(key).expect("main shell control");
+                    assert!(x > 0.0 && x < size.0 && y > 0.0 && y < size.1, "{key}");
+                }
             }
             let (page, _) = rt.presented("page-content").unwrap();
             assert!(page[2] <= theme::CONTENT_WIDTH + 0.5);
@@ -62,17 +99,38 @@ fn updating_shows_progress_and_keeps_navigation_available() {
     assert_eq!(rt.state.progress_frac, 0.42);
     rt.click("nav-transfer");
     assert_eq!(rt.state.tab, NavTab::Transfer);
-    rt.click("nav-updates");
+    rt.click("nav-apps");
     assert!(rt.find("update-progress").is_some());
 }
 
 #[test]
-fn setup_entrypoint_uses_the_segment_control() {
-    let mut rt = runtime((1080.0, 840.0), scene_setup);
+fn setup_wizard_guides_through_all_steps_and_controls() {
+    let mut rt = runtime((1080.0, 840.0), scene_transfer);
+    rt.click("setup-wizard-btn");
+    assert_eq!(
+        rt.state.setup_wizard,
+        Some(SetupWizardState {
+            step: SetupStep::Connect,
+            completed: false
+        })
+    );
+    rt.click("wizard-next-btn");
+    assert_eq!(rt.state.setup_wizard.as_ref().unwrap().step, SetupStep::System);
+
     rt.click("kaihen-entrypoint/segment1");
     assert_eq!(rt.state.kaihen_entrypoint, KaiHenEntrypoint::SmileBasic);
     rt.click("default-hbmenu-switch");
     assert!(!rt.state.set_default_launcher);
+
+    rt.click("wizard-next-btn");
+    assert_eq!(rt.state.setup_wizard.as_ref().unwrap().step, SetupStep::Apps);
+
+    rt.click("wizard-next-btn");
+    assert_eq!(rt.state.setup_wizard.as_ref().unwrap().step, SetupStep::Review);
+    assert!(rt.find("wizard-install-btn").is_some());
+
+    rt.click("setup-close-btn");
+    assert!(rt.state.setup_wizard.is_none());
 }
 
 #[test]
@@ -80,11 +138,10 @@ fn navigation_preserves_the_queue_and_cover_selection() {
     let mut rt = runtime((800.0, 640.0), scene_transfer);
     rt.click("sync-covers-switch");
     assert!(!rt.state.sync_covers);
-    rt.click("nav-updates");
-    assert_eq!(rt.state.tab, NavTab::Updates);
-    rt.click("nav-setup");
-    assert_eq!(rt.state.tab, NavTab::Setup);
+    rt.click("nav-apps");
+    assert_eq!(rt.state.tab, NavTab::Apps);
     rt.click("nav-transfer");
+    assert_eq!(rt.state.tab, NavTab::Transfer);
     assert_eq!(rt.state.queue.len(), 4);
     assert!(!rt.state.sync_covers);
     rt.click("remove-queue-0");
@@ -117,10 +174,10 @@ fn transfer_dispatches_the_visible_options_and_locks_the_queue() {
 #[test]
 fn disconnected_actions_do_not_start_operations() {
     for (scene, key) in [
-        (scene_setup as fn(&mut CompanionState), "install-btn"),
+        (scene_wizard_review as fn(&mut CompanionState), "wizard-install-btn"),
         (scene_transfer, "start-transfer-btn"),
-        (scene_updates, "update-all-btn"),
-        (scene_updates, "update-kanso"),
+        (scene_apps, "update-all-btn"),
+        (scene_apps, "update-kanso"),
     ] {
         let mut rt = runtime((1080.0, 840.0), scene);
         rt.update(|s, _| s.target = DeviceTarget::None);
@@ -171,60 +228,51 @@ fn assert_header_clear(rt: &Runtime<CompanionState>, insets: rune::ChromeInsets,
 
 #[test]
 fn header_respects_window_controls_on_either_side_and_fullscreen_overlay() {
-    for size in [(800.0, 640.0), (1080.0, 840.0)] {
-        let mut rt = runtime(size, scene_setup);
-        // macOS, Windows, mirrored controls, Linux left/right layouts, native frame,
-        // and a revealed macOS full-screen menu/titlebar. All are in logical points.
-        for (leading, trailing, height, top) in [
-            (78.0, 0.0, 76.0, 0.0),
-            (0.0, 138.0, 76.0, 0.0),
-            (138.0, 0.0, 76.0, 0.0),
-            (184.0, 44.0, 76.0, 0.0),
-            (0.0, 0.0, 0.0, 0.0),
-            (0.0, 0.0, 76.0, 37.0),
-            (82.5, 144.5, 96.0, 0.0),
-        ] {
-            let mut insets = rune::ChromeInsets::default();
-            insets.leading = leading;
-            insets.trailing = trailing;
-            insets.height = height;
-            insets.top = top;
-            rt.set_chrome_insets(insets);
-            rt.frame(1.0 / 60.0);
-            assert_header_clear(&rt, insets, size.0);
+    for scene in [scene_transfer as fn(&mut CompanionState), scene_setup] {
+        for size in [(800.0, 640.0), (1080.0, 840.0)] {
+            let mut rt = runtime(size, scene);
+            for (leading, trailing, height, top) in [
+                (78.0, 0.0, 76.0, 0.0),
+                (0.0, 138.0, 76.0, 0.0),
+                (138.0, 0.0, 76.0, 0.0),
+                (184.0, 44.0, 76.0, 0.0),
+                (0.0, 0.0, 0.0, 0.0),
+                (0.0, 0.0, 76.0, 37.0),
+                (82.5, 144.5, 96.0, 0.0),
+            ] {
+                let mut insets = rune::ChromeInsets::default();
+                insets.leading = leading;
+                insets.trailing = trailing;
+                insets.height = height;
+                insets.top = top;
+                rt.set_chrome_insets(insets);
+                rt.frame(1.0 / 60.0);
+                assert_header_clear(&rt, insets, size.0);
+            }
         }
     }
 }
 
 #[test]
-fn setup_and_updates_show_all_packages_without_scrolling() {
+fn apps_show_all_packages_without_scrolling() {
     for size in [(800.0, 640.0), (1080.0, 760.0)] {
-        for (scene, viewport, content) in [
-            (
-                scene_setup as fn(&mut CompanionState),
-                "setup-viewport",
-                "setup-packages",
-            ),
-            (scene_updates, "updates-viewport", "updates-packages"),
-        ] {
-            let rt = runtime(size, scene);
-            let (view, _) = rt.presented(viewport).unwrap();
-            let (items, _) = rt.presented(content).unwrap();
-            assert!(
-                items[1] + items[3] <= view[1] + view[3] + 0.5,
-                "{content} needs scrolling at {size:?}: content {items:?}, viewport {view:?}"
-            );
-        }
+        let rt = runtime(size, scene_apps);
+        let (view, _) = rt.presented("apps-viewport").unwrap();
+        let (items, _) = rt.presented("apps-packages").unwrap();
+        assert!(
+            items[1] + items[3] <= view[1] + view[3] + 0.5,
+            "apps-packages needs scrolling at {size:?}: content {items:?}, viewport {view:?}"
+        );
     }
 }
 
 #[test]
 fn tab_changes_are_immediate_without_fading_old_content() {
-    let mut rt = runtime((1080.0, 760.0), scene_setup);
+    let mut rt = runtime((1080.0, 760.0), scene_transfer);
+    rt.click("nav-apps");
+    assert!(!rt.elements().iter().any(|e| e.exiting));
+    assert_eq!(rt.presented("apps-packages").unwrap().1, 1.0);
     rt.click("nav-transfer");
     assert!(!rt.elements().iter().any(|e| e.exiting));
     assert_eq!(rt.presented("drop-zone").unwrap().1, 1.0);
-    rt.click("nav-updates");
-    assert!(!rt.elements().iter().any(|e| e.exiting));
-    assert_eq!(rt.presented("updates-packages").unwrap().1, 1.0);
 }

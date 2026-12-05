@@ -189,13 +189,14 @@ pub fn inspect_preflight(backend: &mut dyn StorageBackend) -> PreflightStatus {
             continue;
         };
         if let Some(rec) = installed.packages.iter_mut().find(|r| r.id == id) {
-            if ver != "installed" {
+            if ver != "installed" && rec.nacp_version.as_deref() != Some(ver.as_str()) {
                 rec.version = ver;
             }
         } else {
             installed.packages.push(InstalledRecord {
                 id: String::from(id),
                 version: ver,
+                nacp_version: None,
                 requires_reboot: reboot,
             });
         }
@@ -419,13 +420,45 @@ pub fn install_packages(
         }
         report.installed_ids.push(spec.id.clone());
 
+        let written_nacp = match spec.id.as_str() {
+            "kanso" => probe_nro_version(backend, &["/switch/kanso/kanso.nro"], &[]),
+            "hbmenu" => {
+                probe_nro_version(backend, &["/switch/hbmenu/hbmenu.nro", "/hbmenu.nro"], &[])
+            }
+            "mgba" => probe_nro_version(backend, &["/switch/mgba.nro", "/switch/mgba/mgba.nro"], &[]),
+            "melonds" => probe_nro_version(
+                backend,
+                &[
+                    "/switch/melonds/melonds-switch2.nro",
+                    "/switch/melonds/melonds.nro",
+                ],
+                &[],
+            ),
+            "ppsspp" => probe_nro_version(
+                backend,
+                &[
+                    "/switch/ppsspp-nx/PPSSPP-switch2.nro",
+                    "/switch/ppsspp/PPSSPP-switch2.nro",
+                ],
+                &[],
+            ),
+            "ns2xusbdirect" => {
+                probe_nro_version(backend, &["/switch/NS2xUSBDirect/NS2xUSBDirect.nro"], &[])
+            }
+            _ => None,
+        }
+        .filter(|v| v != "installed")
+        .or_else(|| spec.nacp_versions.first().cloned());
+
         if let Some(rec) = installed.packages.iter_mut().find(|r| r.id == spec.id) {
             rec.version = spec.version.clone();
+            rec.nacp_version = written_nacp;
             rec.requires_reboot = spec.requires_reboot;
         } else {
             installed.packages.push(InstalledRecord {
                 id: spec.id.clone(),
                 version: spec.version.clone(),
+                nacp_version: written_nacp,
                 requires_reboot: spec.requires_reboot,
             });
         }
@@ -875,6 +908,17 @@ mod tests {
         melon_nro[nacp_off + 0x3060..nacp_off + 0x3060 + mv.len()].copy_from_slice(mv);
         std::fs::write(sd_dir.join("switch/melonds/melonds-switch2.nro"), &melon_nro).unwrap();
 
+        let mut ns2_nro = kanso_nro.clone();
+        ns2_nro[nacp_off + 0x3060..nacp_off + 0x3070].fill(0);
+        let nv = b"0.4.0-rc14";
+        ns2_nro[nacp_off + 0x3060..nacp_off + 0x3060 + nv.len()].copy_from_slice(nv);
+        std::fs::create_dir_all(sd_dir.join("switch/NS2xUSBDirect")).unwrap();
+        std::fs::write(
+            sd_dir.join("switch/NS2xUSBDirect/NS2xUSBDirect.nro"),
+            &ns2_nro,
+        )
+        .unwrap();
+
         let reg = load_bundled_registry().unwrap();
         let mut backend = SdCardBackend::open(&sd_dir).unwrap();
         let pre = inspect_preflight(&mut backend);
@@ -885,9 +929,11 @@ mod tests {
 
         let updates = crate::registry::diff_updates(&reg, &pre.installed);
         let kanso_u = updates.iter().find(|u| u.spec.id == "kanso").unwrap();
-        assert!(kanso_u.needs_update);
+        assert!(!kanso_u.needs_update);
         let melon_u = updates.iter().find(|u| u.spec.id == "melonds").unwrap();
         assert!(!melon_u.needs_update);
+        let ns2_u = updates.iter().find(|u| u.spec.id == "ns2xusbdirect").unwrap();
+        assert!(ns2_u.needs_update);
 
         let _ = std::fs::remove_dir_all(&sd_dir);
     }

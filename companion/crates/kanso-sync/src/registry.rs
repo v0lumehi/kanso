@@ -70,6 +70,10 @@ pub struct PackageSpec {
     pub default_selected: bool,
     #[serde(default)]
     pub sha256: Option<String>,
+    #[serde(default)]
+    pub unreleased: bool,
+    #[serde(default)]
+    pub nacp_versions: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -82,6 +86,8 @@ pub struct PackageRegistry {
 pub struct InstalledRecord {
     pub id: String,
     pub version: String,
+    #[serde(default)]
+    pub nacp_version: Option<String>,
     pub requires_reboot: bool,
 }
 
@@ -117,10 +123,22 @@ pub fn diff_updates(registry: &PackageRegistry, installed: &InstalledManifest) -
                 .iter()
                 .find(|r| r.id == spec.id)
                 .map(|r| r.version.clone());
-            let needs_update = match &cur {
-                Some(v) if v == "installed" => false,
-                Some(v) => normalize_version(v) != normalize_version(&spec.version),
-                None => false,
+            let needs_update = if spec.unreleased {
+                false
+            } else {
+                match &cur {
+                    Some(v) if v == "installed" => false,
+                    Some(v) => {
+                        let cur_n = normalize_version(v);
+                        let latest_n = normalize_version(&spec.version);
+                        !cur_n.eq_ignore_ascii_case(latest_n)
+                            && !spec
+                                .nacp_versions
+                                .iter()
+                                .any(|nv| normalize_version(nv).eq_ignore_ascii_case(cur_n))
+                    }
+                    None => false,
+                }
             };
             UpdateItem {
                 spec: spec.clone(),
@@ -129,6 +147,77 @@ pub fn diff_updates(registry: &PackageRegistry, installed: &InstalledManifest) -
             }
         })
         .collect()
+}
+
+/// Refreshes package versions and release availability against GitHub Releases (best-effort, short timeout).
+pub fn refresh_registry_from_github(reg: &mut PackageRegistry) {
+    use std::collections::HashMap;
+    use std::time::Duration;
+
+    let agent = ureq::AgentBuilder::new()
+        .timeout_connect(Duration::from_secs(2))
+        .timeout_read(Duration::from_secs(3))
+        .build();
+
+    let mut cache: HashMap<String, Option<(String, Vec<(String, String)>)>> = HashMap::new();
+    for spec in &mut reg.packages {
+        if spec.repo.is_empty() {
+            continue;
+        }
+        let release = cache
+            .entry(spec.repo.clone())
+            .or_insert_with(|| {
+                let api_url = format!("https://api.github.com/repos/{}/releases?per_page=1", spec.repo);
+                let resp = agent
+                    .get(&api_url)
+                    .set("User-Agent", "KansoCompanion/0.2")
+                    .set("Accept", "application/vnd.github+json")
+                    .call()
+                    .ok()?;
+                let val: serde_json::Value = resp.into_json().ok()?;
+                let arr = val.as_array()?;
+                let Some(first) = arr.first() else {
+                    return Some((String::new(), Vec::new()));
+                };
+                let tag = first.get("tag_name")?.as_str()?.to_string();
+                let assets = first
+                    .get("assets")
+                    .and_then(|a| a.as_array())
+                    .map(|list| {
+                        list.iter()
+                            .filter_map(|item| {
+                                Some((
+                                    item.get("name")?.as_str()?.to_string(),
+                                    item.get("browser_download_url")?.as_str()?.to_string(),
+                                ))
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                Some((tag, assets))
+            })
+            .clone();
+
+        let Some((tag, assets)) = release else {
+            continue;
+        };
+        if tag.is_empty() {
+            spec.unreleased = true;
+            continue;
+        }
+        spec.unreleased = false;
+        let tag_clean = normalize_version(&tag);
+        let old_ver = normalize_version(&spec.version);
+        if let Some(old_fname) = spec.url.rsplit('/').next() {
+            let expected_fname = old_fname.replace(old_ver, tag_clean);
+            if let Some((_, dl_url)) = assets.iter().find(|(name, _)| {
+                name.eq_ignore_ascii_case(&expected_fname) || name.eq_ignore_ascii_case(old_fname)
+            }) {
+                spec.version = tag_clean.to_string();
+                spec.url = dl_url.clone();
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -148,27 +237,50 @@ mod tests {
     }
 
     #[test]
-    fn diff_updates_detects_outdated_installed_packages() {
+    fn diff_updates_respects_unreleased_and_nacp_aliases() {
         let reg = load_bundled_registry().unwrap();
         let installed = InstalledManifest {
             packages: vec![
                 InstalledRecord {
                     id: String::from("kanso"),
                     version: String::from("0.1.0"),
+                    nacp_version: None,
+                    requires_reboot: false,
+                },
+                InstalledRecord {
+                    id: String::from("hbmenu"),
+                    version: String::from("3.6.1"),
+                    nacp_version: None,
                     requires_reboot: false,
                 },
                 InstalledRecord {
                     id: String::from("mgba"),
-                    version: String::from("1.0.0"),
+                    version: String::from("0.11-1-d58ea8a-"),
+                    nacp_version: None,
+                    requires_reboot: false,
+                },
+                InstalledRecord {
+                    id: String::from("melonds"),
+                    version: String::from("0.8.3-s2-test"),
+                    nacp_version: None,
+                    requires_reboot: false,
+                },
+                InstalledRecord {
+                    id: String::from("ns2xusbdirect"),
+                    version: String::from("0.4.0-rc14"),
+                    nacp_version: None,
                     requires_reboot: false,
                 },
             ],
         };
         let updates = diff_updates(&reg, &installed);
         let kanso = updates.iter().find(|u| u.spec.id == "kanso").unwrap();
-        assert!(kanso.needs_update);
-        assert_eq!(kanso.installed_version.as_deref(), Some("0.1.0"));
-        let mgba = updates.iter().find(|u| u.spec.id == "mgba").unwrap();
-        assert!(!mgba.needs_update);
+        assert!(!kanso.needs_update, "unreleased kanso must not report a GitHub update");
+        for id in ["hbmenu", "mgba", "melonds"] {
+            let item = updates.iter().find(|u| u.spec.id == id).unwrap();
+            assert!(!item.needs_update, "{id} NACP alias should match latest release");
+        }
+        let usb = updates.iter().find(|u| u.spec.id == "ns2xusbdirect").unwrap();
+        assert!(usb.needs_update);
     }
 }
