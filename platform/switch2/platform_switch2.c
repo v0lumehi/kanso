@@ -95,6 +95,8 @@ typedef struct {
     bool (*poll_cover_decode)(uint32_t*, size_t*, uint32_t*, uint32_t*, size_t*, uint8_t**);
     void (*set_usb_mtp_enabled)(bool);
     bool (*poll_usb_mtp)(int32_t*, uint32_t*, int32_t*, uint64_t*, uint64_t*, uint32_t*, uint32_t*, char*, size_t);
+    uint8_t* (*read_donor_npdm)(uint64_t, size_t*);
+    void (*free_buf)(uint8_t*);
 } CSysVtable;
 
 typedef struct {
@@ -329,6 +331,82 @@ static uint64_t sys_pick_donor_tid(uint64_t game_tid, bool is_switch2) {
     }
     nsExit();
     return best ? best : self_match;
+}
+
+static NcmStorageId infer_storage_from_nca_path(const char* path, NcmStorageId fallback) {
+    if (!path) return fallback;
+    if (strncmp(path, "@SdCardContent", 14) == 0) return NcmStorageId_SdCard;
+    if (strncmp(path, "@UserContent", 12) == 0) return NcmStorageId_BuiltInUser;
+    if (strncmp(path, "@GameCardContent", 16) == 0) return NcmStorageId_GameCard;
+    return fallback;
+}
+
+static uint8_t* sys_read_donor_npdm(uint64_t donor_tid, size_t* out_len) {
+    if (out_len) *out_len = 0;
+    if (donor_tid < 0x0100000000010000ULL) return NULL;
+
+    char path[FS_MAX_PATH] = {0};
+    NcmStorageId storage_id = NcmStorageId_BuiltInUser;
+    bool resolved = false;
+
+    if (R_SUCCEEDED(lrInitialize())) {
+        LrRegisteredLocationResolver reg;
+        if (R_SUCCEEDED(lrOpenRegisteredLocationResolver(&reg))) {
+            if (R_SUCCEEDED(lrRegLrResolveProgramPath(&reg, donor_tid, path)) && path[0] != '\0') {
+                storage_id = infer_storage_from_nca_path(path, NcmStorageId_BuiltInUser);
+                resolved = true;
+            }
+            serviceClose(&reg.s);
+        }
+        if (!resolved) {
+            static const NcmStorageId storages[3] = {
+                NcmStorageId_SdCard,
+                NcmStorageId_BuiltInUser,
+                NcmStorageId_GameCard
+            };
+            for (int i = 0; i < 3 && !resolved; i++) {
+                LrLocationResolver lr;
+                if (R_SUCCEEDED(lrOpenLocationResolver(storages[i], &lr))) {
+                    if (R_SUCCEEDED(lrLrResolveProgramPath(&lr, donor_tid, path)) && path[0] != '\0') {
+                        storage_id = infer_storage_from_nca_path(path, storages[i]);
+                        resolved = true;
+                    }
+                    serviceClose(&lr.s);
+                }
+            }
+        }
+        lrExit();
+    }
+    if (!resolved || path[0] == '\0') return NULL;
+
+    uint8_t* out_buf = NULL;
+    if (R_SUCCEEDED(fsldrInitialize())) {
+        FsCodeInfo code_info;
+        FsFileSystem code_fs;
+        if (R_SUCCEEDED(fsldrOpenCodeFileSystem(&code_info, donor_tid, storage_id, path, FsContentAttributes_None, &code_fs))) {
+            FsFile file;
+            if (R_SUCCEEDED(fsFsOpenFile(&code_fs, "/main.npdm", FsOpenMode_Read, &file))) {
+                s64 sz = 0;
+                if (R_SUCCEEDED(fsFileGetSize(&file, &sz)) && sz >= 0x80 && sz <= 0x4000) {
+                    uint8_t* tmp = (uint8_t*)malloc((size_t)sz);
+                    if (tmp) {
+                        u64 got = 0;
+                        if (R_SUCCEEDED(fsFileRead(&file, 0, tmp, (u64)sz, FsReadOption_None, &got)) &&
+                            got >= 0x80 && memcmp(tmp, "META", 4) == 0) {
+                            out_buf = tmp;
+                            if (out_len) *out_len = (size_t)got;
+                        } else {
+                            free(tmp);
+                        }
+                    }
+                }
+                fsFileClose(&file);
+            }
+            fsFsClose(&code_fs);
+        }
+        fsldrExit();
+    }
+    return out_buf;
 }
 
 static int32_t sys_launch_application(uint64_t title_id) {
@@ -738,7 +816,8 @@ int main(int argc, char* argv[]) {
         sys_log, sys_current_program_id, sys_launch_application, sys_launch_homebrew, sys_request_exit,
         sys_start_unpack, sys_poll_unpack, sys_cancel_unpack, sys_pick_donor_tid,
         sys_submit_cover_decode, sys_poll_cover_decode,
-        kanso_usb_mtp_set_enabled, kanso_usb_mtp_poll
+        kanso_usb_mtp_set_enabled, kanso_usb_mtp_poll,
+        sys_read_donor_npdm, fs_free_buf
     };
     GlApi gl_api;
     fill_gles_api(&gl_api);

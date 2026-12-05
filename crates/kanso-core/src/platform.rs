@@ -174,4 +174,8 @@ pub trait PlatformSys {
     fn poll_usb_mtp(&self) -> UsbMtpStatus {
         UsbMtpStatus::default()
     }
+    /// Reads the clean signed `main.npdm` of an installed donor Title ID (`0x01...` / `0x04...`).
+    fn read_donor_npdm(&self, _donor_tid: u64) -> Option<Vec<u8>> {
+        None
+    }
 }

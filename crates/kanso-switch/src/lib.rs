@@ -140,6 +140,8 @@ pub struct CSysVtable {
         *mut c_char,
         usize,
     ) -> bool,
+    pub read_donor_npdm: unsafe extern "C" fn(u64, *mut usize) -> *mut u8,
+    pub free_buf: unsafe extern "C" fn(*mut u8),
 }
 
 #[repr(C)]
@@ -463,6 +465,22 @@ impl PlatformSys for CSysBridge {
             speed_kbs,
             files_received,
             name,
+        }
+    }
+    fn read_donor_npdm(&self, donor_tid: u64) -> Option<Vec<u8>> {
+        let mut len = 0usize;
+        unsafe {
+            let ptr = (self.0.read_donor_npdm)(donor_tid, &mut len);
+            if ptr.is_null() {
+                return None;
+            }
+            let data = if len > 0 {
+                Some(core::slice::from_raw_parts(ptr, len).to_vec())
+            } else {
+                None
+            };
+            (self.0.free_buf)(ptr);
+            data
         }
     }
 }
