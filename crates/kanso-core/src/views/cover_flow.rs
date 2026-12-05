@@ -1,9 +1,8 @@
 //! NX2Apple iOS Cover Flow view (`CoverFlowView`):
 //! GPU-blurred cover backdrop, "YOUR GAMES  1 of N" top bar, 3D perspective carousel
 //! (`stride = cover * 0.64`, `rotY = -near * 24 deg`, `scale = 1 - |near| * 0.22`),
-//! centered 32px title + status + Play & Settings pills.
+//! and centered 32px title symmetrically aligned between header and footer.
 
-use alloc::format;
 use alloc::vec::Vec;
 
 use crate::draw::{DrawCmd, DrawList, GradientDir, Rect, TextAlign, TextureId};
@@ -34,7 +33,6 @@ pub fn draw_cover_flow(
     selected: usize,
     flow_pos: f32,
     top_focus: Option<usize>,
-    action_focus: Option<usize>,
 ) -> CoverFlowHits {
     let w = dl.width;
     let h = dl.height;
@@ -98,14 +96,20 @@ pub fn draw_cover_flow(
         };
     }
 
-    // 3. Carousel Geometry (matching CoverFlowView.swift, adaptive for Handheld 864p vs Docked 1080p+)
+    // 3. Carousel Geometry (symmetrically centered vertically between header and footer)
     let compact = h < 960.0;
     let raw_w = (w * 0.44).clamp(460.0, 820.0);
-    let cover_h = (raw_w * 9.0 / 16.0).min(if compact { h * 0.39 } else { h * 0.44 });
+    let cover_h = (raw_w * 9.0 / 16.0).min(if compact { h * 0.44 } else { h * 0.46 });
     let cover_w = cover_h * 16.0 / 9.0;
     let stride = cover_w * 0.64;
     let center_x = w * 0.5;
-    let center_y = if compact { h * 0.37 } else { h * 0.42 };
+    let header_bottom = 94.0;
+    let footer_top = h - 76.0;
+    let gap_cover_title = if compact { 26.0 } else { 32.0 };
+    let ref_title_h = 40.0;
+    let ref_stack_h = cover_h + gap_cover_title + ref_title_h;
+    let cover_top = header_bottom + ((footer_top - header_bottom - ref_stack_h) * 0.5).max(16.0);
+    let center_y = cover_top + cover_h * 0.5;
 
     // Draw back-to-front so centered card overlaps neighbours cleanly
     let mut order: Vec<(usize, f32)> = (0..games.len())
@@ -164,7 +168,7 @@ pub fn draw_cover_flow(
         if dist < 0.35 {
             let flat = Rect::new(cx - card_w * 0.5, cy - card_h * 0.5, card_w, card_h);
             draw_status_chip(dl, fonts, flat.x + 14.0, flat.y + 14.0, game, false);
-            if top_focus.is_none() && action_focus.is_none() {
+            if top_focus.is_none() {
                 dl.stroked_rect(
                     flat,
                     card_radius,
@@ -190,8 +194,8 @@ pub fn draw_cover_flow(
         card_hits.push((idx, Rect::new(cx - card_w * 0.5, cy - card_h * 0.5, card_w, card_h)));
     }
 
-    // 4. Centered Title, Metadata & Action Pills under the Cover Flow deck
-    let info_y = center_y + cover_h * 0.5 + if compact { 20.0 } else { 34.0 };
+    // 4. Centered Title under the Cover Flow deck
+    let info_y = center_y + cover_h * 0.5 + gap_cover_title;
     let game = &games[selected];
 
     let title_lines = fonts.layout_lines(&game.title, console::TITLE_SIZE, -0.6, FontWeight::ExtraBold, 860.0, 2);
@@ -211,87 +215,11 @@ pub fn draw_cover_flow(
         ty += 38.0;
     }
 
-    let meta = if game.version.is_empty() {
-        format!("{}  ·  {}", game.kind.label(), game.format.label())
-    } else {
-        format!(
-            "{}  ·  {}  ·  {}",
-            game.version,
-            game.kind.label(),
-            game.format.label()
-        )
-    };
-    dl.text_box(
-        meta,
-        center_x - 360.0,
-        ty + 4.0,
-        console::CALLOUT_SIZE,
-        0.0,
-        color::TEXT_SECONDARY,
-        720.0,
-        1,
-        TextAlign::Center,
-    );
-
-    // Cream Play/Unpack pill + Details pill centered underneath
-    let pill_y = ty + if compact { 32.0 } else { 40.0 };
-    let play_w = 210.0;
-    let details_w = 180.0;
-    let pill_h = 52.0;
-    let total_w = play_w + space::M + details_w;
-    let play_rect = Rect::new(center_x - total_w * 0.5, pill_y, play_w, pill_h);
-    let details_rect = Rect::new(play_rect.right() + space::M, pill_y, details_w, pill_h);
-
     let play_label = if game.status == GameStatus::Ready {
         "Play"
     } else {
         "Unpack"
     };
-    dl.rect(play_rect, pill_h * 0.5, color::ACCENT);
-    if action_focus == Some(0) {
-        dl.stroked_rect(
-            Rect::new(play_rect.x - 4.0, play_rect.y - 4.0, play_rect.w + 8.0, play_rect.h + 8.0),
-            (pill_h + 8.0) * 0.5,
-            Color::rgba_u8(0, 0, 0, 0),
-            color::ACCENT,
-            console::FOCUS_RING,
-        );
-    }
-    let play_ty = fonts.center_y_in(play_rect.y, play_rect.h, console::BODY_SIZE, FontWeight::SemiBold);
-    dl.text_weighted(
-        play_label,
-        play_rect.x,
-        play_ty,
-        console::BODY_SIZE,
-        0.0,
-        FontWeight::SemiBold,
-        color::ACCENT_ON,
-        play_rect.w,
-        1,
-        TextAlign::Center,
-    );
-
-    let details_focused = action_focus == Some(1);
-    dl.stroked_rect(
-        details_rect,
-        pill_h * 0.5,
-        if details_focused { color::SURFACE_RAISED } else { color::GLASS_FILL },
-        if details_focused { color::ACCENT } else { color::GLASS_BORDER },
-        if details_focused { console::FOCUS_RING } else { 1.0 },
-    );
-    let details_ty = fonts.center_y_in(details_rect.y, details_rect.h, console::BODY_SIZE, FontWeight::SemiBold);
-    dl.text_weighted(
-        "Game Details",
-        details_rect.x,
-        details_ty,
-        console::BODY_SIZE,
-        0.0,
-        FontWeight::SemiBold,
-        color::TEXT_PRIMARY,
-        details_rect.w,
-        1,
-        TextAlign::Center,
-    );
 
     // 5. Bottom Hint Bar
     let hints = draw_hint_bar(
@@ -327,8 +255,8 @@ pub fn draw_cover_flow(
         top_bar,
         apps_pill: hints.left.get(2).copied(),
         settings_pill: hints.right.first().copied(),
-        play_pill: play_rect,
-        details_pill: details_rect,
+        play_pill: hints.left.first().copied().unwrap_or_default(),
+        details_pill: hints.left.get(1).copied().unwrap_or_default(),
         cards: card_hits,
     }
 }

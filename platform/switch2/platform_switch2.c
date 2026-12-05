@@ -90,6 +90,8 @@ typedef struct {
     bool (*poll_unpack)(int32_t*, uint64_t*, uint64_t*, char*, size_t, char*, size_t, char*, size_t);
     void (*cancel_unpack)(void);
     uint64_t (*pick_donor_tid)(uint64_t, bool);
+    bool (*submit_cover_decode)(uint32_t, size_t, const char*, const uint8_t*, size_t);
+    bool (*poll_cover_decode)(uint32_t*, size_t*, uint32_t*, uint32_t*, size_t*, uint8_t**);
 } CSysVtable;
 
 typedef struct {
@@ -115,6 +117,7 @@ typedef struct {
 extern void* kanso_create(const CFsVtable* fs_vt, const CSysVtable* sys_vt, const GlApi* gl);
 extern void kanso_frame(void* ctx, const CFrameInput* input);
 extern void kanso_destroy(void* ctx);
+extern uint8_t* kanso_decode_image_rgba(const uint8_t* bytes, size_t len, uint32_t* out_w, uint32_t* out_h, size_t* out_len);
 
 static bool g_should_exit = false;
 
@@ -151,11 +154,17 @@ static void fs_read_dir(const char* path, void* ctx, void (*cb)(void*, const cha
     struct dirent* ent;
     while ((ent = readdir(d)) != NULL) {
         if (strcmp(ent->d_name, ".") == 0 || strcmp(ent->d_name, "..") == 0) continue;
-        char full[1280];
-        snprintf(full, sizeof(full), "%s/%s", p, ent->d_name);
-        struct stat st;
-        if (stat(full, &st) == 0) {
-            cb(ctx, ent->d_name, S_ISDIR(st.st_mode), (uint64_t)st.st_size);
+        if (ent->d_type == DT_DIR) {
+            cb(ctx, ent->d_name, true, 0);
+        } else if (ent->d_type == DT_REG || ent->d_type == DT_LNK) {
+            cb(ctx, ent->d_name, false, 0);
+        } else {
+            char full[1280];
+            snprintf(full, sizeof(full), "%s/%s", p, ent->d_name);
+            struct stat st;
+            if (stat(full, &st) == 0) {
+                cb(ctx, ent->d_name, S_ISDIR(st.st_mode), (uint64_t)st.st_size);
+            }
         }
     }
     closedir(d);
@@ -467,6 +476,135 @@ static void sys_cancel_unpack(void) {
     g_unpack_cancel = 1;
 }
 
+static Mutex g_cover_mtx;
+static CondVar g_cover_cv;
+static Thread g_cover_thread;
+static bool g_cover_thread_alive = false;
+static bool g_cover_stop = false;
+static bool g_cover_busy = false;
+static bool g_cover_job_pending = false;
+static uint32_t g_cover_job_gen = 0;
+static size_t g_cover_job_slot = 0;
+static char g_cover_job_path[1024];
+static uint8_t* g_cover_job_embedded = NULL;
+static size_t g_cover_job_embedded_len = 0;
+static bool g_cover_result_ready = false;
+static uint32_t g_cover_res_gen = 0;
+static size_t g_cover_res_slot = 0;
+static uint32_t g_cover_res_w = 0;
+static uint32_t g_cover_res_h = 0;
+static uint8_t* g_cover_res_ptr = NULL;
+static size_t g_cover_res_len = 0;
+
+static void cover_worker_fn(void* arg) {
+    (void)arg;
+    for (;;) {
+        mutexLock(&g_cover_mtx);
+        while (!g_cover_job_pending && !g_cover_stop) {
+            condvarWait(&g_cover_cv, &g_cover_mtx);
+        }
+        if (g_cover_stop) {
+            mutexUnlock(&g_cover_mtx);
+            break;
+        }
+        uint32_t gen = g_cover_job_gen;
+        size_t slot = g_cover_job_slot;
+        char path[1024];
+        snprintf(path, sizeof(path), "%s", g_cover_job_path);
+        uint8_t* embedded = g_cover_job_embedded;
+        size_t embedded_len = g_cover_job_embedded_len;
+        g_cover_job_embedded = NULL;
+        g_cover_job_embedded_len = 0;
+        g_cover_job_pending = false;
+        mutexUnlock(&g_cover_mtx);
+
+        uint32_t w = 0, h = 0;
+        size_t out_len = 0;
+        uint8_t* rgba = NULL;
+
+        if (path[0]) {
+            size_t file_len = 0;
+            uint8_t* raw = fs_read_file(path, &file_len);
+            if (raw) {
+                if (file_len > 0) {
+                    rgba = kanso_decode_image_rgba(raw, file_len, &w, &h, &out_len);
+                }
+                free(raw);
+            }
+        }
+        if (!rgba && embedded && embedded_len > 0) {
+            rgba = kanso_decode_image_rgba(embedded, embedded_len, &w, &h, &out_len);
+        }
+        if (embedded) {
+            free(embedded);
+        }
+
+        mutexLock(&g_cover_mtx);
+        if (g_cover_res_ptr) {
+            free(g_cover_res_ptr);
+        }
+        g_cover_res_gen = gen;
+        g_cover_res_slot = slot;
+        g_cover_res_w = w;
+        g_cover_res_h = h;
+        g_cover_res_ptr = rgba;
+        g_cover_res_len = out_len;
+        g_cover_busy = false;
+        g_cover_result_ready = true;
+        mutexUnlock(&g_cover_mtx);
+    }
+}
+
+static bool sys_submit_cover_decode(uint32_t gen, size_t slot, const char* path, const uint8_t* embedded, size_t embedded_len) {
+    mutexLock(&g_cover_mtx);
+    if (!g_cover_thread_alive || g_cover_busy || g_cover_job_pending || g_cover_result_ready) {
+        mutexUnlock(&g_cover_mtx);
+        return false;
+    }
+    uint8_t* emb_copy = NULL;
+    if (embedded && embedded_len > 0) {
+        emb_copy = (uint8_t*)malloc(embedded_len);
+        if (emb_copy) {
+            memcpy(emb_copy, embedded, embedded_len);
+        }
+    }
+    g_cover_job_gen = gen;
+    g_cover_job_slot = slot;
+    if (path && path[0]) {
+        snprintf(g_cover_job_path, sizeof(g_cover_job_path), "%s", path);
+    } else {
+        g_cover_job_path[0] = '\0';
+    }
+    g_cover_job_embedded = emb_copy;
+    g_cover_job_embedded_len = emb_copy ? embedded_len : 0;
+    g_cover_busy = true;
+    g_cover_job_pending = true;
+    condvarWakeOne(&g_cover_cv);
+    mutexUnlock(&g_cover_mtx);
+    return true;
+}
+
+static bool sys_poll_cover_decode(uint32_t* out_gen, size_t* out_slot, uint32_t* out_w, uint32_t* out_h, size_t* out_len, uint8_t** out_ptr) {
+    mutexLock(&g_cover_mtx);
+    if (!g_cover_result_ready) {
+        mutexUnlock(&g_cover_mtx);
+        return false;
+    }
+    if (out_gen) *out_gen = g_cover_res_gen;
+    if (out_slot) *out_slot = g_cover_res_slot;
+    if (out_w) *out_w = g_cover_res_w;
+    if (out_h) *out_h = g_cover_res_h;
+    if (out_len) *out_len = g_cover_res_len;
+    if (out_ptr) *out_ptr = g_cover_res_ptr;
+    g_cover_res_ptr = NULL;
+    g_cover_res_len = 0;
+    g_cover_res_w = 0;
+    g_cover_res_h = 0;
+    g_cover_result_ready = false;
+    mutexUnlock(&g_cover_mtx);
+    return true;
+}
+
 static void fill_gles_api(GlApi* t) {
     memset(t, 0, sizeof(*t));
     t->is_gles = true;
@@ -581,9 +719,19 @@ int main(int argc, char* argv[]) {
         fs_write_file, fs_create_dir_all, fs_remove_file, fs_remove_dir_all, fs_rename
     };
     mutexInit(&g_unpack_mtx);
+    mutexInit(&g_cover_mtx);
+    condvarInit(&g_cover_cv);
+    if (R_SUCCEEDED(threadCreate(&g_cover_thread, cover_worker_fn, NULL, NULL, 0x40000, 0x32, -2))) {
+        if (R_SUCCEEDED(threadStart(&g_cover_thread))) {
+            g_cover_thread_alive = true;
+        } else {
+            threadClose(&g_cover_thread);
+        }
+    }
     CSysVtable sys_vt = {
         sys_log, sys_current_program_id, sys_launch_application, sys_launch_homebrew, sys_request_exit,
-        sys_start_unpack, sys_poll_unpack, sys_cancel_unpack, sys_pick_donor_tid
+        sys_start_unpack, sys_poll_unpack, sys_cancel_unpack, sys_pick_donor_tid,
+        sys_submit_cover_decode, sys_poll_cover_decode
     };
     GlApi gl_api;
     fill_gles_api(&gl_api);
@@ -755,6 +903,23 @@ int main(int argc, char* argv[]) {
         eglSwapBuffers(display, surface);
     }
 
+    if (g_cover_thread_alive) {
+        mutexLock(&g_cover_mtx);
+        g_cover_stop = true;
+        condvarWakeOne(&g_cover_cv);
+        mutexUnlock(&g_cover_mtx);
+        threadWaitForExit(&g_cover_thread);
+        threadClose(&g_cover_thread);
+        g_cover_thread_alive = false;
+    }
+    if (g_cover_job_embedded) {
+        free(g_cover_job_embedded);
+        g_cover_job_embedded = NULL;
+    }
+    if (g_cover_res_ptr) {
+        free(g_cover_res_ptr);
+        g_cover_res_ptr = NULL;
+    }
     if (g_unpack_thread_alive) {
         g_unpack_cancel = 1;
         threadWaitForExit(&g_unpack_thread);

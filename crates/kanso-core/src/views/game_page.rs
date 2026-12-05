@@ -48,7 +48,7 @@ impl GameTab {
 
 pub struct GamePageHits {
     pub tabs: [Rect; 3],
-    pub rows: Vec<Rect>,
+    pub rows: Vec<(usize, Rect)>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -218,15 +218,18 @@ pub fn draw_game_page(
             } else {
                 ("Play Game", "Direct homebrew / package action")
             };
-            row_hits.push(draw_grouped_row(
-                dl,
-                fonts,
-                Rect::new(right_x, cy, right_w, console::ROW_HEIGHT),
-                play_title,
-                play_sub,
-                Some("A"),
-                focused_row == 0,
-                false,
+            row_hits.push((
+                0,
+                draw_grouped_row(
+                    dl,
+                    fonts,
+                    Rect::new(right_x, cy, right_w, console::ROW_HEIGHT),
+                    play_title,
+                    play_sub,
+                    Some("A"),
+                    focused_row == 0,
+                    false,
+                ),
             ));
             cy += console::ROW_HEIGHT + space::S;
 
@@ -243,117 +246,168 @@ pub fn draw_game_page(
                     launch_mode.label(),
                 )
             };
-            row_hits.push(draw_grouped_row(
-                dl,
-                fonts,
-                Rect::new(right_x, cy, right_w, console::ROW_HEIGHT),
-                mode_title,
-                mode_sub,
-                Some(mode_val),
-                focused_row == 1,
-                false,
+            row_hits.push((
+                1,
+                draw_grouped_row(
+                    dl,
+                    fonts,
+                    Rect::new(right_x, cy, right_w, console::ROW_HEIGHT),
+                    mode_title,
+                    mode_sub,
+                    Some(mode_val),
+                    focused_row == 1,
+                    false,
+                ),
             ));
             cy += console::ROW_HEIGHT + space::S;
 
             let mod_summary = match &game.mods {
-                Some(m) => format!("{} RomFS  ·  {} ExeFS IPS", m.romfs_files, m.exefs_patches),
+                Some(m) => {
+                    let en = m.enabled_count();
+                    let tot = m.items.len();
+                    if en == 0 {
+                        format!("Disabled ({tot} installed)")
+                    } else {
+                        format!("{en} of {tot} active")
+                    }
+                }
                 None => String::from("None detected"),
             };
-            row_hits.push(draw_grouped_row(
-                dl,
-                fonts,
-                Rect::new(right_x, cy, right_w, console::ROW_HEIGHT),
-                "Mods & Patches",
-                game.mods.as_ref().map(|m| m.mod_dir.as_str()).unwrap_or("Place mods in /kanso/<tid>/mods/"),
-                Some(mod_summary.as_str()),
-                focused_row == 2,
-                false,
+            row_hits.push((
+                2,
+                draw_grouped_row(
+                    dl,
+                    fonts,
+                    Rect::new(right_x, cy, right_w, console::ROW_HEIGHT),
+                    "Mods & Patches",
+                    game.mods.as_ref().map(|m| m.mod_dir.as_str()).unwrap_or("Place mods in /kanso/<tid>/mods/"),
+                    Some(mod_summary.as_str()),
+                    focused_row == 2,
+                    false,
+                ),
             ));
         }
         GameTab::Mods => {
-            let mod_dir = game
-                .mods
-                .as_ref()
-                .map(|m| m.mod_dir.as_str())
-                .unwrap_or("No mod folder found");
-            let rom_count = format!(
-                "{} file(s)",
-                game.mods.as_ref().map(|m| m.romfs_files).unwrap_or(0)
-            );
-            let ips_count = format!(
-                "{} patch(es)",
-                game.mods.as_ref().map(|m| m.exefs_patches).unwrap_or(0)
-            );
-            row_hits.push(draw_grouped_row(
-                dl,
-                fonts,
-                Rect::new(right_x, cy, right_w, console::ROW_HEIGHT),
-                "Active Mod Folder",
-                mod_dir,
-                Some(if game.mods.is_some() { "Detected" } else { "Empty" }),
-                focused_row == 0,
-                false,
-            ));
-            cy += console::ROW_HEIGHT + space::S;
-            row_hits.push(draw_grouped_row(
-                dl,
-                fonts,
-                Rect::new(right_x, cy, right_w, console::ROW_HEIGHT),
-                "RomFS Overlays",
-                "UE4 .pak / loose RomFS mods layered before launch",
-                Some(rom_count.as_str()),
-                focused_row == 1,
-                false,
-            ));
-            cy += console::ROW_HEIGHT + space::S;
-            row_hits.push(draw_grouped_row(
-                dl,
-                fonts,
-                Rect::new(right_x, cy, right_w, console::ROW_HEIGHT),
-                "ExeFS IPS Patches",
-                "Copied to /kaihen/exefs_patches/kanso/ when staged",
-                Some(ips_count.as_str()),
-                focused_row == 2,
-                false,
-            ));
+            if let Some(mods) = &game.mods {
+                let step = console::ROW_HEIGHT + space::S;
+                let max_list_h = (hint_y - 20.0 - cy).max(console::ROW_HEIGHT);
+                let max_vis = (((max_list_h + space::S) / step) as usize).max(1);
+                let total_rows = mods.items.len() + 1;
+                let start = if total_rows <= max_vis {
+                    0
+                } else {
+                    focused_row
+                        .saturating_sub(max_vis / 2)
+                        .min(total_rows - max_vis)
+                };
+                let end = (start + max_vis).min(total_rows);
+
+                for row_idx in start..end {
+                    let r = Rect::new(right_x, cy, right_w, console::ROW_HEIGHT);
+                    if row_idx == 0 {
+                        let enabled = mods.enabled_count();
+                        let total = mods.items.len();
+                        let status_val = if enabled == 0 {
+                            String::from("OFF")
+                        } else if enabled == total {
+                            String::from("ON")
+                        } else {
+                            format!("{enabled}/{total} ON")
+                        };
+                        let sub = format!("{}  ·  {} of {} active", mods.mod_dir, enabled, total);
+                        row_hits.push((
+                            0,
+                            draw_grouped_row(
+                                dl,
+                                fonts,
+                                r,
+                                "All Mods & Patches",
+                                &sub,
+                                Some(&status_val),
+                                focused_row == 0,
+                                false,
+                            ),
+                        ));
+                    } else if let Some(item) = mods.items.get(row_idx - 1) {
+                        let val = if item.enabled { "ON" } else { "OFF" };
+                        row_hits.push((
+                            row_idx,
+                            draw_grouped_row(
+                                dl,
+                                fonts,
+                                r,
+                                &item.name,
+                                &item.subtitle,
+                                Some(val),
+                                focused_row == row_idx,
+                                false,
+                            ),
+                        ));
+                    }
+                    cy += step;
+                }
+            } else {
+                row_hits.push((
+                    0,
+                    draw_grouped_row(
+                        dl,
+                        fonts,
+                        Rect::new(right_x, cy, right_w, console::ROW_HEIGHT),
+                        "No Mods Installed",
+                        "Place mods in /kanso/<tid>/mods/ or exefs_patches/",
+                        Some("Empty"),
+                        focused_row == 0,
+                        false,
+                    ),
+                ));
+            }
         }
         GameTab::Launch => {
             let is_rom = game.format == crate::library::GameFormat::Rom;
-            row_hits.push(draw_grouped_row(
-                dl,
-                fonts,
-                Rect::new(right_x, cy, right_w, console::ROW_HEIGHT),
-                if is_rom { "Emulator Preference" } else { "Launch Mode" },
-                if is_rom {
-                    "Cycle Auto / Standalone Emulator / RetroArch Core"
-                } else {
-                    "Cycle Auto / Direct NUP Loader / kaiHEN LayeredFS"
-                },
-                Some(if is_rom { launch_mode.rom_label() } else { launch_mode.label() }),
-                focused_row == 0,
-                false,
+            row_hits.push((
+                0,
+                draw_grouped_row(
+                    dl,
+                    fonts,
+                    Rect::new(right_x, cy, right_w, console::ROW_HEIGHT),
+                    if is_rom { "Emulator Preference" } else { "Launch Mode" },
+                    if is_rom {
+                        "Cycle Auto / Standalone Emulator / RetroArch Core"
+                    } else {
+                        "Cycle Auto / Direct NUP Loader / kaiHEN LayeredFS"
+                    },
+                    Some(if is_rom { launch_mode.rom_label() } else { launch_mode.label() }),
+                    focused_row == 0,
+                    false,
+                ),
             ));
             cy += console::ROW_HEIGHT + space::S;
-            row_hits.push(draw_grouped_row(
-                dl,
-                fonts,
-                Rect::new(right_x, cy, right_w, console::ROW_HEIGHT),
-                "Donor Title ID",
-                "Target installed title replaced via kaiHEN LayeredFS",
-                Some(donor_tid),
-                focused_row == 1,
-                false,
+            row_hits.push((
+                1,
+                draw_grouped_row(
+                    dl,
+                    fonts,
+                    Rect::new(right_x, cy, right_w, console::ROW_HEIGHT),
+                    "Donor Title ID",
+                    "Target installed title replaced via kaiHEN LayeredFS",
+                    Some(donor_tid),
+                    focused_row == 1,
+                    false,
+                ),
             ));
             cy += console::ROW_HEIGHT + space::S;
-            row_hits.push(draw_grouped_row(
-                dl,
-                fonts,
-                Rect::new(right_x, cy, right_w, console::ROW_HEIGHT),
-                "Restore Previous LayeredFS State",
-                "Moves staged files back from /kaihen/contents/ safely",
-                Some("Run"),
-                focused_row == 2,
-                false,
+            row_hits.push((
+                2,
+                draw_grouped_row(
+                    dl,
+                    fonts,
+                    Rect::new(right_x, cy, right_w, console::ROW_HEIGHT),
+                    "Restore Previous LayeredFS State",
+                    "Moves staged files back from /kaihen/contents/ safely",
+                    Some("Run"),
+                    focused_row == 2,
+                    false,
+                ),
             ));
             if !game.redundant_packages.is_empty() {
                 cy += console::ROW_HEIGHT + space::S;
@@ -361,15 +415,18 @@ pub fn draw_game_page(
                     "{} redundant archive(s) — game is already unpacked",
                     game.redundant_packages.len()
                 );
-                row_hits.push(draw_grouped_row(
-                    dl,
-                    fonts,
-                    Rect::new(right_x, cy, right_w, console::ROW_HEIGHT),
-                    "Delete Source Packages",
-                    sub.as_str(),
-                    Some("Free Space"),
-                    focused_row == 3,
-                    true,
+                row_hits.push((
+                    3,
+                    draw_grouped_row(
+                        dl,
+                        fonts,
+                        Rect::new(right_x, cy, right_w, console::ROW_HEIGHT),
+                        "Delete Source Packages",
+                        sub.as_str(),
+                        Some("Free Space"),
+                        focused_row == 3,
+                        true,
+                    ),
                 ));
             }
         }
@@ -389,7 +446,7 @@ pub fn draw_game_page(
             },
             HintItem {
                 key: "A",
-                label: "Select",
+                label: if tab == GameTab::Mods { "Toggle" } else { "Select" },
                 primary: false,
             },
             HintItem {

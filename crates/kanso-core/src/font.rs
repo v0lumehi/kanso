@@ -70,6 +70,10 @@ impl FontAtlas {
         }
     }
 
+    pub fn used_height(&self) -> usize {
+        (self.cursor_y + self.row_height + 2).min(ATLAS_SIZE)
+    }
+
     fn font_for(&self, weight: FontWeight) -> &Font {
         match weight {
             FontWeight::Medium => &self.medium,

@@ -139,6 +139,17 @@ extern "C" fn cb_tick(
 
         host.app.update(&input, &host.fs, &host.sys);
         if let Some(r) = host.renderer.as_mut() {
+            if let Some(total) = host.app.pending_texture_reset.take() {
+                r.reserve_texture_slots(total);
+            }
+            for (slot, img) in host.app.pending_texture_uploads.drain(..) {
+                r.upload_texture_slot(slot, &img);
+            }
+            if host.app.textures_dirty {
+                r.reset_textures();
+                let texs = r.sync_textures(&host.app.cover_images);
+                host.app.apply_synced_textures(texs);
+            }
             r.render(&host.app.draw_list, &mut host.app.fonts, w, h, 0);
         }
     }
@@ -208,6 +219,10 @@ fn render_snapshot(out_path: &str, view: &str, select: usize, is_handheld: bool)
         }
         "gamepage" => {
             app.screen = Screen::GamePage;
+        }
+        "mods" => {
+            app.screen = Screen::GamePage;
+            app.game_tab = kanso_core::views::game_page::GameTab::Mods;
         }
         "settings" => {
             app.screen = Screen::Settings;

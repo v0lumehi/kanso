@@ -66,6 +66,7 @@ pub struct GlRenderer {
     prog_text: Program,
 
     atlas_tex: GLuint,
+    placeholder_tex: GLuint,
     textures: Vec<GLuint>,
     tex_sizes: Vec<(u32, u32)>,
 
@@ -129,7 +130,6 @@ impl GlRenderer {
             (gl.tex_parameteri)(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
             (gl.pixel_storei)(GL_UNPACK_ALIGNMENT, 1);
             let fmt = if g { GL_ALPHA } else { GL_RED };
-            let empty = vec![0u8; ATLAS_SIZE * ATLAS_SIZE];
             (gl.tex_image_2d)(
                 GL_TEXTURE_2D,
                 0,
@@ -139,7 +139,29 @@ impl GlRenderer {
                 0,
                 fmt,
                 GL_UNSIGNED_BYTE,
-                empty.as_ptr() as *const c_void,
+                core::ptr::null(),
+            );
+
+            // 1x1 surface placeholder texture used before progressive covers stream in
+            let mut placeholder_tex = 0;
+            (gl.gen_textures)(1, &mut placeholder_tex);
+            (gl.bind_texture)(GL_TEXTURE_2D, placeholder_tex);
+            (gl.tex_parameteri)(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+            (gl.tex_parameteri)(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+            (gl.tex_parameteri)(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+            (gl.tex_parameteri)(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+            (gl.pixel_storei)(GL_UNPACK_ALIGNMENT, 1);
+            let placeholder_px: [u8; 4] = [0x1A, 0x1A, 0x1D, 0xFF];
+            (gl.tex_image_2d)(
+                GL_TEXTURE_2D,
+                0,
+                GL_RGBA as GLint,
+                1,
+                1,
+                0,
+                GL_RGBA,
+                GL_UNSIGNED_BYTE,
+                placeholder_px.as_ptr() as *const c_void,
             );
 
             // Ping-pong blur FBOs
@@ -185,6 +207,7 @@ impl GlRenderer {
                 prog_blur,
                 prog_text,
                 atlas_tex,
+                placeholder_tex,
                 textures: Vec::new(),
                 tex_sizes: Vec::new(),
                 blur_fbo,
@@ -194,59 +217,103 @@ impl GlRenderer {
         }
     }
 
+    unsafe fn delete_owned_textures(&mut self) {
+        let to_delete: Vec<GLuint> = self
+            .textures
+            .iter()
+            .copied()
+            .filter(|&t| t != 0 && t != self.placeholder_tex)
+            .collect();
+        if !to_delete.is_empty() {
+            (self.gl.delete_textures)(to_delete.len() as GLsizei, to_delete.as_ptr());
+        }
+        self.textures.clear();
+        self.tex_sizes.clear();
+        self.last_blur_src = None;
+    }
+
+    unsafe fn create_rgba_texture(&self, img: &RgbaImage) -> GLuint {
+        let mut tex = 0;
+        (self.gl.gen_textures)(1, &mut tex);
+        (self.gl.bind_texture)(GL_TEXTURE_2D, tex);
+        (self.gl.tex_parameteri)(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        (self.gl.tex_parameteri)(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        (self.gl.tex_parameteri)(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        (self.gl.tex_parameteri)(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        (self.gl.pixel_storei)(GL_UNPACK_ALIGNMENT, 1);
+        (self.gl.tex_image_2d)(
+            GL_TEXTURE_2D,
+            0,
+            GL_RGBA as GLint,
+            img.width as GLsizei,
+            img.height as GLsizei,
+            0,
+            GL_RGBA,
+            GL_UNSIGNED_BYTE,
+            img.pixels.as_ptr() as *const c_void,
+        );
+        if img.width >= 64 && img.height >= 64 {
+            if let Some(gen_mip) = self.gl.generate_mipmap {
+                while (self.gl.get_error)() != 0 {}
+                gen_mip(GL_TEXTURE_2D);
+                if (self.gl.get_error)() == 0 {
+                    (self.gl.tex_parameteri)(
+                        GL_TEXTURE_2D,
+                        GL_TEXTURE_MIN_FILTER,
+                        GL_LINEAR_MIPMAP_LINEAR,
+                    );
+                }
+            }
+        }
+        tex
+    }
+
     pub fn reset_textures(&mut self) {
         unsafe {
-            if !self.textures.is_empty() {
-                (self.gl.delete_textures)(self.textures.len() as GLsizei, self.textures.as_ptr());
-                self.textures.clear();
-                self.tex_sizes.clear();
+            self.delete_owned_textures();
+        }
+    }
+
+    pub fn reserve_texture_slots(&mut self, count: usize) {
+        unsafe {
+            self.delete_owned_textures();
+        }
+        self.textures = vec![self.placeholder_tex; count];
+        self.tex_sizes = vec![(1, 1); count];
+    }
+
+    pub fn upload_texture_slot(&mut self, slot: usize, img: &RgbaImage) {
+        if slot >= self.textures.len() {
+            self.textures.resize(slot + 1, self.placeholder_tex);
+            self.tex_sizes.resize(slot + 1, (1, 1));
+        }
+        unsafe {
+            let old = self.textures[slot];
+            if old != 0 && old != self.placeholder_tex {
+                (self.gl.delete_textures)(1, &old);
+                if self.last_blur_src == Some(old) {
+                    self.last_blur_src = None;
+                }
             }
-            self.last_blur_src = None;
+            let tex = self.create_rgba_texture(img);
+            self.textures[slot] = tex;
+            self.tex_sizes[slot] = (img.width, img.height);
+            if self.last_blur_src == Some(self.placeholder_tex) {
+                self.last_blur_src = None;
+            }
         }
     }
 
     pub fn sync_textures(&mut self, images: &[RgbaImage]) -> Vec<TextureId> {
-        if self.textures.len() == images.len() {
+        if self.textures.len() == images.len()
+            && self.textures.iter().all(|&t| t != 0 && t != self.placeholder_tex)
+        {
             return (0..self.textures.len()).map(|i| TextureId(i as u32)).collect();
         }
         unsafe {
-            if !self.textures.is_empty() {
-                (self.gl.delete_textures)(self.textures.len() as GLsizei, self.textures.as_ptr());
-                self.textures.clear();
-                self.tex_sizes.clear();
-            }
-            self.last_blur_src = None;
+            self.delete_owned_textures();
             for img in images {
-                let mut tex = 0;
-                (self.gl.gen_textures)(1, &mut tex);
-                (self.gl.bind_texture)(GL_TEXTURE_2D, tex);
-                (self.gl.tex_parameteri)(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-                (self.gl.tex_parameteri)(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-                (self.gl.tex_parameteri)(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-                (self.gl.tex_parameteri)(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-                (self.gl.pixel_storei)(GL_UNPACK_ALIGNMENT, 1);
-                (self.gl.tex_image_2d)(
-                    GL_TEXTURE_2D,
-                    0,
-                    GL_RGBA as GLint,
-                    img.width as GLsizei,
-                    img.height as GLsizei,
-                    0,
-                    GL_RGBA,
-                    GL_UNSIGNED_BYTE,
-                    img.pixels.as_ptr() as *const c_void,
-                );
-                if let Some(gen_mip) = self.gl.generate_mipmap {
-                    while (self.gl.get_error)() != 0 {}
-                    gen_mip(GL_TEXTURE_2D);
-                    if (self.gl.get_error)() == 0 {
-                        (self.gl.tex_parameteri)(
-                            GL_TEXTURE_2D,
-                            GL_TEXTURE_MIN_FILTER,
-                            GL_LINEAR_MIPMAP_LINEAR,
-                        );
-                    }
-                }
+                let tex = self.create_rgba_texture(img);
                 self.textures.push(tex);
                 self.tex_sizes.push((img.width, img.height));
             }
@@ -299,6 +366,7 @@ impl GlRenderer {
             }
 
             if fonts.dirty {
+                let upload_h = fonts.used_height().max(1) as GLsizei;
                 (gl.bind_texture)(GL_TEXTURE_2D, self.atlas_tex);
                 (gl.pixel_storei)(GL_UNPACK_ALIGNMENT, 1);
                 let fmt = if gl.is_gles { GL_ALPHA } else { GL_RED };
@@ -308,7 +376,7 @@ impl GlRenderer {
                     0,
                     0,
                     ATLAS_SIZE as GLsizei,
-                    ATLAS_SIZE as GLsizei,
+                    upload_h,
                     fmt,
                     GL_UNSIGNED_BYTE,
                     fonts.pixels.as_ptr() as *const c_void,

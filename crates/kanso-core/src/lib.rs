@@ -10,6 +10,7 @@ pub mod image;
 pub mod layeredfs;
 pub mod library;
 pub mod motion;
+pub mod nso_patch;
 pub mod platform;
 pub mod tokens;
 pub mod views;

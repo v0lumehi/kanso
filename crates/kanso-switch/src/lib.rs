@@ -118,6 +118,15 @@ pub struct CSysVtable {
     ) -> bool,
     pub cancel_unpack: unsafe extern "C" fn(),
     pub pick_donor_tid: unsafe extern "C" fn(u64, bool) -> u64,
+    pub submit_cover_decode: unsafe extern "C" fn(u32, usize, *const c_char, *const u8, usize) -> bool,
+    pub poll_cover_decode: unsafe extern "C" fn(
+        *mut u32,
+        *mut usize,
+        *mut u32,
+        *mut u32,
+        *mut usize,
+        *mut *mut u8,
+    ) -> bool,
 }
 
 #[repr(C)]
@@ -343,6 +352,80 @@ impl PlatformSys for CSysBridge {
             )))
         }
     }
+    fn supports_async_cover_decode(&self) -> bool {
+        true
+    }
+    fn submit_cover_decode(
+        &self,
+        gen: u32,
+        slot: usize,
+        path: Option<&str>,
+        embedded: Option<&[u8]>,
+    ) -> bool {
+        let p = path.map(cstr_buf);
+        let p_ptr = p.as_ref().map_or(core::ptr::null(), |v| v.as_ptr() as *const c_char);
+        let (e_ptr, e_len) = embedded.map_or((core::ptr::null(), 0), |b| (b.as_ptr(), b.len()));
+        unsafe { (self.0.submit_cover_decode)(gen, slot, p_ptr, e_ptr, e_len) }
+    }
+    fn poll_cover_decode(&self) -> Option<(u32, usize, Option<kanso_core::image::RgbaImage>)> {
+        let mut gen = 0u32;
+        let mut slot = 0usize;
+        let mut w = 0u32;
+        let mut h = 0u32;
+        let mut len = 0usize;
+        let mut ptr: *mut u8 = core::ptr::null_mut();
+        let ready = unsafe {
+            (self.0.poll_cover_decode)(&mut gen, &mut slot, &mut w, &mut h, &mut len, &mut ptr)
+        };
+        if !ready {
+            return None;
+        }
+        let img = if !ptr.is_null() && w > 0 && h > 0 && len == (w as usize) * (h as usize) * 4 {
+            let pixels = unsafe { core::slice::from_raw_parts(ptr, len).to_vec() };
+            unsafe { free(ptr as *mut c_void) };
+            Some(kanso_core::image::RgbaImage {
+                width: w,
+                height: h,
+                pixels,
+            })
+        } else {
+            if !ptr.is_null() {
+                unsafe { free(ptr as *mut c_void) };
+            }
+            None
+        };
+        Some((gen, slot, img))
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn kanso_decode_image_rgba(
+    bytes: *const u8,
+    len: usize,
+    out_w: *mut u32,
+    out_h: *mut u32,
+    out_len: *mut usize,
+) -> *mut u8 {
+    if bytes.is_null() || len == 0 || out_w.is_null() || out_h.is_null() || out_len.is_null() {
+        return core::ptr::null_mut();
+    }
+    let slice = core::slice::from_raw_parts(bytes, len);
+    let Some(img) = kanso_core::image::RgbaImage::decode(slice) else {
+        return core::ptr::null_mut();
+    };
+    let byte_len = img.pixels.len();
+    if byte_len == 0 {
+        return core::ptr::null_mut();
+    }
+    let ptr = malloc(byte_len) as *mut u8;
+    if ptr.is_null() {
+        return core::ptr::null_mut();
+    }
+    core::ptr::copy_nonoverlapping(img.pixels.as_ptr(), ptr, byte_len);
+    *out_w = img.width;
+    *out_h = img.height;
+    *out_len = byte_len;
+    ptr
 }
 
 pub struct SwitchContext {
@@ -429,6 +512,12 @@ pub unsafe extern "C" fn kanso_frame(ctx: *mut SwitchContext, input: *const CFra
     };
 
     ctx.app.update(&frame_input, &ctx.fs, &ctx.sys);
+    if let Some(total) = ctx.app.pending_texture_reset.take() {
+        ctx.renderer.reserve_texture_slots(total);
+    }
+    for (slot, img) in ctx.app.pending_texture_uploads.drain(..) {
+        ctx.renderer.upload_texture_slot(slot, &img);
+    }
     if ctx.app.textures_dirty {
         ctx.renderer.reset_textures();
         let texs = ctx.renderer.sync_textures(&ctx.app.cover_images);

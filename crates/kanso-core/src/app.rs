@@ -2,6 +2,7 @@
 
 use alloc::format;
 use alloc::string::String;
+use alloc::vec;
 use alloc::vec::Vec;
 
 use crate::draw::{DrawList, Rect, TextAlign, TextureId};
@@ -9,8 +10,8 @@ use crate::font::FontAtlas;
 use crate::image::RgbaImage;
 use crate::layeredfs::{
     find_emulator_for_rom, is_kanso_default_launcher, launch_game, load_settings,
-    restore_hbmenu_default, restore_previous, save_settings, set_kanso_as_default,
-    sync_default_launcher_if_needed, KansoSettings, LaunchMode,
+    restore_hbmenu_default, restore_previous, save_disabled_mods, save_settings,
+    set_kanso_as_default, sync_default_launcher_if_needed, KansoSettings, LaunchMode,
 };
 use crate::library::{
     is_emulator_tool, load_cover_or_placeholder, preview_sample_library, preview_sample_tools,
@@ -65,7 +66,6 @@ enum StartupStage {
     SplashFrame,
     ScanLibrary,
     DecodeCovers { next_idx: usize },
-    UploadTextures,
     Ready,
 }
 
@@ -98,7 +98,6 @@ pub enum Screen {
 pub enum HomeFocus {
     TopBar(usize),
     Cards,
-    CoverActions(usize),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -160,6 +159,12 @@ pub struct KansoApp {
     pub textures: Vec<TextureId>,
     pub tool_textures: Vec<TextureId>,
     pub textures_dirty: bool,
+    pub pending_texture_reset: Option<usize>,
+    pub pending_texture_uploads: Vec<(usize, RgbaImage)>,
+    cover_loaded: Vec<bool>,
+    cover_inflight: Option<usize>,
+    cover_generation: u32,
+    startup_initial_count: usize,
     pub screen: Screen,
     pub home_mode: HomeMode,
     pub selected: usize,
@@ -243,6 +248,7 @@ impl KansoApp {
             cover_images.push(load_cover_or_placeholder(fs, t));
         }
 
+        let total_covers = cover_images.len();
         Self {
             games,
             tools,
@@ -250,6 +256,12 @@ impl KansoApp {
             textures: Vec::new(),
             tool_textures: Vec::new(),
             textures_dirty: true,
+            pending_texture_reset: None,
+            pending_texture_uploads: Vec::new(),
+            cover_loaded: vec![true; total_covers],
+            cover_inflight: None,
+            cover_generation: 0,
+            startup_initial_count: 0,
             screen: Screen::Home,
             home_mode: settings.home_mode,
             selected: 0,
@@ -309,6 +321,12 @@ impl KansoApp {
             textures: Vec::new(),
             tool_textures: Vec::new(),
             textures_dirty: false,
+            pending_texture_reset: None,
+            pending_texture_uploads: Vec::new(),
+            cover_loaded: Vec::new(),
+            cover_inflight: None,
+            cover_generation: 0,
+            startup_initial_count: 0,
             screen: Screen::Home,
             home_mode: HomeMode::ConsoleHome,
             selected: 0,
@@ -459,6 +477,128 @@ impl KansoApp {
         }
     }
 
+    fn assign_texture_slots(&mut self, fs: &dyn PlatformFs, initial_games: usize) {
+        let g_len = self.games.len();
+        let t_len = self.tools.len();
+        let total = g_len + t_len;
+        self.textures = (0..g_len).map(|i| TextureId(i as u32)).collect();
+        self.tool_textures = (0..t_len)
+            .map(|i| TextureId((g_len + i) as u32))
+            .collect();
+        self.cover_images.clear();
+        self.textures_dirty = false;
+        self.pending_texture_reset = Some(total);
+        self.pending_texture_uploads.clear();
+        self.cover_loaded = vec![false; total];
+        self.cover_inflight = None;
+        self.cover_generation = self.cover_generation.wrapping_add(1);
+
+        let count = initial_games.min(g_len);
+        for i in 0..count {
+            self.cover_loaded[i] = true;
+            let img = load_cover_or_placeholder(fs, &self.games[i]);
+            self.pending_texture_uploads.push((i, img));
+        }
+    }
+
+    fn slot_entry(&self, slot: usize) -> Option<&crate::library::GameEntry> {
+        if slot < self.games.len() {
+            self.games.get(slot)
+        } else {
+            self.tools.get(slot - self.games.len())
+        }
+    }
+
+    fn decode_slot(&self, fs: &dyn PlatformFs, slot: usize) -> Option<RgbaImage> {
+        self.slot_entry(slot)
+            .map(|entry| load_cover_or_placeholder(fs, entry))
+    }
+
+    fn find_nearest_unloaded(&self, start: usize, len: usize, focus: usize) -> Option<usize> {
+        if len == 0 {
+            return None;
+        }
+        let center = focus.min(len - 1);
+        for d in 0..len {
+            let right = center + d;
+            if right < len && !self.cover_loaded.get(start + right).copied().unwrap_or(true) {
+                return Some(start + right);
+            }
+            if d > 0 && center >= d {
+                let left = center - d;
+                if !self.cover_loaded.get(start + left).copied().unwrap_or(true) {
+                    return Some(start + left);
+                }
+            }
+        }
+        None
+    }
+
+    fn next_priority_unloaded_slot(&self) -> Option<usize> {
+        let g_len = self.games.len();
+        let t_len = self.tools.len();
+        if self.screen == Screen::Apps {
+            self.find_nearest_unloaded(g_len, t_len, self.apps_selected)
+                .or_else(|| self.find_nearest_unloaded(0, g_len, self.selected))
+        } else {
+            self.find_nearest_unloaded(0, g_len, self.selected)
+                .or_else(|| self.find_nearest_unloaded(g_len, t_len, self.apps_selected))
+        }
+    }
+
+    fn stream_next_cover(&mut self, fs: &dyn PlatformFs, sys: &dyn PlatformSys) {
+        let g_len = self.games.len();
+        let t_len = self.tools.len();
+        if self.cover_loaded.len() != g_len + t_len {
+            return;
+        }
+        if sys.supports_async_cover_decode() {
+            if let Some((gen, slot, maybe_img)) = sys.poll_cover_decode() {
+                self.cover_inflight = None;
+                if gen == self.cover_generation
+                    && slot < self.cover_loaded.len()
+                    && !self.cover_loaded[slot]
+                {
+                    self.cover_loaded[slot] = true;
+                    if let Some(img) = maybe_img.or_else(|| {
+                        self.slot_entry(slot)
+                            .map(|e| RgbaImage::placeholder_for_title(&e.title))
+                    }) {
+                        self.pending_texture_uploads.push((slot, img));
+                    }
+                }
+            }
+            if self.cover_inflight.is_none() && self.pending_texture_uploads.is_empty() {
+                if let Some(slot) = self.next_priority_unloaded_slot() {
+                    if let Some(entry) = self.slot_entry(slot) {
+                        if entry.cover_path.is_some() || entry.embedded_icon.is_some() {
+                            if sys.submit_cover_decode(
+                                self.cover_generation,
+                                slot,
+                                entry.cover_path.as_deref(),
+                                entry.embedded_icon.as_deref(),
+                            ) {
+                                self.cover_inflight = Some(slot);
+                            }
+                        } else {
+                            let img = RgbaImage::placeholder_for_title(&entry.title);
+                            self.cover_loaded[slot] = true;
+                            self.pending_texture_uploads.push((slot, img));
+                        }
+                    }
+                }
+            }
+            return;
+        }
+
+        if let Some(slot) = self.next_priority_unloaded_slot() {
+            self.cover_loaded[slot] = true;
+            if let Some(img) = self.decode_slot(fs, slot) {
+                self.pending_texture_uploads.push((slot, img));
+            }
+        }
+    }
+
     pub fn rescan(&mut self, fs: &dyn PlatformFs, sample_fallback: bool) {
         let mut games = scan_library(fs, &self.games_root, false);
         if games.is_empty() && sample_fallback {
@@ -468,19 +608,10 @@ impl KansoApp {
         if tools.is_empty() && sample_fallback {
             tools = preview_sample_tools();
         }
-        let mut cover_images: Vec<RgbaImage> = games
-            .iter()
-            .map(|g| load_cover_or_placeholder(fs, g))
-            .collect();
-        for t in &tools {
-            cover_images.push(load_cover_or_placeholder(fs, t));
-        }
-        self.cover_images = cover_images;
         self.games = games;
         self.tools = tools;
-        self.textures.clear();
-        self.tool_textures.clear();
-        self.textures_dirty = true;
+        let initial = self.games.len().min(5);
+        self.assign_texture_slots(fs, initial);
         self.kanso_is_default = is_kanso_default_launcher(fs);
         self.modal = None;
         self.home_focus = HomeFocus::Cards;
@@ -497,7 +628,7 @@ impl KansoApp {
             self.draw_list.clear(vw, vh);
             match self.startup_stage {
                 StartupStage::SplashFrame => {
-                    draw_startup_screen(&mut self.draw_list, &mut self.fonts, "Starting...", 0.06);
+                    draw_startup_screen(&mut self.draw_list, &mut self.fonts, "Starting...", 0.08);
                     self.startup_stage = StartupStage::ScanLibrary;
                 }
                 StartupStage::ScanLibrary => {
@@ -529,53 +660,50 @@ impl KansoApp {
                     }
                     self.games = games;
                     self.tools = tools;
-                    self.cover_images = Vec::with_capacity(self.games.len() + self.tools.len());
-                    self.startup_stage = StartupStage::DecodeCovers { next_idx: 0 };
-                    draw_startup_screen(
-                        &mut self.draw_list,
-                        &mut self.fonts,
-                        "Scanning library...",
-                        0.16,
-                    );
-                }
-                StartupStage::DecodeCovers { next_idx } => {
-                    let total = self.games.len() + self.tools.len();
-                    let end = (next_idx + 2).min(total);
-                    for idx in next_idx..end {
-                        if idx < self.games.len() {
-                            let img = load_cover_or_placeholder(fs, &self.games[idx]);
-                            self.cover_images.push(img);
-                        } else {
-                            let img =
-                                load_cover_or_placeholder(fs, &self.tools[idx - self.games.len()]);
-                            self.cover_images.push(img);
-                        }
-                    }
-                    if end >= total {
-                        self.startup_stage = StartupStage::UploadTextures;
+                    self.assign_texture_slots(fs, 0);
+                    self.startup_initial_count = self.games.len().min(5);
+                    if self.startup_initial_count == 0 {
+                        self.startup_stage = StartupStage::Ready;
+                        self.startup_fade = Some(0.0);
                         draw_startup_screen(
                             &mut self.draw_list,
                             &mut self.fonts,
                             "Preparing display...",
-                            0.94,
+                            1.0,
+                        );
+                    } else {
+                        self.startup_stage = StartupStage::DecodeCovers { next_idx: 0 };
+                        draw_startup_screen(
+                            &mut self.draw_list,
+                            &mut self.fonts,
+                            "Scanning library...",
+                            0.24,
+                        );
+                    }
+                }
+                StartupStage::DecodeCovers { next_idx } => {
+                    let total = self.startup_initial_count;
+                    let end = (next_idx + 3).min(total);
+                    for idx in next_idx..end {
+                        self.cover_loaded[idx] = true;
+                        let img = load_cover_or_placeholder(fs, &self.games[idx]);
+                        self.pending_texture_uploads.push((idx, img));
+                    }
+                    if end >= total {
+                        self.startup_stage = StartupStage::Ready;
+                        self.startup_fade = Some(0.0);
+                        draw_startup_screen(
+                            &mut self.draw_list,
+                            &mut self.fonts,
+                            "Preparing display...",
+                            1.0,
                         );
                     } else {
                         self.startup_stage = StartupStage::DecodeCovers { next_idx: end };
-                        let frac = 0.16 + 0.76 * (end as f32 / total.max(1) as f32);
+                        let frac = 0.24 + 0.72 * (end as f32 / total.max(1) as f32);
                         let msg = format!("Loading covers ({end} / {total})...");
                         draw_startup_screen(&mut self.draw_list, &mut self.fonts, &msg, frac);
                     }
-                }
-                StartupStage::UploadTextures => {
-                    self.textures_dirty = true;
-                    self.startup_stage = StartupStage::Ready;
-                    self.startup_fade = Some(0.0);
-                    draw_startup_screen(
-                        &mut self.draw_list,
-                        &mut self.fonts,
-                        "Preparing display...",
-                        1.0,
-                    );
                 }
                 StartupStage::Ready => {}
             }
@@ -794,6 +922,10 @@ impl KansoApp {
             }
         }
 
+        if self.pending_launch.is_none() {
+            self.stream_next_cover(fs, sys);
+        }
+
         // Virtual coordinate space: responsive 1536x864 Handheld / 1920x1080+ Docked TV
         self.draw_list.clear(vw, vh);
 
@@ -918,10 +1050,6 @@ impl KansoApp {
             HomeFocus::TopBar(i) => Some(i),
             _ => None,
         };
-        let action_focus = match self.home_focus {
-            HomeFocus::CoverActions(i) => Some(i),
-            _ => None,
-        };
 
         match view {
             ViewId::ConsoleHome => {
@@ -953,7 +1081,6 @@ impl KansoApp {
                     self.selected,
                     self.cover_flow_pos.value,
                     top_focus,
-                    action_focus,
                 ));
             }
             ViewId::Apps => {
@@ -1405,11 +1532,6 @@ impl KansoApp {
                             self.home_focus = HomeFocus::TopBar(tf - 1);
                         }
                     }
-                    HomeFocus::CoverActions(af) => {
-                        if af > 0 {
-                            self.home_focus = HomeFocus::CoverActions(af - 1);
-                        }
-                    }
                     HomeFocus::Cards => {
                         if self.selected > 0 {
                             self.select_game(self.selected - 1, false);
@@ -1418,11 +1540,6 @@ impl KansoApp {
                 },
                 InputAction::Right => match self.home_focus {
                     HomeFocus::TopBar(_) => {}
-                    HomeFocus::CoverActions(af) => {
-                        if af < 1 {
-                            self.home_focus = HomeFocus::CoverActions(af + 1);
-                        }
-                    }
                     HomeFocus::Cards => {
                         if self.selected + 1 < self.games.len() {
                             self.select_game(self.selected + 1, false);
@@ -1430,18 +1547,12 @@ impl KansoApp {
                     }
                 },
                 InputAction::Up => match self.home_focus {
-                    HomeFocus::CoverActions(_) => self.home_focus = HomeFocus::Cards,
                     HomeFocus::Cards => self.home_focus = HomeFocus::TopBar(0),
                     HomeFocus::TopBar(_) => {}
                 },
                 InputAction::Down => match self.home_focus {
                     HomeFocus::TopBar(_) => self.home_focus = HomeFocus::Cards,
-                    HomeFocus::Cards => {
-                        if self.home_mode == HomeMode::CoverFlow && !self.games.is_empty() {
-                            self.home_focus = HomeFocus::CoverActions(0);
-                        }
-                    }
-                    HomeFocus::CoverActions(_) => {}
+                    HomeFocus::Cards => {}
                 },
                 InputAction::PrevTab | InputAction::NextTab => {
                     self.toggle_home_mode(fs);
@@ -1464,14 +1575,7 @@ impl KansoApp {
                     HomeFocus::TopBar(0) => {
                         self.toggle_home_mode(fs);
                     }
-                    HomeFocus::CoverActions(1) => {
-                        if !self.games.is_empty() {
-                            self.game_tab = GameTab::Overview;
-                            self.game_row = 0;
-                            self.navigate_to(Screen::GamePage);
-                        }
-                    }
-                    HomeFocus::TopBar(_) | HomeFocus::Cards | HomeFocus::CoverActions(_) => {
+                    HomeFocus::TopBar(_) | HomeFocus::Cards => {
                         self.trigger_primary(fs, sys);
                     }
                 },
@@ -1552,15 +1656,25 @@ impl KansoApp {
                     self.game_row = self.game_row.saturating_sub(1);
                 }
                 InputAction::Down => {
-                    let max_row = if self.game_tab == GameTab::Launch
-                        && self
+                    let max_row = match self.game_tab {
+                        GameTab::Overview => 2,
+                        GameTab::Mods => self
                             .games
                             .get(self.selected)
-                            .is_some_and(|g| !g.redundant_packages.is_empty())
-                    {
-                        3
-                    } else {
-                        2
+                            .and_then(|g| g.mods.as_ref())
+                            .map(|m| m.items.len())
+                            .unwrap_or(0),
+                        GameTab::Launch => {
+                            if self
+                                .games
+                                .get(self.selected)
+                                .is_some_and(|g| !g.redundant_packages.is_empty())
+                            {
+                                3
+                            } else {
+                                2
+                            }
+                        }
                     };
                     self.game_row = (self.game_row + 1).min(max_row);
                 }
@@ -1939,9 +2053,9 @@ impl KansoApp {
                     return;
                 }
             }
-            for (idx, r) in h.rows.iter().enumerate() {
+            for (row_idx, r) in h.rows {
                 if r.contains(tx, ty) {
-                    self.game_row = idx;
+                    self.game_row = row_idx;
                     self.activate_game_page_row(fs, sys);
                     return;
                 }
@@ -2009,7 +2123,11 @@ impl KansoApp {
         match (self.game_tab, self.game_row) {
             (GameTab::Overview, 0) => self.trigger_primary(fs, sys),
             (GameTab::Overview, 1) => self.launch_mode = self.launch_mode.next(),
-            (GameTab::Overview, 2) => self.game_tab = GameTab::Mods,
+            (GameTab::Overview, 2) => {
+                self.game_tab = GameTab::Mods;
+                self.game_row = 0;
+            }
+            (GameTab::Mods, row) => self.toggle_game_mod_row(fs, row),
             (GameTab::Launch, 0) => self.launch_mode = self.launch_mode.next(),
             (GameTab::Launch, 2) => match restore_previous(fs) {
                 Ok(true) => self.set_toast("Restored previous LayeredFS game files"),
@@ -2030,6 +2148,47 @@ impl KansoApp {
             }
             _ => {}
         }
+    }
+
+    fn toggle_game_mod_row(&mut self, fs: &dyn PlatformFs, row: usize) {
+        let Some(game) = self.games.get_mut(self.selected) else {
+            return;
+        };
+        let tid_hex = game.title_id_hex();
+        let Some(mods) = &mut game.mods else {
+            return;
+        };
+        if mods.items.is_empty() {
+            return;
+        }
+        let msg = if row == 0 {
+            let enable = mods.enabled_count() == 0;
+            for item in &mut mods.items {
+                item.enabled = enable;
+            }
+            if enable {
+                String::from("Enabled all mods")
+            } else {
+                String::from("Disabled all mods")
+            }
+        } else if let Some(item) = mods.items.get_mut(row - 1) {
+            item.enabled = !item.enabled;
+            format!(
+                "{} {}",
+                if item.enabled { "Enabled" } else { "Disabled" },
+                item.name
+            )
+        } else {
+            return;
+        };
+        let disabled: Vec<String> = mods
+            .items
+            .iter()
+            .filter(|m| !m.enabled)
+            .map(|m| m.id.clone())
+            .collect();
+        save_disabled_mods(fs, &tid_hex, &disabled);
+        self.set_toast(msg);
     }
 
     fn activate_settings_row(&mut self, fs: &dyn PlatformFs) {
@@ -2246,17 +2405,17 @@ mod tests {
     }
 
     #[test]
-    fn cover_flow_down_reaches_game_details_button() {
+    fn cover_flow_options_opens_game_details_and_down_keeps_cards_focus() {
         let fs = DummyFs { has_nx2_flow: true };
         let sys = DummySys::new();
         let mut app = KansoApp::new(&fs, &sys, true);
         app.home_mode = HomeMode::CoverFlow;
 
         let mut input = FrameInput::default();
-        input.events = alloc::vec![InputAction::Down, InputAction::Right, InputAction::Activate];
+        input.events = alloc::vec![InputAction::Down, InputAction::Options];
         app.update(&input, &fs, &sys);
 
-        assert_eq!(app.home_focus, HomeFocus::CoverActions(1));
+        assert_eq!(app.home_focus, HomeFocus::Cards);
         assert_eq!(app.screen, Screen::GamePage);
     }
 
@@ -2682,10 +2841,201 @@ mod tests {
             frames += 1;
         }
         assert_eq!(app.startup_stage, StartupStage::Ready);
-        assert!(frames >= 4 && frames <= 30, "unexpected frame count {frames}");
+        assert!(frames >= 3 && frames <= 10, "unexpected frame count {frames}");
         assert!(!app.games.is_empty());
-        assert_eq!(app.cover_images.len(), app.games.len() + app.tools.len());
-        assert!(app.textures_dirty);
+        assert_eq!(app.textures.len(), app.games.len());
+        assert_eq!(app.tool_textures.len(), app.tools.len());
+        assert_eq!(app.pending_texture_reset, Some(app.games.len() + app.tools.len()));
+        assert_eq!(app.pending_texture_uploads.len(), app.games.len().min(5));
         assert!(app.startup_fade.is_some());
+
+        // Background progressive streaming loads remaining covers 1 per frame cleanly
+        app.pending_texture_uploads.clear();
+        let mut stream_frames = 0;
+        while app.cover_loaded.iter().any(|&loaded| !loaded) && stream_frames < 40 {
+            app.update(&input, &fs, &sys);
+            stream_frames += 1;
+        }
+        assert!(app.cover_loaded.iter().all(|&loaded| loaded));
+        assert_eq!(app.pending_texture_uploads.len(), app.tools.len());
+    }
+
+    #[test]
+    fn mods_tab_lists_and_toggles_individual_and_all_mods() {
+        use core::cell::RefCell;
+
+        struct ModToggleFs {
+            files: RefCell<Vec<(String, Vec<u8>)>>,
+        }
+        impl PlatformFs for ModToggleFs {
+            fn exists(&self, path: &str) -> bool {
+                self.files.borrow().iter().any(|(p, _)| p == path)
+            }
+            fn is_dir(&self, _path: &str) -> bool {
+                false
+            }
+            fn read_dir(&self, _path: &str) -> Vec<DirEntry> {
+                Vec::new()
+            }
+            fn read_file(&self, path: &str) -> Option<Vec<u8>> {
+                self.files.borrow().iter().find(|(p, _)| p == path).map(|(_, d)| d.clone())
+            }
+            fn write_file(&self, path: &str, data: &[u8]) -> bool {
+                let mut f = self.files.borrow_mut();
+                if let Some(pos) = f.iter().position(|(p, _)| p == path) {
+                    f[pos].1 = data.to_vec();
+                } else {
+                    f.push((String::from(path), data.to_vec()));
+                }
+                true
+            }
+            fn create_dir_all(&self, _path: &str) -> bool {
+                true
+            }
+            fn remove_file(&self, path: &str) -> bool {
+                let mut f = self.files.borrow_mut();
+                if let Some(pos) = f.iter().position(|(p, _)| p == path) {
+                    f.remove(pos);
+                    return true;
+                }
+                false
+            }
+            fn remove_dir_all(&self, _path: &str) -> bool {
+                true
+            }
+            fn rename(&self, _from: &str, _to: &str) -> bool {
+                false
+            }
+        }
+
+        let fs = ModToggleFs {
+            files: RefCell::new(Vec::new()),
+        };
+        let sys = DummySys::new();
+        let mut app = KansoApp::new(&fs, &sys, true);
+        let ot2_idx = app
+            .games
+            .iter()
+            .position(|g| g.title_id == 0x0100A3501946E000)
+            .expect("sample library includes Octopath Traveler II");
+        app.select_game(ot2_idx, true);
+        app.screen = Screen::GamePage;
+        app.game_tab = GameTab::Mods;
+        app.game_row = 0;
+
+        let mut input = FrameInput::default();
+        // Down to row 1 (first individual mod) and toggle OFF
+        input.events = alloc::vec![InputAction::Down, InputAction::Activate];
+        app.update(&input, &fs, &sys);
+        assert_eq!(app.game_row, 1);
+        let m = app.games[ot2_idx].mods.as_ref().unwrap();
+        assert!(!m.items[0].enabled);
+        assert!(m.items[1].enabled);
+        assert!(m.items[2].enabled);
+        let saved = crate::layeredfs::load_disabled_mods(&fs, "0100a3501946e000");
+        assert_eq!(saved, alloc::vec![m.items[0].id.clone()]);
+
+        // Up to row 0 (master toggle): since some mods are still enabled, toggles ALL OFF
+        input.events = alloc::vec![InputAction::Up, InputAction::Activate];
+        app.update(&input, &fs, &sys);
+        assert!(!app.games[ot2_idx].has_active_mods());
+        assert_eq!(app.games[ot2_idx].mods.as_ref().unwrap().enabled_count(), 0);
+
+        // Toggle master again -> ALL ON and persists removal of disabled file
+        input.events = alloc::vec![InputAction::Activate];
+        app.update(&input, &fs, &sys);
+        assert!(app.games[ot2_idx].has_active_mods());
+        assert_eq!(app.games[ot2_idx].mods.as_ref().unwrap().enabled_count(), 3);
+        assert!(crate::layeredfs::load_disabled_mods(&fs, "0100a3501946e000").is_empty());
+    }
+
+    #[test]
+    fn async_cover_decode_handles_stale_generations_and_failures() {
+        use core::cell::RefCell;
+
+        struct AsyncSys {
+            pending: RefCell<Option<(u32, usize, Option<RgbaImage>)>>,
+            submit_count: RefCell<usize>,
+        }
+        impl AsyncSys {
+            fn new() -> Self {
+                Self {
+                    pending: RefCell::new(None),
+                    submit_count: RefCell::new(0),
+                }
+            }
+        }
+        impl PlatformSys for AsyncSys {
+            fn log(&self, _msg: &str) {}
+            fn launch_application(&self, _title_id: u64) -> Result<(), String> { Ok(()) }
+            fn launch_homebrew(&self, _path: &str, _argv: &str) -> Result<(), String> { Ok(()) }
+            fn request_exit(&self) {}
+            fn supports_async_cover_decode(&self) -> bool { true }
+            fn submit_cover_decode(
+                &self,
+                gen: u32,
+                slot: usize,
+                path: Option<&str>,
+                _embedded: Option<&[u8]>,
+            ) -> bool {
+                *self.submit_count.borrow_mut() += 1;
+                let res = if path == Some("/fail.jpg") {
+                    None
+                } else {
+                    Some(RgbaImage {
+                        width: 2,
+                        height: 2,
+                        pixels: alloc::vec![255; 16],
+                    })
+                };
+                *self.pending.borrow_mut() = Some((gen, slot, res));
+                true
+            }
+            fn poll_cover_decode(&self) -> Option<(u32, usize, Option<RgbaImage>)> {
+                self.pending.borrow_mut().take()
+            }
+        }
+
+        let fs = DummyFs { has_nx2_flow: false };
+        let sys = AsyncSys::new();
+        let mut app = KansoApp::new_deferred(&sys, true);
+        let input = FrameInput::default();
+        while app.startup_stage != StartupStage::Ready {
+            app.update(&input, &fs, &sys);
+        }
+        // Inject cover paths on two remaining unloaded tool slots: one succeeding, one failing
+        let g_len = app.games.len();
+        app.tools[0].cover_path = Some(String::from("/fail.jpg"));
+        app.tools[1].cover_path = Some(String::from("/ok.jpg"));
+        app.pending_texture_uploads.clear();
+
+        // Next Ready frame submits slot g_len (/fail.jpg)
+        app.update(&input, &fs, &sys);
+        assert_eq!(*sys.submit_count.borrow(), 1);
+        assert_eq!(app.cover_inflight, Some(g_len));
+
+        // Poll delivers None -> falls back to placeholder and pushes upload
+        app.update(&input, &fs, &sys);
+        assert!(app.cover_loaded[g_len]);
+        assert_eq!(app.pending_texture_uploads.len(), 1);
+        assert_eq!(app.pending_texture_uploads[0].0, g_len);
+        assert_eq!(app.pending_texture_uploads[0].1.width, 480);
+
+        // Stale generation result from an old generation is ignored cleanly
+        app.pending_texture_uploads.clear();
+        let old_gen = app.cover_generation.wrapping_sub(1);
+        let target_slot = g_len + 1;
+        *sys.pending.borrow_mut() = Some((
+            old_gen,
+            target_slot,
+            Some(RgbaImage {
+                width: 4,
+                height: 4,
+                pixels: alloc::vec![1; 64],
+            }),
+        ));
+        app.update(&input, &fs, &sys);
+        assert!(!app.cover_loaded[target_slot]);
+        assert!(app.pending_texture_uploads.is_empty());
     }
 }

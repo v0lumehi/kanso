@@ -12,9 +12,9 @@ ICON        := $(ROOT)/assets/icon.jpg
 OUT_NRO     := $(ROOT)/build/$(TARGET).nro
 
 ARCH        := $(SWITCH2_CPU) -mtp=soft -fPIE
-CFLAGS      := -O2 -Wall $(ARCH) -D__SWITCH__ -D__SWITCH2__ \
+CFLAGS      := -O2 -Wall -ffunction-sections -fdata-sections $(ARCH) -D__SWITCH__ -D__SWITCH2__ \
                -I$(PORTLIBS_SWITCH2)/include -I$(LIBNX)/include -I$(PORTLIBS)/include
-LDFLAGS     := -specs=$(LIBNX)/switch.specs $(ARCH) -Wl,-Map,$(BUILD)/$(TARGET).map
+LDFLAGS     := -specs=$(LIBNX)/switch.specs $(ARCH) -Wl,--gc-sections -Wl,-Map,$(BUILD)/$(TARGET).map
 LIBPATHS    := -L$(PORTLIBS_SWITCH2)/lib -L$(LIBNX)/lib -L$(PORTLIBS)/lib
 LIBS        := -lEGL -lGLESv2 -lglapi -ldrm_nouveau -lzstd -lnx -lm
 

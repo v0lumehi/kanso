@@ -122,4 +122,19 @@ pub trait PlatformSys {
     fn pick_donor_tid(&self, _game_tid: u64, _is_switch2: bool) -> Option<Result<u64, String>> {
         None
     }
+    fn supports_async_cover_decode(&self) -> bool {
+        false
+    }
+    fn submit_cover_decode(
+        &self,
+        _gen: u32,
+        _slot: usize,
+        _path: Option<&str>,
+        _embedded: Option<&[u8]>,
+    ) -> bool {
+        false
+    }
+    fn poll_cover_decode(&self) -> Option<(u32, usize, Option<crate::image::RgbaImage>)> {
+        None
+    }
 }

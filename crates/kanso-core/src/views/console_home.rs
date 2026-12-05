@@ -270,7 +270,7 @@ pub fn draw_console_home(
             card_rect.right() - 12.0,
             card_rect.y + 12.0,
             game.kind.label(),
-            game.mods.is_some(),
+            game.has_active_mods(),
         );
 
         // 4px Cream focus ring on focused card, 1px hairline on unfocused
