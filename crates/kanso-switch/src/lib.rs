@@ -615,6 +615,14 @@ pub unsafe extern "C" fn kanso_frame(ctx: *mut SwitchContext, input: *const CFra
 }
 
 #[no_mangle]
+pub unsafe extern "C" fn kanso_is_ready(ctx: *const SwitchContext) -> bool {
+    if ctx.is_null() {
+        return true;
+    }
+    (&*ctx).app.is_startup_ready()
+}
+
+#[no_mangle]
 pub unsafe extern "C" fn kanso_destroy(ctx: *mut SwitchContext) {
     if !ctx.is_null() {
         drop(Box::from_raw(ctx));

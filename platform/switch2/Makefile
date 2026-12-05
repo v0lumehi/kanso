@@ -62,7 +62,7 @@ $(BUILD)/$(TARGET).elf: $(BUILD)/platform_switch2.o $(BUILD)/kanso_unpack.o $(MT
 	$(CC) $(LDFLAGS) $(BUILD)/platform_switch2.o $(BUILD)/kanso_unpack.o $(MTP_OBJS) $(RUST_LIB) $(LIBPATHS) $(LIBS) -o $@
 
 $(BUILD)/$(TARGET).nacp: | $(BUILD)
-	nacptool --create "Kanso" "Kanso Contributors" "0.2.0" $@
+	nacptool --create "Kanso" "Kanso Contributors" "0.1.0" $@
 
 $(OUT_NRO): $(BUILD)/$(TARGET).elf $(BUILD)/$(TARGET).nacp $(ICON) | $(ROOT)/build
 	elf2nro $(BUILD)/$(TARGET).elf $@ --icon=$(ICON) --nacp=$(BUILD)/$(TARGET).nacp

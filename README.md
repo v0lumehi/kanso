@@ -34,7 +34,14 @@
 - **Instant Startup & Background Cover Decode:** Shows the splash immediately on Frame 0 while a dedicated worker thread decodes covers off the render loop.
 - **On-Console Unpacker (`kanso_unpack`):** Streams `.nsp`, `.nsz` (`NCZBLOCK` + Solid Zstd), and Base + Update BKTR merges on Switch 2 using `/switch/prod.keys` with live progress, safe cancel rollback, and optional source cleanup.
 - **kaiHEN LayeredFS & Mod Manager:** Auto-selects compatible donors (`01...` / `04...`), stages `romfs`, `exefs/subsdk*`, and direct `.ips`/`.ips32` NSO patches with per-mod ON/OFF toggles, friendly `mods.ini` names, and automatic restore on startup.
-- **Unified Library & Touch UI:** Scans `.nup`, `.nsp`, `.nsz`, extracted folders, `.gba`/`.gbc`/`.gb`/`.nds`/`.psp` ROMs, and `/switch/*.nro` tools (`mGBA`, `melonDS`, `PPSSPP`, `RetroArch`, `hbmenu`). Full gamepad + native swipe/drag touch gestures, SDF + RCAS up-to-4K rendering, and optional `/hbmenu.nro` default-launcher sync.
+- **Unified Library & Touch UI:** Scans `.nup`, `.nsp`, `.nsz`, extracted folders, `.gba`/`.gbc`/`.gb`/`.nds`/`.psp` ROMs, and `/switch/*.nro` tools (`mGBA`, `melonDS`, `PPSSPP`, `RetroArch`, `hbmenu`). Full gamepad + native swipe/drag touch gestures, SDF + RCAS up-to-4K rendering, built-in **USB 3.0 SuperSpeed MTP**, and optional `/hbmenu.nro` default-launcher sync.
+- **Kanso Companion (macOS, Windows & Linux):** Native Rust desktop companion with a guided **Setup New Switch** wizard, live USB 3.0 MTP transfers with HD cover syncing, NACP version & GitHub update detection, and arbitrary `.nro` homebrew installation.
+
+---
+
+## Downloads
+
+Download `kanso.nro` and **Kanso Companion** for macOS (Apple Silicon), Windows (x86_64), and Linux (x86_64) from [GitHub Releases](https://github.com/v0lumehi/kanso/releases).
 
 ---
 
@@ -57,8 +64,9 @@ sdmc:/
 ├── switch/kanso/kanso.nro      # Kanso launcher (+ /switch/prod.keys for NSP/NSZ unpack)
 ├── games/                      # Extracted folders, .nup, .nsp, .nsz
 ├── roms/{gba,gbc,nds,psp}/     # Retro ROMs for standalone emulators / RetroArch
-├── nx2-flow/<title_id>/        # Per-game mods (mods/romfs, exefs, exefs_patches, mods.ini)
-└── kanso/                      # Covers (<tid>.jpg / <slug>.jpg) & settings.ini
+└── kanso/
+    ├── covers/                 # Game artwork (<tid>.jpg / <slug>.jpg) & settings.ini
+    └── <title_id>/             # Per-game mods (mods/romfs, exefs, exefs_patches, mods.ini)
 ```
 
 ---

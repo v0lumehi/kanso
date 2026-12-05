@@ -692,6 +692,10 @@ impl KansoApp {
         self.set_toast(format!("Scanned {} game(s), {} app(s)", self.games.len(), self.tools.len()));
     }
 
+    pub fn is_startup_ready(&self) -> bool {
+        self.startup_stage == StartupStage::Ready
+    }
+
     pub fn update(&mut self, input: &FrameInput, fs: &dyn PlatformFs, sys: &dyn PlatformSys) {
         let dt = input.dt.clamp(0.001, 0.05);
         let (vw, vh) = virtual_canvas(input.width, input.height, input.is_handheld);
@@ -2313,7 +2317,7 @@ impl KansoApp {
             1 => self.toggle_sort_order(fs),
             2 => {
                 self.games_root = if self.games_root == "/games" {
-                    String::from("/nx2-flow/games")
+                    String::from("/kanso/games")
                 } else {
                     String::from("/games")
                 };
@@ -2470,12 +2474,12 @@ mod tests {
     use crate::platform::{DirEntry, PlatformFs, PlatformSys};
 
     struct DummyFs {
-        has_nx2_flow: bool,
+        has_nup_loader: bool,
     }
 
     impl PlatformFs for DummyFs {
         fn exists(&self, path: &str) -> bool {
-            self.has_nx2_flow && path == "/switch/nx2-flow/nx2-flow.nro"
+            self.has_nup_loader && path == "/switch/nx2-flow/nx2-game.nro"
         }
         fn is_dir(&self, _path: &str) -> bool {
             false
@@ -2568,7 +2572,7 @@ mod tests {
 
     #[test]
     fn cover_flow_options_opens_game_details_and_down_keeps_cards_focus() {
-        let fs = DummyFs { has_nx2_flow: true };
+        let fs = DummyFs { has_nup_loader: true };
         let sys = DummySys::new();
         let mut app = KansoApp::new(&fs, &sys, true);
         app.home_mode = HomeMode::CoverFlow;
@@ -2583,7 +2587,7 @@ mod tests {
 
     #[test]
     fn activating_needs_extract_game_runs_unpack_prompt_to_complete_and_error() {
-        let fs = DummyFs { has_nx2_flow: true };
+        let fs = DummyFs { has_nup_loader: true };
         let sys = DummySys::new();
         let mut app = KansoApp::new(&fs, &sys, true);
         let nsz_idx = app
@@ -2782,7 +2786,7 @@ mod tests {
 
     #[test]
     fn simultaneous_and_rapid_l_r_presses_toggle_mode_cleanly_once() {
-        let fs = DummyFs { has_nx2_flow: false };
+        let fs = DummyFs { has_nup_loader: false };
         let sys = DummySys::new();
         let mut app = KansoApp::new(&fs, &sys, true);
         assert_eq!(app.home_mode, HomeMode::ConsoleHome);
@@ -2812,7 +2816,7 @@ mod tests {
 
     #[test]
     fn unpack_prompt_checkbox_toggles_delete_source_flag() {
-        let fs = DummyFs { has_nx2_flow: false };
+        let fs = DummyFs { has_nup_loader: false };
         let sys = DummySys::new();
         let mut app = KansoApp::new(&fs, &sys, true);
         let nsz_idx = app
@@ -2854,7 +2858,7 @@ mod tests {
 
     #[test]
     fn touch_swipe_scrubs_cover_flow_without_triggering_tap_and_supports_edge_back() {
-        let fs = DummyFs { has_nx2_flow: false };
+        let fs = DummyFs { has_nup_loader: false };
         let sys = DummySys::new();
         let mut app = KansoApp::new(&fs, &sys, true);
         app.home_mode = HomeMode::CoverFlow;
@@ -2909,7 +2913,7 @@ mod tests {
 
     #[test]
     fn screen_and_mode_transitions_animate_and_never_block_input() {
-        let fs = DummyFs { has_nx2_flow: false };
+        let fs = DummyFs { has_nup_loader: false };
         let sys = DummySys::new();
         let mut app = KansoApp::new(&fs, &sys, true);
         app.home_mode = HomeMode::ConsoleHome;
@@ -2995,7 +2999,7 @@ mod tests {
 
     #[test]
     fn deferred_startup_progresses_cleanly_to_ready() {
-        let fs = DummyFs { has_nx2_flow: false };
+        let fs = DummyFs { has_nup_loader: false };
         let sys = DummySys::new();
         let mut app = KansoApp::new_deferred(&sys, true);
         assert_eq!(app.startup_stage, StartupStage::SplashFrame);
@@ -3163,7 +3167,7 @@ mod tests {
             }
         }
 
-        let fs = DummyFs { has_nx2_flow: false };
+        let fs = DummyFs { has_nup_loader: false };
         let sys = AsyncSys::new();
         let mut app = KansoApp::new_deferred(&sys, true);
         let input = FrameInput::default();
@@ -3236,7 +3240,7 @@ mod tests {
             }
         }
 
-        let fs = DummyFs { has_nx2_flow: false };
+        let fs = DummyFs { has_nup_loader: false };
         let sys = UsbSys::new();
         let mut app = KansoApp::new(&fs, &sys, true);
         assert_eq!(sys.enabled_calls.borrow().as_slice(), &[true]);

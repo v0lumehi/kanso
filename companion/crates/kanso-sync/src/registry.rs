@@ -238,7 +238,7 @@ mod tests {
 
     #[test]
     fn diff_updates_respects_unreleased_and_nacp_aliases() {
-        let reg = load_bundled_registry().unwrap();
+        let mut reg = load_bundled_registry().unwrap();
         let installed = InstalledManifest {
             packages: vec![
                 InstalledRecord {
@@ -275,12 +275,24 @@ mod tests {
         };
         let updates = diff_updates(&reg, &installed);
         let kanso = updates.iter().find(|u| u.spec.id == "kanso").unwrap();
-        assert!(!kanso.needs_update, "unreleased kanso must not report a GitHub update");
+        assert!(!kanso.needs_update, "kanso 0.1.0 matches release 0.1.0");
         for id in ["hbmenu", "mgba", "melonds"] {
             let item = updates.iter().find(|u| u.spec.id == id).unwrap();
             assert!(!item.needs_update, "{id} NACP alias should match latest release");
         }
         let usb = updates.iter().find(|u| u.spec.id == "ns2xusbdirect").unwrap();
         assert!(usb.needs_update);
+
+        reg.packages
+            .iter_mut()
+            .find(|p| p.id == "ns2xusbdirect")
+            .unwrap()
+            .unreleased = true;
+        let updates_unreleased = diff_updates(&reg, &installed);
+        let usb_unreleased = updates_unreleased
+            .iter()
+            .find(|u| u.spec.id == "ns2xusbdirect")
+            .unwrap();
+        assert!(!usb_unreleased.needs_update);
     }
 }

@@ -503,7 +503,7 @@ fn install_mod_zip(
                 item.display_name
             )
         })?;
-    let base_mod_dir = format!("/nx2-flow/{tid}");
+    let base_mod_dir = format!("/kanso/{tid}");
     let raw = std::fs::read(&item.source_path)
         .map_err(|e| format!("Read mod ZIP {}: {e}", item.source_path.display()))?;
     let mut zip = zip::ZipArchive::new(Cursor::new(&raw))
@@ -769,16 +769,16 @@ mod tests {
         let mut backend = SdCardBackend::open(&sd_dir).unwrap();
         let count = transfer_items(&mut backend, &[item], false, |_| {}).unwrap();
         assert_eq!(count, 1);
-        assert!(sd_dir.join("nx2-flow/0100000011d90000/exefs/subsdk1").is_file());
-        assert!(!sd_dir.join("nx2-flow/0100000011d90000/exefs/LICENSE").exists());
-        assert!(!sd_dir.join("nx2-flow/0100000011d90000/exefs/NOTICE").exists());
+        assert!(sd_dir.join("kanso/0100000011d90000/exefs/subsdk1").is_file());
+        assert!(!sd_dir.join("kanso/0100000011d90000/exefs/LICENSE").exists());
+        assert!(!sd_dir.join("kanso/0100000011d90000/exefs/NOTICE").exists());
         assert!(sd_dir
-            .join("nx2-flow/0100000011d90000/exefs_patches/94CEAE325C205C4B.ips")
+            .join("kanso/0100000011d90000/exefs_patches/94CEAE325C205C4B.ips")
             .is_file());
         assert!(sd_dir
-            .join("nx2-flow/0100000011d90000/mods/romfs/Data/file.bin")
+            .join("kanso/0100000011d90000/mods/romfs/Data/file.bin")
             .is_file());
-        let ini = std::fs::read_to_string(sd_dir.join("nx2-flow/0100000011d90000/mods.ini")).unwrap();
+        let ini = std::fs::read_to_string(sd_dir.join("kanso/0100000011d90000/mods.ini")).unwrap();
         assert!(ini.contains("romfs:all = Resaturated"));
 
         let _ = std::fs::remove_dir_all(&sd_dir);

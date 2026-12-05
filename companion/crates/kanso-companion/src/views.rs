@@ -1553,7 +1553,6 @@ fn detect_local_kanso_nro() -> Option<PathBuf> {
         PathBuf::from("build/kanso.nro"),
         PathBuf::from("../build/kanso.nro"),
         PathBuf::from("../../build/kanso.nro"),
-        PathBuf::from("/Users/nzaljic/repos/me/kanso/build/kanso.nro"),
     ];
     candidates.into_iter().find(|p| p.is_file())
 }

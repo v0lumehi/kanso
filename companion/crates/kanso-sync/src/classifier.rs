@@ -230,7 +230,7 @@ pub fn classify_path(path: &Path) -> TransferItem {
             display_name: fname,
             kind: TransferKind::ModArchive,
             rom_system: None,
-            target_sd_path: format!("/nx2-flow/{base_tid}/"),
+            target_sd_path: format!("/kanso/{base_tid}/"),
             title_id: tid.map(|t| canonical_base_tid(&t)),
             clean_title,
             size_bytes,

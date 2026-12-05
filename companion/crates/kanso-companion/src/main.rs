@@ -1,3 +1,4 @@
+#![cfg_attr(all(target_os = "windows", not(debug_assertions)), windows_subsystem = "windows")]
 #![forbid(unsafe_code)]
 
 mod chrome;
@@ -208,8 +209,8 @@ fn scene_apps(s: &mut CompanionState) {
             },
             InstalledRecord {
                 id: String::from("kanso"),
-                version: String::from("0.2.0"),
-                nacp_version: Some(String::from("0.2.0")),
+                version: String::from("0.1.0"),
+                nacp_version: Some(String::from("0.1.0")),
                 requires_reboot: false,
             },
             InstalledRecord {
@@ -387,7 +388,7 @@ mod tests {
         );
         assert_eq!(
             rt.state.queue[2].target_sd_path,
-            "/nx2-flow/0100000011d90000/"
+            "/kanso/0100000011d90000/"
         );
     }
 
