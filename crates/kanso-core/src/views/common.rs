@@ -1116,3 +1116,65 @@ pub fn draw_launch_screen(
         color::ACCENT,
     );
 }
+
+pub fn draw_startup_screen(
+    dl: &mut DrawList,
+    _fonts: &mut FontAtlas,
+    status: &str,
+    progress: f32,
+) {
+    let w = dl.width;
+    let h = dl.height;
+
+    dl.rect(Rect::new(0.0, 0.0, w, h), 0.0, color::BACKGROUND);
+    dl.gradient(
+        Rect::new(0.0, 0.0, w, h * 0.55),
+        0.0,
+        Color::rgba_u8(0x1E, 0x1D, 0x20, 0x70),
+        color::BACKGROUND.with_alpha(0.0),
+        GradientDir::Vertical,
+    );
+
+    let wordmark_y = (h * 0.40 - 30.0).max(160.0);
+    dl.text_weighted(
+        "KANSO",
+        0.0,
+        wordmark_y,
+        54.0,
+        8.0,
+        FontWeight::ExtraBold,
+        color::ACCENT,
+        w,
+        1,
+        TextAlign::Center,
+    );
+
+    let track_w = 260.0;
+    let track_h = 5.0;
+    let track_x = (w - track_w) * 0.5;
+    let track_y = wordmark_y + 84.0;
+    dl.rect(
+        Rect::new(track_x, track_y, track_w, track_h),
+        track_h * 0.5,
+        Color::rgba_u8(0xFF, 0xFF, 0xFF, 0x22),
+    );
+    let fill_w = (track_w * progress.clamp(0.04, 1.0)).max(track_h);
+    dl.rect(
+        Rect::new(track_x, track_y, fill_w, track_h),
+        track_h * 0.5,
+        color::ACCENT,
+    );
+
+    dl.text_weighted(
+        status,
+        0.0,
+        track_y + 26.0,
+        18.0,
+        0.0,
+        FontWeight::Medium,
+        color::TEXT_SECONDARY,
+        w,
+        1,
+        TextAlign::Center,
+    );
+}

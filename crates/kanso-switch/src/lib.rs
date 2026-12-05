@@ -360,10 +360,8 @@ pub unsafe extern "C" fn kanso_create(
 ) -> *mut SwitchContext {
     let fs = CFsBridge(*fs_vt);
     let sys = CSysBridge(*sys_vt);
-    let mut renderer = GlRenderer::new(*gl_api);
-    let mut app = KansoApp::new(&fs, &sys, false);
-    let texs = renderer.sync_textures(&app.cover_images);
-    app.apply_synced_textures(texs);
+    let renderer = GlRenderer::new(*gl_api);
+    let app = KansoApp::new_deferred(&sys, false);
     Box::into_raw(Box::new(SwitchContext {
         app,
         renderer,

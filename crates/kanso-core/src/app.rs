@@ -20,8 +20,8 @@ use crate::platform::{FrameInput, InputAction, PlatformFs, PlatformSys, UnpackSt
 use crate::tokens::{color, console};
 use crate::views::apps::{draw_apps_page, AppsFilter};
 use crate::views::common::{
-    draw_launch_screen, draw_modal_dialog, draw_modal_dialog_ex, draw_progress_modal, draw_toast,
-    HomeMode,
+    draw_launch_screen, draw_modal_dialog, draw_modal_dialog_ex, draw_progress_modal,
+    draw_startup_screen, draw_toast, HomeMode,
 };
 use crate::views::console_home::draw_console_home;
 use crate::views::cover_flow::draw_cover_flow;
@@ -58,6 +58,15 @@ struct ViewHits {
     apps_hits: Option<crate::views::apps::AppsHits>,
     game_hits: Option<crate::views::game_page::GamePageHits>,
     settings_hits: Option<crate::views::settings::SettingsHits>,
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+enum StartupStage {
+    SplashFrame,
+    ScanLibrary,
+    DecodeCovers { next_idx: usize },
+    UploadTextures,
+    Ready,
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -187,6 +196,8 @@ pub struct KansoApp {
     pub cover_flow_pos: SpringValue,
     transition: Option<ScreenTransition>,
     pending_launch: Option<PendingLaunch>,
+    startup_stage: StartupStage,
+    startup_fade: Option<f32>,
     mode_toggle_cooldown: f32,
     fps_smooth: f32,
 }
@@ -273,6 +284,67 @@ impl KansoApp {
             cover_flow_pos: SpringValue::new(0.0, 0.24, 0.12),
             transition: None,
             pending_launch: None,
+            startup_stage: StartupStage::Ready,
+            startup_fade: None,
+            mode_toggle_cooldown: 0.0,
+            fps_smooth: 60.0,
+        }
+    }
+
+    /// Lightweight constructor for Switch 2: shows the startup screen on Frame 0
+    /// and incrementally scans + decodes covers before uploading GPU textures.
+    pub fn new_deferred(sys: &dyn PlatformSys, sample_fallback: bool) -> Self {
+        let games_root = String::from("/games");
+        let host_pid = sys.current_program_id();
+        let donor_tid = if host_pid != 0 {
+            format!("{host_pid:016x}")
+        } else {
+            String::from("0100000000010000")
+        };
+
+        Self {
+            games: Vec::new(),
+            tools: Vec::new(),
+            cover_images: Vec::new(),
+            textures: Vec::new(),
+            tool_textures: Vec::new(),
+            textures_dirty: false,
+            screen: Screen::Home,
+            home_mode: HomeMode::ConsoleHome,
+            selected: 0,
+            prev_selected: 0,
+            home_focus: HomeFocus::Cards,
+            apps_filter: AppsFilter::All,
+            apps_selected: 0,
+            apps_cols: 5,
+            apps_scroll_y: None,
+            apps_last_scroll: 0.0,
+            apps_max_scroll: 0.0,
+            touch_gesture: TouchGesture::default(),
+            modal: None,
+            game_tab: GameTab::Overview,
+            game_row: 0,
+            settings_row: 0,
+            launch_mode: LaunchMode::Auto,
+            games_root,
+            donor_tid,
+            show_fps: false,
+            kanso_is_default: false,
+            default_prompted: false,
+            delete_after_unpack: true,
+            sample_fallback,
+            toast_msg: String::new(),
+            toast_timer: 0.0,
+            fonts: FontAtlas::new(),
+            draw_list: DrawList::default(),
+            row_offset: AnimValue::new(0.0, console::MOTION_ROW),
+            art_fade: AnimValue::new(1.0, console::MOTION_ARTWORK),
+            focus_scale: AnimValue::new(console::FOCUS_SCALE, console::MOTION_ROW),
+            cover_flow_pos: SpringValue::new(0.0, 0.24, 0.12),
+            transition: None,
+            pending_launch: None,
+            startup_stage: StartupStage::SplashFrame,
+            startup_fade: None,
             mode_toggle_cooldown: 0.0,
             fps_smooth: 60.0,
         }
@@ -420,6 +492,102 @@ impl KansoApp {
     pub fn update(&mut self, input: &FrameInput, fs: &dyn PlatformFs, sys: &dyn PlatformSys) {
         let dt = input.dt.clamp(0.001, 0.05);
         let (vw, vh) = virtual_canvas(input.width, input.height, input.is_handheld);
+
+        if self.startup_stage != StartupStage::Ready {
+            self.draw_list.clear(vw, vh);
+            match self.startup_stage {
+                StartupStage::SplashFrame => {
+                    draw_startup_screen(&mut self.draw_list, &mut self.fonts, "Starting...", 0.06);
+                    self.startup_stage = StartupStage::ScanLibrary;
+                }
+                StartupStage::ScanLibrary => {
+                    let _ = restore_previous(fs);
+                    let settings = load_settings(fs);
+                    sync_default_launcher_if_needed(fs);
+                    let kanso_is_default = is_kanso_default_launcher(fs);
+                    self.home_mode = settings.home_mode;
+                    self.show_fps = settings.show_fps;
+                    self.kanso_is_default = kanso_is_default;
+                    self.default_prompted = settings.default_prompted;
+                    self.delete_after_unpack = settings.delete_after_unpack;
+                    self.modal = if fs.exists("/switch/kanso/kanso.nro")
+                        && !settings.default_prompted
+                        && !kanso_is_default
+                    {
+                        Some(ModalState::DefaultLauncherPrompt { focused: 0 })
+                    } else {
+                        None
+                    };
+
+                    let mut games = scan_library(fs, &self.games_root, false);
+                    if games.is_empty() && self.sample_fallback {
+                        games = preview_sample_library();
+                    }
+                    let mut tools = scan_tools(fs);
+                    if tools.is_empty() && self.sample_fallback {
+                        tools = preview_sample_tools();
+                    }
+                    self.games = games;
+                    self.tools = tools;
+                    self.cover_images = Vec::with_capacity(self.games.len() + self.tools.len());
+                    self.startup_stage = StartupStage::DecodeCovers { next_idx: 0 };
+                    draw_startup_screen(
+                        &mut self.draw_list,
+                        &mut self.fonts,
+                        "Scanning library...",
+                        0.16,
+                    );
+                }
+                StartupStage::DecodeCovers { next_idx } => {
+                    let total = self.games.len() + self.tools.len();
+                    let end = (next_idx + 2).min(total);
+                    for idx in next_idx..end {
+                        if idx < self.games.len() {
+                            let img = load_cover_or_placeholder(fs, &self.games[idx]);
+                            self.cover_images.push(img);
+                        } else {
+                            let img =
+                                load_cover_or_placeholder(fs, &self.tools[idx - self.games.len()]);
+                            self.cover_images.push(img);
+                        }
+                    }
+                    if end >= total {
+                        self.startup_stage = StartupStage::UploadTextures;
+                        draw_startup_screen(
+                            &mut self.draw_list,
+                            &mut self.fonts,
+                            "Preparing display...",
+                            0.94,
+                        );
+                    } else {
+                        self.startup_stage = StartupStage::DecodeCovers { next_idx: end };
+                        let frac = 0.16 + 0.76 * (end as f32 / total.max(1) as f32);
+                        let msg = format!("Loading covers ({end} / {total})...");
+                        draw_startup_screen(&mut self.draw_list, &mut self.fonts, &msg, frac);
+                    }
+                }
+                StartupStage::UploadTextures => {
+                    self.textures_dirty = true;
+                    self.startup_stage = StartupStage::Ready;
+                    self.startup_fade = Some(0.0);
+                    draw_startup_screen(
+                        &mut self.draw_list,
+                        &mut self.fonts,
+                        "Preparing display...",
+                        1.0,
+                    );
+                }
+                StartupStage::Ready => {}
+            }
+            return;
+        }
+
+        if let Some(f) = &mut self.startup_fade {
+            *f += dt;
+            if *f >= 0.22 {
+                self.startup_fade = None;
+            }
+        }
         let actively_scrubbing_home = self.touch_gesture.active
             && self.touch_gesture.dragging
             && self.screen == Screen::Home
@@ -629,6 +797,14 @@ impl KansoApp {
         // Virtual coordinate space: responsive 1536x864 Handheld / 1920x1080+ Docked TV
         self.draw_list.clear(vw, vh);
 
+        let fade_start = if self.startup_fade.is_some() {
+            self.draw_list
+                .rect(Rect::new(0.0, 0.0, vw, vh), 0.0, color::BACKGROUND);
+            Some(self.draw_list.cmds.len())
+        } else {
+            None
+        };
+
         let hits = if let Some(tr) = self.transition {
             let t = (tr.elapsed / tr.duration).clamp(0.0, 1.0);
             let inv = 1.0 - t;
@@ -667,6 +843,14 @@ impl KansoApp {
         let settings_hits = hits.settings_hits;
 
         let modal_hits = self.draw_active_modal();
+
+        if let (Some(f), Some(start_idx)) = (self.startup_fade, fade_start) {
+            let t = (f / 0.22).clamp(0.0, 1.0);
+            let inv = 1.0 - t;
+            let eased = 1.0 - inv * inv * inv;
+            self.draw_list
+                .transform_range(start_idx, 0.0, 10.0 * (1.0 - eased), eased);
+        }
 
         if let Some((start_x, _start_y, dx, dy, vx, _vy)) = released_swipe {
             self.handle_swipe_release(vw, vh, start_x, dx, dy, vx);
@@ -2481,5 +2665,27 @@ mod tests {
         app.update(&input, &fs, &sys);
         assert!(app.pending_launch.is_none());
         assert_eq!(*sys.launched_app.borrow(), Some(0x0100000000010000));
+    }
+
+    #[test]
+    fn deferred_startup_progresses_cleanly_to_ready() {
+        let fs = DummyFs { has_nx2_flow: false };
+        let sys = DummySys::new();
+        let mut app = KansoApp::new_deferred(&sys, true);
+        assert_eq!(app.startup_stage, StartupStage::SplashFrame);
+        assert!(app.games.is_empty());
+
+        let input = FrameInput::default();
+        let mut frames = 0;
+        while app.startup_stage != StartupStage::Ready && frames < 40 {
+            app.update(&input, &fs, &sys);
+            frames += 1;
+        }
+        assert_eq!(app.startup_stage, StartupStage::Ready);
+        assert!(frames >= 4 && frames <= 30, "unexpected frame count {frames}");
+        assert!(!app.games.is_empty());
+        assert_eq!(app.cover_images.len(), app.games.len() + app.tools.len());
+        assert!(app.textures_dirty);
+        assert!(app.startup_fade.is_some());
     }
 }
