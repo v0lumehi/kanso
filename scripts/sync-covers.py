@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """
-Download official 16:9 covers on macOS from assets/cover_catalog.json,
-normalize them to crisp 1280x720 baseline JPEGs, and optionally deploy
-to Switch 2 (/kanso/covers/ + /switch/kanso/kanso.nro) over USB MTP (NS2xUSBDirect).
+Download official 16:9 EU/EN high-res covers on macOS using Nintendo of Europe
+CleanArt + assets/cover_catalog.json + EU/US fallbacks, normalize them to crisp
+1920x1080 baseline JPEGs, and optionally deploy to Switch 2
+(/kanso/covers/ + /switch/kanso/kanso.nro) over USB MTP (NS2xUSBDirect).
 """
 
 import argparse
@@ -15,6 +16,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import urllib.parse
 import urllib.request
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -23,6 +25,7 @@ CATALOG_PATH = os.path.join(ROOT, "assets", "cover_catalog.json")
 VID, PID = 0x057E, 0x201D
 EP_OUT, EP_IN = 0x01, 0x81
 STORAGE_ID, ROOT_HANDLE = 0x10001, 0xFFFFFFFF
+BROWSER_UA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15"
 
 
 def slugify(title: str) -> str:
@@ -55,24 +58,202 @@ def strip_exif_to_jfif(jpg_bytes: bytes) -> bytes:
     return bytes(out)
 
 
-def fetch_and_normalize_cover(url: str, dst_jpg: str) -> bool:
-    req = urllib.request.Request(
-        url,
-        headers={
-            "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15"
-        },
+def canonical_tid(tid_hex: str) -> str:
+    tid_int = int(tid_hex, 16)
+    if (tid_int & 0xFFF) == 0x800:
+        tid_int &= ~0xFFF
+    return f"{tid_int:016x}"
+
+
+def image_dims(raw: bytes):
+    if raw[:8] == b"\x89PNG\r\n\x1a\n" and len(raw) >= 24:
+        return struct.unpack(">II", raw[16:24])
+    if raw[:2] == b"\xff\xd8":
+        i = 2
+        while i + 4 <= len(raw):
+            if raw[i] != 0xFF:
+                break
+            m = raw[i + 1]
+            if m in (0xD8, 0xD9, 0x00) or (0xD0 <= m <= 0xD7):
+                i += 2
+                continue
+            if m in (0xC0, 0xC1, 0xC2) and i + 9 <= len(raw):
+                h, w = struct.unpack(">HH", raw[i + 5 : i + 9])
+                return (w, h)
+            seg_len = struct.unpack(">H", raw[i + 2 : i + 4])[0]
+            i += 2 + seg_len
+    return None
+
+
+def expand_eu_highres(url: str) -> list:
+    if not url or "www.nintendo.com" not in url:
+        return [url] if url else []
+    candidates = []
+    orig = re.sub(r"_image\d+w\.", ".", url)
+    large = re.sub(r"_image\d+w\.", "_image1600w.", url)
+    for u in (orig, large, url):
+        if u and u not in candidates:
+            candidates.append(u)
+    return candidates
+
+
+def query_nintendo_eu(tids: list) -> dict:
+    """Batch-query Nintendo Europe CleanArt Solr API for official 16:9 & 2:1 EU banners."""
+    out = {}
+    unique = [t.lower() for t in dict.fromkeys(tids) if t]
+    for i in range(0, len(unique), 40):
+        chunk = unique[i : i + 40]
+        fq = "application_id_s:(" + " OR ".join(chunk) + ")"
+        params = urllib.parse.urlencode(
+            {
+                "q": "*",
+                "fq": fq,
+                "fl": "application_id_s,image_url_h16x9_s,image_url_h2x1_s,title,type,playable_on_txt,nsuid_txt",
+                "rows": str(len(chunk) * 10),
+                "wt": "json",
+            }
+        )
+        url = f"https://searching.nintendo-europe.com/en/select?{params}"
+        try:
+            req = urllib.request.Request(url, headers={"User-Agent": BROWSER_UA})
+            with urllib.request.urlopen(req, timeout=12) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+        except Exception as exc:
+            print(f"WARN EU Solr lookup failed: {exc}", file=sys.stderr)
+            continue
+        for doc in data.get("response", {}).get("docs", []):
+            if doc.get("type") != "GAME":
+                continue
+            tid = (doc.get("application_id_s") or "").lower()
+            if not tid:
+                continue
+            h16 = doc.get("image_url_h16x9_s") or ""
+            h2x1 = doc.get("image_url_h2x1_s") or ""
+            h16_urls = expand_eu_highres(h16) if h16.startswith("https://www.nintendo.com/") else []
+            h2x1_urls = expand_eu_highres(h2x1) if h2x1.startswith("https://www.nintendo.com/") else []
+            if (h16_urls or h2x1_urls) and tid not in out:
+                out[tid] = {"h16x9": h16_urls, "h2x1": h2x1_urls}
+    return out
+
+
+def fetch_us_store_banner_url(tid: str):
+    """Fetch official Nintendo US store page (never HK/CN) and return high-res assets.nintendo.com URL."""
+    page_url = f"https://ec.nintendo.com/apps/{tid.upper()}/US"
+    try:
+        req = urllib.request.Request(page_url, headers={"User-Agent": BROWSER_UA})
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            html = resp.read().decode("utf-8", errors="ignore")
+    except Exception:
+        return None
+    m = re.search(
+        r"(https://assets\.nintendo\.com/image/upload/[^\"'\\]+/store/software/switch2?/\d+/[0-9a-f]+)",
+        html,
     )
-    with urllib.request.urlopen(req, timeout=15) as resp:
-        raw = resp.read()
+    if not m:
+        return None
+    asset_url = m.group(1)
+    # Rewrite Cloudinary transforms for crisp 1920x1080 JPEG output
+    return re.sub(
+        r"(https://assets\.nintendo\.com/image/upload/)(?:[^/]+/)+?(store/software/)",
+        r"\1c_fill,w_1920,h_1080/q_92/f_jpg/\2",
+        asset_url,
+    )
+
+
+_TITLEDB_CACHE = {}
+
+
+def fetch_titledb_eu_url(tid: str):
+    """Fallback to blawar/titledb EU/EN regional lists (GB, DE, US — never CN/HK/JP)."""
+    tid_u = tid.upper()
+    for list_name in ("GB.en.json", "DE.de.json", "US.en.json"):
+        if list_name not in _TITLEDB_CACHE:
+            u = f"https://raw.githubusercontent.com/blawar/titledb/master/{list_name}"
+            try:
+                req = urllib.request.Request(u, headers={"User-Agent": BROWSER_UA})
+                with urllib.request.urlopen(req, timeout=20) as resp:
+                    raw = json.loads(resp.read().decode("utf-8"))
+                by_id = {}
+                for item in raw.values():
+                    if isinstance(item, dict) and item.get("id") and item.get("bannerUrl"):
+                        by_id[item["id"].upper()] = item["bannerUrl"]
+                _TITLEDB_CACHE[list_name] = by_id
+            except Exception as exc:
+                print(f"WARN titledb {list_name} fetch failed: {exc}", file=sys.stderr)
+                _TITLEDB_CACHE[list_name] = {}
+        hit = _TITLEDB_CACHE[list_name].get(tid_u)
+        if hit:
+            return hit
+    return None
+
+
+def resolve_cover_urls(entry: dict, tid: str, eu_cache: dict) -> list:
+    candidates = []
+    eu_entry = eu_cache.get(tid, {})
+    # 1. Native 16:9 EU CleanArt (1920x1080)
+    for u in eu_entry.get("h16x9", []):
+        if u not in candidates:
+            candidates.append(u)
+    # 2. Explicit 16:9 assets.nintendo.com catalog hero (avoids 2:1 edge-logo clipping)
+    cat_url = entry.get("url") or ""
+    if "assets.nintendo.com/image/upload/" in cat_url:
+        hi_assets = re.sub(
+            r"(https://assets\.nintendo\.com/image/upload/)(?:[^/]+/)+?(store/software/)",
+            r"\1c_fill,w_1920,h_1080/q_92/f_jpg/\2",
+            cat_url,
+        )
+        if hi_assets not in candidates:
+            candidates.append(hi_assets)
+    # 3. 2:1 EU CleanArt (2000x1000) or www.nintendo.com catalog URL
+    for u in eu_entry.get("h2x1", []):
+        if u not in candidates:
+            candidates.append(u)
+    if "www.nintendo.com" in cat_url:
+        for u in expand_eu_highres(cat_url):
+            if u not in candidates:
+                candidates.append(u)
+    # 4. Direct US Store fallback
+    us_url = fetch_us_store_banner_url(tid)
+    if us_url and us_url not in candidates:
+        candidates.append(us_url)
+    # 5. Catalog fallback (for non-Chinese fallback entries)
+    if cat_url and "cdn2.steamgriddb.com" not in cat_url and cat_url not in candidates:
+        candidates.append(cat_url)
+    # 6. blawar/titledb EU/EN fallback
+    tdb_url = fetch_titledb_eu_url(tid)
+    if tdb_url and tdb_url not in candidates:
+        candidates.append(tdb_url)
+    if cat_url and cat_url not in candidates:
+        candidates.append(cat_url)
+    return candidates
+
+
+def fetch_and_normalize_cover(urls: list, dst_jpg: str, width: int, height: int):
+    last_err = None
+    raw = None
+    used_url = None
+    for url in urls:
+        try:
+            req = urllib.request.Request(url, headers={"User-Agent": BROWSER_UA})
+            with urllib.request.urlopen(req, timeout=15) as resp:
+                raw = resp.read()
+            used_url = url
+            break
+        except Exception as exc:
+            last_err = exc
+    if raw is None or used_url is None:
+        raise last_err or RuntimeError("No candidate cover URL succeeded")
+
+    src_dims = image_dims(raw)
     with tempfile.TemporaryDirectory() as td:
         src = os.path.join(td, "src")
         with open(src, "wb") as f:
             f.write(raw)
-        # Render exact 1280x720 baseline JPEG (center-crop aspect-fill) using AppKit
+        # Render exact WxH baseline JPEG (center-crop aspect-fill) using AppKit
         swift_code = f'''
 import Cocoa
 let srcImg = NSImage(contentsOfFile: "{src}")!
-let tw = 1280, th = 720
+let tw = {width}, th = {height}
 let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: tw, pixelsHigh: th, bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
 rep.size = NSSize(width: tw, height: th)
 NSGraphicsContext.saveGraphicsState()
@@ -84,7 +265,7 @@ let scale = max(CGFloat(tw) / sw, CGFloat(th) / sh)
 let dw = sw * scale, dh = sh * scale
 srcImg.draw(in: NSRect(x: (CGFloat(tw) - dw) / 2.0, y: (CGFloat(th) - dh) / 2.0, width: dw, height: dh), from: .zero, operation: .sourceOver, fraction: 1.0)
 NSGraphicsContext.restoreGraphicsState()
-let out = rep.representation(using: .jpeg, properties: [.compressionFactor: 0.90])!
+let out = rep.representation(using: .jpeg, properties: [.compressionFactor: 0.92])!
 try! out.write(to: URL(fileURLWithPath: "{dst_jpg}"))
 '''
         subprocess.run(["swift", "-e", swift_code], check=True)
@@ -92,7 +273,7 @@ try! out.write(to: URL(fileURLWithPath: "{dst_jpg}"))
         cleaned = strip_exif_to_jfif(f.read())
     with open(dst_jpg, "wb") as f:
         f.write(cleaned)
-    return True
+    return src_dims, used_url
 
 
 class SwitchMtp:
@@ -243,14 +424,18 @@ class SwitchMtp:
 
 def match_catalog(catalog: dict, query: str):
     by_tid = {g["title_id"]: g for g in catalog["games"]}
+    m_tid = re.search(r"([0-9a-fA-F]{16})", query)
+    if m_tid:
+        ctid = canonical_tid(m_tid.group(1))
+        if ctid in by_tid:
+            return by_tid[ctid]
+        if m_tid.group(1).lower() in by_tid:
+            return by_tid[m_tid.group(1).lower()]
     q_slug = slugify(re.sub(r"\[[^\]]*\]|\([^\)]*\)", "", query))
     if q_slug in catalog.get("aliases", {}):
         tid = catalog["aliases"][q_slug]
         if tid in by_tid:
             return by_tid[tid]
-    m_tid = re.search(r"([0-9a-fA-F]{16})", query)
-    if m_tid and m_tid.group(1).lower() in by_tid:
-        return by_tid[m_tid.group(1).lower()]
     for g in catalog["games"]:
         if g["slug"] == q_slug:
             return g
@@ -264,6 +449,9 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", default=os.path.join(ROOT, "build", "covers"))
     ap.add_argument("--games", nargs="*", default=[])
+    ap.add_argument("--width", type=int, default=1920)
+    ap.add_argument("--height", type=int, default=1080)
+    ap.add_argument("--force", action="store_true")
     ap.add_argument("--usb", action="store_true")
     ap.add_argument("--deploy-nro", action="store_true")
     args = ap.parse_args()
@@ -291,29 +479,47 @@ def main():
                             queries.append(e["name"])
                 collect(games_dir["handle"])
 
-    downloaded = {}
+    matched = []
     for q in queries:
         entry = match_catalog(catalog, q)
-        if not entry:
-            continue
-        tid = entry["title_id"]
+        if entry:
+            matched.append((q, entry))
+
+    eu_cache = query_nintendo_eu([entry["title_id"] for _, entry in matched])
+
+    downloaded = {}
+    fetched_tids = set()
+    for q, entry in matched:
+        tid = canonical_tid(entry["title_id"])
         q_slug = slugify(re.sub(r"\[[^\]]*\]|\([^\)]*\)", "", q))
         tid_path = os.path.join(args.out, f"{tid}.jpg")
-        if not os.path.exists(tid_path):
+        need_fetch = tid not in fetched_tids and (args.force or not os.path.exists(tid_path))
+        if need_fetch:
+            urls = resolve_cover_urls(entry, tid, eu_cache)
             try:
-                fetch_and_normalize_cover(entry["url"], tid_path)
-                print(f"Downloaded {entry['title']} ({tid}) -> {tid_path}")
+                src_dims, used_url = fetch_and_normalize_cover(urls, tid_path, args.width, args.height)
+                dims_s = f"{src_dims[0]}x{src_dims[1]}" if src_dims else "unknown"
+                print(
+                    f"Downloaded {entry['title']} ({tid}) {dims_s} -> {args.width}x{args.height} [{used_url}]"
+                )
             except Exception as exc:
                 print(f"WARN failed {entry['title']}: {exc}", file=sys.stderr)
                 continue
+        fetched_tids.add(tid)
+        if not os.path.exists(tid_path):
+            continue
         with open(tid_path, "rb") as f:
             jpg_data = f.read()
         downloaded[f"{tid}.jpg"] = jpg_data
         downloaded[f"{entry['slug']}.jpg"] = jpg_data
+        entry_slug_path = os.path.join(args.out, f"{entry['slug']}.jpg")
+        if args.force or not os.path.exists(entry_slug_path):
+            with open(entry_slug_path, "wb") as f:
+                f.write(jpg_data)
         if q_slug:
             downloaded[f"{q_slug}.jpg"] = jpg_data
             slug_path = os.path.join(args.out, f"{q_slug}.jpg")
-            if not os.path.exists(slug_path):
+            if args.force or not os.path.exists(slug_path):
                 with open(slug_path, "wb") as f:
                     f.write(jpg_data)
 

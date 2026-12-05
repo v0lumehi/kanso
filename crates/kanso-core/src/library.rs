@@ -73,6 +73,13 @@ pub struct ModInfo {
     pub exefs_patches: usize,
 }
 
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+enum PackageRole {
+    Base,
+    Update,
+    Dlc,
+}
+
 #[derive(Clone, Debug)]
 pub struct GameEntry {
     pub id: String,
@@ -84,6 +91,8 @@ pub struct GameEntry {
     pub format: GameFormat,
     pub status: GameStatus,
     pub path: String,
+    pub update_path: Option<String>,
+    pub dlc_count: usize,
     pub cover_path: Option<String>,
     pub embedded_icon: Option<Vec<u8>>,
     pub mods: Option<ModInfo>,
@@ -105,14 +114,21 @@ impl GameEntry {
     }
 }
 
+struct ScannedItem {
+    entry: GameEntry,
+    role: PackageRole,
+    parent_dir: String,
+}
+
 pub fn scan_library(fs: &dyn PlatformFs, games_root: &str, include_homebrew: bool) -> Vec<GameEntry> {
-    let mut out = Vec::new();
+    let mut raw_items = Vec::new();
     let roots = [games_root, "/kanso/games"];
     for root in roots {
         if fs.is_dir(root) {
-            scan_dir(fs, root, 0, &mut out);
+            scan_dir(fs, root, 0, &mut raw_items);
         }
     }
+    let mut out = deduplicate_entries(fs, raw_items);
     if include_homebrew && fs.is_dir("/switch") {
         scan_homebrew(fs, "/switch", &mut out);
     }
@@ -120,7 +136,316 @@ pub fn scan_library(fs: &dyn PlatformFs, games_root: &str, include_homebrew: boo
     out
 }
 
-fn scan_dir(fs: &dyn PlatformFs, dir: &str, depth: usize, out: &mut Vec<GameEntry>) {
+fn classify_package(format: GameFormat, title_id: u64, filename: &str) -> PackageRole {
+    if matches!(format, GameFormat::GameFolder | GameFormat::Nro) {
+        return PackageRole::Base;
+    }
+    if title_id != 0 {
+        let low = title_id & 0xFFF;
+        if low == 0x800 {
+            return PackageRole::Update;
+        }
+        if low != 0 {
+            return PackageRole::Dlc;
+        }
+    }
+    let lower = filename.to_ascii_lowercase();
+    if lower.contains("[upd")
+        || lower.contains("(upd")
+        || lower.contains(" update]")
+        || lower.contains(" update ")
+        || lower.contains("_upd_")
+        || lower.ends_with(" update.nsp")
+        || lower.ends_with(" update.nsz")
+        || lower.ends_with(" update.nup")
+    {
+        PackageRole::Update
+    } else if lower.contains("[dlc")
+        || lower.contains("(dlc")
+        || lower.contains(" dlc]")
+        || lower.contains(" dlc ")
+        || lower.contains("_dlc_")
+    {
+        PackageRole::Dlc
+    } else {
+        PackageRole::Base
+    }
+}
+
+fn canonical_base_tid(tid: u64, role: PackageRole, known_bases: &[u64]) -> u64 {
+    if tid == 0 {
+        return 0;
+    }
+    match role {
+        PackageRole::Base => tid,
+        PackageRole::Update => tid & !0xFFF,
+        PackageRole::Dlc => {
+            if tid >= 0x1000 {
+                let candidate = (tid - 0x1000) & !0xFFF;
+                if known_bases.contains(&candidate) {
+                    return candidate;
+                }
+            }
+            let same_block = tid & !0xFFF;
+            if known_bases.contains(&same_block) {
+                same_block
+            } else {
+                0
+            }
+        }
+    }
+}
+
+fn canonical_merge_slug(title: &str) -> String {
+    let mut slug = title_slug(title);
+    for suffix in ["-update", "-upd", "-patch", "-dlc", "-base"] {
+        while slug.ends_with(suffix) {
+            let new_len = slug.len() - suffix.len();
+            slug.truncate(new_len);
+        }
+    }
+    slug
+}
+
+fn is_leaf_game_folder(parent_dir: &str) -> bool {
+    let norm = parent_dir.trim_end_matches('/');
+    !norm.is_empty()
+        && !matches!(
+            norm,
+            "/games" | "/games/switch1" | "/games/switch2" | "/kanso/games"
+        )
+}
+
+fn is_better_primary(candidate_role: PackageRole, candidate_fmt: GameFormat, best_role: PackageRole, best_fmt: GameFormat) -> bool {
+    fn role_rank(r: PackageRole) -> u8 {
+        match r {
+            PackageRole::Base => 2,
+            PackageRole::Update => 1,
+            PackageRole::Dlc => 0,
+        }
+    }
+    fn fmt_rank(f: GameFormat) -> u8 {
+        match f {
+            GameFormat::GameFolder => 4,
+            GameFormat::Nup => 3,
+            GameFormat::Nsp => 2,
+            GameFormat::Nsz => 1,
+            GameFormat::Nro => 0,
+        }
+    }
+    (role_rank(candidate_role), fmt_rank(candidate_fmt))
+        > (role_rank(best_role), fmt_rank(best_fmt))
+}
+
+fn parse_numeric_version(v: &str) -> Option<u64> {
+    let trimmed = v.trim().trim_start_matches(['v', 'V']);
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Ok(n) = trimmed.parse::<u64>() {
+        return Some(n);
+    }
+    // Semver like 1.2.3 -> packed u64 for ordering comparison
+    let mut acc = 0u64;
+    let mut parts = 0usize;
+    for p in trimmed.split('.') {
+        let num = p.parse::<u64>().ok()?;
+        acc = acc.saturating_mul(10000).saturating_add(num);
+        parts += 1;
+    }
+    if parts > 0 { Some(acc) } else { None }
+}
+
+fn is_newer_version(candidate: &str, current: &str) -> bool {
+    if candidate.is_empty() {
+        return false;
+    }
+    if current.is_empty() || current.eq_ignore_ascii_case("v0") || current == "0" {
+        return true;
+    }
+    match (parse_numeric_version(candidate), parse_numeric_version(current)) {
+        (Some(a), Some(b)) => a > b,
+        _ => candidate != current,
+    }
+}
+
+struct MergedGroup {
+    base_tid: u64,
+    slug: String,
+    items: Vec<ScannedItem>,
+}
+
+fn deduplicate_entries(fs: &dyn PlatformFs, items: Vec<ScannedItem>) -> Vec<GameEntry> {
+    let mut known_bases = Vec::new();
+    for item in &items {
+        if item.entry.title_id != 0 {
+            let candidate = match item.role {
+                PackageRole::Base => item.entry.title_id,
+                PackageRole::Update => item.entry.title_id & !0xFFF,
+                PackageRole::Dlc => 0,
+            };
+            if candidate != 0 && !known_bases.contains(&candidate) {
+                known_bases.push(candidate);
+            }
+        }
+    }
+
+    // Pass 1: Group items with a non-zero canonical Base Title ID
+    let mut groups: Vec<MergedGroup> = Vec::new();
+    for item in items {
+        let base_tid = canonical_base_tid(item.entry.title_id, item.role, &known_bases);
+        let slug = canonical_merge_slug(&item.entry.title);
+        if base_tid != 0 {
+            if let Some(g) = groups.iter_mut().find(|g| g.base_tid == base_tid) {
+                if g.slug.is_empty() && !slug.is_empty() {
+                    g.slug = slug;
+                }
+                g.items.push(item);
+                continue;
+            }
+        }
+        groups.push(MergedGroup {
+            base_tid,
+            slug,
+            items: vec![item],
+        });
+    }
+
+    // Pass 2: Merge remaining groups by matching canonical slug (without conflicting non-zero TIDs)
+    // or matching per-game leaf folder when an Update/DLC has no TID match.
+    let mut merged: Vec<MergedGroup> = Vec::new();
+    for group in groups {
+        let has_only_addon = group
+            .items
+            .iter()
+            .all(|i| matches!(i.role, PackageRole::Update | PackageRole::Dlc));
+        let group_leaf_dir = if group.items.len() == 1 && is_leaf_game_folder(&group.items[0].parent_dir) {
+            Some(group.items[0].parent_dir.as_str())
+        } else {
+            None
+        };
+
+        let target_idx = merged.iter().position(|existing| {
+            let compatible_tid =
+                existing.base_tid == 0 || group.base_tid == 0 || existing.base_tid == group.base_tid;
+            if !compatible_tid {
+                return false;
+            }
+            if !group.slug.is_empty() && existing.slug == group.slug {
+                return true;
+            }
+            if has_only_addon {
+                if let Some(leaf) = group_leaf_dir {
+                    return existing.items.iter().any(|it| it.parent_dir == leaf);
+                }
+            }
+            false
+        });
+
+        if let Some(idx) = target_idx {
+            let dst = &mut merged[idx];
+            if dst.base_tid == 0 && group.base_tid != 0 {
+                dst.base_tid = group.base_tid;
+            }
+            if dst.slug.is_empty() && !group.slug.is_empty() {
+                dst.slug = group.slug;
+            }
+            dst.items.extend(group.items);
+        } else {
+            merged.push(group);
+        }
+    }
+
+    // Collapse each group into a single GameEntry
+    let mut out = Vec::with_capacity(merged.len());
+    for group in merged {
+        let mut items = group.items;
+        let mut best_idx = 0usize;
+        for i in 1..items.len() {
+            if is_better_primary(
+                items[i].role,
+                items[i].entry.format,
+                items[best_idx].role,
+                items[best_idx].entry.format,
+            ) {
+                best_idx = i;
+            }
+        }
+        let primary_item = items.swap_remove(best_idx);
+        let primary_role = primary_item.role;
+        let mut primary = primary_item.entry;
+
+        if group.base_tid != 0 {
+            primary.title_id = group.base_tid;
+        }
+        if matches!(primary_role, PackageRole::Update | PackageRole::Dlc) {
+            for suffix in [" Update", " update", " DLC", " dlc"] {
+                if let Some(stripped) = primary.title.strip_suffix(suffix) {
+                    primary.title = String::from(stripped.trim());
+                    break;
+                }
+            }
+        }
+
+        let mut best_update_ver = String::new();
+        for other in items {
+            let other_entry = other.entry;
+            if primary.publisher.is_empty() && !other_entry.publisher.is_empty() {
+                primary.publisher = other_entry.publisher;
+            }
+            if primary.cover_path.is_none() && other_entry.cover_path.is_some() {
+                primary.cover_path = other_entry.cover_path;
+            }
+            if primary.embedded_icon.is_none() && other_entry.embedded_icon.is_some() {
+                primary.embedded_icon = other_entry.embedded_icon;
+            }
+            if primary.mods.is_none() && other_entry.mods.is_some() {
+                primary.mods = other_entry.mods;
+            }
+            if primary.kind == GameKind::Switch1 && other_entry.kind == GameKind::Switch2 {
+                primary.kind = GameKind::Switch2;
+            }
+
+            match other.role {
+                PackageRole::Update => {
+                    if primary.update_path.is_none()
+                        || is_newer_version(&other_entry.version, &best_update_ver)
+                    {
+                        primary.update_path = Some(other_entry.path);
+                        best_update_ver = other_entry.version.clone();
+                    }
+                    if is_newer_version(&other_entry.version, &primary.version) {
+                        primary.version = other_entry.version;
+                    }
+                }
+                PackageRole::Dlc => {
+                    primary.dlc_count += 1;
+                }
+                PackageRole::Base => {
+                    if primary.version.is_empty() && !other_entry.version.is_empty() {
+                        primary.version = other_entry.version;
+                    }
+                }
+            }
+        }
+
+        if primary.title_id != 0 {
+            let tid_hex = format!("{:016x}", primary.title_id);
+            if primary.cover_path.is_none() {
+                primary.cover_path = find_cover_path(fs, None, &tid_hex, &primary.title, None);
+            }
+            if primary.mods.is_none() {
+                primary.mods = detect_mods(fs, &tid_hex);
+            }
+        }
+
+        out.push(primary);
+    }
+
+    out
+}
+
+fn scan_dir(fs: &dyn PlatformFs, dir: &str, depth: usize, out: &mut Vec<ScannedItem>) {
     if depth > 3 {
         return;
     }
@@ -129,7 +454,11 @@ fn scan_dir(fs: &dyn PlatformFs, dir: &str, depth: usize, out: &mut Vec<GameEntr
     let info_path = format!("{dir}/info.txt");
     if depth > 0 && (fs.is_dir(&exefs) || fs.exists(&info_path)) {
         if let Some(entry) = parse_game_folder(fs, dir) {
-            out.push(entry);
+            out.push(ScannedItem {
+                entry,
+                role: PackageRole::Base,
+                parent_dir: String::from(dir),
+            });
             return;
         }
     }
@@ -141,13 +470,13 @@ fn scan_dir(fs: &dyn PlatformFs, dir: &str, depth: usize, out: &mut Vec<GameEntr
     if has_nameless_parts {
         let first_part = format!("{}/00", dir.trim_end_matches('/'));
         let folder_name = dir.rsplit('/').next().unwrap_or("Game");
-        out.push(entry_from_package(
-            fs,
-            &first_part,
-            folder_name,
-            dir,
-            GameFormat::Nup,
-        ));
+        let entry = entry_from_package(fs, &first_part, folder_name, dir, GameFormat::Nup);
+        let role = classify_package(GameFormat::Nup, entry.title_id, folder_name);
+        out.push(ScannedItem {
+            entry,
+            role,
+            parent_dir: String::from(dir),
+        });
         return;
     }
 
@@ -172,7 +501,13 @@ fn scan_dir(fs: &dyn PlatformFs, dir: &str, depth: usize, out: &mut Vec<GameEntr
                 None
             };
             if let Some(fmt) = format {
-                out.push(entry_from_package(fs, &full, &item.name, dir, fmt));
+                let entry = entry_from_package(fs, &full, &item.name, dir, fmt);
+                let role = classify_package(fmt, entry.title_id, &item.name);
+                out.push(ScannedItem {
+                    entry,
+                    role,
+                    parent_dir: String::from(dir),
+                });
             }
         }
     }
@@ -261,6 +596,8 @@ fn entry_from_nro(fs: &dyn PlatformFs, nro_path: &str, filename: &str) -> GameEn
         format: GameFormat::Nro,
         status: GameStatus::Ready,
         path: nro_path.to_string(),
+        update_path: None,
+        dlc_count: 0,
         cover_path,
         embedded_icon,
         mods: None,
@@ -338,6 +675,8 @@ fn parse_game_folder(fs: &dyn PlatformFs, dir: &str) -> Option<GameEntry> {
         format: GameFormat::GameFolder,
         status: GameStatus::Ready,
         path: dir.to_string(),
+        update_path: None,
+        dlc_count: 0,
         cover_path,
         embedded_icon: None,
         mods,
@@ -385,15 +724,20 @@ fn entry_from_package(
     }
 
     let parent_name = parent_dir.rsplit('/').next().map(clean_package_title);
-    let tid_hex = format!("{title_id:016x}");
+    let lookup_tid = if (title_id & 0xFFF) == 0x800 {
+        title_id & !0xFFF
+    } else {
+        title_id
+    };
+    let tid_hex = format!("{lookup_tid:016x}");
     let cover_path = find_cover_path(
         fs,
         Some(parent_dir),
-        if title_id != 0 { &tid_hex } else { "" },
+        if lookup_tid != 0 { &tid_hex } else { "" },
         &title,
         parent_name.as_deref(),
     );
-    let mods = if title_id != 0 {
+    let mods = if lookup_tid != 0 {
         detect_mods(fs, &tid_hex)
     } else {
         None
@@ -415,6 +759,8 @@ fn entry_from_package(
         format,
         status,
         path: full_path.to_string(),
+        update_path: None,
+        dlc_count: 0,
         cover_path,
         embedded_icon,
         mods,
@@ -672,6 +1018,8 @@ pub fn preview_sample_library() -> Vec<GameEntry> {
             format: GameFormat::GameFolder,
             status: GameStatus::Ready,
             path: String::from("/games/switch2/Zelda Breath of the Wild"),
+            update_path: None,
+            dlc_count: 0,
             cover_path: None,
             embedded_icon: None,
             mods: Some(ModInfo {
@@ -692,6 +1040,8 @@ pub fn preview_sample_library() -> Vec<GameEntry> {
             format: GameFormat::GameFolder,
             status: GameStatus::Ready,
             path: String::from("/games/switch1/Octopath Traveler II"),
+            update_path: None,
+            dlc_count: 0,
             cover_path: None,
             embedded_icon: None,
             mods: Some(ModInfo {
@@ -712,6 +1062,8 @@ pub fn preview_sample_library() -> Vec<GameEntry> {
             format: GameFormat::Nsp,
             status: GameStatus::Ready,
             path: String::from("/games/switch1/Hades"),
+            update_path: None,
+            dlc_count: 0,
             cover_path: None,
             embedded_icon: None,
             mods: None,
@@ -728,6 +1080,8 @@ pub fn preview_sample_library() -> Vec<GameEntry> {
             format: GameFormat::Nup,
             status: GameStatus::Ready,
             path: String::from("/games/switch2/MarioKartWorld.nup"),
+            update_path: None,
+            dlc_count: 0,
             cover_path: None,
             embedded_icon: None,
             mods: None,
@@ -744,6 +1098,8 @@ pub fn preview_sample_library() -> Vec<GameEntry> {
             format: GameFormat::Nsz,
             status: GameStatus::NeedsExtract,
             path: String::from("/games/switch1/Octopath Traveler.nsz"),
+            update_path: None,
+            dlc_count: 0,
             cover_path: None,
             embedded_icon: None,
             mods: Some(ModInfo {
@@ -809,5 +1165,155 @@ mod tests {
     fn tid_extraction_handles_brackets() {
         let tid = extract_tid_from_name("Octopath Traveler [010057D006492000][v327680].nsz").unwrap();
         assert_eq!(tid, 0x010057D006492000);
+    }
+
+    struct MockFs {
+        dirs: Vec<String>,
+        files: Vec<(String, Vec<u8>)>,
+    }
+
+    impl MockFs {
+        fn new() -> Self {
+            Self {
+                dirs: Vec::new(),
+                files: Vec::new(),
+            }
+        }
+
+        fn add_dir(&mut self, path: &str) {
+            let norm = String::from(path.trim_end_matches('/'));
+            if !self.dirs.contains(&norm) {
+                self.dirs.push(norm);
+            }
+        }
+
+        fn add_file(&mut self, path: &str, bytes: &[u8]) {
+            if let Some((parent, _)) = path.rsplit_once('/') {
+                let mut cur = String::new();
+                for part in parent.split('/').filter(|p| !p.is_empty()) {
+                    cur.push('/');
+                    cur.push_str(part);
+                    self.add_dir(&cur);
+                }
+            }
+            self.files.push((String::from(path), bytes.to_vec()));
+        }
+    }
+
+    impl crate::platform::PlatformFs for MockFs {
+        fn exists(&self, path: &str) -> bool {
+            self.is_dir(path) || self.files.iter().any(|(p, _)| p == path)
+        }
+
+        fn is_dir(&self, path: &str) -> bool {
+            let norm = path.trim_end_matches('/');
+            self.dirs.iter().any(|d| d == norm)
+        }
+
+        fn read_dir(&self, path: &str) -> Vec<crate::platform::DirEntry> {
+            let norm = path.trim_end_matches('/');
+            let prefix = format!("{norm}/");
+            let mut entries = Vec::new();
+            let mut seen = Vec::new();
+            for d in &self.dirs {
+                if let Some(rest) = d.strip_prefix(&prefix) {
+                    if !rest.contains('/') && !rest.is_empty() && !seen.iter().any(|s| s == rest) {
+                        seen.push(String::from(rest));
+                        entries.push(crate::platform::DirEntry {
+                            name: String::from(rest),
+                            is_dir: true,
+                            size: 0,
+                        });
+                    }
+                }
+            }
+            for (p, data) in &self.files {
+                if let Some(rest) = p.strip_prefix(&prefix) {
+                    if !rest.contains('/') && !rest.is_empty() && !seen.iter().any(|s| s == rest) {
+                        seen.push(String::from(rest));
+                        entries.push(crate::platform::DirEntry {
+                            name: String::from(rest),
+                            is_dir: false,
+                            size: data.len() as u64,
+                        });
+                    }
+                }
+            }
+            entries
+        }
+
+        fn read_file(&self, path: &str) -> Option<Vec<u8>> {
+            self.files.iter().find(|(p, _)| p == path).map(|(_, d)| d.clone())
+        }
+
+        fn write_file(&self, _path: &str, _data: &[u8]) -> bool {
+            false
+        }
+
+        fn create_dir_all(&self, _path: &str) -> bool {
+            false
+        }
+
+        fn remove_file(&self, _path: &str) -> bool {
+            false
+        }
+
+        fn remove_dir_all(&self, _path: &str) -> bool {
+            false
+        }
+
+        fn rename(&self, _from: &str, _to: &str) -> bool {
+            false
+        }
+    }
+
+    #[test]
+    fn scan_library_merges_base_and_update_by_tid() {
+        let mut fs = MockFs::new();
+        fs.add_file("/games/switch1/Octopath Traveler II/Octopath Traveler II [0100A3501946E000][v0].nsp", b"base");
+        fs.add_file("/games/switch1/Octopath Traveler II/Octopath Traveler II [0100A3501946E800][v131072].nsp", b"upd");
+
+        let games = scan_library(&fs, "/games", false);
+        assert_eq!(games.len(), 1);
+        assert_eq!(games[0].title_id, 0x0100A3501946E000);
+        assert!(games[0].update_path.is_some());
+        assert_eq!(games[0].version, "v131072");
+    }
+
+    #[test]
+    fn scan_library_merges_base_update_and_dlc() {
+        let mut fs = MockFs::new();
+        fs.add_file("/games/switch1/Pokemon Scarlet/Pokemon Scarlet [0100A3D008C5C000][v0].nsz", b"base");
+        fs.add_file("/games/switch1/Pokemon Scarlet/Pokemon Scarlet [0100A3D008C5C800][v196608].nsz", b"upd");
+        fs.add_file("/games/switch1/Pokemon Scarlet/Pokemon Scarlet DLC [0100A3D008C5D001][v0].nsz", b"dlc");
+
+        let games = scan_library(&fs, "/games", false);
+        assert_eq!(games.len(), 1);
+        assert_eq!(games[0].title_id, 0x0100A3D008C5C000);
+        assert!(games[0].update_path.is_some());
+        assert_eq!(games[0].dlc_count, 1);
+    }
+
+    #[test]
+    fn scan_library_merges_game_folder_and_nup_for_same_game() {
+        let mut fs = MockFs::new();
+        fs.add_dir("/games/Mario Kart World/exefs");
+        fs.add_file("/games/Mario Kart World/info.txt", b"title=Mario Kart World\ntitle_id=0400c3f00006e000\nkind=2\n");
+        fs.add_file("/games/switch2/Mario Kart World [NUP]/Mario Kart World [0400C3F00006E000].nup", b"nup");
+
+        let games = scan_library(&fs, "/games", false);
+        assert_eq!(games.len(), 1);
+        assert_eq!(games[0].format, GameFormat::GameFolder);
+        assert_eq!(games[0].title_id, 0x0400C3F00006E000);
+    }
+
+    #[test]
+    fn scan_library_keeps_distinct_games_in_same_folder_separate() {
+        let mut fs = MockFs::new();
+        fs.add_file("/games/switch1/Hades [0100535012974000][v0].nsp", b"hades");
+        fs.add_file("/games/switch1/Super Mario Galaxy [010099C022B96000][v0].nsp", b"smg");
+
+        let games = scan_library(&fs, "/games", false);
+        assert_eq!(games.len(), 2);
     }
 }

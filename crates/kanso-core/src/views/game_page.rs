@@ -126,11 +126,21 @@ pub fn draw_game_page(
         ly += 50.0;
     }
 
-    let tid_line = if game.title_id != 0 {
-        format!("Title ID {}  ·  {}", game.title_id_hex(), game.status.label())
-    } else {
-        String::from(game.status.label())
-    };
+    let mut tid_parts = Vec::new();
+    if game.title_id != 0 {
+        tid_parts.push(format!("Title ID {}", game.title_id_hex()));
+    }
+    if !game.version.is_empty() {
+        tid_parts.push(game.version.clone());
+    }
+    if game.update_path.is_some() {
+        tid_parts.push(String::from("+ Update"));
+    }
+    if game.dlc_count > 0 {
+        tid_parts.push(format!("+ {} DLC", game.dlc_count));
+    }
+    tid_parts.push(String::from(game.status.label()));
+    let tid_line = tid_parts.join("  ·  ");
     dl.text_box(
         tid_line,
         gutter,
