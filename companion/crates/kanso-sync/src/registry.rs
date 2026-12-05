@@ -97,6 +97,11 @@ pub struct UpdateItem {
     pub needs_update: bool,
 }
 
+/// Strips an optional leading `v`/`V` prefix and whitespace for version display and comparisons.
+pub fn normalize_version(v: &str) -> &str {
+    v.trim().trim_start_matches(['v', 'V'])
+}
+
 pub fn load_bundled_registry() -> Result<PackageRegistry, String> {
     serde_json::from_str(BUNDLED_REGISTRY_JSON)
         .map_err(|e| format!("Failed to parse bundled registry/packages.json: {e}"))
@@ -114,7 +119,7 @@ pub fn diff_updates(registry: &PackageRegistry, installed: &InstalledManifest) -
                 .map(|r| r.version.clone());
             let needs_update = match &cur {
                 Some(v) if v == "installed" => false,
-                Some(v) => v != &spec.version,
+                Some(v) => normalize_version(v) != normalize_version(&spec.version),
                 None => false,
             };
             UpdateItem {

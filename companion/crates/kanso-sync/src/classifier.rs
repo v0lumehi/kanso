@@ -178,15 +178,44 @@ pub fn classify_path(path: &Path) -> TransferItem {
     }
 
     if lower.ends_with(".nro") {
-        let app_dir = clean_title.to_ascii_lowercase().replace(' ', "-");
+        let nacp = crate::nro::read_local_nro_nacp(path);
+        let title_for_slug = nacp
+            .as_ref()
+            .and_then(|n| n.title.clone())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| clean_title.clone());
+        let slug: String = title_for_slug
+            .to_ascii_lowercase()
+            .chars()
+            .map(|ch| if ch.is_ascii_alphanumeric() { ch } else { '-' })
+            .collect::<String>()
+            .split('-')
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join("-");
+        let app_dir = if slug.is_empty() {
+            String::from("homebrew")
+        } else {
+            slug
+        };
+        let display_name = match &nacp {
+            Some(n) => {
+                let title = n.title.as_deref().unwrap_or(&title_for_slug);
+                match n.version.as_deref() {
+                    Some(v) => format!("{title} (v{})", crate::registry::normalize_version(v)),
+                    None => title.to_string(),
+                }
+            }
+            None => fname.clone(),
+        };
         return TransferItem {
             source_path: path.to_path_buf(),
-            display_name: fname.clone(),
+            display_name,
             kind: TransferKind::HomebrewNro,
             rom_system: None,
             target_sd_path: format!("/switch/{app_dir}/{fname}"),
             title_id: None,
-            clean_title,
+            clean_title: title_for_slug,
             size_bytes,
         };
     }

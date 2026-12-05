@@ -1,6 +1,7 @@
 pub mod classifier;
 pub mod covers;
 pub mod installer;
+pub mod nro;
 pub mod registry;
 pub mod storage;
 
@@ -11,8 +12,8 @@ pub use installer::{
     PreflightStatus, ProgressEvent,
 };
 pub use registry::{
-    diff_updates, load_bundled_registry, ArchiveKind, InstalledManifest, InstalledRecord,
-    KaiHenEntrypoint, PackageCategory, PackageRegistry, PackageSpec, UpdateItem,
+    diff_updates, load_bundled_registry, normalize_version, ArchiveKind, InstalledManifest,
+    InstalledRecord, KaiHenEntrypoint, PackageCategory, PackageRegistry, PackageSpec, UpdateItem,
 };
 pub use storage::{
     detect_sd_mounts, is_usb_mtp_available, normalize_sd_path, DirEntryInfo, SdCardBackend,

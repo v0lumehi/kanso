@@ -64,6 +64,49 @@ pub struct InstallReport {
     pub exported_bootstrap_path: Option<PathBuf>,
 }
 
+fn probe_nro_version(
+    backend: &mut dyn StorageBackend,
+    paths: &[&str],
+    dir_fallbacks: &[&str],
+) -> Option<String> {
+    let mut found = false;
+    for path in paths {
+        if backend.exists(path) {
+            found = true;
+            if let Some(ver) =
+                crate::nro::read_nro_nacp_with(|off, len| backend.read_range(path, off, len).ok())
+                    .and_then(|n| n.version)
+            {
+                let norm = crate::registry::normalize_version(&ver);
+                if !norm.is_empty() {
+                    return Some(norm.to_string());
+                }
+            }
+        }
+    }
+    if found || dir_fallbacks.iter().any(|d| backend.exists(d)) {
+        return Some(String::from("installed"));
+    }
+    None
+}
+
+fn probe_kaihen_version(backend: &mut dyn StorageBackend, has_kaihen: bool) -> Option<String> {
+    for path in ["/kaihen/version.txt", "/kaihen/VERSION"] {
+        if backend.exists(path) {
+            if let Ok(bytes) = backend.read_range(path, 0, 64) {
+                if let Ok(txt) = std::str::from_utf8(&bytes) {
+                    let first = txt.lines().next().unwrap_or("").trim();
+                    let norm = crate::registry::normalize_version(first);
+                    if !norm.is_empty() {
+                        return Some(norm.to_string());
+                    }
+                }
+            }
+        }
+    }
+    has_kaihen.then(|| String::from("installed"))
+}
+
 pub fn inspect_preflight(backend: &mut dyn StorageBackend) -> PreflightStatus {
     let has_kaihen = backend.exists("/kaihen/bin/hen/main") || backend.exists("/kaihen");
     let has_kanso = backend.exists("/switch/kanso/kanso.nro");
@@ -75,52 +118,84 @@ pub fn inspect_preflight(backend: &mut dyn StorageBackend) -> PreflightStatus {
         .and_then(|b| serde_json::from_slice::<InstalledManifest>(&b).ok())
         .unwrap_or_default();
 
-    let detected = [
-        ("kaihen", has_kaihen, true),
-        ("kanso", has_kanso, false),
+    let hbmenu_paths: &[&str] = if has_default_hbmenu {
+        &["/switch/hbmenu/hbmenu.nro"]
+    } else {
+        &["/switch/hbmenu/hbmenu.nro", "/hbmenu.nro"]
+    };
+    let detected: [(&str, Option<String>, bool); 8] = [
+        ("kaihen", probe_kaihen_version(backend, has_kaihen), true),
         (
-            "hbmenu",
-            backend.exists("/switch/hbmenu/hbmenu.nro")
-                || (backend.exists("/hbmenu.nro") && !has_default_hbmenu),
+            "kanso",
+            probe_nro_version(backend, &["/switch/kanso/kanso.nro"], &[]),
             false,
         ),
+        ("hbmenu", probe_nro_version(backend, hbmenu_paths, &[]), false),
         (
             "mgba",
-            backend.exists("/switch/mgba.nro") || backend.exists("/switch/mgba/mgba.nro"),
+            probe_nro_version(backend, &["/switch/mgba.nro", "/switch/mgba/mgba.nro"], &[]),
             false,
         ),
         (
             "melonds",
-            backend.exists("/switch/melonds/melonds-switch2.nro")
-                || backend.exists("/switch/melonds/melonds.nro"),
+            probe_nro_version(
+                backend,
+                &[
+                    "/switch/melonds/melonds-switch2.nro",
+                    "/switch/melonds/melonds.nro",
+                ],
+                &[],
+            ),
             false,
         ),
         (
             "ppsspp",
-            backend.exists("/switch/ppsspp-nx/PPSSPP-switch2.nro")
-                || backend.exists("/switch/ppsspp/PPSSPP-switch2.nro"),
+            probe_nro_version(
+                backend,
+                &[
+                    "/switch/ppsspp-nx/PPSSPP-switch2.nro",
+                    "/switch/ppsspp/PPSSPP-switch2.nro",
+                ],
+                &[],
+            ),
             false,
         ),
         (
             "retroarch",
-            backend.exists("/switch/retroarch_switch.nro")
-                || backend.exists("/retroarch")
-                || backend.exists("/switch/retroarch"),
+            probe_nro_version(
+                backend,
+                &[
+                    "/switch/retroarch_switch.nro",
+                    "/retroarch/retroarch_switch.nro",
+                    "/switch/retroarch/retroarch_switch.nro",
+                ],
+                &["/retroarch", "/switch/retroarch"],
+            ),
             false,
         ),
         (
             "ns2xusbdirect",
-            backend.exists("/switch/NS2xUSBDirect/NS2xUSBDirect.nro")
-                || backend.exists("/switch/NS2xUSBDirect"),
+            probe_nro_version(
+                backend,
+                &["/switch/NS2xUSBDirect/NS2xUSBDirect.nro"],
+                &["/switch/NS2xUSBDirect"],
+            ),
             false,
         ),
     ];
 
-    for (id, present, reboot) in detected {
-        if present && !installed.packages.iter().any(|r| r.id == id) {
+    for (id, probe_ver, reboot) in detected {
+        let Some(ver) = probe_ver else {
+            continue;
+        };
+        if let Some(rec) = installed.packages.iter_mut().find(|r| r.id == id) {
+            if ver != "installed" {
+                rec.version = ver;
+            }
+        } else {
             installed.packages.push(InstalledRecord {
                 id: String::from(id),
-                version: String::from("installed"),
+                version: ver,
                 requires_reboot: reboot,
             });
         }
@@ -511,7 +586,7 @@ pub fn transfer_items(
                     });
                 },
             )?;
-            if sync_covers {
+            if sync_covers && item.kind != crate::classifier::TransferKind::HomebrewNro {
                 let _ = sync_cover_for_item(backend, item);
             }
         }
@@ -763,6 +838,56 @@ mod tests {
             );
         }
         assert!(!pre.installed.packages.iter().any(|r| r.id == "ppsspp"));
+
+        let _ = std::fs::remove_dir_all(&sd_dir);
+    }
+
+    #[test]
+    fn inspect_preflight_reads_nro_nacp_versions_and_detects_updates() {
+        let sd_dir = temp_dir("preflight_nacp_ver");
+        std::fs::create_dir_all(sd_dir.join("switch/kanso")).unwrap();
+        std::fs::create_dir_all(sd_dir.join("switch/melonds")).unwrap();
+        std::fs::create_dir_all(sd_dir.join("kanso")).unwrap();
+
+        // Stale manifest entry should be overridden by the live NACP version on SD.
+        std::fs::write(
+            sd_dir.join("kanso/installed.json"),
+            r#"{"packages":[{"id":"kanso","version":"0.0.9","requires_reboot":false}]}"#,
+        )
+        .unwrap();
+
+        let mut kanso_nro = vec![0u8; 0x4138];
+        let nro_size: u32 = 0x100;
+        kanso_nro[0x10..0x14].copy_from_slice(b"NRO0");
+        kanso_nro[0x18..0x1C].copy_from_slice(&nro_size.to_le_bytes());
+        let aset_off = nro_size as usize;
+        kanso_nro[aset_off..aset_off + 4].copy_from_slice(b"ASET");
+        kanso_nro[aset_off + 0x18..aset_off + 0x20].copy_from_slice(&0x38u64.to_le_bytes());
+        kanso_nro[aset_off + 0x20..aset_off + 0x28].copy_from_slice(&0x4000u64.to_le_bytes());
+        let nacp_off = aset_off + 0x38;
+        kanso_nro[nacp_off..nacp_off + 5].copy_from_slice(b"Kanso");
+        kanso_nro[nacp_off + 0x3060..nacp_off + 0x3065].copy_from_slice(b"0.1.0");
+        std::fs::write(sd_dir.join("switch/kanso/kanso.nro"), &kanso_nro).unwrap();
+
+        let mut melon_nro = kanso_nro.clone();
+        melon_nro[nacp_off + 0x3060..nacp_off + 0x3070].fill(0);
+        let mv = b"0.8.3-s2-test.1";
+        melon_nro[nacp_off + 0x3060..nacp_off + 0x3060 + mv.len()].copy_from_slice(mv);
+        std::fs::write(sd_dir.join("switch/melonds/melonds-switch2.nro"), &melon_nro).unwrap();
+
+        let reg = load_bundled_registry().unwrap();
+        let mut backend = SdCardBackend::open(&sd_dir).unwrap();
+        let pre = inspect_preflight(&mut backend);
+        let kanso_rec = pre.installed.packages.iter().find(|r| r.id == "kanso").unwrap();
+        assert_eq!(kanso_rec.version, "0.1.0");
+        let melon_rec = pre.installed.packages.iter().find(|r| r.id == "melonds").unwrap();
+        assert_eq!(melon_rec.version, "0.8.3-s2-test.1");
+
+        let updates = crate::registry::diff_updates(&reg, &pre.installed);
+        let kanso_u = updates.iter().find(|u| u.spec.id == "kanso").unwrap();
+        assert!(kanso_u.needs_update);
+        let melon_u = updates.iter().find(|u| u.spec.id == "melonds").unwrap();
+        assert!(!melon_u.needs_update);
 
         let _ = std::fs::remove_dir_all(&sd_dir);
     }

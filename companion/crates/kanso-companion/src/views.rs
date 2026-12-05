@@ -2,6 +2,7 @@ use std::path::PathBuf;
 
 use kanso_sync::{
     KaiHenEntrypoint, PackageCategory, PackageRegistry, PreflightStatus, TransferItem, diff_updates,
+    normalize_version,
 };
 use rune::{Color, Cx, El, FileDialogOptions, ScrollSpec, Tx, col, el, row, spacer, text};
 use rune_kit::{
@@ -166,10 +167,51 @@ fn build_setup_view(s: &CompanionState, k: &Kit) -> El {
         .build(k)
         .key("install-btn");
 
+    let install_nro_btn = Button::new("Install .nro…")
+        .variant(ButtonVariant::Neutral)
+        .control_size(ControlSize::Regular)
+        .state(if s.busy {
+            rune_kit::State::Disabled
+        } else {
+            rune_kit::State::Rest
+        })
+        .on_press_tx(|_: &mut CompanionState, tx: &mut Tx| {
+            let opts = FileDialogOptions {
+                title: String::from("Select Homebrew .nro apps"),
+                ..Default::default()
+            };
+            tx.open_files(opts, |st: &mut CompanionState, res, _| {
+                if let Ok(Some(files)) = res {
+                    let mut added = false;
+                    for p in files {
+                        if p.extension()
+                            .and_then(|e| e.to_str())
+                            .is_some_and(|e| e.eq_ignore_ascii_case("nro"))
+                        {
+                            let item = kanso_sync::classify_path(&p);
+                            if !st.queue.iter().any(|q| q.source_path == item.source_path) {
+                                st.queue.push(item);
+                                added = true;
+                            }
+                        }
+                    }
+                    if added {
+                        st.tab = NavTab::Transfer;
+                    }
+                }
+            });
+        })
+        .build(k)
+        .key("install-nro-btn");
+
     let header = page_header_with_action(
         "Set up your console",
         "Select homebrew, emulators, and tools to install on your Switch 2.",
-        install_btn,
+        row()
+            .gap(8.0)
+            .center_y()
+            .child(install_nro_btn)
+            .child(install_btn),
         k,
     );
 
@@ -269,17 +311,42 @@ fn build_setup_view(s: &CompanionState, k: &Kit) -> El {
                                 .key(format!("pkg-{}", spec.id)),
                         )
                         .child({
-                            let is_installed = s
+                            let installed_ver = s
                                 .preflight
                                 .installed
                                 .packages
                                 .iter()
-                                .any(|r| r.id == spec.id);
+                                .find(|r| r.id == spec.id)
+                                .map(|r| r.version.as_str());
+                            let latest = normalize_version(&spec.version);
                             let mut meta = row().gap(6.0).center_y();
-                            if is_installed {
-                                meta = meta.child(package_status("Installed", c.success.fg, k));
+                            match installed_ver {
+                                Some("installed") => {
+                                    meta = meta
+                                        .child(package_status("Installed", c.success.fg, k))
+                                        .child(tag(&format!("v{latest}"), k));
+                                }
+                                Some(cur) => {
+                                    let cur_clean = normalize_version(cur);
+                                    if cur_clean != latest {
+                                        meta = meta.child(package_status(
+                                            &format!("v{cur_clean} → v{latest}"),
+                                            c.warning.fg,
+                                            k,
+                                        ));
+                                    } else {
+                                        meta = meta.child(package_status(
+                                            &format!("v{cur_clean}"),
+                                            c.success.fg,
+                                            k,
+                                        ));
+                                    }
+                                }
+                                None => {
+                                    meta = meta.child(tag(&format!("v{latest}"), k));
+                                }
                             }
-                            meta.child(tag(&format!("v{}", spec.version), k))
+                            meta
                         }),
                 )
                 .child(
@@ -432,7 +499,7 @@ fn build_transfer_view(s: &CompanionState, k: &Kit) -> El {
 
     let header = page_header_with_action(
         "Transfer your library",
-        "Add games, ROMs and mods. Kanso puts each file in the right place.",
+        "Add games, ROMs, homebrew (.nro) and mods. Kanso puts each file in the right place.",
         transfer_btn,
         k,
     );
@@ -442,7 +509,7 @@ fn build_transfer_view(s: &CompanionState, k: &Kit) -> El {
         .control_size(ControlSize::Regular)
         .on_press_tx(|_: &mut CompanionState, tx: &mut Tx| {
             let opts = FileDialogOptions {
-                title: String::from("Add games, ROMs, or mods"),
+                title: String::from("Add games, ROMs, .nro apps, or mods"),
                 ..Default::default()
             };
             tx.open_files(opts, |st: &mut CompanionState, res, _| {
@@ -462,12 +529,12 @@ fn build_transfer_view(s: &CompanionState, k: &Kit) -> El {
         .min_w(0.0)
         .gap(2.0)
         .child(
-            text("Drop games, ROMs or mods here")
+            text("Drop games, ROMs, .nro apps or mods here")
                 .font(HEADLINE)
                 .color(c.std_text),
         )
         .child(
-            text("Switch games · Retro ROMs · Mod archives")
+            text("Switch games · Retro ROMs · Homebrew (.nro → Apps) · Mod archives")
                 .font(FOOTNOTE)
                 .color(c.text_weak),
         );
@@ -691,13 +758,20 @@ fn build_updates_view(s: &CompanionState, k: &Kit) -> El {
         .border(1.0, c.border_weak);
     let split = updates.len().div_ceil(2);
     for (index, u) in updates.into_iter().enumerate() {
+        let latest_clean = normalize_version(&u.spec.version);
         let cur_badge = match &u.installed_version {
             Some(v) if v == "installed" => package_status("Installed", c.success.fg, k),
-            Some(v) if u.needs_update => {
-                package_status(&format!("v{v} → v{}", u.spec.version), c.warning.fg, k)
-            }
-            Some(v) => package_status(&format!("v{v} · Up to date"), c.success.fg, k),
-            None => tag(&format!("Available v{}", u.spec.version), k),
+            Some(v) if u.needs_update => package_status(
+                &format!("v{} → v{latest_clean}", normalize_version(v)),
+                c.warning.fg,
+                k,
+            ),
+            Some(v) => package_status(
+                &format!("v{} · Up to date", normalize_version(v)),
+                c.success.fg,
+                k,
+            ),
+            None => tag(&format!("Available v{latest_clean}"), k),
         };
         let pkg_id = u.spec.id.clone();
         let pkg_name = u.spec.name.clone();

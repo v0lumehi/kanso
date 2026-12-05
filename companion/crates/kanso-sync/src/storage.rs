@@ -25,6 +25,7 @@ pub trait StorageBackend {
     fn exists(&mut self, sd_path: &str) -> bool;
     fn file_size(&mut self, sd_path: &str) -> Option<u64>;
     fn read_file(&mut self, sd_path: &str) -> Result<Vec<u8>, String>;
+    fn read_range(&mut self, sd_path: &str, offset: u64, len: usize) -> Result<Vec<u8>, String>;
     fn mkdir_all(&mut self, sd_path: &str) -> Result<(), String>;
     fn list_dir(&mut self, sd_path: &str) -> Result<Vec<DirEntryInfo>, String>;
     fn write_file_bytes(&mut self, sd_path: &str, data: &[u8]) -> Result<(), String>;
@@ -107,6 +108,26 @@ impl StorageBackend for SdCardBackend {
     fn read_file(&mut self, sd_path: &str) -> Result<Vec<u8>, String> {
         let p = self.resolve_fs(sd_path);
         std::fs::read(&p).map_err(|e| format!("Read {}: {e}", p.display()))
+    }
+
+    fn read_range(&mut self, sd_path: &str, offset: u64, len: usize) -> Result<Vec<u8>, String> {
+        use std::io::{Read, Seek, SeekFrom};
+        let p = self.resolve_fs(sd_path);
+        let mut f = std::fs::File::open(&p).map_err(|e| format!("Read {}: {e}", p.display()))?;
+        f.seek(SeekFrom::Start(offset))
+            .map_err(|e| format!("Seek {}: {e}", p.display()))?;
+        let mut buf = vec![0u8; len];
+        let mut filled = 0;
+        while filled < len {
+            match f.read(&mut buf[filled..]) {
+                Ok(0) => break,
+                Ok(n) => filled += n,
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(e) => return Err(format!("Read {}: {e}", p.display())),
+            }
+        }
+        buf.truncate(filled);
+        Ok(buf)
     }
 
     fn mkdir_all(&mut self, sd_path: &str) -> Result<(), String> {
@@ -647,6 +668,38 @@ impl StorageBackend for UsbMtpBackend {
         let (ct2, code2, _) = self.recv()?;
         if ct != 2 || ct2 != 3 || code2 != 0x2001 {
             return Err(format!("GetObject {sd_path} failed: {code2:#06x}"));
+        }
+        Ok(data)
+    }
+
+    fn read_range(&mut self, sd_path: &str, offset: u64, len: usize) -> Result<Vec<u8>, String> {
+        if len == 0 {
+            return Ok(Vec::new());
+        }
+        let info = self
+            .resolve_entry(sd_path)?
+            .ok_or_else(|| format!("Not found on Switch 2: {sd_path}"))?;
+        if info.size > 0 && info.size < u32::MAX as u64 && offset >= info.size {
+            return Ok(Vec::new());
+        }
+        let off32 = u32::try_from(offset)
+            .map_err(|_| format!("GetPartialObject offset overflow for {sd_path}"))?;
+        let mut len32 = u32::try_from(len).unwrap_or(u32::MAX);
+        if info.size > 0 && info.size < u32::MAX as u64 {
+            let remaining = (info.size - offset).min(u32::MAX as u64) as u32;
+            len32 = len32.min(remaining);
+        }
+        if len32 == 0 {
+            return Ok(Vec::new());
+        }
+        self.cmd(0x101B, &[info.handle, off32, len32])?;
+        let (ct, code, data) = self.recv()?;
+        if ct == 3 {
+            return Err(format!("GetPartialObject {sd_path} failed: {code:#06x}"));
+        }
+        let (ct2, code2, _) = self.recv()?;
+        if ct != 2 || ct2 != 3 || code2 != 0x2001 {
+            return Err(format!("GetPartialObject {sd_path} failed: {code2:#06x}"));
         }
         Ok(data)
     }
