@@ -117,6 +117,7 @@ pub struct CSysVtable {
         usize,
     ) -> bool,
     pub cancel_unpack: unsafe extern "C" fn(),
+    pub pick_donor_tid: unsafe extern "C" fn(u64, bool) -> u64,
 }
 
 #[repr(C)]
@@ -327,6 +328,20 @@ impl PlatformSys for CSysBridge {
     }
     fn cancel_unpack(&self) {
         unsafe { (self.0.cancel_unpack)() }
+    }
+    fn pick_donor_tid(&self, game_tid: u64, is_switch2: bool) -> Option<Result<u64, String>> {
+        let tid = unsafe { (self.0.pick_donor_tid)(game_tid, is_switch2) };
+        if tid != 0 {
+            Some(Ok(tid))
+        } else if is_switch2 || (game_tid >> 56) == 0x04 {
+            Some(Err(String::from(
+                "No installed Switch 2 donor title found on console/SD",
+            )))
+        } else {
+            Some(Err(String::from(
+                "No installed Switch 1 donor title found (install any Switch 1 title or free demo)",
+            )))
+        }
     }
 }
 

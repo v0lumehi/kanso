@@ -4,7 +4,7 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use crate::draw::{DrawList, TextAlign, TextureId};
+use crate::draw::{DrawList, Rect, TextAlign, TextureId};
 use crate::font::FontAtlas;
 use crate::image::RgbaImage;
 use crate::layeredfs::{
@@ -26,6 +26,37 @@ use crate::views::cover_flow::draw_cover_flow;
 use crate::views::game_page::{draw_game_page, GameTab};
 use crate::views::settings::draw_settings_page;
 use crate::motion::{AnimValue, SpringValue};
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum ViewId {
+    ConsoleHome,
+    CoverFlow,
+    Apps,
+    GamePage,
+    Settings,
+}
+
+#[derive(Copy, Clone, Debug)]
+struct ScreenTransition {
+    from: ViewId,
+    #[cfg_attr(not(test), allow(dead_code))]
+    to: ViewId,
+    elapsed: f32,
+    duration: f32,
+    in_dx: f32,
+    in_dy: f32,
+    out_dx: f32,
+    out_dy: f32,
+}
+
+#[derive(Default)]
+struct ViewHits {
+    home_hits: Option<crate::views::console_home::ConsoleHomeHits>,
+    flow_hits: Option<crate::views::cover_flow::CoverFlowHits>,
+    apps_hits: Option<crate::views::apps::AppsHits>,
+    game_hits: Option<crate::views::game_page::GamePageHits>,
+    settings_hits: Option<crate::views::settings::SettingsHits>,
+}
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum Screen {
@@ -135,6 +166,7 @@ pub struct KansoApp {
     pub art_fade: AnimValue,
     pub focus_scale: AnimValue,
     pub cover_flow_pos: SpringValue,
+    transition: Option<ScreenTransition>,
     mode_toggle_cooldown: f32,
     fps_smooth: f32,
 }
@@ -218,9 +250,57 @@ impl KansoApp {
             art_fade: AnimValue::new(1.0, console::MOTION_ARTWORK),
             focus_scale: AnimValue::new(console::FOCUS_SCALE, console::MOTION_ROW),
             cover_flow_pos: SpringValue::new(0.0, 0.24, 0.12),
+            transition: None,
             mode_toggle_cooldown: 0.0,
             fps_smooth: 60.0,
         }
+    }
+
+    pub fn current_view_id(&self) -> ViewId {
+        match self.screen {
+            Screen::Home => match self.home_mode {
+                HomeMode::ConsoleHome => ViewId::ConsoleHome,
+                HomeMode::CoverFlow => ViewId::CoverFlow,
+            },
+            Screen::Apps => ViewId::Apps,
+            Screen::GamePage => ViewId::GamePage,
+            Screen::Settings => ViewId::Settings,
+        }
+    }
+
+    fn start_transition(&mut self, from: ViewId, to: ViewId) {
+        if from == to {
+            return;
+        }
+        let (in_dx, in_dy, out_dx, out_dy) = match (from, to) {
+            (ViewId::ConsoleHome, ViewId::CoverFlow) => (0.0, 14.0, 0.0, -10.0),
+            (ViewId::CoverFlow, ViewId::ConsoleHome) => (0.0, -14.0, 0.0, 10.0),
+            (_, ViewId::Apps) => (0.0, 20.0, 0.0, -12.0),
+            (ViewId::Apps, ViewId::ConsoleHome | ViewId::CoverFlow) => (0.0, -14.0, 0.0, 18.0),
+            (ViewId::ConsoleHome | ViewId::CoverFlow, ViewId::GamePage | ViewId::Settings)
+            | (ViewId::Apps | ViewId::GamePage, ViewId::Settings) => (22.0, 0.0, -14.0, 0.0),
+            (ViewId::GamePage | ViewId::Settings, ViewId::ConsoleHome | ViewId::CoverFlow) => {
+                (-16.0, 0.0, 20.0, 0.0)
+            }
+            _ => (0.0, 12.0, 0.0, -8.0),
+        };
+        self.transition = Some(ScreenTransition {
+            from,
+            to,
+            elapsed: 0.0,
+            duration: 0.17,
+            in_dx,
+            in_dy,
+            out_dx,
+            out_dy,
+        });
+    }
+
+    fn navigate_to(&mut self, next: Screen) {
+        let from = self.current_view_id();
+        self.screen = next;
+        let to = self.current_view_id();
+        self.start_transition(from, to);
     }
 
     pub fn apply_synced_textures(&mut self, all: Vec<TextureId>) {
@@ -246,11 +326,13 @@ impl KansoApp {
         if self.mode_toggle_cooldown > 0.0 {
             return;
         }
+        let from = self.current_view_id();
         self.home_mode = self.home_mode.toggle();
         self.mode_toggle_cooldown = 0.20;
         self.home_focus = HomeFocus::Cards;
         self.row_offset.set_immediate(self.selected as f32);
         self.cover_flow_pos.set_immediate(self.selected as f32);
+        self.start_transition(from, self.current_view_id());
         self.persist_settings(fs);
     }
 
@@ -328,6 +410,12 @@ impl KansoApp {
         self.focus_scale.step(dt);
         if self.mode_toggle_cooldown > 0.0 {
             self.mode_toggle_cooldown = (self.mode_toggle_cooldown - dt).max(0.0);
+        }
+        if let Some(tr) = &mut self.transition {
+            tr.elapsed += dt;
+            if tr.elapsed >= tr.duration {
+                self.transition = None;
+            }
         }
 
         if input.dt > 0.0005 {
@@ -461,101 +549,42 @@ impl KansoApp {
         // Virtual coordinate space: responsive 1536x864 Handheld / 1920x1080+ Docked TV
         self.draw_list.clear(vw, vh);
 
-        let mut home_hits = None;
-        let mut flow_hits = None;
-        let mut apps_hits = None;
-        let mut game_hits = None;
-        let mut settings_hits = None;
-        let top_focus = match self.home_focus {
-            HomeFocus::TopBar(i) => Some(i),
-            _ => None,
-        };
-        let action_focus = match self.home_focus {
-            HomeFocus::CoverActions(i) => Some(i),
-            _ => None,
-        };
+        let hits = if let Some(tr) = self.transition {
+            let t = (tr.elapsed / tr.duration).clamp(0.0, 1.0);
+            let inv = 1.0 - t;
+            let eased = 1.0 - inv * inv * inv;
 
-        match self.screen {
-            Screen::Home => match self.home_mode {
-                HomeMode::ConsoleHome => {
-                    home_hits = Some(draw_console_home(
-                        &mut self.draw_list,
-                        &mut self.fonts,
-                        input,
-                        &self.games,
-                        &self.textures,
-                        self.selected,
-                        self.prev_selected,
-                        self.art_fade.current,
-                        self.row_offset.current,
-                        if self.home_focus == HomeFocus::Cards { self.focus_scale.current } else { 1.0 },
-                        top_focus,
-                    ));
-                }
-                HomeMode::CoverFlow => {
-                    flow_hits = Some(draw_cover_flow(
-                        &mut self.draw_list,
-                        &mut self.fonts,
-                        input,
-                        &self.games,
-                        &self.textures,
-                        self.selected,
-                        self.cover_flow_pos.value,
-                        top_focus,
-                        action_focus,
-                    ));
-                }
-            },
-            Screen::Apps => {
-                let hits = draw_apps_page(
-                    &mut self.draw_list,
-                    &mut self.fonts,
-                    input,
-                    &self.tools,
-                    &self.tool_textures,
-                    self.apps_filter,
-                    self.apps_selected,
-                    self.apps_scroll_y,
-                );
-                self.apps_cols = hits.cols.max(1);
-                self.apps_last_scroll = hits.current_scroll;
-                self.apps_max_scroll = hits.max_scroll;
-                apps_hits = Some(hits);
-            }
-            Screen::GamePage => {
-                if let Some(game) = self.games.get(self.selected) {
-                    let tex = self.textures.get(self.selected).copied();
-                    game_hits = Some(draw_game_page(
-                        &mut self.draw_list,
-                        &mut self.fonts,
-                        game,
-                        tex,
-                        self.game_tab,
-                        self.game_row,
-                        self.launch_mode,
-                        &self.donor_tid,
-                    ));
-                }
-            }
-            Screen::Settings => {
-                let tex = self.textures.get(self.selected).copied();
-                settings_hits = Some(draw_settings_page(
-                    &mut self.draw_list,
-                    &mut self.fonts,
-                    tex,
-                    self.games.len(),
-                    self.home_mode,
-                    &self.games_root,
-                    &self.donor_tid,
-                    self.show_fps,
-                    self.kanso_is_default,
-                    input.width.max(1.0) as u32,
-                    input.height.max(1.0) as u32,
-                    input.is_handheld,
-                    self.settings_row,
-                ));
-            }
-        }
+            self.draw_list
+                .rect(Rect::new(0.0, 0.0, vw, vh), 0.0, color::BACKGROUND);
+
+            let out_start = self.draw_list.cmds.len();
+            let _ = self.draw_view_only(tr.from, input, false);
+            self.draw_list.transform_range(
+                out_start,
+                tr.out_dx * eased,
+                tr.out_dy * eased,
+                1.0 - eased * 0.55,
+            );
+
+            let in_start = self.draw_list.cmds.len();
+            let active_view = self.current_view_id();
+            let active_hits = self.draw_view_only(active_view, input, true);
+            self.draw_list.transform_range(
+                in_start,
+                tr.in_dx * (1.0 - eased),
+                tr.in_dy * (1.0 - eased),
+                eased,
+            );
+            active_hits
+        } else {
+            let active_view = self.current_view_id();
+            self.draw_view_only(active_view, input, true)
+        };
+        let home_hits = hits.home_hits;
+        let flow_hits = hits.flow_hits;
+        let apps_hits = hits.apps_hits;
+        let game_hits = hits.game_hits;
+        let settings_hits = hits.settings_hits;
 
         let modal_hits = self.draw_active_modal();
 
@@ -600,6 +629,115 @@ impl KansoApp {
         }
     }
 
+    fn draw_view_only(
+        &mut self,
+        view: ViewId,
+        input: &FrameInput,
+        update_apps_metrics: bool,
+    ) -> ViewHits {
+        let mut hits = ViewHits::default();
+        let top_focus = match self.home_focus {
+            HomeFocus::TopBar(i) => Some(i),
+            _ => None,
+        };
+        let action_focus = match self.home_focus {
+            HomeFocus::CoverActions(i) => Some(i),
+            _ => None,
+        };
+
+        match view {
+            ViewId::ConsoleHome => {
+                hits.home_hits = Some(draw_console_home(
+                    &mut self.draw_list,
+                    &mut self.fonts,
+                    input,
+                    &self.games,
+                    &self.textures,
+                    self.selected,
+                    self.prev_selected,
+                    self.art_fade.current,
+                    self.row_offset.current,
+                    if self.home_focus == HomeFocus::Cards {
+                        self.focus_scale.current
+                    } else {
+                        1.0
+                    },
+                    top_focus,
+                ));
+            }
+            ViewId::CoverFlow => {
+                hits.flow_hits = Some(draw_cover_flow(
+                    &mut self.draw_list,
+                    &mut self.fonts,
+                    input,
+                    &self.games,
+                    &self.textures,
+                    self.selected,
+                    self.cover_flow_pos.value,
+                    top_focus,
+                    action_focus,
+                ));
+            }
+            ViewId::Apps => {
+                let scroll_arg = if update_apps_metrics {
+                    self.apps_scroll_y
+                } else {
+                    Some(self.apps_last_scroll)
+                };
+                let ah = draw_apps_page(
+                    &mut self.draw_list,
+                    &mut self.fonts,
+                    input,
+                    &self.tools,
+                    &self.tool_textures,
+                    self.apps_filter,
+                    self.apps_selected,
+                    scroll_arg,
+                );
+                if update_apps_metrics {
+                    self.apps_cols = ah.cols.max(1);
+                    self.apps_last_scroll = ah.current_scroll;
+                    self.apps_max_scroll = ah.max_scroll;
+                }
+                hits.apps_hits = Some(ah);
+            }
+            ViewId::GamePage => {
+                if let Some(game) = self.games.get(self.selected) {
+                    let tex = self.textures.get(self.selected).copied();
+                    hits.game_hits = Some(draw_game_page(
+                        &mut self.draw_list,
+                        &mut self.fonts,
+                        game,
+                        tex,
+                        self.game_tab,
+                        self.game_row,
+                        self.launch_mode,
+                        &self.donor_tid,
+                    ));
+                }
+            }
+            ViewId::Settings => {
+                let tex = self.textures.get(self.selected).copied();
+                hits.settings_hits = Some(draw_settings_page(
+                    &mut self.draw_list,
+                    &mut self.fonts,
+                    tex,
+                    self.games.len(),
+                    self.home_mode,
+                    &self.games_root,
+                    &self.donor_tid,
+                    self.show_fps,
+                    self.kanso_is_default,
+                    input.width.max(1.0) as u32,
+                    input.height.max(1.0) as u32,
+                    input.is_handheld,
+                    self.settings_row,
+                ));
+            }
+        }
+        hits
+    }
+
     fn draw_active_modal(&mut self) -> Option<crate::views::common::ModalHits> {
         let modal = self.modal.as_ref()?;
         match modal {
@@ -622,12 +760,6 @@ impl KansoApp {
                 focused_btn,
             } => {
                 let game = self.games.get(*game_idx)?;
-                let upd_note = if game.update_path.is_some() {
-                    " (+ Update merge)"
-                } else {
-                    ""
-                };
-                let sub = format!("{}  ·  {}{}", game.title, game.format.label(), upd_note);
                 let body = format!(
                     "\"{}\" is an encrypted {} package. Unpack directly on console using prod.keys into exefs/ + romfs.bin for kaiHEN LayeredFS.",
                     game.title,
@@ -637,7 +769,7 @@ impl KansoApp {
                     &mut self.draw_list,
                     &mut self.fonts,
                     "Unpack Required",
-                    sub.as_str(),
+                    "",
                     body.as_str(),
                     Some(("Delete source files after extract", *delete_source, *focus_checkbox)),
                     &[("Unpack", true, false), ("Cancel", false, false)],
@@ -666,7 +798,6 @@ impl KansoApp {
                 deleted_count,
             } => {
                 let game = self.games.get(*game_idx)?;
-                let sub = format!("{}  ·  READY TO PLAY", game.title);
                 let has_red = !game.redundant_packages.is_empty();
                 let body = if *deleted_count > 0 && has_red {
                     format!(
@@ -693,7 +824,7 @@ impl KansoApp {
                         &mut self.draw_list,
                         &mut self.fonts,
                         "Unpack Complete",
-                        sub.as_str(),
+                        "",
                         body.as_str(),
                         &[
                             ("Play Now", true, false),
@@ -707,7 +838,7 @@ impl KansoApp {
                         &mut self.draw_list,
                         &mut self.fonts,
                         "Unpack Complete",
-                        sub.as_str(),
+                        "",
                         body.as_str(),
                         &[("Play Now", true, false), ("Done", false, false)],
                         *focused,
@@ -715,12 +846,11 @@ impl KansoApp {
                 }
             }
             ModalState::UnpackError { title, error } => {
-                let sub = format!("{title}  ·  Unpack Failed");
                 Some(draw_modal_dialog(
                     &mut self.draw_list,
                     &mut self.fonts,
                     "Unpack Failed",
-                    sub.as_str(),
+                    title.as_str(),
                     error.as_str(),
                     &[("OK", true, false)],
                     0,
@@ -1039,18 +1169,18 @@ impl KansoApp {
                     self.toggle_home_mode(fs);
                 }
                 InputAction::QuickMenu => {
-                    self.screen = Screen::Apps;
+                    self.navigate_to(Screen::Apps);
                 }
                 InputAction::Options => {
                     if !self.games.is_empty() {
                         self.game_tab = GameTab::Overview;
                         self.game_row = 0;
-                        self.screen = Screen::GamePage;
+                        self.navigate_to(Screen::GamePage);
                     }
                 }
                 InputAction::Menu => {
                     self.settings_row = 0;
-                    self.screen = Screen::Settings;
+                    self.navigate_to(Screen::Settings);
                 }
                 InputAction::Activate => match self.home_focus {
                     HomeFocus::TopBar(0) => {
@@ -1060,7 +1190,7 @@ impl KansoApp {
                         if !self.games.is_empty() {
                             self.game_tab = GameTab::Overview;
                             self.game_row = 0;
-                            self.screen = Screen::GamePage;
+                            self.navigate_to(Screen::GamePage);
                         }
                     }
                     HomeFocus::TopBar(_) | HomeFocus::Cards | HomeFocus::CoverActions(_) => {
@@ -1128,10 +1258,10 @@ impl KansoApp {
                             }
                         }
                     }
-                    InputAction::Back | InputAction::QuickMenu => self.screen = Screen::Home,
+                    InputAction::Back | InputAction::QuickMenu => self.navigate_to(Screen::Home),
                     InputAction::Menu => {
                         self.settings_row = 0;
-                        self.screen = Screen::Settings;
+                        self.navigate_to(Screen::Settings);
                     }
                     _ => {}
                 }
@@ -1163,10 +1293,10 @@ impl KansoApp {
                 }
                 InputAction::Play => self.trigger_primary(fs, sys),
                 InputAction::Activate => self.activate_game_page_row(fs, sys),
-                InputAction::Back => self.screen = Screen::Home,
+                InputAction::Back => self.navigate_to(Screen::Home),
                 InputAction::Menu => {
                     self.settings_row = 0;
-                    self.screen = Screen::Settings;
+                    self.navigate_to(Screen::Settings);
                 }
                 _ => {}
             },
@@ -1188,7 +1318,7 @@ impl KansoApp {
                     self.toggle_default_launcher(fs);
                 }
                 InputAction::Activate => self.activate_settings_row(fs),
-                InputAction::Back | InputAction::Menu => self.screen = Screen::Home,
+                InputAction::Back | InputAction::Menu => self.navigate_to(Screen::Home),
                 _ => {}
             },
         }
@@ -1324,7 +1454,7 @@ impl KansoApp {
             && dx > 120.0
             && dx.abs() > dy.abs() * 1.4
         {
-            self.screen = Screen::Home;
+            self.navigate_to(Screen::Home);
             return;
         }
         match self.screen {
@@ -1448,12 +1578,12 @@ impl KansoApp {
                 return;
             }
             if h.apps_pill.is_some_and(|r| r.contains(tx, ty)) {
-                self.screen = Screen::Apps;
+                self.navigate_to(Screen::Apps);
                 return;
             }
             if h.settings_pill.is_some_and(|r| r.contains(tx, ty)) {
                 self.settings_row = 0;
-                self.screen = Screen::Settings;
+                self.navigate_to(Screen::Settings);
                 return;
             }
             for (idx, rect) in h.tiles {
@@ -1472,12 +1602,12 @@ impl KansoApp {
                 return;
             }
             if h.apps_pill.is_some_and(|r| r.contains(tx, ty)) {
-                self.screen = Screen::Apps;
+                self.navigate_to(Screen::Apps);
                 return;
             }
             if h.settings_pill.is_some_and(|r| r.contains(tx, ty)) {
                 self.settings_row = 0;
-                self.screen = Screen::Settings;
+                self.navigate_to(Screen::Settings);
                 return;
             }
             if h.play_pill.contains(tx, ty) {
@@ -1487,7 +1617,7 @@ impl KansoApp {
             if h.details_pill.contains(tx, ty) {
                 self.game_tab = GameTab::Overview;
                 self.game_row = 0;
-                self.screen = Screen::GamePage;
+                self.navigate_to(Screen::GamePage);
                 return;
             }
             for (idx, rect) in h.cards.into_iter().rev() {
@@ -1515,7 +1645,7 @@ impl KansoApp {
             }
             if h.settings_pill.is_some_and(|r| r.contains(tx, ty)) {
                 self.settings_row = 0;
-                self.screen = Screen::Settings;
+                self.navigate_to(Screen::Settings);
                 return;
             }
             for (tool_idx, rect) in h.tiles {
@@ -2149,5 +2279,47 @@ mod tests {
         input.touch = None;
         app.update(&input, &fs, &sys);
         assert_eq!(app.screen, Screen::Home);
+    }
+
+    #[test]
+    fn screen_and_mode_transitions_animate_and_never_block_input() {
+        let fs = DummyFs { has_nx2_flow: false };
+        let sys = DummySys::new();
+        let mut app = KansoApp::new(&fs, &sys, true);
+        app.home_mode = HomeMode::ConsoleHome;
+        assert!(app.transition.is_none());
+
+        // Switch ConsoleHome -> CoverFlow
+        let mut input = FrameInput::default();
+        input.dt = 0.016;
+        input.events = alloc::vec![InputAction::NextTab];
+        app.update(&input, &fs, &sys);
+        let tr1 = app.transition.expect("expected HomeMode transition");
+        assert_eq!(tr1.from, ViewId::ConsoleHome);
+        assert_eq!(tr1.to, ViewId::CoverFlow);
+
+        // Interrupt immediately mid-transition with QuickMenu -> Apps (never blocked)
+        input.events = alloc::vec![InputAction::QuickMenu];
+        app.update(&input, &fs, &sys);
+        assert_eq!(app.screen, Screen::Apps);
+        let tr2 = app.transition.expect("expected Screen::Apps transition");
+        assert_eq!(tr2.from, ViewId::CoverFlow);
+        assert_eq!(tr2.to, ViewId::Apps);
+
+        // Step past 170ms duration -> settles cleanly with no active transition
+        input.events.clear();
+        input.dt = 0.05;
+        for _ in 0..4 {
+            app.update(&input, &fs, &sys);
+        }
+        assert!(app.transition.is_none());
+
+        // Press Back -> transitions back to CoverFlow
+        input.events = alloc::vec![InputAction::Back];
+        app.update(&input, &fs, &sys);
+        assert_eq!(app.screen, Screen::Home);
+        let tr3 = app.transition.expect("expected Back transition");
+        assert_eq!(tr3.from, ViewId::Apps);
+        assert_eq!(tr3.to, ViewId::CoverFlow);
     }
 }

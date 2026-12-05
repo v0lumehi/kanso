@@ -314,6 +314,85 @@ impl DrawList {
             align,
         });
     }
+
+    /// Translates foreground draw commands from `start_idx..` by `(dx, dy)` and scales
+    /// opacity by `alpha`. Full-bleed backdrops/scrims fade cleanly without shifting edges,
+    /// and text keeps its exact font size so the glyph cache stays hot.
+    pub fn transform_range(&mut self, start_idx: usize, dx: f32, dy: f32, alpha: f32) {
+        let start = start_idx.min(self.cmds.len());
+        let alpha = alpha.clamp(0.0, 1.0);
+        let w = self.width;
+        let h = self.height;
+
+        for cmd in &mut self.cmds[start..] {
+            match cmd {
+                DrawCmd::RoundedRect {
+                    rect,
+                    radius,
+                    fill,
+                    border_color,
+                    ..
+                } => {
+                    let is_full_bleed = *radius == 0.0
+                        && rect.x <= 0.5
+                        && rect.y <= 0.5
+                        && rect.w >= w - 1.0
+                        && rect.h >= h - 1.0;
+                    if !is_full_bleed {
+                        rect.x += dx;
+                        rect.y += dy;
+                    }
+                    *fill = fill.with_alpha(alpha);
+                    *border_color = border_color.with_alpha(alpha);
+                }
+                DrawCmd::LinearGradient {
+                    rect,
+                    radius,
+                    top,
+                    bottom,
+                    ..
+                } => {
+                    let is_full_width = *radius == 0.0 && rect.x <= 0.5 && rect.w >= w - 1.0;
+                    if !is_full_width {
+                        rect.x += dx;
+                        rect.y += dy;
+                    }
+                    *top = top.with_alpha(alpha);
+                    *bottom = bottom.with_alpha(alpha);
+                }
+                DrawCmd::ImageQuad {
+                    corners,
+                    radius,
+                    opacity,
+                    ..
+                } => {
+                    let is_full_width = *radius == 0.0
+                        && corners[0].0 <= 0.5
+                        && (corners[1].0 - corners[0].0) >= w - 1.0;
+                    if !is_full_width {
+                        for c in corners.iter_mut() {
+                            c.0 += dx;
+                            c.1 += dy;
+                        }
+                    }
+                    *opacity *= alpha;
+                }
+                DrawCmd::BlurredBackdrop { opacity, .. } => {
+                    *opacity *= alpha;
+                }
+                DrawCmd::Text { x, y, color, .. } => {
+                    *x += dx;
+                    *y += dy;
+                    *color = color.with_alpha(alpha);
+                }
+                DrawCmd::PushClip(rect) => {
+                    rect.x += dx;
+                    rect.y += dy;
+                }
+                DrawCmd::PopClip => {}
+            }
+        }
+    }
 }
 
 pub fn default_weight_for_size(size: f32) -> FontWeight {

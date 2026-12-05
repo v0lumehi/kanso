@@ -647,7 +647,7 @@ typedef struct {
         bool valid;
         uint8_t* data;
         size_t len;
-    } block_cache[2];
+    } block_cache[4];
     int block_cache_next;
 
     // Solid NCZ fallback buffer/file (only created on demand for random reads)
@@ -666,7 +666,7 @@ static void nca_source_close(NcaDataSource* src) {
     if (!src) return;
     free(src->secs);
     free(src->block_offsets);
-    for (int i = 0; i < 2; i++) free(src->block_cache[i].data);
+    for (int i = 0; i < 4; i++) free(src->block_cache[i].data);
     free(src->solid_mem);
     if (src->solid_tmp_file) fclose(src->solid_tmp_file);
     if (src->solid_tmp_path[0]) unlink(src->solid_tmp_path);
@@ -787,7 +787,7 @@ static bool ncz_open_source(NcaDataSource* src, FILE* pkg_file, uint64_t off, ui
 }
 
 static bool ncz_decode_block(NcaDataSource* src, uint64_t idx, const uint8_t** out_ptr, size_t* out_len) {
-    for (int i = 0; i < 2; i++) {
+    for (int i = 0; i < 4; i++) {
         if (src->block_cache[i].valid && src->block_cache[i].idx == idx) {
             *out_ptr = src->block_cache[i].data;
             *out_len = src->block_cache[i].len;
@@ -824,7 +824,7 @@ static bool ncz_decode_block(NcaDataSource* src, uint64_t idx, const uint8_t** o
     }
     free(raw);
 
-    int slot = src->block_cache_next & 1;
+    int slot = src->block_cache_next & 3;
     src->block_cache_next++;
     free(src->block_cache[slot].data);
     src->block_cache[slot].idx = idx;
@@ -856,7 +856,11 @@ static bool ncz_read_block_stream_range(NcaDataSource* src, uint64_t stream_off,
     return true;
 }
 
-static bool ncz_ensure_solid_decoded(NcaDataSource* src, volatile int* cancel_flag) {
+static bool ncz_ensure_solid_decoded(
+    NcaDataSource* src,
+    volatile int* cancel_flag,
+    KansoUnpackProgress* prog
+) {
     if (src->solid_ready) return true;
     uint64_t span_len = src->virtual_size - 0x4000;
     bool to_mem = (src->solid_stream_sum <= (8u << 20)) && (span_len <= (8u << 20));
@@ -869,23 +873,37 @@ static bool ncz_ensure_solid_decoded(NcaDataSource* src, volatile int* cancel_fl
     }
     if (!to_mem) {
         tf = fopen(src->solid_tmp_path, "w+b");
-        if (!tf) return false;
+        if (!tf) {
+            set_prog_error(prog, "Cannot create temp NSZ stream file");
+            return false;
+        }
+        setvbuf(tf, NULL, _IOFBF, 512 * 1024);
         src->solid_tmp_file = tf;
     }
 
     ZSTD_DStream* zs = ZSTD_createDStream();
-    if (!zs) return false;
+    if (!zs) {
+        set_prog_error(prog, "ZSTD_createDStream failed");
+        return false;
+    }
     ZSTD_initDStream(zs);
 
-    size_t in_cap = 256 * 1024;
-    size_t out_cap = 512 * 1024;
+    size_t in_cap = 512 * 1024;
+    size_t out_cap = 1024 * 1024;
     uint8_t* in_buf = (uint8_t*)malloc(in_cap);
     uint8_t* out_buf = (uint8_t*)malloc(out_cap);
     if (!in_buf || !out_buf) {
         free(in_buf);
         free(out_buf);
         ZSTD_freeDStream(zs);
+        set_prog_error(prog, "Out of memory allocating NSZ stream buffers");
         return false;
+    }
+
+    if (prog && !to_mem) {
+        prog->bytes_total = (src->solid_stream_sum > 0) ? src->solid_stream_sum : span_len;
+        prog->bytes_done = 0;
+        set_prog_phase(prog, "Decompressing NSZ");
     }
 
     uint64_t in_pos = src->solid_at;
@@ -897,6 +915,7 @@ static bool ncz_ensure_solid_decoded(NcaDataSource* src, volatile int* cancel_fl
         if (cancel_flag && *cancel_flag) { ok = false; break; }
         size_t to_read = (in_end - in_pos < in_cap) ? (size_t)(in_end - in_pos) : in_cap;
         if (!file_read_at(src->pkg_file, src->entry_off, in_pos, in_buf, to_read)) {
+            set_prog_error(prog, "Read error during solid NSZ decompress");
             ok = false;
             break;
         }
@@ -906,13 +925,26 @@ static bool ncz_ensure_solid_decoded(NcaDataSource* src, volatile int* cancel_fl
             if (cancel_flag && *cancel_flag) { ok = false; break; }
             ZSTD_outBuffer zo = { out_buf, out_cap, 0 };
             size_t ret = ZSTD_decompressStream(zs, &zo, &zi);
-            if (ZSTD_isError(ret)) { ok = false; break; }
+            if (ZSTD_isError(ret)) {
+                set_prog_error(prog, "Zstd decompress error: %s", ZSTD_getErrorName(ret));
+                ok = false;
+                break;
+            }
             if (zo.pos > 0) {
                 if (to_mem) {
-                    if (written + zo.pos > mem_cap) { ok = false; break; }
+                    if (written + zo.pos > mem_cap) {
+                        set_prog_error(prog, "Solid NSZ memory buffer overflow");
+                        ok = false;
+                        break;
+                    }
                     memcpy(src->solid_mem + written, out_buf, zo.pos);
                 } else {
-                    if (fwrite(out_buf, 1, zo.pos, tf) != zo.pos) { ok = false; break; }
+                    if (fwrite(out_buf, 1, zo.pos, tf) != zo.pos) {
+                        set_prog_error(prog, "Write failed on temp NSZ stream (SD full?)");
+                        ok = false;
+                        break;
+                    }
+                    if (prog) prog->bytes_done = written + zo.pos;
                 }
                 written += zo.pos;
             }
@@ -932,7 +964,14 @@ solid_done:
     return true;
 }
 
-static bool ncz_read_plain(NcaDataSource* src, uint64_t abs_off, uint8_t* dst, size_t len, volatile int* cancel_flag) {
+static bool ncz_read_plain(
+    NcaDataSource* src,
+    uint64_t abs_off,
+    uint8_t* dst,
+    size_t len,
+    volatile int* cancel_flag,
+    KansoUnpackProgress* prog
+) {
     if (abs_off + len > src->virtual_size) return false;
     size_t head = 0;
     if (abs_off < 0x4000) {
@@ -947,7 +986,7 @@ static bool ncz_read_plain(NcaDataSource* src, uint64_t abs_off, uint8_t* dst, s
     size_t rem_len = len - head;
 
     if (!src->is_block) {
-        if (!ncz_ensure_solid_decoded(src, cancel_flag)) return false;
+        if (!ncz_ensure_solid_decoded(src, cancel_flag, prog)) return false;
     }
 
     if (!src->packed) {
@@ -1148,7 +1187,7 @@ static bool nca_read_section_plain(
 
     if (n->src.is_ncz) {
         // NCZ stores sections already decrypted!
-        return ncz_read_plain(&n->src, abs_off, dst, len, cancel_flag);
+        return ncz_read_plain(&n->src, abs_off, dst, len, cancel_flag, prog);
     }
 
     if (!file_read_at(n->src.pkg_file, n->src.entry_off, abs_off, dst, len)) return false;
@@ -1718,6 +1757,7 @@ static bool try_solid_ncz_direct_extract(
         set_prog_error(prog, "Failed creating romfs.bin");
         return false;
     }
+    setvbuf(rom_f, NULL, _IOFBF, 512 * 1024);
 
     ZSTD_DStream* zs = ZSTD_createDStream();
     size_t in_cap = 256 * 1024;
@@ -1875,6 +1915,7 @@ static bool extract_romfs_to_file(
             set_prog_error(prog, "Cannot create romfs.bin");
             return false;
         }
+        setvbuf(wf, NULL, _IOFBF, 512 * 1024);
 
         prog->bytes_total = ivfc_size;
         prog->bytes_done = 0;
@@ -1919,6 +1960,7 @@ static bool extract_romfs_to_file(
         set_prog_error(prog, "Cannot create romfs.bin");
         return false;
     }
+    setvbuf(wf, NULL, _IOFBF, 512 * 1024);
 
     prog->bytes_total = ivfc_size;
     prog->bytes_done = 0;

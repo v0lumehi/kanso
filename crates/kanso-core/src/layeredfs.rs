@@ -150,6 +150,7 @@ pub struct LayeredManifest {
     pub game_dir: String,
     pub moved_exefs: bool,
     pub moved_romfs: bool,
+    pub hid_npdm: bool,
     pub backed_up_donor: Option<String>,
 }
 
@@ -160,6 +161,7 @@ impl LayeredManifest {
         s.push_str(&format!("game={}\n", self.game_dir));
         s.push_str(&format!("exefs={}\n", if self.moved_exefs { "1" } else { "0" }));
         s.push_str(&format!("romfs={}\n", if self.moved_romfs { "1" } else { "0" }));
+        s.push_str(&format!("hid_npdm={}\n", if self.hid_npdm { "1" } else { "0" }));
         if let Some(backup) = &self.backed_up_donor {
             s.push_str(&format!("backup={backup}\n"));
         }
@@ -171,6 +173,7 @@ impl LayeredManifest {
         let mut game_dir = String::new();
         let mut moved_exefs = false;
         let mut moved_romfs = false;
+        let mut hid_npdm = false;
         let mut backed_up_donor = None;
         for line in text.lines() {
             if let Some((k, v)) = line.split_once('=') {
@@ -179,6 +182,7 @@ impl LayeredManifest {
                     "game" => game_dir = v.trim().to_string(),
                     "exefs" => moved_exefs = v.trim() == "1",
                     "romfs" => moved_romfs = v.trim() == "1",
+                    "hid_npdm" => hid_npdm = v.trim() == "1",
                     "backup" if !v.trim().is_empty() => backed_up_donor = Some(v.trim().to_string()),
                     _ => {}
                 }
@@ -192,6 +196,7 @@ impl LayeredManifest {
             game_dir,
             moved_exefs,
             moved_romfs,
+            hid_npdm,
             backed_up_donor,
         })
     }
@@ -208,8 +213,19 @@ pub fn restore_previous(fs: &dyn PlatformFs) -> Result<bool, String> {
     };
 
     let target = format!("{KAIHEN_CONTENTS}/{}", manifest.donor_id);
-    if manifest.moved_exefs && fs.is_dir(&format!("{target}/exefs")) {
-        fs.rename(&format!("{target}/exefs"), &format!("{}/exefs", manifest.game_dir));
+    for marker in ["romfs.replace", "romfs.whole"] {
+        let p = format!("{target}/{marker}");
+        if fs.exists(&p) {
+            fs.remove_file(&p);
+        }
+    }
+    let staged_exefs = format!("{target}/exefs");
+    let hidden_npdm = format!("{staged_exefs}/main.npdm.kanso-game");
+    if (manifest.hid_npdm || fs.exists(&hidden_npdm)) && fs.exists(&hidden_npdm) {
+        fs.rename(&hidden_npdm, &format!("{staged_exefs}/main.npdm"));
+    }
+    if manifest.moved_exefs && fs.is_dir(&staged_exefs) {
+        fs.rename(&staged_exefs, &format!("{}/exefs", manifest.game_dir));
     }
     if manifest.moved_romfs {
         let rom_bin = format!("{target}/romfs.bin");
@@ -309,23 +325,23 @@ pub fn find_emulator_for_rom(
             ("/switch/mgba/mgba.nro", "mGBA"),
             ("/retroarch/cores/mgba_libretro_libnx.nro", "RetroArch mGBA"),
         ],
-        (GameKind::Gbc, LaunchMode::DirectNupLoader) => &[
-            ("/switch/mgba.nro", "mGBA"),
+        (GameKind::Gbc, LaunchMode::LayeredFs) => &[
             ("/retroarch/cores/gambatte_libretro_libnx.nro", "RetroArch Gambatte"),
             ("/retroarch/cores/sameboy_libretro_libnx.nro", "RetroArch SameBoy"),
+            ("/switch/mgba.nro", "mGBA"),
         ],
         (GameKind::Gbc, _) => &[
+            ("/switch/mgba.nro", "mGBA"),
             ("/retroarch/cores/gambatte_libretro_libnx.nro", "RetroArch Gambatte"),
             ("/retroarch/cores/sameboy_libretro_libnx.nro", "RetroArch SameBoy"),
-            ("/switch/mgba.nro", "mGBA"),
         ],
-        (GameKind::Nds, LaunchMode::DirectNupLoader) => &[
-            ("/switch/melonds/melonds-switch2.nro", "melonDS"),
+        (GameKind::Nds, LaunchMode::LayeredFs) => &[
             ("/retroarch/cores/melonds_libretro_libnx.nro", "RetroArch melonDS"),
+            ("/switch/melonds/melonds-switch2.nro", "melonDS"),
         ],
         (GameKind::Nds, _) => &[
-            ("/retroarch/cores/melonds_libretro_libnx.nro", "RetroArch melonDS"),
             ("/switch/melonds/melonds-switch2.nro", "melonDS"),
+            ("/retroarch/cores/melonds_libretro_libnx.nro", "RetroArch melonDS"),
         ],
         (GameKind::Psp, _) => &[
             ("/switch/ppsspp-nx/PPSSPP-switch2.nro", "PPSSPP"),
@@ -380,8 +396,12 @@ pub fn launch_game(
 
     restore_previous(fs)?;
 
-    let donor_tid = u64::from_str_radix(donor_tid_hex.trim_start_matches("0x"), 16)
-        .map_err(|_| String::from("Invalid donor title ID"))?;
+    let donor_tid = match sys.pick_donor_tid(game.title_id, game.kind == GameKind::Switch2) {
+        Some(Ok(tid)) => tid,
+        Some(Err(err)) => return Err(err),
+        None => u64::from_str_radix(donor_tid_hex.trim_start_matches("0x"), 16)
+            .map_err(|_| String::from("Invalid donor title ID"))?,
+    };
     let donor_folder = format!("{donor_tid:016x}");
     let target = format!("{KAIHEN_CONTENTS}/{donor_folder}");
 
@@ -398,10 +418,24 @@ pub fn launch_game(
     fs.create_dir_all(&target);
 
     let src_exefs = format!("{}/exefs", game.path);
-    let moved_exefs = fs.rename(&src_exefs, &format!("{target}/exefs"));
+    let staged_exefs = format!("{target}/exefs");
+    let moved_exefs = fs.rename(&src_exefs, &staged_exefs);
+    let mut hid_npdm = false;
+    if moved_exefs && (donor_tid & !0xFFF) != (game.title_id & !0xFFF) {
+        let npdm = format!("{staged_exefs}/main.npdm");
+        if fs.exists(&npdm) {
+            hid_npdm = fs.rename(&npdm, &format!("{staged_exefs}/main.npdm.kanso-game"));
+        }
+    }
+
     let src_romfs = format!("{}/romfs.bin", game.path);
     let moved_romfs = if fs.exists(&src_romfs) {
-        fs.rename(&src_romfs, &format!("{target}/romfs.bin"))
+        let moved = fs.rename(&src_romfs, &format!("{target}/romfs.bin"));
+        if moved {
+            fs.write_file(&format!("{target}/romfs.replace"), &[]);
+            fs.write_file(&format!("{target}/romfs.whole"), &[]);
+        }
+        moved
     } else {
         false
     };
@@ -424,6 +458,7 @@ pub fn launch_game(
         game_dir: game.path.clone(),
         moved_exefs,
         moved_romfs,
+        hid_npdm,
         backed_up_donor,
     };
     fs.write_file(LAYERED_STATE_PATH, manifest.serialize().as_bytes());
@@ -461,6 +496,7 @@ mod tests {
             game_dir: String::from("/games/switch1/Octopath II"),
             moved_exefs: true,
             moved_romfs: true,
+            hid_npdm: true,
             backed_up_donor: Some(String::from("/kaihen/contents/.bak")),
         };
         let s = m.serialize();
@@ -628,11 +664,159 @@ mod tests {
         );
         assert_eq!(
             find_emulator_for_rom(&fs, GameKind::Nds, LaunchMode::Auto),
+            Some(("/switch/melonds/melonds-switch2.nro", "melonDS"))
+        );
+        assert_eq!(
+            find_emulator_for_rom(&fs, GameKind::Nds, LaunchMode::LayeredFs),
             Some(("/retroarch/cores/melonds_libretro_libnx.nro", "RetroArch melonDS"))
         );
         assert_eq!(
             find_emulator_for_rom(&fs, GameKind::Nds, LaunchMode::DirectNupLoader),
             Some(("/switch/melonds/melonds-switch2.nro", "melonDS"))
         );
+    }
+
+    #[test]
+    fn layeredfs_stages_whole_romfs_hides_npdm_and_restores_cleanly() {
+        use core::cell::RefCell;
+
+        struct StageFs {
+            files: RefCell<Vec<(String, Vec<u8>)>>,
+            dirs: RefCell<Vec<String>>,
+        }
+        impl StageFs {
+            fn new() -> Self {
+                Self {
+                    files: RefCell::new(alloc::vec![
+                        (String::from("/games/switch1/Hades/exefs/main"), vec![1, 2, 3]),
+                        (String::from("/games/switch1/Hades/exefs/main.npdm"), vec![4, 5, 6]),
+                        (String::from("/games/switch1/Hades/romfs.bin"), vec![7, 8, 9]),
+                    ]),
+                    dirs: RefCell::new(alloc::vec![
+                        String::from("/games/switch1/Hades"),
+                        String::from("/games/switch1/Hades/exefs"),
+                    ]),
+                }
+            }
+        }
+        impl PlatformFs for StageFs {
+            fn exists(&self, path: &str) -> bool {
+                self.files.borrow().iter().any(|(p, _)| p == path) || self.is_dir(path)
+            }
+            fn is_dir(&self, path: &str) -> bool {
+                self.dirs.borrow().iter().any(|d| d == path)
+            }
+            fn read_dir(&self, _path: &str) -> Vec<crate::platform::DirEntry> { Vec::new() }
+            fn read_file(&self, path: &str) -> Option<Vec<u8>> {
+                self.files.borrow().iter().find(|(p, _)| p == path).map(|(_, d)| d.clone())
+            }
+            fn write_file(&self, path: &str, data: &[u8]) -> bool {
+                let mut files = self.files.borrow_mut();
+                if let Some(pos) = files.iter().position(|(p, _)| p == path) {
+                    files[pos].1 = data.to_vec();
+                } else {
+                    files.push((String::from(path), data.to_vec()));
+                }
+                true
+            }
+            fn create_dir_all(&self, path: &str) -> bool {
+                let mut dirs = self.dirs.borrow_mut();
+                if !dirs.iter().any(|d| d == path) {
+                    dirs.push(String::from(path));
+                }
+                true
+            }
+            fn remove_file(&self, path: &str) -> bool {
+                let mut files = self.files.borrow_mut();
+                if let Some(pos) = files.iter().position(|(p, _)| p == path) {
+                    files.remove(pos);
+                    return true;
+                }
+                false
+            }
+            fn remove_dir_all(&self, path: &str) -> bool {
+                self.dirs.borrow_mut().retain(|d| d != path && !d.starts_with(&format!("{path}/")));
+                self.files.borrow_mut().retain(|(p, _)| !p.starts_with(&format!("{path}/")));
+                true
+            }
+            fn rename(&self, from: &str, to: &str) -> bool {
+                let is_d = self.is_dir(from);
+                if is_d {
+                    let prefix = format!("{from}/");
+                    let mut dirs = self.dirs.borrow_mut();
+                    for d in dirs.iter_mut() {
+                        if d == from {
+                            *d = String::from(to);
+                        } else if d.starts_with(&prefix) {
+                            *d = format!("{to}/{}", &d[prefix.len()..]);
+                        }
+                    }
+                    let mut files = self.files.borrow_mut();
+                    for (p, _) in files.iter_mut() {
+                        if p.starts_with(&prefix) {
+                            *p = format!("{to}/{}", &p[prefix.len()..]);
+                        }
+                    }
+                    return true;
+                }
+                if let Some(data) = self.read_file(from) {
+                    self.write_file(to, &data);
+                    self.remove_file(from);
+                    return true;
+                }
+                false
+            }
+        }
+        struct MockSys {
+            launched: RefCell<Option<u64>>,
+        }
+        impl PlatformSys for MockSys {
+            fn log(&self, _msg: &str) {}
+            fn launch_application(&self, title_id: u64) -> Result<(), String> {
+                *self.launched.borrow_mut() = Some(title_id);
+                Ok(())
+            }
+            fn launch_homebrew(&self, _path: &str, _argv: &str) -> Result<(), String> { Ok(()) }
+            fn request_exit(&self) {}
+            fn pick_donor_tid(&self, _game_tid: u64, _is_switch2: bool) -> Option<Result<u64, String>> {
+                Some(Ok(0x0100000000010000))
+            }
+        }
+
+        let fs = StageFs::new();
+        let sys = MockSys { launched: RefCell::new(None) };
+        let hades = GameEntry {
+            id: String::from("0100535012974000"),
+            title_id: 0x0100535012974000,
+            title: String::from("Hades"),
+            publisher: String::from("Supergiant Games"),
+            version: String::from("1.0.38290"),
+            kind: GameKind::Switch1,
+            format: GameFormat::GameFolder,
+            status: GameStatus::Ready,
+            path: String::from("/games/switch1/Hades"),
+            update_path: None,
+            dlc_count: 0,
+            redundant_packages: Vec::new(),
+            cover_path: None,
+            embedded_icon: None,
+            mods: None,
+            last_played: String::new(),
+            play_time: String::new(),
+        };
+
+        launch_game(&fs, &sys, &hades, "0400c3f00006e000", LaunchMode::Auto).unwrap();
+        assert_eq!(*sys.launched.borrow(), Some(0x0100000000010000));
+        assert!(fs.exists("/kaihen/contents/0100000000010000/romfs.bin"));
+        assert!(fs.exists("/kaihen/contents/0100000000010000/romfs.replace"));
+        assert!(fs.exists("/kaihen/contents/0100000000010000/romfs.whole"));
+        assert!(fs.exists("/kaihen/contents/0100000000010000/exefs/main.npdm.kanso-game"));
+        assert!(!fs.exists("/kaihen/contents/0100000000010000/exefs/main.npdm"));
+
+        assert!(restore_previous(&fs).unwrap());
+        assert!(fs.exists("/games/switch1/Hades/exefs/main.npdm"));
+        assert!(!fs.exists("/games/switch1/Hades/exefs/main.npdm.kanso-game"));
+        assert!(fs.exists("/games/switch1/Hades/romfs.bin"));
+        assert!(!fs.exists("/kaihen/contents/0100000000010000/romfs.replace"));
     }
 }

@@ -89,6 +89,7 @@ typedef struct {
     int32_t (*start_unpack)(const char*, const char*, const char*);
     bool (*poll_unpack)(int32_t*, uint64_t*, uint64_t*, char*, size_t, char*, size_t, char*, size_t);
     void (*cancel_unpack)(void);
+    uint64_t (*pick_donor_tid)(uint64_t, bool);
 } CSysVtable;
 
 typedef struct {
@@ -272,8 +273,63 @@ static uint64_t sys_current_program_id(void) {
     return 0;
 }
 
+static uint64_t sys_pick_donor_tid(uint64_t game_tid, bool is_switch2) {
+    uint8_t want_hi = (is_switch2 || ((game_tid >> 56) == 0x04)) ? 0x04 : 0x01;
+    uint64_t host = sys_current_program_id();
+    if (host >= 0x0100000000010000ULL && (uint8_t)(host >> 56) == want_hi) {
+        return host;
+    }
+
+    if (R_FAILED(nsInitialize())) return 0;
+    NsApplicationRecord recs[64];
+    s32 offset = 0;
+    int scanned = 0;
+    uint64_t best = 0;
+    uint64_t self_match = 0;
+
+    while (scanned < 512 && best == 0) {
+        s32 got = 0;
+        if (R_FAILED(nsListApplicationRecord(recs, 64, offset, &got)) || got <= 0) break;
+        for (s32 i = 0; i < got && scanned < 512; i++, scanned++) {
+            uint64_t id = recs[i].application_id;
+            if (id < 0x0100000000010000ULL || (uint8_t)(id >> 56) != want_hi) continue;
+            NsApplicationContentMetaStatus st[16];
+            s32 st_n = 0;
+            if (R_FAILED(nsListApplicationContentMetaStatus(id, 0, st, 16, &st_n))) continue;
+            bool installed = false;
+            for (s32 j = 0; j < st_n; j++) {
+                if (st[j].meta_type == NcmContentMetaType_Application &&
+                    (st[j].storageID == NcmStorageId_BuiltInUser ||
+                     st[j].storageID == NcmStorageId_SdCard)) {
+                    installed = true;
+                    break;
+                }
+            }
+            if (!installed) continue;
+            if ((id & ~0xFFFULL) != (game_tid & ~0xFFFULL)) {
+                best = id;
+                break;
+            } else if (self_match == 0) {
+                self_match = id;
+            }
+        }
+        offset += got;
+    }
+    nsExit();
+    return best ? best : self_match;
+}
+
 static int32_t sys_launch_application(uint64_t title_id) {
-    Result rc = appletRequestLaunchApplication(title_id, NULL);
+    uint64_t host = sys_current_program_id();
+    Result rc = MAKERESULT(Module_Libnx, LibnxError_NotFound);
+    if (host != 0 && (title_id & ~0xFFFULL) == (host & ~0xFFFULL)) {
+        rc = appletRestartProgram(NULL, 0);
+        if (R_SUCCEEDED(rc)) {
+            g_should_exit = true;
+            return 0;
+        }
+    }
+    rc = appletRequestLaunchApplication(title_id, NULL);
     if (R_SUCCEEDED(rc)) {
         g_should_exit = true;
         return 0;
@@ -346,7 +402,7 @@ static int32_t sys_start_unpack(const char* base_path, const char* update_path, 
     snprintf(g_unpack_prog.out_dir, sizeof(g_unpack_prog.out_dir), "%s", out_dir);
     g_unpack_cancel = 0;
 
-    Result rc = threadCreate(&g_unpack_thread, unpack_worker_fn, NULL, NULL, 0x20000, 0x2C, -2);
+    Result rc = threadCreate(&g_unpack_thread, unpack_worker_fn, NULL, NULL, 0x40000, 0x2C, -2);
     if (R_SUCCEEDED(rc)) {
         rc = threadStart(&g_unpack_thread);
         if (R_SUCCEEDED(rc)) {
@@ -518,7 +574,7 @@ int main(int argc, char* argv[]) {
     mutexInit(&g_unpack_mtx);
     CSysVtable sys_vt = {
         sys_log, sys_current_program_id, sys_launch_application, sys_launch_homebrew, sys_request_exit,
-        sys_start_unpack, sys_poll_unpack, sys_cancel_unpack
+        sys_start_unpack, sys_poll_unpack, sys_cancel_unpack, sys_pick_donor_tid
     };
     GlApi gl_api;
     fill_gles_api(&gl_api);
@@ -565,6 +621,7 @@ int main(int argc, char* argv[]) {
 
         padUpdate(&pad);
         u64 down = padGetButtonsDown(&pad);
+        u64 held = padGetButtons(&pad);
         HidAnalogStickState stick = padGetStickPos(&pad, 0);
 
         uint8_t events[32];
@@ -584,17 +641,24 @@ int main(int argc, char* argv[]) {
         if (down & HidNpadButton_Minus) PUSH_EV(11);
         if (down & HidNpadButton_Plus) PUSH_EV(12);
 
-        // Left analog stick with clean initial repeat
-        int sx = stick.x > 16000 ? 1 : (stick.x < -16000 ? -1 : 0);
-        if (sx != 0) {
-            if (sx != stick_dir_x) {
-                PUSH_EV(sx < 0 ? 1 : 2);
-                stick_dir_x = sx;
+        // Unified D-Pad + left analog stick auto-repeat fast scroll
+        int dir_x = (held & HidNpadButton_Right) ? 1 : ((held & HidNpadButton_Left) ? -1 : 0);
+        if (dir_x == 0) {
+            dir_x = stick.x > 16000 ? 1 : (stick.x < -16000 ? -1 : 0);
+        }
+        if (dir_x != 0) {
+            if (dir_x != stick_dir_x) {
+                bool dpad_just_pressed = (dir_x < 0 && (down & HidNpadButton_Left)) ||
+                                         (dir_x > 0 && (down & HidNpadButton_Right));
+                if (!dpad_just_pressed) {
+                    PUSH_EV(dir_x < 0 ? 1 : 2);
+                }
+                stick_dir_x = dir_x;
                 stick_timer_x = 0.28f;
             } else {
                 stick_timer_x -= dt;
                 if (stick_timer_x <= 0.0f) {
-                    PUSH_EV(sx < 0 ? 1 : 2);
+                    PUSH_EV(dir_x < 0 ? 1 : 2);
                     stick_timer_x = 0.11f;
                 }
             }
@@ -602,16 +666,23 @@ int main(int argc, char* argv[]) {
             stick_dir_x = 0;
         }
 
-        int sy = stick.y > 16000 ? 1 : (stick.y < -16000 ? -1 : 0);
-        if (sy != 0) {
-            if (sy != stick_dir_y) {
-                PUSH_EV(sy > 0 ? 3 : 4);
-                stick_dir_y = sy;
+        int dir_y = (held & HidNpadButton_Up) ? 1 : ((held & HidNpadButton_Down) ? -1 : 0);
+        if (dir_y == 0) {
+            dir_y = stick.y > 16000 ? 1 : (stick.y < -16000 ? -1 : 0);
+        }
+        if (dir_y != 0) {
+            if (dir_y != stick_dir_y) {
+                bool dpad_just_pressed = (dir_y > 0 && (down & HidNpadButton_Up)) ||
+                                         (dir_y < 0 && (down & HidNpadButton_Down));
+                if (!dpad_just_pressed) {
+                    PUSH_EV(dir_y > 0 ? 3 : 4);
+                }
+                stick_dir_y = dir_y;
                 stick_timer_y = 0.28f;
             } else {
                 stick_timer_y -= dt;
                 if (stick_timer_y <= 0.0f) {
-                    PUSH_EV(sy > 0 ? 3 : 4);
+                    PUSH_EV(dir_y > 0 ? 3 : 4);
                     stick_timer_y = 0.11f;
                 }
             }
