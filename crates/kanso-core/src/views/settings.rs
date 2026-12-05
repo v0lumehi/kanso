@@ -1,0 +1,184 @@
+//! NX2Apple two-column Global Settings page for Kanso.
+
+use alloc::vec::Vec;
+
+use crate::draw::{DrawCmd, DrawList, Rect, TextAlign, TextureId};
+use crate::font::FontAtlas;
+use crate::tokens::{color, console, space};
+use crate::views::common::{draw_grouped_row, draw_hint_bar, draw_stats_card, HintItem, HomeMode};
+
+pub struct SettingsHits {
+    pub rows: Vec<Rect>,
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn draw_settings_page(
+    dl: &mut DrawList,
+    fonts: &mut FontAtlas,
+    backdrop: Option<TextureId>,
+    games_count: usize,
+    home_mode: HomeMode,
+    games_root: &str,
+    donor_tid: &str,
+    show_fps: bool,
+    focused_row: usize,
+) -> SettingsHits {
+    let w = dl.width;
+    let h = dl.height;
+    let gutter = space::GUTTER;
+
+    dl.rect(Rect::new(0.0, 0.0, w, h), 0.0, color::BACKGROUND);
+    if let Some(tex) = backdrop {
+        dl.cmds.push(DrawCmd::BlurredBackdrop {
+            texture: tex,
+            rect: Rect::new(0.0, 0.0, w, h),
+            blur_amount: 1.0,
+            darken: 0.80,
+            opacity: 0.9,
+        });
+    }
+
+    let art_col_w = w * console::ART_COLUMN_SHARE - gutter;
+    let right_x = w * console::ART_COLUMN_SHARE + 32.0;
+    let right_w = (w - right_x - gutter).min(console::CONTENT_WIDTH);
+
+    // Left Context Column
+    dl.text_box(
+        "KANSO",
+        gutter,
+        84.0,
+        console::FOOTNOTE_SIZE,
+        1.2,
+        color::ACCENT,
+        art_col_w,
+        1,
+        TextAlign::Left,
+    );
+    dl.text_box(
+        "Settings",
+        gutter,
+        112.0,
+        console::LARGE_TITLE_SIZE,
+        -1.2,
+        color::TEXT_PRIMARY,
+        art_w_clamp(art_col_w),
+        1,
+        TextAlign::Left,
+    );
+    dl.text_box(
+        "Configure library scanning, default home presentation, and kaiHEN LayeredFS recovery.",
+        gutter,
+        186.0,
+        console::CALLOUT_SIZE,
+        0.0,
+        color::TEXT_SECONDARY,
+        art_col_w - 40.0,
+        3,
+        TextAlign::Left,
+    );
+
+    let card_rect = Rect::new(gutter, 290.0, (art_col_w - 32.0).max(320.0), 88.0);
+    let count_str = alloc::format!("{games_count}");
+    draw_stats_card(
+        dl,
+        fonts,
+        card_rect,
+        &[
+            ("Version", "0.1.0"),
+            ("Engine", "Rust + GLES2"),
+            ("Library", count_str.as_str()),
+        ],
+    );
+
+    // Right Column Grouped Settings Rows
+    let mut cy = 112.0;
+    let mut rows = Vec::new();
+
+    rows.push(draw_grouped_row(
+        dl,
+        Rect::new(right_x, cy, right_w, console::ROW_HEIGHT),
+        "Home Layout",
+        "Switch between Console Home and 3D Cover Flow",
+        Some(home_mode.label()),
+        focused_row == 0,
+        false,
+    ));
+    cy += console::ROW_HEIGHT + space::S;
+
+    rows.push(draw_grouped_row(
+        dl,
+        Rect::new(right_x, cy, right_w, console::ROW_HEIGHT),
+        "Games Folder",
+        "Scans depth 3 for game folders, .nup, .nsp, and .nsz",
+        Some(games_root),
+        focused_row == 1,
+        false,
+    ));
+    cy += console::ROW_HEIGHT + space::S;
+
+    rows.push(draw_grouped_row(
+        dl,
+        Rect::new(right_x, cy, right_w, console::ROW_HEIGHT),
+        "Default Donor Title ID",
+        "Installed title used by kaiHEN LayeredFS (or hold R on tile)",
+        Some(donor_tid),
+        focused_row == 2,
+        false,
+    ));
+    cy += console::ROW_HEIGHT + space::S;
+
+    rows.push(draw_grouped_row(
+        dl,
+        Rect::new(right_x, cy, right_w, console::ROW_HEIGHT),
+        "Frame Rate Counter",
+        "Show live render cadence in the top corner",
+        Some(if show_fps { "On" } else { "Off" }),
+        focused_row == 3,
+        false,
+    ));
+    cy += console::ROW_HEIGHT + space::S;
+
+    rows.push(draw_grouped_row(
+        dl,
+        Rect::new(right_x, cy, right_w, console::ROW_HEIGHT),
+        "Rescan Library",
+        "Refresh games, NACP metadata, covers, and mods on SD card",
+        Some("Scan"),
+        focused_row == 4,
+        false,
+    ));
+    cy += console::ROW_HEIGHT + space::S;
+
+    rows.push(draw_grouped_row(
+        dl,
+        Rect::new(right_x, cy, right_w, console::ROW_HEIGHT),
+        "Restore Staged LayeredFS Files",
+        "Undo active /kaihen/contents/ redirection safely",
+        Some("Restore"),
+        focused_row == 5,
+        true,
+    ));
+
+    draw_hint_bar(
+        dl,
+        fonts,
+        h - 76.0,
+        gutter,
+        &[HintItem {
+            key: "A",
+            label: "Activate",
+            primary: true,
+        }],
+        &[HintItem {
+            key: "B",
+            label: "Back",
+            primary: false,
+        }],
+    );
+
+    SettingsHits { rows }
+}
+
+fn art_w_clamp(w: f32) -> f32 {
+    if w > 100.0 { w } else { 100.0 }
+}

@@ -1,0 +1,77 @@
+//! Host platform abstractions for filesystem, controller input, system info, and launching.
+
+use alloc::string::String;
+use alloc::vec::Vec;
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum InputAction {
+    Left,
+    Right,
+    Up,
+    Down,
+    Activate,   // A / Enter
+    Back,       // B / Esc
+    Options,    // Y / Settings for game
+    Play,       // X / Quick play
+    PrevTab,    // L
+    NextTab,    // R
+    QuickMenu,  // Minus (-) / Tab (switch view on home)
+    Menu,       // Plus (+) / Global Settings
+}
+
+#[derive(Clone, Debug)]
+pub struct FrameInput {
+    pub dt: f32,
+    pub width: f32,
+    pub height: f32,
+    pub clock_hour: u8,
+    pub clock_minute: u8,
+    pub controllers_connected: u8,
+    pub battery_percent: Option<u8>,
+    pub charging: bool,
+    pub events: Vec<InputAction>,
+    pub tap: Option<(f32, f32)>,
+}
+
+impl Default for FrameInput {
+    fn default() -> Self {
+        Self {
+            dt: 1.0 / 60.0,
+            width: 1920.0,
+            height: 1080.0,
+            clock_hour: 1,
+            clock_minute: 38,
+            controllers_connected: 1,
+            battery_percent: Some(86),
+            charging: false,
+            events: Vec::new(),
+            tap: None,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct DirEntry {
+    pub name: String,
+    pub is_dir: bool,
+    pub size: u64,
+}
+
+pub trait PlatformFs {
+    fn exists(&self, path: &str) -> bool;
+    fn is_dir(&self, path: &str) -> bool;
+    fn read_dir(&self, path: &str) -> Vec<DirEntry>;
+    fn read_file(&self, path: &str) -> Option<Vec<u8>>;
+    fn write_file(&self, path: &str, data: &[u8]) -> bool;
+    fn create_dir_all(&self, path: &str) -> bool;
+    fn remove_file(&self, path: &str) -> bool;
+    fn remove_dir_all(&self, path: &str) -> bool;
+    fn rename(&self, from: &str, to: &str) -> bool;
+}
+
+pub trait PlatformSys {
+    fn log(&self, msg: &str);
+    fn launch_application(&self, title_id: u64) -> Result<(), String>;
+    fn launch_homebrew(&self, path: &str, argv: &str) -> Result<(), String>;
+    fn request_exit(&self);
+}

@@ -1,0 +1,327 @@
+#![no_std]
+
+extern crate alloc;
+
+use alloc::boxed::Box;
+use alloc::string::String;
+use alloc::vec::Vec;
+use core::alloc::{GlobalAlloc, Layout};
+use core::ffi::{c_char, c_void, CStr};
+use core::panic::PanicInfo;
+
+use kanso_core::app::KansoApp;
+use kanso_core::platform::{DirEntry, FrameInput, InputAction, PlatformFs, PlatformSys};
+use kanso_gl::gl_api::GlApi;
+use kanso_gl::renderer::GlRenderer;
+
+extern "C" {
+    fn malloc(size: usize) -> *mut c_void;
+    fn realloc(ptr: *mut c_void, new_size: usize) -> *mut c_void;
+    fn free(ptr: *mut c_void);
+}
+
+struct LibcAllocator;
+
+unsafe impl GlobalAlloc for LibcAllocator {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        if layout.align() <= core::mem::align_of::<u128>() {
+            malloc(layout.size().max(1)) as *mut u8
+        } else {
+            // Over-allocate to guarantee alignment for rare high-alignment types
+            let extra = layout.align() + core::mem::size_of::<usize>();
+            let raw = malloc(layout.size() + extra) as usize;
+            if raw == 0 {
+                return core::ptr::null_mut();
+            }
+            let aligned = (raw + extra) & !(layout.align() - 1);
+            *((aligned - core::mem::size_of::<usize>()) as *mut usize) = raw;
+            aligned as *mut u8
+        }
+    }
+
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        if ptr.is_null() {
+            return;
+        }
+        if layout.align() <= core::mem::align_of::<u128>() {
+            free(ptr as *mut c_void);
+        } else {
+            let raw = *((ptr as usize - core::mem::size_of::<usize>()) as *const usize);
+            free(raw as *mut c_void);
+        }
+    }
+
+    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+        if layout.align() <= core::mem::align_of::<u128>() {
+            realloc(ptr as *mut c_void, new_size.max(1)) as *mut u8
+        } else {
+            let new_ptr = self.alloc(Layout::from_size_align_unchecked(new_size, layout.align()));
+            if !new_ptr.is_null() {
+                core::ptr::copy_nonoverlapping(ptr, new_ptr, layout.size().min(new_size));
+                self.dealloc(ptr, layout);
+            }
+            new_ptr
+        }
+    }
+}
+
+#[global_allocator]
+static ALLOCATOR: LibcAllocator = LibcAllocator;
+
+#[cfg(not(test))]
+#[panic_handler]
+fn panic(_info: &PanicInfo) -> ! {
+    loop {}
+}
+
+#[repr(C)]
+#[derive(Copy, Clone)]
+pub struct CFsVtable {
+    pub exists: unsafe extern "C" fn(*const c_char) -> bool,
+    pub is_dir: unsafe extern "C" fn(*const c_char) -> bool,
+    pub read_dir: unsafe extern "C" fn(
+        *const c_char,
+        *mut c_void,
+        unsafe extern "C" fn(*mut c_void, *const c_char, bool, u64),
+    ),
+    pub read_file: unsafe extern "C" fn(*const c_char, *mut usize) -> *mut u8,
+    pub free_buf: unsafe extern "C" fn(*mut u8),
+    pub write_file: unsafe extern "C" fn(*const c_char, *const u8, usize) -> bool,
+    pub create_dir_all: unsafe extern "C" fn(*const c_char) -> bool,
+    pub remove_file: unsafe extern "C" fn(*const c_char) -> bool,
+    pub remove_dir_all: unsafe extern "C" fn(*const c_char) -> bool,
+    pub rename: unsafe extern "C" fn(*const c_char, *const c_char) -> bool,
+}
+
+#[repr(C)]
+#[derive(Copy, Clone)]
+pub struct CSysVtable {
+    pub log: unsafe extern "C" fn(*const c_char),
+    pub launch_application: unsafe extern "C" fn(u64) -> i32,
+    pub launch_homebrew: unsafe extern "C" fn(*const c_char, *const c_char) -> i32,
+    pub request_exit: unsafe extern "C" fn(),
+}
+
+#[repr(C)]
+pub struct CFrameInput {
+    pub dt: f32,
+    pub width: i32,
+    pub height: i32,
+    pub clock_hour: u8,
+    pub clock_minute: u8,
+    pub controllers_connected: u8,
+    pub battery_percent: i8, // -1 if unknown
+    pub charging: bool,
+    pub events: *const u8,
+    pub event_count: usize,
+    pub has_tap: bool,
+    pub tap_x: f32,
+    pub tap_y: f32,
+}
+
+struct CFsBridge(CFsVtable);
+struct CSysBridge(CSysVtable);
+
+fn cstr_buf(s: &str) -> Vec<u8> {
+    let mut b = Vec::with_capacity(s.len() + 1);
+    b.extend_from_slice(s.as_bytes());
+    b.push(0);
+    b
+}
+
+unsafe extern "C" fn push_dir_entry(
+    ctx: *mut c_void,
+    name: *const c_char,
+    is_dir: bool,
+    size: u64,
+) {
+    if name.is_null() {
+        return;
+    }
+    let out = &mut *(ctx as *mut Vec<DirEntry>);
+    if let Ok(s) = CStr::from_ptr(name).to_str() {
+        out.push(DirEntry {
+            name: String::from(s),
+            is_dir,
+            size,
+        });
+    }
+}
+
+impl PlatformFs for CFsBridge {
+    fn exists(&self, path: &str) -> bool {
+        let p = cstr_buf(path);
+        unsafe { (self.0.exists)(p.as_ptr() as *const c_char) }
+    }
+    fn is_dir(&self, path: &str) -> bool {
+        let p = cstr_buf(path);
+        unsafe { (self.0.is_dir)(p.as_ptr() as *const c_char) }
+    }
+    fn read_dir(&self, path: &str) -> Vec<DirEntry> {
+        let p = cstr_buf(path);
+        let mut out = Vec::new();
+        unsafe {
+            (self.0.read_dir)(
+                p.as_ptr() as *const c_char,
+                (&mut out as *mut Vec<DirEntry>) as *mut c_void,
+                push_dir_entry,
+            );
+        }
+        out
+    }
+    fn read_file(&self, path: &str) -> Option<Vec<u8>> {
+        let p = cstr_buf(path);
+        let mut len = 0usize;
+        unsafe {
+            let ptr = (self.0.read_file)(p.as_ptr() as *const c_char, &mut len);
+            if ptr.is_null() {
+                return None;
+            }
+            let data = core::slice::from_raw_parts(ptr, len).to_vec();
+            (self.0.free_buf)(ptr);
+            Some(data)
+        }
+    }
+    fn write_file(&self, path: &str, data: &[u8]) -> bool {
+        let p = cstr_buf(path);
+        unsafe { (self.0.write_file)(p.as_ptr() as *const c_char, data.as_ptr(), data.len()) }
+    }
+    fn create_dir_all(&self, path: &str) -> bool {
+        let p = cstr_buf(path);
+        unsafe { (self.0.create_dir_all)(p.as_ptr() as *const c_char) }
+    }
+    fn remove_file(&self, path: &str) -> bool {
+        let p = cstr_buf(path);
+        unsafe { (self.0.remove_file)(p.as_ptr() as *const c_char) }
+    }
+    fn remove_dir_all(&self, path: &str) -> bool {
+        let p = cstr_buf(path);
+        unsafe { (self.0.remove_dir_all)(p.as_ptr() as *const c_char) }
+    }
+    fn rename(&self, from: &str, to: &str) -> bool {
+        let f = cstr_buf(from);
+        let t = cstr_buf(to);
+        unsafe { (self.0.rename)(f.as_ptr() as *const c_char, t.as_ptr() as *const c_char) }
+    }
+}
+
+impl PlatformSys for CSysBridge {
+    fn log(&self, msg: &str) {
+        let b = cstr_buf(msg);
+        unsafe { (self.0.log)(b.as_ptr() as *const c_char) }
+    }
+    fn launch_application(&self, title_id: u64) -> Result<(), String> {
+        let rc = unsafe { (self.0.launch_application)(title_id) };
+        if rc == 0 {
+            Ok(())
+        } else {
+            Err(alloc::format!("appletRequestLaunchApplication failed: {rc:#x}"))
+        }
+    }
+    fn launch_homebrew(&self, path: &str, argv: &str) -> Result<(), String> {
+        let p = cstr_buf(path);
+        let a = cstr_buf(argv);
+        let rc = unsafe { (self.0.launch_homebrew)(p.as_ptr() as *const c_char, a.as_ptr() as *const c_char) };
+        if rc == 0 {
+            Ok(())
+        } else {
+            Err(alloc::format!("envSetNextLoad failed: {rc:#x}"))
+        }
+    }
+    fn request_exit(&self) {
+        unsafe { (self.0.request_exit)() }
+    }
+}
+
+pub struct SwitchContext {
+    app: KansoApp,
+    renderer: GlRenderer,
+    fs: CFsBridge,
+    sys: CSysBridge,
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn kanso_create(
+    fs_vt: *const CFsVtable,
+    sys_vt: *const CSysVtable,
+    gl_api: *const GlApi,
+) -> *mut SwitchContext {
+    let fs = CFsBridge(*fs_vt);
+    let sys = CSysBridge(*sys_vt);
+    let mut renderer = GlRenderer::new(*gl_api);
+    let mut app = KansoApp::new(&fs, false);
+    app.textures = renderer.sync_textures(&app.cover_images);
+    Box::into_raw(Box::new(SwitchContext {
+        app,
+        renderer,
+        fs,
+        sys,
+    }))
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn kanso_frame(ctx: *mut SwitchContext, input: *const CFrameInput) {
+    if ctx.is_null() || input.is_null() {
+        return;
+    }
+    let ctx = &mut *ctx;
+    let inp = &*input;
+
+    let mut events = Vec::new();
+    if !inp.events.is_null() && inp.event_count > 0 {
+        for &code in core::slice::from_raw_parts(inp.events, inp.event_count) {
+            if let Some(ev) = match code {
+                1 => Some(InputAction::Left),
+                2 => Some(InputAction::Right),
+                3 => Some(InputAction::Up),
+                4 => Some(InputAction::Down),
+                5 => Some(InputAction::Activate),
+                6 => Some(InputAction::Back),
+                7 => Some(InputAction::Options),
+                8 => Some(InputAction::Play),
+                9 => Some(InputAction::PrevTab),
+                10 => Some(InputAction::NextTab),
+                11 => Some(InputAction::QuickMenu),
+                12 => Some(InputAction::Menu),
+                _ => None,
+            } {
+                events.push(ev);
+            }
+        }
+    }
+
+    let frame_input = FrameInput {
+        dt: inp.dt,
+        width: inp.width as f32,
+        height: inp.height as f32,
+        clock_hour: inp.clock_hour,
+        clock_minute: inp.clock_minute,
+        controllers_connected: inp.controllers_connected,
+        battery_percent: if inp.battery_percent >= 0 {
+            Some(inp.battery_percent as u8)
+        } else {
+            None
+        },
+        charging: inp.charging,
+        events,
+        tap: if inp.has_tap {
+            Some((inp.tap_x, inp.tap_y))
+        } else {
+            None
+        },
+    };
+
+    ctx.app.update(&frame_input, &ctx.fs, &ctx.sys);
+    if ctx.app.textures.len() != ctx.app.cover_images.len() {
+        ctx.app.textures = ctx.renderer.sync_textures(&ctx.app.cover_images);
+    }
+    ctx.renderer
+        .render(&ctx.app.draw_list, &mut ctx.app.fonts, inp.width, inp.height, 0);
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn kanso_destroy(ctx: *mut SwitchContext) {
+    if !ctx.is_null() {
+        drop(Box::from_raw(ctx));
+    }
+}

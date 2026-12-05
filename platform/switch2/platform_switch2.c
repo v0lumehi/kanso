@@ -1,0 +1,494 @@
+// Switch 2 (libounce + EGL + GLES2 + POSIX sdmc:/) host for Kanso.
+
+#include <EGL/egl.h>
+#include <GLES2/gl2.h>
+#include <switch.h>
+
+#include <dirent.h>
+#include <errno.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <time.h>
+#include <unistd.h>
+
+typedef struct {
+    bool is_gles;
+    const void* viewport;
+    const void* scissor;
+    const void* enable;
+    const void* disable;
+    const void* blend_func;
+    const void* clear_color;
+    const void* clear;
+    const void* pixel_storei;
+    const void* create_shader;
+    const void* shader_source;
+    const void* compile_shader;
+    const void* get_shaderiv;
+    const void* delete_shader;
+    const void* create_program;
+    const void* attach_shader;
+    const void* bind_attrib_location;
+    const void* link_program;
+    const void* get_programiv;
+    const void* use_program;
+    const void* delete_program;
+    const void* get_uniform_location;
+    const void* uniform1i;
+    const void* uniform1f;
+    const void* uniform2f;
+    const void* uniform4f;
+    const void* gen_buffers;
+    const void* bind_buffer;
+    const void* buffer_data;
+    const void* delete_buffers;
+    const void* enable_vertex_attrib_array;
+    const void* vertex_attrib_pointer;
+    const void* draw_arrays;
+    const void* gen_textures;
+    const void* bind_texture;
+    const void* tex_parameteri;
+    const void* tex_image_2d;
+    const void* tex_sub_image_2d;
+    const void* delete_textures;
+    const void* gen_framebuffers;
+    const void* bind_framebuffer;
+    const void* framebuffer_texture_2d;
+    const void* delete_framebuffers;
+    const void* gen_vertex_arrays;
+    const void* bind_vertex_array;
+} GlApi;
+
+typedef struct {
+    bool (*exists)(const char*);
+    bool (*is_dir)(const char*);
+    void (*read_dir)(const char*, void*, void (*)(void*, const char*, bool, uint64_t));
+    uint8_t* (*read_file)(const char*, size_t*);
+    void (*free_buf)(uint8_t*);
+    bool (*write_file)(const char*, const uint8_t*, size_t);
+    bool (*create_dir_all)(const char*);
+    bool (*remove_file)(const char*);
+    bool (*remove_dir_all)(const char*);
+    bool (*rename)(const char*, const char*);
+} CFsVtable;
+
+typedef struct {
+    void (*log)(const char*);
+    int32_t (*launch_application)(uint64_t);
+    int32_t (*launch_homebrew)(const char*, const char*);
+    void (*request_exit)(void);
+} CSysVtable;
+
+typedef struct {
+    float dt;
+    int32_t width;
+    int32_t height;
+    uint8_t clock_hour;
+    uint8_t clock_minute;
+    uint8_t controllers_connected;
+    int8_t battery_percent;
+    bool charging;
+    const uint8_t* events;
+    size_t event_count;
+    bool has_tap;
+    float tap_x;
+    float tap_y;
+} CFrameInput;
+
+extern void* kanso_create(const CFsVtable* fs_vt, const CSysVtable* sys_vt, const GlApi* gl);
+extern void kanso_frame(void* ctx, const CFrameInput* input);
+extern void kanso_destroy(void* ctx);
+
+static bool g_should_exit = false;
+
+static void to_sd_path(const char* in, char* out, size_t cap) {
+    if (!in || !out || cap == 0) return;
+    if (strncmp(in, "sdmc:", 5) == 0) {
+        snprintf(out, cap, "%s", in);
+    } else if (in[0] == '/') {
+        snprintf(out, cap, "sdmc:%s", in);
+    } else {
+        snprintf(out, cap, "sdmc:/%s", in);
+    }
+}
+
+static bool fs_exists(const char* path) {
+    char p[1024];
+    to_sd_path(path, p, sizeof(p));
+    struct stat st;
+    return stat(p, &st) == 0;
+}
+
+static bool fs_is_dir(const char* path) {
+    char p[1024];
+    to_sd_path(path, p, sizeof(p));
+    struct stat st;
+    return stat(p, &st) == 0 && S_ISDIR(st.st_mode);
+}
+
+static void fs_read_dir(const char* path, void* ctx, void (*cb)(void*, const char*, bool, uint64_t)) {
+    char p[1024];
+    to_sd_path(path, p, sizeof(p));
+    DIR* d = opendir(p);
+    if (!d) return;
+    struct dirent* ent;
+    while ((ent = readdir(d)) != NULL) {
+        if (strcmp(ent->d_name, ".") == 0 || strcmp(ent->d_name, "..") == 0) continue;
+        char full[1280];
+        snprintf(full, sizeof(full), "%s/%s", p, ent->d_name);
+        struct stat st;
+        if (stat(full, &st) == 0) {
+            cb(ctx, ent->d_name, S_ISDIR(st.st_mode), (uint64_t)st.st_size);
+        }
+    }
+    closedir(d);
+}
+
+static uint8_t* fs_read_file(const char* path, size_t* out_len) {
+    char p[1024];
+    to_sd_path(path, p, sizeof(p));
+    FILE* f = fopen(p, "rb");
+    if (!f) return NULL;
+    if (fseek(f, 0, SEEK_END) != 0) { fclose(f); return NULL; }
+    long sz = ftell(f);
+    if (sz < 0) { fclose(f); return NULL; }
+    rewind(f);
+    uint8_t* buf = (uint8_t*)malloc((size_t)(sz > 0 ? sz : 1));
+    if (!buf) { fclose(f); return NULL; }
+    size_t got = sz > 0 ? fread(buf, 1, (size_t)sz, f) : 0;
+    fclose(f);
+    *out_len = got;
+    return buf;
+}
+
+static void fs_free_buf(uint8_t* buf) {
+    free(buf);
+}
+
+static bool fs_write_file(const char* path, const uint8_t* data, size_t len) {
+    char p[1024];
+    to_sd_path(path, p, sizeof(p));
+    FILE* f = fopen(p, "wb");
+    if (!f) return false;
+    size_t wrote = len > 0 ? fwrite(data, 1, len, f) : 0;
+    fclose(f);
+    return wrote == len;
+}
+
+static bool fs_create_dir_all(const char* path) {
+    char p[1024];
+    to_sd_path(path, p, sizeof(p));
+    size_t len = strlen(p);
+    if (len == 0) return false;
+    for (char* c = p + 6; *c; c++) { // skip "sdmc:/"
+        if (*c == '/') {
+            *c = '\0';
+            mkdir(p, 0777);
+            *c = '/';
+        }
+    }
+    return mkdir(p, 0777) == 0 || errno == EEXIST || fs_is_dir(path);
+}
+
+static bool fs_remove_file(const char* path) {
+    char p[1024];
+    to_sd_path(path, p, sizeof(p));
+    return unlink(p) == 0;
+}
+
+static bool remove_dir_recursive_sd(const char* p) {
+    DIR* d = opendir(p);
+    if (!d) return unlink(p) == 0;
+    struct dirent* ent;
+    while ((ent = readdir(d)) != NULL) {
+        if (strcmp(ent->d_name, ".") == 0 || strcmp(ent->d_name, "..") == 0) continue;
+        char child[1280];
+        snprintf(child, sizeof(child), "%s/%s", p, ent->d_name);
+        struct stat st;
+        if (stat(child, &st) == 0 && S_ISDIR(st.st_mode)) {
+            remove_dir_recursive_sd(child);
+        } else {
+            unlink(child);
+        }
+    }
+    closedir(d);
+    return rmdir(p) == 0;
+}
+
+static bool fs_remove_dir_all(const char* path) {
+    char p[1024];
+    to_sd_path(path, p, sizeof(p));
+    return remove_dir_recursive_sd(p);
+}
+
+static bool fs_rename(const char* from, const char* to) {
+    char f[1024], t[1024];
+    to_sd_path(from, f, sizeof(f));
+    to_sd_path(to, t, sizeof(t));
+    return rename(f, t) == 0;
+}
+
+static void sys_log(const char* msg) {
+    (void)msg;
+}
+
+static int32_t sys_launch_application(uint64_t title_id) {
+    Result rc = appletRequestLaunchApplication(title_id, NULL);
+    if (R_SUCCEEDED(rc)) {
+        g_should_exit = true;
+        return 0;
+    }
+    return (int32_t)rc;
+}
+
+static int32_t sys_launch_homebrew(const char* path, const char* argv) {
+    char sd_path[1024];
+    to_sd_path(path, sd_path, sizeof(sd_path));
+    Result rc = envSetNextLoad(sd_path, argv);
+    if (R_SUCCEEDED(rc)) {
+        g_should_exit = true;
+        return 0;
+    }
+    return (int32_t)rc;
+}
+
+static void sys_request_exit(void) {
+    g_should_exit = true;
+}
+
+static void fill_gles_api(GlApi* t) {
+    memset(t, 0, sizeof(*t));
+    t->is_gles = true;
+    t->viewport = (const void*)glViewport;
+    t->scissor = (const void*)glScissor;
+    t->enable = (const void*)glEnable;
+    t->disable = (const void*)glDisable;
+    t->blend_func = (const void*)glBlendFunc;
+    t->clear_color = (const void*)glClearColor;
+    t->clear = (const void*)glClear;
+    t->pixel_storei = (const void*)glPixelStorei;
+    t->create_shader = (const void*)glCreateShader;
+    t->shader_source = (const void*)glShaderSource;
+    t->compile_shader = (const void*)glCompileShader;
+    t->get_shaderiv = (const void*)glGetShaderiv;
+    t->delete_shader = (const void*)glDeleteShader;
+    t->create_program = (const void*)glCreateProgram;
+    t->attach_shader = (const void*)glAttachShader;
+    t->bind_attrib_location = (const void*)glBindAttribLocation;
+    t->link_program = (const void*)glLinkProgram;
+    t->get_programiv = (const void*)glGetProgramiv;
+    t->use_program = (const void*)glUseProgram;
+    t->delete_program = (const void*)glDeleteProgram;
+    t->get_uniform_location = (const void*)glGetUniformLocation;
+    t->uniform1i = (const void*)glUniform1i;
+    t->uniform1f = (const void*)glUniform1f;
+    t->uniform2f = (const void*)glUniform2f;
+    t->uniform4f = (const void*)glUniform4f;
+    t->gen_buffers = (const void*)glGenBuffers;
+    t->bind_buffer = (const void*)glBindBuffer;
+    t->buffer_data = (const void*)glBufferData;
+    t->delete_buffers = (const void*)glDeleteBuffers;
+    t->enable_vertex_attrib_array = (const void*)glEnableVertexAttribArray;
+    t->vertex_attrib_pointer = (const void*)glVertexAttribPointer;
+    t->draw_arrays = (const void*)glDrawArrays;
+    t->gen_textures = (const void*)glGenTextures;
+    t->bind_texture = (const void*)glBindTexture;
+    t->tex_parameteri = (const void*)glTexParameteri;
+    t->tex_image_2d = (const void*)glTexImage2D;
+    t->tex_sub_image_2d = (const void*)glTexSubImage2D;
+    t->delete_textures = (const void*)glDeleteTextures;
+    t->gen_framebuffers = (const void*)glGenFramebuffers;
+    t->bind_framebuffer = (const void*)glBindFramebuffer;
+    t->framebuffer_texture_2d = (const void*)glFramebufferTexture2D;
+    t->delete_framebuffers = (const void*)glDeleteFramebuffers;
+    t->gen_vertex_arrays = NULL;
+    t->bind_vertex_array = NULL;
+}
+
+int main(int argc, char* argv[]) {
+    (void)argc;
+    (void)argv;
+
+    const int32_t W = 1920;
+    const int32_t H = 1080;
+
+    padConfigureInput(1, HidNpadStyleSet_NpadStandard);
+    PadState pad;
+    padInitializeDefault(&pad);
+    hidInitializeTouchScreen();
+    bool has_psm = R_SUCCEEDED(psmInitialize());
+
+    EGLDisplay display = eglGetDisplay(EGL_DEFAULT_DISPLAY);
+    if (display == EGL_NO_DISPLAY) return 1;
+    if (!eglInitialize(display, NULL, NULL)) return 1;
+    eglBindAPI(EGL_OPENGL_ES_API);
+
+    const EGLint cfg_attrs[] = {
+        EGL_RENDERABLE_TYPE, EGL_OPENGL_ES2_BIT,
+        EGL_SURFACE_TYPE, EGL_WINDOW_BIT,
+        EGL_RED_SIZE, 8,
+        EGL_GREEN_SIZE, 8,
+        EGL_BLUE_SIZE, 8,
+        EGL_ALPHA_SIZE, 8,
+        EGL_NONE
+    };
+    EGLConfig cfg;
+    EGLint ncfg = 0;
+    if (!eglChooseConfig(display, cfg_attrs, &cfg, 1, &ncfg) || ncfg < 1) return 1;
+
+    NWindow* win = nwindowGetDefault();
+    nwindowSetDimensions(win, (u32)W, (u32)H);
+    EGLSurface surface = eglCreateWindowSurface(display, cfg, (EGLNativeWindowType)win, NULL);
+    if (surface == EGL_NO_SURFACE) return 1;
+
+    const EGLint ctx_attrs[] = { EGL_CONTEXT_CLIENT_VERSION, 2, EGL_NONE };
+    EGLContext egl_ctx = eglCreateContext(display, cfg, EGL_NO_CONTEXT, ctx_attrs);
+    if (egl_ctx == EGL_NO_CONTEXT) return 1;
+    if (!eglMakeCurrent(display, surface, surface, egl_ctx)) return 1;
+    eglSwapInterval(display, 1);
+
+    CFsVtable fs_vt = {
+        fs_exists, fs_is_dir, fs_read_dir, fs_read_file, fs_free_buf,
+        fs_write_file, fs_create_dir_all, fs_remove_file, fs_remove_dir_all, fs_rename
+    };
+    CSysVtable sys_vt = {
+        sys_log, sys_launch_application, sys_launch_homebrew, sys_request_exit
+    };
+    GlApi gl_api;
+    fill_gles_api(&gl_api);
+
+    void* ctx = kanso_create(&fs_vt, &sys_vt, &gl_api);
+
+    u64 prev_tick = armGetSystemTick();
+    int stick_dir_x = 0, stick_dir_y = 0;
+    float stick_timer_x = 0.0f, stick_timer_y = 0.0f;
+    bool prev_touch_down = false;
+    float last_touch_x = 0.0f, last_touch_y = 0.0f;
+
+    while (appletMainLoop() && !g_should_exit) {
+        u64 now_tick = armGetSystemTick();
+        u64 ns = armTicksToNs(now_tick - prev_tick);
+        prev_tick = now_tick;
+        float dt = (float)((double)ns / 1e9);
+        if (dt <= 0.0001f || dt > 0.1f) dt = 1.0f / 60.0f;
+
+        padUpdate(&pad);
+        u64 down = padGetButtonsDown(&pad);
+        HidAnalogStickState stick = padGetStickPos(&pad, 0);
+
+        uint8_t events[32];
+        size_t ev_count = 0;
+        #define PUSH_EV(code) do { if (ev_count < 32) events[ev_count++] = (code); } while (0)
+
+        if (down & HidNpadButton_Left) PUSH_EV(1);
+        if (down & HidNpadButton_Right) PUSH_EV(2);
+        if (down & HidNpadButton_Up) PUSH_EV(3);
+        if (down & HidNpadButton_Down) PUSH_EV(4);
+        if (down & HidNpadButton_A) PUSH_EV(5);
+        if (down & HidNpadButton_B) PUSH_EV(6);
+        if (down & HidNpadButton_Y) PUSH_EV(7);
+        if (down & HidNpadButton_X) PUSH_EV(8);
+        if (down & HidNpadButton_L) PUSH_EV(9);
+        if (down & HidNpadButton_R) PUSH_EV(10);
+        if (down & HidNpadButton_Minus) PUSH_EV(11);
+        if (down & HidNpadButton_Plus) PUSH_EV(12);
+
+        // Left analog stick with clean initial repeat
+        int sx = stick.x > 16000 ? 1 : (stick.x < -16000 ? -1 : 0);
+        if (sx != 0) {
+            if (sx != stick_dir_x) {
+                PUSH_EV(sx < 0 ? 1 : 2);
+                stick_dir_x = sx;
+                stick_timer_x = 0.28f;
+            } else {
+                stick_timer_x -= dt;
+                if (stick_timer_x <= 0.0f) {
+                    PUSH_EV(sx < 0 ? 1 : 2);
+                    stick_timer_x = 0.11f;
+                }
+            }
+        } else {
+            stick_dir_x = 0;
+        }
+
+        int sy = stick.y > 16000 ? 1 : (stick.y < -16000 ? -1 : 0);
+        if (sy != 0) {
+            if (sy != stick_dir_y) {
+                PUSH_EV(sy > 0 ? 3 : 4);
+                stick_dir_y = sy;
+                stick_timer_y = 0.28f;
+            } else {
+                stick_timer_y -= dt;
+                if (stick_timer_y <= 0.0f) {
+                    PUSH_EV(sy > 0 ? 3 : 4);
+                    stick_timer_y = 0.11f;
+                }
+            }
+        } else {
+            stick_dir_y = 0;
+        }
+
+        // Touch release -> tap event (scaled from 1280x720 touch space to 1920x1080)
+        HidTouchScreenState touch_state;
+        bool has_tap = false;
+        float tap_x = 0.0f, tap_y = 0.0f;
+        if (hidGetTouchScreenStates(&touch_state, 1) > 0 && touch_state.count > 0) {
+            prev_touch_down = true;
+            last_touch_x = (float)touch_state.touches[0].x * (1920.0f / 1280.0f);
+            last_touch_y = (float)touch_state.touches[0].y * (1080.0f / 720.0f);
+        } else if (prev_touch_down) {
+            prev_touch_down = false;
+            has_tap = true;
+            tap_x = last_touch_x;
+            tap_y = last_touch_y;
+        }
+
+        time_t now_t = time(NULL);
+        struct tm* tm_info = localtime(&now_t);
+        uint8_t hr = tm_info ? (uint8_t)tm_info->tm_hour : 12;
+        uint8_t mn = tm_info ? (uint8_t)tm_info->tm_min : 0;
+
+        int8_t bat = -1;
+        bool charging = false;
+        if (has_psm) {
+            u32 pct = 0;
+            PsmChargerType ctype = PsmChargerType_Unconnected;
+            if (R_SUCCEEDED(psmGetBatteryChargePercentage(&pct))) {
+                bat = (int8_t)(pct > 100 ? 100 : pct);
+            }
+            if (R_SUCCEEDED(psmGetChargerType(&ctype))) {
+                charging = ctype != PsmChargerType_Unconnected;
+            }
+        }
+
+        CFrameInput frame_in = {
+            .dt = dt,
+            .width = W,
+            .height = H,
+            .clock_hour = hr,
+            .clock_minute = mn,
+            .controllers_connected = 1,
+            .battery_percent = bat,
+            .charging = charging,
+            .events = events,
+            .event_count = ev_count,
+            .has_tap = has_tap,
+            .tap_x = tap_x,
+            .tap_y = tap_y,
+        };
+        kanso_frame(ctx, &frame_in);
+        eglSwapBuffers(display, surface);
+    }
+
+    kanso_destroy(ctx);
+    eglMakeCurrent(display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+    eglDestroyContext(display, egl_ctx);
+    eglDestroySurface(display, surface);
+    eglTerminate(display);
+    if (has_psm) psmExit();
+    return 0;
+}

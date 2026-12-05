@@ -1,0 +1,13 @@
+[package]
+name = "kanso-preview"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+kanso-core = { path = "../kanso-core", features = ["std"] }
+kanso-gl = { path = "../kanso-gl" }
+png = "0.17"
+
+[build-dependencies]
+cc = "1.2"

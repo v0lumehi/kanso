@@ -1,0 +1,347 @@
+//! NX2Apple two-column ConsoleGamePage (`45%` art column + segmented tabs + grouped list).
+
+use alloc::format;
+use alloc::string::String;
+use alloc::vec::Vec;
+
+use crate::draw::{DrawCmd, DrawList, Rect, TextAlign, TextureId};
+use crate::font::{FontAtlas, FontWeight};
+use crate::layeredfs::LaunchMode;
+use crate::library::{GameEntry, GameStatus};
+use crate::tokens::{color, console, radius, space, Color};
+use crate::views::common::{draw_grouped_row, draw_hint_bar, draw_stats_card, draw_tag_pill, HintItem};
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum GameTab {
+    Overview,
+    Mods,
+    Launch,
+}
+
+impl GameTab {
+    pub const ALL: [GameTab; 3] = [GameTab::Overview, GameTab::Mods, GameTab::Launch];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            GameTab::Overview => "Overview",
+            GameTab::Mods => "Mods & Patches",
+            GameTab::Launch => "Launch Options",
+        }
+    }
+
+    pub fn next(self) -> Self {
+        match self {
+            GameTab::Overview => GameTab::Mods,
+            GameTab::Mods => GameTab::Launch,
+            GameTab::Launch => GameTab::Overview,
+        }
+    }
+
+    pub fn prev(self) -> Self {
+        match self {
+            GameTab::Overview => GameTab::Launch,
+            GameTab::Mods => GameTab::Overview,
+            GameTab::Launch => GameTab::Mods,
+        }
+    }
+}
+
+pub struct GamePageHits {
+    pub tabs: [Rect; 3],
+    pub rows: Vec<Rect>,
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn draw_game_page(
+    dl: &mut DrawList,
+    fonts: &mut FontAtlas,
+    game: &GameEntry,
+    texture: Option<TextureId>,
+    tab: GameTab,
+    focused_row: usize,
+    launch_mode: LaunchMode,
+    donor_tid: &str,
+) -> GamePageHits {
+    let w = dl.width;
+    let h = dl.height;
+    let gutter = space::GUTTER;
+
+    // 1. Dark blurred backdrop + heavy obsidian overlay (90%)
+    dl.rect(Rect::new(0.0, 0.0, w, h), 0.0, color::BACKGROUND);
+    if let Some(tex) = texture {
+        dl.cmds.push(DrawCmd::BlurredBackdrop {
+            texture: tex,
+            rect: Rect::new(0.0, 0.0, w, h),
+            blur_amount: 1.0,
+            darken: 0.78,
+            opacity: 0.9,
+        });
+    }
+
+    let hint_y = h - 76.0;
+    let art_col_w = w * console::ART_COLUMN_SHARE - gutter;
+    let right_x = w * console::ART_COLUMN_SHARE + 32.0;
+    let right_w = (w - right_x - gutter).min(console::CONTENT_WIDTH);
+
+    // 2. Left Column: Artwork + Tags + 52px Large Title + Subtitle
+    let art_w = art_col_w;
+    let art_h = art_w / console::TILE_ASPECT;
+    let art_rect = Rect::new(gutter, 84.0, art_w, art_h);
+    if let Some(tex) = texture {
+        dl.image_flat(tex, art_rect, radius::CONSOLE_ART, 1.0, 1.0, 0.0);
+    } else {
+        dl.rect(art_rect, radius::CONSOLE_ART, color::SURFACE);
+    }
+    dl.stroked_rect(
+        art_rect,
+        radius::CONSOLE_ART,
+        Color::rgba_u8(0, 0, 0, 0),
+        color::SEPARATOR,
+        1.5,
+    );
+
+    // Pills under artwork
+    let tags_y = art_rect.bottom() + 24.0;
+    let tag1_w = fonts.measure_line(game.kind.label(), 14.0, 0.0, FontWeight::SemiBold) + 22.0;
+    draw_tag_pill(dl, fonts, gutter + tag1_w, tags_y, game.kind.label(), false);
+    let tx = gutter + tag1_w + 10.0;
+    let fmt_w = fonts.measure_line(game.format.label(), 14.0, 0.0, FontWeight::SemiBold) + 22.0;
+    draw_tag_pill(dl, fonts, tx + fmt_w, tags_y, game.format.label(), true);
+
+    // 52px Game Title
+    let mut ly = tags_y + 42.0;
+    let lines = fonts.layout_lines(&game.title, 44.0, -1.0, FontWeight::ExtraBold, art_w, 3);
+    for line in &lines {
+        dl.text_box(
+            line.as_str(),
+            gutter,
+            ly,
+            44.0,
+            -1.0,
+            color::TEXT_PRIMARY,
+            art_w,
+            1,
+            TextAlign::Left,
+        );
+        ly += 50.0;
+    }
+
+    let tid_line = if game.title_id != 0 {
+        format!("Title ID {}  ·  {}", game.title_id_hex(), game.status.label())
+    } else {
+        String::from(game.status.label())
+    };
+    dl.text_box(
+        tid_line,
+        gutter,
+        ly + 8.0,
+        console::CALLOUT_SIZE,
+        0.0,
+        color::TEXT_SECONDARY,
+        art_w,
+        2,
+        TextAlign::Left,
+    );
+
+    // 3. Right Column: Segmented Tabs (Overview | Mods | Launch)
+    let seg_y = 84.0;
+    let seg_rect = Rect::new(right_x, seg_y, right_w, console::SEGMENT_HEIGHT);
+    dl.stroked_rect(seg_rect, seg_rect.h * 0.5, color::SURFACE, color::SEPARATOR, 1.0);
+
+    let tab_w = (right_w - 8.0) / 3.0;
+    let mut tab_rects = [Rect::default(); 3];
+    for (idx, t) in GameTab::ALL.iter().enumerate() {
+        let r = Rect::new(right_x + 4.0 + idx as f32 * tab_w, seg_y + 4.0, tab_w, seg_rect.h - 8.0);
+        let active = *t == tab;
+        if active {
+            dl.rect(r, r.h * 0.5, color::ACCENT);
+        }
+        dl.text_box(
+            t.label(),
+            r.x,
+            r.y + 10.0,
+            console::BODY_SIZE,
+            0.0,
+            if active { color::ACCENT_ON } else { color::TEXT_SECONDARY },
+            r.w,
+            1,
+            TextAlign::Center,
+        );
+        tab_rects[idx] = r;
+    }
+
+    // 4. Right Column Body
+    let mut cy = seg_y + console::SEGMENT_HEIGHT + space::XL;
+    let mut row_hits = Vec::new();
+
+    match tab {
+        GameTab::Overview => {
+            let stats_rect = Rect::new(right_x, cy, right_w, 88.0);
+            let tid_str = game.title_id_hex();
+            draw_stats_card(
+                dl,
+                fonts,
+                stats_rect,
+                &[
+                    ("Last played", game.last_played.as_str()),
+                    ("Play time", game.play_time.as_str()),
+                    ("Title ID", tid_str.as_str()),
+                ],
+            );
+            cy += 88.0 + space::L;
+
+            let play_sub = if game.format == crate::library::GameFormat::Nup {
+                "Launches directly without extracting (.nup loader)"
+            } else if game.format == crate::library::GameFormat::GameFolder {
+                "Stages exefs + romfs via kaiHEN LayeredFS"
+            } else {
+                "Direct homebrew / package action"
+            };
+            row_hits.push(draw_grouped_row(
+                dl,
+                Rect::new(right_x, cy, right_w, console::ROW_HEIGHT),
+                if game.status == GameStatus::Ready { "Play Game" } else { "Inspect Package" },
+                play_sub,
+                Some("A"),
+                focused_row == 0,
+                false,
+            ));
+            cy += console::ROW_HEIGHT + space::S;
+
+            row_hits.push(draw_grouped_row(
+                dl,
+                Rect::new(right_x, cy, right_w, console::ROW_HEIGHT),
+                "Launch Mode",
+                "Switch between direct NUP loader and kaiHEN LayeredFS",
+                Some(launch_mode.label()),
+                focused_row == 1,
+                false,
+            ));
+            cy += console::ROW_HEIGHT + space::S;
+
+            let mod_summary = match &game.mods {
+                Some(m) => format!("{} RomFS  ·  {} ExeFS IPS", m.romfs_files, m.exefs_patches),
+                None => String::from("None detected"),
+            };
+            row_hits.push(draw_grouped_row(
+                dl,
+                Rect::new(right_x, cy, right_w, console::ROW_HEIGHT),
+                "Mods & Patches",
+                game.mods.as_ref().map(|m| m.mod_dir.as_str()).unwrap_or("Place mods in /kanso/<tid>/mods/"),
+                Some(mod_summary.as_str()),
+                focused_row == 2,
+                false,
+            ));
+        }
+        GameTab::Mods => {
+            let mod_dir = game
+                .mods
+                .as_ref()
+                .map(|m| m.mod_dir.as_str())
+                .unwrap_or("No mod folder found");
+            let rom_count = format!(
+                "{} file(s)",
+                game.mods.as_ref().map(|m| m.romfs_files).unwrap_or(0)
+            );
+            let ips_count = format!(
+                "{} patch(es)",
+                game.mods.as_ref().map(|m| m.exefs_patches).unwrap_or(0)
+            );
+            row_hits.push(draw_grouped_row(
+                dl,
+                Rect::new(right_x, cy, right_w, console::ROW_HEIGHT),
+                "Active Mod Folder",
+                mod_dir,
+                Some(if game.mods.is_some() { "Detected" } else { "Empty" }),
+                focused_row == 0,
+                false,
+            ));
+            cy += console::ROW_HEIGHT + space::S;
+            row_hits.push(draw_grouped_row(
+                dl,
+                Rect::new(right_x, cy, right_w, console::ROW_HEIGHT),
+                "RomFS Overlays",
+                "UE4 .pak / loose RomFS mods layered before launch",
+                Some(rom_count.as_str()),
+                focused_row == 1,
+                false,
+            ));
+            cy += console::ROW_HEIGHT + space::S;
+            row_hits.push(draw_grouped_row(
+                dl,
+                Rect::new(right_x, cy, right_w, console::ROW_HEIGHT),
+                "ExeFS IPS Patches",
+                "Copied to /kaihen/exefs_patches/kanso/ when staged",
+                Some(ips_count.as_str()),
+                focused_row == 2,
+                false,
+            ));
+        }
+        GameTab::Launch => {
+            row_hits.push(draw_grouped_row(
+                dl,
+                Rect::new(right_x, cy, right_w, console::ROW_HEIGHT),
+                "Launch Mode",
+                "Cycle Auto / Direct NUP Loader / kaiHEN LayeredFS",
+                Some(launch_mode.label()),
+                focused_row == 0,
+                false,
+            ));
+            cy += console::ROW_HEIGHT + space::S;
+            row_hits.push(draw_grouped_row(
+                dl,
+                Rect::new(right_x, cy, right_w, console::ROW_HEIGHT),
+                "Donor Title ID",
+                "Target installed title replaced via kaiHEN LayeredFS",
+                Some(donor_tid),
+                focused_row == 1,
+                false,
+            ));
+            cy += console::ROW_HEIGHT + space::S;
+            row_hits.push(draw_grouped_row(
+                dl,
+                Rect::new(right_x, cy, right_w, console::ROW_HEIGHT),
+                "Restore Previous LayeredFS State",
+                "Moves staged files back from /kaihen/contents/ safely",
+                Some("Run"),
+                focused_row == 2,
+                false,
+            ));
+        }
+    }
+
+    // 5. Hint Bar
+    draw_hint_bar(
+        dl,
+        fonts,
+        hint_y,
+        gutter,
+        &[
+            HintItem {
+                key: "X",
+                label: "Play",
+                primary: true,
+            },
+            HintItem {
+                key: "A",
+                label: "Select",
+                primary: false,
+            },
+            HintItem {
+                key: "L/R",
+                label: "Switch Tab",
+                primary: false,
+            },
+        ],
+        &[HintItem {
+            key: "B",
+            label: "Back",
+            primary: false,
+        }],
+    );
+
+    GamePageHits {
+        tabs: tab_rects,
+        rows: row_hits,
+    }
+}

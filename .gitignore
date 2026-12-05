@@ -1,0 +1,12 @@
+/target/
+/build/
+/platform/switch2/build/
+**/*.o
+**/*.d
+**/*.elf
+**/*.nro
+**/*.nacp
+**/*.lst
+.DS_Store
+._*
+*.png

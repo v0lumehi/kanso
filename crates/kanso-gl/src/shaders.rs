@@ -1,0 +1,211 @@
+//! Dual GLES 2.0 (#version 100) / OpenGL 3.2 Core (#version 150) shaders.
+
+use alloc::format;
+use alloc::string::String;
+
+pub fn rect_vs(gles: bool) -> String {
+    if gles {
+        String::from(
+            "#version 100\n\
+             attribute vec2 a_pos;\n\
+             attribute vec2 a_uv;\n\
+             uniform vec2 u_screen;\n\
+             varying vec2 v_uv;\n\
+             void main() {\n\
+               vec2 ndc = vec2(a_pos.x / u_screen.x * 2.0 - 1.0, 1.0 - a_pos.y / u_screen.y * 2.0);\n\
+               gl_Position = vec4(ndc, 0.0, 1.0);\n\
+               v_uv = a_uv;\n\
+             }\n",
+        )
+    } else {
+        String::from(
+            "#version 150\n\
+             in vec2 a_pos;\n\
+             in vec2 a_uv;\n\
+             uniform vec2 u_screen;\n\
+             out vec2 v_uv;\n\
+             void main() {\n\
+               vec2 ndc = vec2(a_pos.x / u_screen.x * 2.0 - 1.0, 1.0 - a_pos.y / u_screen.y * 2.0);\n\
+               gl_Position = vec4(ndc, 0.0, 1.0);\n\
+               v_uv = a_uv;\n\
+             }\n",
+        )
+    }
+}
+
+pub fn rect_fs(gles: bool) -> String {
+    let header = if gles {
+        "#version 100\nprecision highp float;\nvarying vec2 v_uv;\n"
+    } else {
+        "#version 150\nin vec2 v_uv;\nout vec4 k_frag;\n"
+    };
+    let out = if gles { "gl_FragColor" } else { "k_frag" };
+    format!(
+        "{header}\
+         uniform vec2 u_size;\n\
+         uniform float u_radius;\n\
+         uniform float u_border;\n\
+         uniform vec4 u_fill;\n\
+         uniform vec4 u_stroke;\n\
+         float sd_round_box(vec2 p, vec2 b, float r) {{\n\
+           vec2 q = abs(p) - b + vec2(r);\n\
+           return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r;\n\
+         }}\n\
+         void main() {{\n\
+           vec2 px = (v_uv - 0.5) * u_size;\n\
+           float r = min(u_radius, min(u_size.x, u_size.y) * 0.5);\n\
+           float d = sd_round_box(px, u_size * 0.5, r);\n\
+           float aa = 1.0;\n\
+           float outer_a = 1.0 - smoothstep(-aa, aa, d);\n\
+           vec4 col = u_fill;\n\
+           if (u_border > 0.01) {{\n\
+             float inner_a = smoothstep(-u_border - aa, -u_border + aa, d);\n\
+             col = mix(u_fill, u_stroke, inner_a);\n\
+           }}\n\
+           {out} = vec4(col.rgb, col.a * outer_a);\n\
+         }}\n"
+    )
+}
+
+pub fn grad_fs(gles: bool) -> String {
+    let header = if gles {
+        "#version 100\nprecision highp float;\nvarying vec2 v_uv;\n"
+    } else {
+        "#version 150\nin vec2 v_uv;\nout vec4 k_frag;\n"
+    };
+    let out = if gles { "gl_FragColor" } else { "k_frag" };
+    format!(
+        "{header}\
+         uniform vec2 u_size;\n\
+         uniform float u_radius;\n\
+         uniform float u_diag;\n\
+         uniform vec4 u_top;\n\
+         uniform vec4 u_bot;\n\
+         float sd_round_box(vec2 p, vec2 b, float r) {{\n\
+           vec2 q = abs(p) - b + vec2(r);\n\
+           return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r;\n\
+         }}\n\
+         void main() {{\n\
+           vec2 px = (v_uv - 0.5) * u_size;\n\
+           float r = min(u_radius, min(u_size.x, u_size.y) * 0.5);\n\
+           float d = sd_round_box(px, u_size * 0.5, r);\n\
+           float a = 1.0 - smoothstep(-1.0, 1.0, d);\n\
+           float t = u_diag > 0.5 ? clamp(v_uv.x * 0.55 + v_uv.y * 0.45, 0.0, 1.0) : v_uv.y;\n\
+           vec4 col = mix(u_top, u_bot, t);\n\
+           {out} = vec4(col.rgb, col.a * a);\n\
+         }}\n"
+    )
+}
+
+pub fn image_vs(gles: bool) -> String {
+    if gles {
+        String::from(
+            "#version 100\n\
+             attribute vec2 a_pos;\n\
+             attribute vec3 a_uviw;\n\
+             uniform vec2 u_screen;\n\
+             varying vec2 v_uv;\n\
+             void main() {\n\
+               vec2 ndc = vec2(a_pos.x / u_screen.x * 2.0 - 1.0, 1.0 - a_pos.y / u_screen.y * 2.0);\n\
+               float w = a_uviw.z > 0.01 ? (1.0 / a_uviw.z) : 1.0;\n\
+               gl_Position = vec4(ndc * w, 0.0, w);\n\
+               v_uv = a_uviw.xy;\n\
+             }\n",
+        )
+    } else {
+        String::from(
+            "#version 150\n\
+             in vec2 a_pos;\n\
+             in vec3 a_uviw;\n\
+             uniform vec2 u_screen;\n\
+             out vec2 v_uv;\n\
+             void main() {\n\
+               vec2 ndc = vec2(a_pos.x / u_screen.x * 2.0 - 1.0, 1.0 - a_pos.y / u_screen.y * 2.0);\n\
+               float w = a_uviw.z > 0.01 ? (1.0 / a_uviw.z) : 1.0;\n\
+               gl_Position = vec4(ndc * w, 0.0, w);\n\
+               v_uv = a_uviw.xy;\n\
+             }\n",
+        )
+    }
+}
+
+pub fn image_fs(gles: bool) -> String {
+    let header = if gles {
+        "#version 100\nprecision highp float;\nvarying vec2 v_uv;\n"
+    } else {
+        "#version 150\nin vec2 v_uv;\nout vec4 k_frag;\n"
+    };
+    let tex_fn = if gles { "texture2D" } else { "texture" };
+    let out = if gles { "gl_FragColor" } else { "k_frag" };
+    format!(
+        "{header}\
+         uniform sampler2D u_tex;\n\
+         uniform vec2 u_size;\n\
+         uniform float u_radius;\n\
+         uniform vec4 u_params;\n\
+         float sd_round_box(vec2 p, vec2 b, float r) {{\n\
+           vec2 q = abs(p) - b + vec2(r);\n\
+           return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r;\n\
+         }}\n\
+         void main() {{\n\
+           vec4 c = {tex_fn}(u_tex, v_uv);\n\
+           float lum = dot(c.rgb, vec3(0.2126, 0.7152, 0.0722));\n\
+           vec3 rgb = mix(vec3(lum), c.rgb, u_params.y);\n\
+           rgb = clamp(rgb * (1.0 + u_params.z), 0.0, 1.0);\n\
+           float a = c.a * u_params.x;\n\
+           if (u_radius > 0.5) {{\n\
+             vec2 px = (v_uv - 0.5) * u_size;\n\
+             float r = min(u_radius, min(u_size.x, u_size.y) * 0.5);\n\
+             float d = sd_round_box(px, u_size * 0.5, r);\n\
+             a *= 1.0 - smoothstep(-1.0, 1.0, d);\n\
+           }}\n\
+           {out} = vec4(rgb, a);\n\
+         }}\n"
+    )
+}
+
+pub fn blur_fs(gles: bool) -> String {
+    let header = if gles {
+        "#version 100\nprecision highp float;\nvarying vec2 v_uv;\n"
+    } else {
+        "#version 150\nin vec2 v_uv;\nout vec4 k_frag;\n"
+    };
+    let tex_fn = if gles { "texture2D" } else { "texture" };
+    let out = if gles { "gl_FragColor" } else { "k_frag" };
+    format!(
+        "{header}\
+         uniform sampler2D u_tex;\n\
+         uniform vec2 u_dir;\n\
+         void main() {{\n\
+           vec4 acc = {tex_fn}(u_tex, v_uv) * 0.16;\n\
+           acc += ({tex_fn}(u_tex, v_uv + u_dir * 1.5) + {tex_fn}(u_tex, v_uv - u_dir * 1.5)) * 0.15;\n\
+           acc += ({tex_fn}(u_tex, v_uv + u_dir * 3.5) + {tex_fn}(u_tex, v_uv - u_dir * 3.5)) * 0.12;\n\
+           acc += ({tex_fn}(u_tex, v_uv + u_dir * 5.5) + {tex_fn}(u_tex, v_uv - u_dir * 5.5)) * 0.09;\n\
+           acc += ({tex_fn}(u_tex, v_uv + u_dir * 7.5) + {tex_fn}(u_tex, v_uv - u_dir * 7.5)) * 0.06;\n\
+           {out} = vec4(acc.rgb, 1.0);\n\
+         }}\n"
+    )
+}
+
+pub fn text_fs(gles: bool) -> String {
+    let header = if gles {
+        "#version 100\nprecision highp float;\nvarying vec2 v_uv;\n"
+    } else {
+        "#version 150\nin vec2 v_uv;\nout vec4 k_frag;\n"
+    };
+    let sample_alpha = if gles {
+        "texture2D(u_tex, v_uv).a"
+    } else {
+        "texture(u_tex, v_uv).r"
+    };
+    let out = if gles { "gl_FragColor" } else { "k_frag" };
+    format!(
+        "{header}\
+         uniform sampler2D u_tex;\n\
+         uniform vec4 u_color;\n\
+         void main() {{\n\
+           float cov = {sample_alpha};\n\
+           {out} = vec4(u_color.rgb, u_color.a * cov);\n\
+         }}\n"
+    )
+}

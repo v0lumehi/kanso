@@ -1,0 +1,243 @@
+//! Manrope static-weight (Medium 500, SemiBold 600, ExtraBold 800) font rasterizer & glyph atlas.
+
+use alloc::collections::BTreeMap;
+use alloc::string::String;
+use alloc::vec;
+use alloc::vec::Vec;
+use fontdue::{Font, FontSettings};
+
+pub const ATLAS_SIZE: usize = 1024;
+static MANROPE_MEDIUM: &[u8] = include_bytes!("../../../assets/fonts/Manrope-Medium.ttf");
+static MANROPE_SEMIBOLD: &[u8] = include_bytes!("../../../assets/fonts/Manrope-SemiBold.ttf");
+static MANROPE_EXTRABOLD: &[u8] = include_bytes!("../../../assets/fonts/Manrope-ExtraBold.ttf");
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum FontWeight {
+    Medium,
+    SemiBold,
+    ExtraBold,
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct GlyphKey {
+    weight: FontWeight,
+    ch: char,
+    px_tenths: u16,
+}
+
+#[derive(Copy, Clone, Debug)]
+pub struct GlyphInfo {
+    pub u0: f32,
+    pub v0: f32,
+    pub u1: f32,
+    pub v1: f32,
+    pub width: f32,
+    pub height: f32,
+    pub xmin: f32,
+    pub ymin: f32,
+    pub advance: f32,
+}
+
+pub struct FontAtlas {
+    medium: Font,
+    semibold: Font,
+    extrabold: Font,
+    glyphs: BTreeMap<GlyphKey, GlyphInfo>,
+    pub pixels: Vec<u8>,
+    pub dirty: bool,
+    cursor_x: usize,
+    cursor_y: usize,
+    row_height: usize,
+}
+
+impl FontAtlas {
+    pub fn new() -> Self {
+        let settings = FontSettings {
+            collection_index: 0,
+            scale: 56.0,
+            load_substitutions: true,
+        };
+        Self {
+            medium: Font::from_bytes(MANROPE_MEDIUM, settings).expect("Manrope-Medium.ttf"),
+            semibold: Font::from_bytes(MANROPE_SEMIBOLD, settings).expect("Manrope-SemiBold.ttf"),
+            extrabold: Font::from_bytes(MANROPE_EXTRABOLD, settings).expect("Manrope-ExtraBold.ttf"),
+            glyphs: BTreeMap::new(),
+            pixels: vec![0u8; ATLAS_SIZE * ATLAS_SIZE],
+            dirty: true,
+            cursor_x: 2,
+            cursor_y: 2,
+            row_height: 0,
+        }
+    }
+
+    fn font_for(&self, weight: FontWeight) -> &Font {
+        match weight {
+            FontWeight::Medium => &self.medium,
+            FontWeight::SemiBold => &self.semibold,
+            FontWeight::ExtraBold => &self.extrabold,
+        }
+    }
+
+    pub fn line_metrics(&self, size: f32, weight: FontWeight) -> (f32, f32, f32) {
+        if let Some(m) = self.font_for(weight).horizontal_line_metrics(size) {
+            (m.ascent, m.descent, m.new_line_size)
+        } else {
+            (size * 0.82, -size * 0.22, size * 1.24)
+        }
+    }
+
+    pub fn glyph(&mut self, ch: char, size: f32, weight: FontWeight) -> GlyphInfo {
+        let px_tenths = ((size.clamp(6.0, 96.0) * 10.0) + 0.5) as u16;
+        let key = GlyphKey { weight, ch, px_tenths };
+        if let Some(&info) = self.glyphs.get(&key) {
+            return info;
+        }
+
+        let actual_px = px_tenths as f32 / 10.0;
+        let (metrics, bitmap) = self.font_for(weight).rasterize(ch, actual_px);
+        let w = metrics.width;
+        let h = metrics.height;
+
+        let mut u0 = 0.0;
+        let mut v0 = 0.0;
+        let mut u1 = 0.0;
+        let mut v1 = 0.0;
+
+        if w > 0 && h > 0 && w + 4 < ATLAS_SIZE {
+            if self.cursor_x + w + 2 >= ATLAS_SIZE {
+                self.cursor_x = 2;
+                self.cursor_y += self.row_height + 2;
+                self.row_height = 0;
+            }
+            if self.cursor_y + h + 2 >= ATLAS_SIZE {
+                self.pixels.fill(0);
+                self.glyphs.clear();
+                self.cursor_x = 2;
+                self.cursor_y = 2;
+                self.row_height = 0;
+            }
+            let x0 = self.cursor_x;
+            let y0 = self.cursor_y;
+            for row in 0..h {
+                let dst_start = (y0 + row) * ATLAS_SIZE + x0;
+                let src_start = row * w;
+                self.pixels[dst_start..dst_start + w].copy_from_slice(&bitmap[src_start..src_start + w]);
+            }
+            self.cursor_x += w + 2;
+            self.row_height = self.row_height.max(h);
+            self.dirty = true;
+
+            u0 = x0 as f32 / ATLAS_SIZE as f32;
+            v0 = y0 as f32 / ATLAS_SIZE as f32;
+            u1 = (x0 + w) as f32 / ATLAS_SIZE as f32;
+            v1 = (y0 + h) as f32 / ATLAS_SIZE as f32;
+        }
+
+        let info = GlyphInfo {
+            u0,
+            v0,
+            u1,
+            v1,
+            width: w as f32,
+            height: h as f32,
+            xmin: metrics.xmin as f32,
+            ymin: metrics.ymin as f32,
+            advance: metrics.advance_width,
+        };
+        self.glyphs.insert(key, info);
+        info
+    }
+
+    pub fn measure_line(&mut self, text: &str, size: f32, tracking: f32, weight: FontWeight) -> f32 {
+        let mut w = 0.0;
+        let mut count = 0usize;
+        for ch in text.chars() {
+            let g = self.glyph(ch, size, weight);
+            w += g.advance;
+            count += 1;
+        }
+        if count > 1 {
+            w += tracking * (count - 1) as f32;
+        }
+        w
+    }
+
+    pub fn layout_lines(
+        &mut self,
+        text: &str,
+        size: f32,
+        tracking: f32,
+        weight: FontWeight,
+        max_width: f32,
+        max_lines: u16,
+    ) -> Vec<String> {
+        if max_width <= 1.0 {
+            return vec![String::from(text)];
+        }
+        let max_lines = max_lines.max(1) as usize;
+        let mut lines: Vec<String> = Vec::new();
+        let mut current = String::new();
+
+        let words: Vec<&str> = text.split_whitespace().collect();
+        if words.is_empty() {
+            return vec![String::new()];
+        }
+
+        for word in words {
+            let candidate = if current.is_empty() {
+                String::from(word)
+            } else {
+                let mut s = current.clone();
+                s.push(' ');
+                s.push_str(word);
+                s
+            };
+
+            if self.measure_line(&candidate, size, tracking, weight) <= max_width {
+                current = candidate;
+            } else if lines.len() + 1 < max_lines {
+                if !current.is_empty() {
+                    lines.push(current);
+                    current = String::from(word);
+                } else {
+                    lines.push(self.truncate_line(word, size, tracking, weight, max_width));
+                }
+            } else {
+                current = self.truncate_line(&candidate, size, tracking, weight, max_width);
+                break;
+            }
+        }
+        if !current.is_empty() && lines.len() < max_lines {
+            if self.measure_line(&current, size, tracking, weight) > max_width {
+                current = self.truncate_line(&current, size, tracking, weight, max_width);
+            }
+            lines.push(current);
+        }
+        lines
+    }
+
+    fn truncate_line(
+        &mut self,
+        text: &str,
+        size: f32,
+        tracking: f32,
+        weight: FontWeight,
+        max_width: f32,
+    ) -> String {
+        if self.measure_line(text, size, tracking, weight) <= max_width {
+            return String::from(text);
+        }
+        let mut out = String::new();
+        for ch in text.chars() {
+            let mut test = out.clone();
+            test.push(ch);
+            test.push('…');
+            if self.measure_line(&test, size, tracking, weight) > max_width {
+                break;
+            }
+            out.push(ch);
+        }
+        out.push('…');
+        out
+    }
+}

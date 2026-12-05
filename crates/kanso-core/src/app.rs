@@ -1,0 +1,497 @@
+//! Core application state machine, controller navigation, and view coordinator.
+
+use alloc::format;
+use alloc::string::String;
+use alloc::vec::Vec;
+
+use crate::draw::{DrawList, TextAlign, TextureId};
+use crate::font::FontAtlas;
+use crate::image::RgbaImage;
+use crate::layeredfs::{launch_game, restore_previous, LaunchMode};
+use crate::library::{load_cover_or_placeholder, preview_sample_library, scan_library, GameEntry};
+use crate::platform::{FrameInput, InputAction, PlatformFs, PlatformSys};
+use crate::tokens::{color, console};
+use crate::views::common::{draw_toast, HomeMode};
+use crate::views::console_home::draw_console_home;
+use crate::views::cover_flow::draw_cover_flow;
+use crate::views::game_page::{draw_game_page, GameTab};
+use crate::views::settings::draw_settings_page;
+use crate::motion::{AnimValue, SpringValue};
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum Screen {
+    Home,
+    GamePage,
+    Settings,
+}
+
+pub struct KansoApp {
+    pub games: Vec<GameEntry>,
+    pub cover_images: Vec<RgbaImage>,
+    pub textures: Vec<TextureId>,
+    pub screen: Screen,
+    pub home_mode: HomeMode,
+    pub selected: usize,
+    pub prev_selected: usize,
+    pub top_focus: Option<usize>,
+    pub game_tab: GameTab,
+    pub game_row: usize,
+    pub settings_row: usize,
+    pub launch_mode: LaunchMode,
+    pub games_root: String,
+    pub donor_tid: String,
+    pub show_fps: bool,
+    pub toast_msg: String,
+    pub toast_timer: f32,
+    pub fonts: FontAtlas,
+    pub draw_list: DrawList,
+
+    // Smooth NX2Apple animations
+    pub row_offset: AnimValue,
+    pub art_fade: AnimValue,
+    pub focus_scale: AnimValue,
+    pub cover_flow_pos: SpringValue,
+    fps_smooth: f32,
+}
+
+impl KansoApp {
+    pub fn new(fs: &dyn PlatformFs, sample_fallback: bool) -> Self {
+        let games_root = String::from("/games");
+        let donor_tid = String::from("0100000000010000");
+
+        let mut games = scan_library(fs, &games_root);
+        if games.is_empty() && sample_fallback {
+            games = preview_sample_library();
+        }
+        let cover_images: Vec<RgbaImage> = games
+            .iter()
+            .map(|g| load_cover_or_placeholder(fs, g))
+            .collect();
+
+        Self {
+            games,
+            cover_images,
+            textures: Vec::new(),
+            screen: Screen::Home,
+            home_mode: HomeMode::ConsoleHome,
+            selected: 0,
+            prev_selected: 0,
+            top_focus: None,
+            game_tab: GameTab::Overview,
+            game_row: 0,
+            settings_row: 0,
+            launch_mode: LaunchMode::Auto,
+            games_root,
+            donor_tid,
+            show_fps: false,
+            toast_msg: String::new(),
+            toast_timer: 0.0,
+            fonts: FontAtlas::new(),
+            draw_list: DrawList::default(),
+            row_offset: AnimValue::new(0.0, console::MOTION_ROW),
+            art_fade: AnimValue::new(1.0, console::MOTION_ARTWORK),
+            focus_scale: AnimValue::new(console::FOCUS_SCALE, console::MOTION_ROW),
+            cover_flow_pos: SpringValue::new(0.0, 0.24, 0.12),
+            fps_smooth: 60.0,
+        }
+    }
+
+    pub fn set_toast(&mut self, msg: impl Into<String>) {
+        self.toast_msg = msg.into();
+        self.toast_timer = 3.5;
+    }
+
+    pub fn select_game(&mut self, index: usize, immediate: bool) {
+        if self.games.is_empty() {
+            return;
+        }
+        let clamped = index.min(self.games.len() - 1);
+        if clamped != self.selected {
+            self.prev_selected = self.selected;
+            self.selected = clamped;
+            if immediate {
+                self.art_fade.set_immediate(1.0);
+            } else {
+                self.art_fade.set_immediate(0.0);
+                self.art_fade.set_target(1.0, console::MOTION_ARTWORK);
+            }
+        }
+        if immediate {
+            self.row_offset.set_immediate(clamped as f32);
+            self.cover_flow_pos.set_immediate(clamped as f32);
+        } else {
+            self.row_offset.set_target(clamped as f32, console::MOTION_ROW);
+            self.cover_flow_pos.set_target(clamped as f32);
+        }
+    }
+
+    pub fn rescan(&mut self, fs: &dyn PlatformFs, sample_fallback: bool) {
+        let mut games = scan_library(fs, &self.games_root);
+        if games.is_empty() && sample_fallback {
+            games = preview_sample_library();
+        }
+        self.cover_images = games
+            .iter()
+            .map(|g| load_cover_or_placeholder(fs, g))
+            .collect();
+        self.games = games;
+        self.textures.clear();
+        self.select_game(0, true);
+        self.set_toast(format!("Library scanned: {} item(s)", self.games.len()));
+    }
+
+    pub fn update(&mut self, input: &FrameInput, fs: &dyn PlatformFs, sys: &dyn PlatformSys) {
+        let dt = input.dt.clamp(0.001, 0.05);
+        self.row_offset.step(dt);
+        self.art_fade.step(dt);
+        self.focus_scale.step(dt);
+        self.cover_flow_pos.step(dt);
+
+        if input.dt > 0.0005 {
+            let inst = 1.0 / input.dt;
+            self.fps_smooth = self.fps_smooth * 0.9 + inst * 0.1;
+        }
+
+        if self.toast_timer > 0.0 {
+            self.toast_timer -= dt;
+            if self.toast_timer <= 0.0 {
+                self.toast_msg.clear();
+            }
+        }
+
+        for &ev in &input.events {
+            self.handle_action(ev, fs, sys);
+        }
+
+        // Virtual coordinate space: 1920x1080 landscape normalized
+        let (vw, vh) = virtual_canvas(input.width, input.height);
+        self.draw_list.clear(vw, vh);
+
+        let mut home_hits = None;
+        let mut flow_hits = None;
+        let mut game_hits = None;
+        let mut settings_hits = None;
+
+        match self.screen {
+            Screen::Home => match self.home_mode {
+                HomeMode::ConsoleHome => {
+                    home_hits = Some(draw_console_home(
+                        &mut self.draw_list,
+                        &mut self.fonts,
+                        input,
+                        &self.games,
+                        &self.textures,
+                        self.selected,
+                        self.prev_selected,
+                        self.art_fade.current,
+                        self.row_offset.current,
+                        if self.top_focus.is_none() { self.focus_scale.current } else { 1.0 },
+                        self.top_focus,
+                    ));
+                }
+                HomeMode::CoverFlow => {
+                    flow_hits = Some(draw_cover_flow(
+                        &mut self.draw_list,
+                        &mut self.fonts,
+                        input,
+                        &self.games,
+                        &self.textures,
+                        self.selected,
+                        self.cover_flow_pos.value,
+                        self.top_focus,
+                    ));
+                }
+            },
+            Screen::GamePage => {
+                if let Some(game) = self.games.get(self.selected) {
+                    let tex = self.textures.get(self.selected).copied();
+                    game_hits = Some(draw_game_page(
+                        &mut self.draw_list,
+                        &mut self.fonts,
+                        game,
+                        tex,
+                        self.game_tab,
+                        self.game_row,
+                        self.launch_mode,
+                        &self.donor_tid,
+                    ));
+                }
+            }
+            Screen::Settings => {
+                let tex = self.textures.get(self.selected).copied();
+                settings_hits = Some(draw_settings_page(
+                    &mut self.draw_list,
+                    &mut self.fonts,
+                    tex,
+                    self.games.len(),
+                    self.home_mode,
+                    &self.games_root,
+                    &self.donor_tid,
+                    self.show_fps,
+                    self.settings_row,
+                ));
+            }
+        }
+
+        if let Some((tx_raw, ty_raw)) = input.tap {
+            let sx = vw / input.width.max(1.0);
+            let sy = vh / input.height.max(1.0);
+            let tx = tx_raw * sx;
+            let ty = ty_raw * sy;
+            self.handle_tap(tx, ty, home_hits, flow_hits, game_hits, settings_hits, fs, sys);
+        }
+
+        if self.show_fps {
+            let fps_txt = format!("{:.0} FPS", self.fps_smooth);
+            self.draw_list.text_box(
+                fps_txt,
+                vw - 140.0,
+                14.0,
+                15.0,
+                0.0,
+                color::STATUS_READY,
+                120.0,
+                1,
+                TextAlign::Right,
+            );
+        }
+
+        if !self.toast_msg.is_empty() {
+            draw_toast(&mut self.draw_list, &mut self.fonts, &self.toast_msg);
+        }
+    }
+
+    fn handle_action(&mut self, action: InputAction, fs: &dyn PlatformFs, sys: &dyn PlatformSys) {
+        match self.screen {
+            Screen::Home => match action {
+                InputAction::Left => {
+                    if let Some(tf) = self.top_focus {
+                        if tf > 0 {
+                            self.top_focus = Some(tf - 1);
+                        }
+                    } else if self.selected > 0 {
+                        self.select_game(self.selected - 1, false);
+                    }
+                }
+                InputAction::Right => {
+                    if let Some(tf) = self.top_focus {
+                        if tf < 1 {
+                            self.top_focus = Some(tf + 1);
+                        }
+                    } else if self.selected + 1 < self.games.len() {
+                        self.select_game(self.selected + 1, false);
+                    }
+                }
+                InputAction::Up => {
+                    self.top_focus = Some(0);
+                }
+                InputAction::Down => {
+                    self.top_focus = None;
+                }
+                InputAction::PrevTab | InputAction::NextTab | InputAction::QuickMenu => {
+                    self.home_mode = self.home_mode.toggle();
+                    self.top_focus = None;
+                }
+                InputAction::Options => {
+                    if !self.games.is_empty() {
+                        self.game_tab = GameTab::Overview;
+                        self.game_row = 0;
+                        self.screen = Screen::GamePage;
+                    }
+                }
+                InputAction::Menu => {
+                    self.settings_row = 0;
+                    self.screen = Screen::Settings;
+                }
+                InputAction::Activate => {
+                    match self.top_focus {
+                        Some(0) => self.home_mode = self.home_mode.toggle(),
+                        Some(1) => {
+                            self.settings_row = 0;
+                            self.screen = Screen::Settings;
+                        }
+                        _ => self.trigger_primary(fs, sys),
+                    }
+                }
+                InputAction::Play => {
+                    self.trigger_primary(fs, sys);
+                }
+                InputAction::Back => {
+                    if self.top_focus.is_some() {
+                        self.top_focus = None;
+                    }
+                }
+            },
+            Screen::GamePage => match action {
+                InputAction::PrevTab | InputAction::Left => self.game_tab = self.game_tab.prev(),
+                InputAction::NextTab | InputAction::Right => self.game_tab = self.game_tab.next(),
+                InputAction::Up => {
+                    self.game_row = self.game_row.saturating_sub(1);
+                }
+                InputAction::Down => {
+                    self.game_row = (self.game_row + 1).min(2);
+                }
+                InputAction::Play => self.trigger_primary(fs, sys),
+                InputAction::Activate => self.activate_game_page_row(fs, sys),
+                InputAction::Back => self.screen = Screen::Home,
+                InputAction::Menu => {
+                    self.settings_row = 0;
+                    self.screen = Screen::Settings;
+                }
+                _ => {}
+            },
+            Screen::Settings => match action {
+                InputAction::Up => {
+                    self.settings_row = self.settings_row.saturating_sub(1);
+                }
+                InputAction::Down => {
+                    self.settings_row = (self.settings_row + 1).min(5);
+                }
+                InputAction::Left | InputAction::Right if self.settings_row == 0 => {
+                    self.home_mode = self.home_mode.toggle();
+                }
+                InputAction::Left | InputAction::Right if self.settings_row == 3 => {
+                    self.show_fps = !self.show_fps;
+                }
+                InputAction::Activate => self.activate_settings_row(fs),
+                InputAction::Back | InputAction::Menu => self.screen = Screen::Home,
+                _ => {}
+            },
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn handle_tap(
+        &mut self,
+        tx: f32,
+        ty: f32,
+        home_hits: Option<crate::views::console_home::ConsoleHomeHits>,
+        flow_hits: Option<crate::views::cover_flow::CoverFlowHits>,
+        game_hits: Option<crate::views::game_page::GamePageHits>,
+        settings_hits: Option<crate::views::settings::SettingsHits>,
+        fs: &dyn PlatformFs,
+        sys: &dyn PlatformSys,
+    ) {
+        if let Some(h) = home_hits {
+            if h.top_bar.toggle_mode.contains(tx, ty) {
+                self.home_mode = self.home_mode.toggle();
+                return;
+            }
+            if h.top_bar.settings.contains(tx, ty) {
+                self.screen = Screen::Settings;
+                return;
+            }
+            for (idx, rect) in h.tiles {
+                if rect.contains(tx, ty) {
+                    if idx == self.selected {
+                        self.trigger_primary(fs, sys);
+                    } else {
+                        self.select_game(idx, false);
+                    }
+                    return;
+                }
+            }
+        } else if let Some(h) = flow_hits {
+            if h.top_bar.toggle_mode.contains(tx, ty) {
+                self.home_mode = self.home_mode.toggle();
+                return;
+            }
+            if h.top_bar.settings.contains(tx, ty) {
+                self.screen = Screen::Settings;
+                return;
+            }
+            if h.play_pill.contains(tx, ty) {
+                self.trigger_primary(fs, sys);
+                return;
+            }
+            if h.details_pill.contains(tx, ty) {
+                self.screen = Screen::GamePage;
+                return;
+            }
+            for (idx, rect) in h.cards.into_iter().rev() {
+                if rect.contains(tx, ty) {
+                    if idx == self.selected {
+                        self.trigger_primary(fs, sys);
+                    } else {
+                        self.select_game(idx, false);
+                    }
+                    return;
+                }
+            }
+        } else if let Some(h) = game_hits {
+            for (idx, r) in h.tabs.iter().enumerate() {
+                if r.contains(tx, ty) {
+                    self.game_tab = GameTab::ALL[idx];
+                    self.game_row = 0;
+                    return;
+                }
+            }
+            for (idx, r) in h.rows.iter().enumerate() {
+                if r.contains(tx, ty) {
+                    self.game_row = idx;
+                    self.activate_game_page_row(fs, sys);
+                    return;
+                }
+            }
+        } else if let Some(h) = settings_hits {
+            for (idx, r) in h.rows.iter().enumerate() {
+                if r.contains(tx, ty) {
+                    self.settings_row = idx;
+                    self.activate_settings_row(fs);
+                    return;
+                }
+            }
+        }
+    }
+
+    fn trigger_primary(&mut self, fs: &dyn PlatformFs, sys: &dyn PlatformSys) {
+        let Some(game) = self.games.get(self.selected).cloned() else {
+            return;
+        };
+        match launch_game(fs, sys, &game, &self.donor_tid, self.launch_mode) {
+            Ok(()) => self.set_toast(format!("Launching {}...", game.title)),
+            Err(err) => self.set_toast(err),
+        }
+    }
+
+    fn activate_game_page_row(&mut self, fs: &dyn PlatformFs, sys: &dyn PlatformSys) {
+        match (self.game_tab, self.game_row) {
+            (GameTab::Overview, 0) => self.trigger_primary(fs, sys),
+            (GameTab::Overview, 1) => self.launch_mode = self.launch_mode.next(),
+            (GameTab::Overview, 2) => self.game_tab = GameTab::Mods,
+            (GameTab::Launch, 0) => self.launch_mode = self.launch_mode.next(),
+            (GameTab::Launch, 2) => match restore_previous(fs) {
+                Ok(true) => self.set_toast("Restored previous LayeredFS game files"),
+                Ok(false) => self.set_toast("No active LayeredFS staging found"),
+                Err(e) => self.set_toast(e),
+            },
+            _ => {}
+        }
+    }
+
+    fn activate_settings_row(&mut self, fs: &dyn PlatformFs) {
+        match self.settings_row {
+            0 => self.home_mode = self.home_mode.toggle(),
+            1 => {
+                self.games_root = if self.games_root == "/games" {
+                    String::from("/nx2-flow/games")
+                } else {
+                    String::from("/games")
+                };
+            }
+            3 => self.show_fps = !self.show_fps,
+            4 => self.rescan(fs, true),
+            5 => match restore_previous(fs) {
+                Ok(true) => self.set_toast("Restored active kaiHEN LayeredFS files"),
+                Ok(false) => self.set_toast("Nothing to restore"),
+                Err(e) => self.set_toast(e),
+            },
+            _ => {}
+        }
+    }
+}
+
+pub fn virtual_canvas(width: f32, height: f32) -> (f32, f32) {
+    let aspect = (width / height.max(1.0)).clamp(1.2, 2.4);
+    (1080.0 * aspect, 1080.0)
+}
