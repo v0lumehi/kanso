@@ -96,6 +96,7 @@ typedef struct {
     uint8_t controllers_connected;
     int8_t battery_percent;
     bool charging;
+    bool is_handheld;
     const uint8_t* events;
     size_t event_count;
     bool has_tap;
@@ -536,6 +537,8 @@ int main(int argc, char* argv[]) {
             }
         }
 
+        bool is_handheld = (appletGetOperationMode() == AppletOperationMode_Handheld);
+
         CFrameInput frame_in = {
             .dt = dt,
             .width = (int32_t)cur_w,
@@ -545,6 +548,7 @@ int main(int argc, char* argv[]) {
             .controllers_connected = 1,
             .battery_percent = bat,
             .charging = charging,
+            .is_handheld = is_handheld,
             .events = events,
             .event_count = ev_count,
             .has_tap = has_tap,

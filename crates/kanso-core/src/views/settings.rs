@@ -24,10 +24,12 @@ pub fn draw_settings_page(
     show_homebrew: bool,
     fb_width: u32,
     fb_height: u32,
+    is_handheld: bool,
     focused_row: usize,
 ) -> SettingsHits {
     let w = dl.width;
     let h = dl.height;
+    let compact = h < 960.0;
     let gutter = space::GUTTER;
 
     dl.rect(Rect::new(0.0, 0.0, w, h), 0.0, color::BACKGROUND);
@@ -82,7 +84,10 @@ pub fn draw_settings_page(
 
     let card_rect = Rect::new(gutter, 290.0, (art_col_w - 32.0).max(320.0), 88.0);
     let count_str = alloc::format!("{games_count}");
-    let res_str = alloc::format!("{fb_width}x{fb_height}");
+    let res_str = alloc::format!(
+        "{fb_width}x{fb_height} {}",
+        if is_handheld { "HH" } else { "TV" }
+    );
     draw_stats_card(
         dl,
         fonts,
@@ -95,78 +100,87 @@ pub fn draw_settings_page(
     );
 
     // Right Column Grouped Settings Rows
-    let mut cy = 112.0;
+    let row_h = if compact { 66.0 } else { console::ROW_HEIGHT };
+    let row_gap = if compact { 10.0 } else { space::S };
+    let mut cy = if compact { 84.0 } else { 112.0 };
     let mut rows = Vec::new();
 
     rows.push(draw_grouped_row(
         dl,
-        Rect::new(right_x, cy, right_w, console::ROW_HEIGHT),
+        fonts,
+        Rect::new(right_x, cy, right_w, row_h),
         "Home Layout",
         "Switch between Console Home and 3D Cover Flow",
         Some(home_mode.label()),
         focused_row == 0,
         false,
     ));
-    cy += console::ROW_HEIGHT + space::S;
+    cy += row_h + row_gap;
 
     rows.push(draw_grouped_row(
         dl,
-        Rect::new(right_x, cy, right_w, console::ROW_HEIGHT),
+        fonts,
+        Rect::new(right_x, cy, right_w, row_h),
         "Games Folder",
         "Scans depth 3 for game folders, .nup, .nsp, and .nsz",
         Some(games_root),
         focused_row == 1,
         false,
     ));
-    cy += console::ROW_HEIGHT + space::S;
+    cy += row_h + row_gap;
 
     rows.push(draw_grouped_row(
         dl,
-        Rect::new(right_x, cy, right_w, console::ROW_HEIGHT),
+        fonts,
+        Rect::new(right_x, cy, right_w, row_h),
         "Default Donor Title ID",
         "Installed title used by kaiHEN LayeredFS (or hold R on tile)",
         Some(donor_tid),
         focused_row == 2,
         false,
     ));
-    cy += console::ROW_HEIGHT + space::S;
+    cy += row_h + row_gap;
 
     rows.push(draw_grouped_row(
         dl,
-        Rect::new(right_x, cy, right_w, console::ROW_HEIGHT),
+        fonts,
+        Rect::new(right_x, cy, right_w, row_h),
         "Frame Rate Counter",
         "Show live render cadence in the top corner",
         Some(if show_fps { "On" } else { "Off" }),
         focused_row == 3,
         false,
     ));
-    cy += console::ROW_HEIGHT + space::S;
+    cy += row_h + row_gap;
 
     rows.push(draw_grouped_row(
         dl,
-        Rect::new(right_x, cy, right_w, console::ROW_HEIGHT),
+        fonts,
+        Rect::new(right_x, cy, right_w, row_h),
         "Show Homebrew Apps",
         "Include .nro apps from /switch in the game library",
         Some(if show_homebrew { "On" } else { "Off" }),
         focused_row == 4,
         false,
     ));
-    cy += console::ROW_HEIGHT + space::S;
+    cy += row_h + row_gap;
 
     rows.push(draw_grouped_row(
         dl,
-        Rect::new(right_x, cy, right_w, console::ROW_HEIGHT),
+        fonts,
+        Rect::new(right_x, cy, right_w, row_h),
         "Rescan Library",
         "Refresh games, NACP metadata, covers, and mods on SD card",
         Some("Scan"),
         focused_row == 5,
         false,
     ));
-    cy += console::ROW_HEIGHT + space::S;
+    cy += row_h + row_gap;
 
     rows.push(draw_grouped_row(
         dl,
-        Rect::new(right_x, cy, right_w, console::ROW_HEIGHT),
+        fonts,
+        Rect::new(right_x, cy, right_w, row_h),
         "Restore Staged LayeredFS Files",
         "Undo active /kaihen/contents/ redirection safely",
         Some("Restore"),

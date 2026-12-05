@@ -114,6 +114,7 @@ pub struct CFrameInput {
     pub controllers_connected: u8,
     pub battery_percent: i8, // -1 if unknown
     pub charging: bool,
+    pub is_handheld: bool,
     pub events: *const u8,
     pub event_count: usize,
     pub has_tap: bool,
@@ -321,6 +322,7 @@ pub unsafe extern "C" fn kanso_frame(ctx: *mut SwitchContext, input: *const CFra
             None
         },
         charging: inp.charging,
+        is_handheld: inp.is_handheld,
         events,
         tap: if inp.has_tap {
             Some((inp.tap_x, inp.tap_y))

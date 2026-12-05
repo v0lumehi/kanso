@@ -131,6 +131,7 @@ extern "C" fn cb_tick(
             controllers_connected: 1,
             battery_percent: Some(88),
             charging: false,
+            is_handheld: false,
             events,
             tap: if has_tap { Some((tx, ty)) } else { None },
         };
@@ -142,7 +143,7 @@ extern "C" fn cb_tick(
     }
 }
 
-fn render_snapshot(out_path: &str, view: &str, select: usize) {
+fn render_snapshot(out_path: &str, view: &str, select: usize, is_handheld: bool) {
     let w = 1920i32;
     let h = 1080i32;
     let mut fbo = 0u32;
@@ -164,6 +165,7 @@ fn render_snapshot(out_path: &str, view: &str, select: usize) {
     let mut app = KansoApp::new(&fs, &sys, true);
     app.textures = renderer.sync_textures(&app.cover_images);
     app.select_game(select, true);
+    let mut events = Vec::new();
     match view {
         "home" => {
             app.screen = Screen::Home;
@@ -172,6 +174,12 @@ fn render_snapshot(out_path: &str, view: &str, select: usize) {
         "coverflow" => {
             app.screen = Screen::Home;
             app.home_mode = HomeMode::CoverFlow;
+            events.push(InputAction::Down);
+        }
+        "unpack" => {
+            app.screen = Screen::Home;
+            app.home_mode = HomeMode::CoverFlow;
+            events.push(InputAction::Activate);
         }
         "gamepage" => {
             app.screen = Screen::GamePage;
@@ -191,7 +199,8 @@ fn render_snapshot(out_path: &str, view: &str, select: usize) {
         controllers_connected: 1,
         battery_percent: Some(88),
         charging: false,
-        events: Vec::new(),
+        is_handheld,
+        events,
         tap: None,
     };
     app.update(&input, &fs, &sys);
@@ -231,7 +240,8 @@ fn main() {
             .and_then(|i| args.get(i + 1))
             .and_then(|s| s.parse::<usize>().ok())
             .unwrap_or(0);
-        render_snapshot(out_path, view, select);
+        let is_handheld = args.iter().any(|a| a == "--handheld");
+        render_snapshot(out_path, view, select, is_handheld);
         return;
     }
 

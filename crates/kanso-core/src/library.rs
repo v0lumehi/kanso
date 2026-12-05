@@ -93,6 +93,7 @@ pub struct GameEntry {
     pub path: String,
     pub update_path: Option<String>,
     pub dlc_count: usize,
+    pub redundant_packages: Vec<String>,
     pub cover_path: Option<String>,
     pub embedded_icon: Option<Vec<u8>>,
     pub mods: Option<ModInfo>,
@@ -405,6 +406,13 @@ fn deduplicate_entries(fs: &dyn PlatformFs, items: Vec<ScannedItem>) -> Vec<Game
             if primary.kind == GameKind::Switch1 && other_entry.kind == GameKind::Switch2 {
                 primary.kind = GameKind::Switch2;
             }
+            if primary.format == GameFormat::GameFolder
+                && other_entry.format != GameFormat::GameFolder
+                && !other_entry.path.is_empty()
+                && !primary.redundant_packages.contains(&other_entry.path)
+            {
+                primary.redundant_packages.push(other_entry.path.clone());
+            }
 
             match other.role {
                 PackageRole::Update => {
@@ -598,6 +606,7 @@ fn entry_from_nro(fs: &dyn PlatformFs, nro_path: &str, filename: &str) -> GameEn
         path: nro_path.to_string(),
         update_path: None,
         dlc_count: 0,
+        redundant_packages: Vec::new(),
         cover_path,
         embedded_icon,
         mods: None,
@@ -677,6 +686,7 @@ fn parse_game_folder(fs: &dyn PlatformFs, dir: &str) -> Option<GameEntry> {
         path: dir.to_string(),
         update_path: None,
         dlc_count: 0,
+        redundant_packages: Vec::new(),
         cover_path,
         embedded_icon: None,
         mods,
@@ -761,6 +771,7 @@ fn entry_from_package(
         path: full_path.to_string(),
         update_path: None,
         dlc_count: 0,
+        redundant_packages: Vec::new(),
         cover_path,
         embedded_icon,
         mods,
@@ -1020,6 +1031,7 @@ pub fn preview_sample_library() -> Vec<GameEntry> {
             path: String::from("/games/switch2/Zelda Breath of the Wild"),
             update_path: None,
             dlc_count: 0,
+            redundant_packages: Vec::new(),
             cover_path: None,
             embedded_icon: None,
             mods: Some(ModInfo {
@@ -1042,6 +1054,7 @@ pub fn preview_sample_library() -> Vec<GameEntry> {
             path: String::from("/games/switch1/Octopath Traveler II"),
             update_path: None,
             dlc_count: 0,
+            redundant_packages: Vec::new(),
             cover_path: None,
             embedded_icon: None,
             mods: Some(ModInfo {
@@ -1064,6 +1077,7 @@ pub fn preview_sample_library() -> Vec<GameEntry> {
             path: String::from("/games/switch1/Hades"),
             update_path: None,
             dlc_count: 0,
+            redundant_packages: Vec::new(),
             cover_path: None,
             embedded_icon: None,
             mods: None,
@@ -1082,6 +1096,7 @@ pub fn preview_sample_library() -> Vec<GameEntry> {
             path: String::from("/games/switch2/MarioKartWorld.nup"),
             update_path: None,
             dlc_count: 0,
+            redundant_packages: Vec::new(),
             cover_path: None,
             embedded_icon: None,
             mods: None,
@@ -1100,6 +1115,7 @@ pub fn preview_sample_library() -> Vec<GameEntry> {
             path: String::from("/games/switch1/Octopath Traveler.nsz"),
             update_path: None,
             dlc_count: 0,
+            redundant_packages: Vec::new(),
             cover_path: None,
             embedded_icon: None,
             mods: Some(ModInfo {
@@ -1305,6 +1321,10 @@ mod tests {
         assert_eq!(games.len(), 1);
         assert_eq!(games[0].format, GameFormat::GameFolder);
         assert_eq!(games[0].title_id, 0x0400C3F00006E000);
+        assert_eq!(
+            games[0].redundant_packages,
+            vec![String::from("/games/switch2/Mario Kart World [NUP]/Mario Kart World [0400C3F00006E000].nup")]
+        );
     }
 
     #[test]

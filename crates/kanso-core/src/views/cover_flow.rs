@@ -32,6 +32,7 @@ pub fn draw_cover_flow(
     selected: usize,
     flow_pos: f32,
     top_focus: Option<usize>,
+    action_focus: Option<usize>,
 ) -> CoverFlowHits {
     let w = dl.width;
     let h = dl.height;
@@ -77,12 +78,14 @@ pub fn draw_cover_flow(
         };
     }
 
-    // 3. Carousel Geometry (matching CoverFlowView.swift)
-    let cover_w = (w * 0.44).clamp(480.0, 820.0);
-    let cover_h = cover_w * 9.0 / 16.0;
+    // 3. Carousel Geometry (matching CoverFlowView.swift, adaptive for Handheld 864p vs Docked 1080p+)
+    let compact = h < 960.0;
+    let raw_w = (w * 0.44).clamp(460.0, 820.0);
+    let cover_h = (raw_w * 9.0 / 16.0).min(if compact { h * 0.39 } else { h * 0.44 });
+    let cover_w = cover_h * 16.0 / 9.0;
     let stride = cover_w * 0.64;
     let center_x = w * 0.5;
-    let center_y = h * 0.42;
+    let center_y = if compact { h * 0.37 } else { h * 0.42 };
 
     // Draw back-to-front so centered card overlaps neighbours cleanly
     let mut order: Vec<(usize, f32)> = (0..games.len())
@@ -141,7 +144,7 @@ pub fn draw_cover_flow(
         if dist < 0.35 {
             let flat = Rect::new(cx - card_w * 0.5, cy - card_h * 0.5, card_w, card_h);
             draw_status_chip(dl, fonts, flat.x + 14.0, flat.y + 14.0, game, false);
-            if top_focus.is_none() {
+            if top_focus.is_none() && action_focus.is_none() {
                 dl.stroked_rect(
                     flat,
                     card_radius,
@@ -168,7 +171,7 @@ pub fn draw_cover_flow(
     }
 
     // 4. Centered Title, Metadata & Action Pills under the Cover Flow deck
-    let info_y = center_y + cover_h * 0.5 + 34.0;
+    let info_y = center_y + cover_h * 0.5 + if compact { 20.0 } else { 34.0 };
     let game = &games[selected];
 
     let title_lines = fonts.layout_lines(&game.title, console::TITLE_SIZE, -0.6, FontWeight::ExtraBold, 860.0, 2);
@@ -210,8 +213,8 @@ pub fn draw_cover_flow(
         TextAlign::Center,
     );
 
-    // Cream Play pill + Details pill centered underneath
-    let pill_y = ty + 40.0;
+    // Cream Play/Unpack pill + Details pill centered underneath
+    let pill_y = ty + if compact { 32.0 } else { 40.0 };
     let play_w = 210.0;
     let details_w = 180.0;
     let pill_h = 52.0;
@@ -222,13 +225,23 @@ pub fn draw_cover_flow(
     let play_label = if game.status == GameStatus::Ready {
         "Play"
     } else {
-        "Inspect"
+        "Unpack"
     };
     dl.rect(play_rect, pill_h * 0.5, color::ACCENT);
+    if action_focus == Some(0) {
+        dl.stroked_rect(
+            Rect::new(play_rect.x - 4.0, play_rect.y - 4.0, play_rect.w + 8.0, play_rect.h + 8.0),
+            (pill_h + 8.0) * 0.5,
+            Color::rgba_u8(0, 0, 0, 0),
+            color::ACCENT,
+            console::FOCUS_RING,
+        );
+    }
+    let play_ty = fonts.center_y_in(play_rect.y, play_rect.h, console::BODY_SIZE, FontWeight::SemiBold);
     dl.text_weighted(
         play_label,
         play_rect.x,
-        play_rect.y + 13.0,
+        play_ty,
         console::BODY_SIZE,
         0.0,
         FontWeight::SemiBold,
@@ -238,17 +251,19 @@ pub fn draw_cover_flow(
         TextAlign::Center,
     );
 
+    let details_focused = action_focus == Some(1);
     dl.stroked_rect(
         details_rect,
         pill_h * 0.5,
-        color::GLASS_FILL,
-        color::GLASS_BORDER,
-        1.0,
+        if details_focused { color::SURFACE_RAISED } else { color::GLASS_FILL },
+        if details_focused { color::ACCENT } else { color::GLASS_BORDER },
+        if details_focused { console::FOCUS_RING } else { 1.0 },
     );
+    let details_ty = fonts.center_y_in(details_rect.y, details_rect.h, console::BODY_SIZE, FontWeight::SemiBold);
     dl.text_weighted(
         "Game Details",
         details_rect.x,
-        details_rect.y + 13.0,
+        details_ty,
         console::BODY_SIZE,
         0.0,
         FontWeight::SemiBold,

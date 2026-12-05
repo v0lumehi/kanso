@@ -7,11 +7,11 @@ use alloc::vec::Vec;
 use crate::draw::{DrawList, TextAlign, TextureId};
 use crate::font::FontAtlas;
 use crate::image::RgbaImage;
-use crate::layeredfs::{launch_game, restore_previous, LaunchMode};
-use crate::library::{load_cover_or_placeholder, preview_sample_library, scan_library, GameEntry};
+use crate::layeredfs::{find_unpacker_nro, launch_game, restore_previous, LaunchMode};
+use crate::library::{load_cover_or_placeholder, preview_sample_library, scan_library, GameEntry, GameStatus};
 use crate::platform::{FrameInput, InputAction, PlatformFs, PlatformSys};
 use crate::tokens::{color, console};
-use crate::views::common::{draw_toast, HomeMode};
+use crate::views::common::{draw_modal_dialog, draw_toast, HomeMode};
 use crate::views::console_home::draw_console_home;
 use crate::views::cover_flow::draw_cover_flow;
 use crate::views::game_page::{draw_game_page, GameTab};
@@ -25,6 +25,26 @@ pub enum Screen {
     Settings,
 }
 
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum HomeFocus {
+    TopBar(usize),
+    Cards,
+    CoverActions(usize),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ModalState {
+    UnpackPrompt {
+        game_idx: usize,
+        focused: usize,
+        unpacker: Option<(&'static str, &'static str)>,
+    },
+    DeletePackagesConfirm {
+        game_idx: usize,
+        focused: usize,
+    },
+}
+
 pub struct KansoApp {
     pub games: Vec<GameEntry>,
     pub cover_images: Vec<RgbaImage>,
@@ -33,7 +53,8 @@ pub struct KansoApp {
     pub home_mode: HomeMode,
     pub selected: usize,
     pub prev_selected: usize,
-    pub top_focus: Option<usize>,
+    pub home_focus: HomeFocus,
+    pub modal: Option<ModalState>,
     pub game_tab: GameTab,
     pub game_row: usize,
     pub settings_row: usize,
@@ -84,7 +105,8 @@ impl KansoApp {
             home_mode: HomeMode::ConsoleHome,
             selected: 0,
             prev_selected: 0,
-            top_focus: None,
+            home_focus: HomeFocus::Cards,
+            modal: None,
             game_tab: GameTab::Overview,
             game_row: 0,
             settings_row: 0,
@@ -146,6 +168,8 @@ impl KansoApp {
             .collect();
         self.games = games;
         self.textures.clear();
+        self.modal = None;
+        self.home_focus = HomeFocus::Cards;
         self.select_game(0, true);
         self.set_toast(format!("Library scanned: {} item(s)", self.games.len()));
     }
@@ -173,14 +197,22 @@ impl KansoApp {
             self.handle_action(ev, fs, sys);
         }
 
-        // Virtual coordinate space: 1920x1080 landscape normalized
-        let (vw, vh) = virtual_canvas(input.width, input.height);
+        // Virtual coordinate space: responsive 1536x864 Handheld / 1920x1080+ Docked TV
+        let (vw, vh) = virtual_canvas(input.width, input.height, input.is_handheld);
         self.draw_list.clear(vw, vh);
 
         let mut home_hits = None;
         let mut flow_hits = None;
         let mut game_hits = None;
         let mut settings_hits = None;
+        let top_focus = match self.home_focus {
+            HomeFocus::TopBar(i) => Some(i),
+            _ => None,
+        };
+        let action_focus = match self.home_focus {
+            HomeFocus::CoverActions(i) => Some(i),
+            _ => None,
+        };
 
         match self.screen {
             Screen::Home => match self.home_mode {
@@ -195,8 +227,8 @@ impl KansoApp {
                         self.prev_selected,
                         self.art_fade.current,
                         self.row_offset.current,
-                        if self.top_focus.is_none() { self.focus_scale.current } else { 1.0 },
-                        self.top_focus,
+                        if self.home_focus == HomeFocus::Cards { self.focus_scale.current } else { 1.0 },
+                        top_focus,
                     ));
                 }
                 HomeMode::CoverFlow => {
@@ -208,7 +240,8 @@ impl KansoApp {
                         &self.textures,
                         self.selected,
                         self.cover_flow_pos.value,
-                        self.top_focus,
+                        top_focus,
+                        action_focus,
                     ));
                 }
             },
@@ -241,17 +274,20 @@ impl KansoApp {
                     self.show_homebrew,
                     input.width.max(1.0) as u32,
                     input.height.max(1.0) as u32,
+                    input.is_handheld,
                     self.settings_row,
                 ));
             }
         }
+
+        let modal_hits = self.draw_active_modal();
 
         if let Some((tx_raw, ty_raw)) = input.tap {
             let sx = vw / input.width.max(1.0);
             let sy = vh / input.height.max(1.0);
             let tx = tx_raw * sx;
             let ty = ty_raw * sy;
-            self.handle_tap(tx, ty, home_hits, flow_hits, game_hits, settings_hits, fs, sys);
+            self.handle_tap(tx, ty, modal_hits, home_hits, flow_hits, game_hits, settings_hits, fs, sys);
         }
 
         if self.show_fps {
@@ -279,36 +315,221 @@ impl KansoApp {
         }
     }
 
+    fn draw_active_modal(&mut self) -> Option<crate::views::common::ModalHits> {
+        let modal = self.modal.as_ref()?;
+        match modal {
+            ModalState::UnpackPrompt {
+                game_idx,
+                focused,
+                unpacker,
+            } => {
+                let game = self.games.get(*game_idx)?;
+                let sub = format!("{}  ·  {}", game.title, game.format.label());
+                let body = if unpacker.is_some() {
+                    format!(
+                        "\"{}\" is a compressed/encrypted {} package. Unpack it to an exefs/ + romfs folder to play via kaiHEN LayeredFS. After unpacking succeeds, you can free space in Game Details -> Launch Options.",
+                        game.title,
+                        game.format.label()
+                    )
+                } else {
+                    format!(
+                        "\"{}\" is an encrypted {} package that must be unpacked on Switch or PC (with prod.keys) into exefs/ + romfs. Place nx2-flow.nro, sphaira.nro, or dbi.nro in /switch/ to launch an unpacker directly.",
+                        game.title,
+                        game.format.label()
+                    )
+                };
+                if let Some((_, label)) = unpacker {
+                    Some(draw_modal_dialog(
+                        &mut self.draw_list,
+                        &mut self.fonts,
+                        "Unpack Required",
+                        sub.as_str(),
+                        body.as_str(),
+                        &[(label, true, false), ("Game Details", false, false), ("Cancel", false, false)],
+                        *focused,
+                    ))
+                } else {
+                    Some(draw_modal_dialog(
+                        &mut self.draw_list,
+                        &mut self.fonts,
+                        "Unpack Required",
+                        sub.as_str(),
+                        body.as_str(),
+                        &[("Game Details", true, false), ("Close", false, false)],
+                        *focused,
+                    ))
+                }
+            }
+            ModalState::DeletePackagesConfirm { game_idx, focused } => {
+                let game = self.games.get(*game_idx)?;
+                let sub = format!("{} redundant file(s)", game.redundant_packages.len());
+                let body = format!(
+                    "\"{}\" is already unpacked as a LayeredFS GameFolder. Delete the redundant source archive(s) to reclaim SD space?",
+                    game.title
+                );
+                Some(draw_modal_dialog(
+                    &mut self.draw_list,
+                    &mut self.fonts,
+                    "Delete Source Packages?",
+                    sub.as_str(),
+                    body.as_str(),
+                    &[("Delete", false, true), ("Cancel", true, false)],
+                    *focused,
+                ))
+            }
+        }
+    }
+
+    fn handle_modal_action(&mut self, action: InputAction, fs: &dyn PlatformFs, sys: &dyn PlatformSys) {
+        let Some(modal) = self.modal.clone() else {
+            return;
+        };
+        let btn_count = match &modal {
+            ModalState::UnpackPrompt { unpacker, .. } => {
+                if unpacker.is_some() { 3 } else { 2 }
+            }
+            ModalState::DeletePackagesConfirm { .. } => 2,
+        };
+        match action {
+            InputAction::Left | InputAction::Up => {
+                if let Some(m) = &mut self.modal {
+                    let f = match m {
+                        ModalState::UnpackPrompt { focused, .. } => focused,
+                        ModalState::DeletePackagesConfirm { focused, .. } => focused,
+                    };
+                    *f = f.saturating_sub(1);
+                }
+            }
+            InputAction::Right | InputAction::Down => {
+                if let Some(m) = &mut self.modal {
+                    let f = match m {
+                        ModalState::UnpackPrompt { focused, .. } => focused,
+                        ModalState::DeletePackagesConfirm { focused, .. } => focused,
+                    };
+                    *f = (*f + 1).min(btn_count - 1);
+                }
+            }
+            InputAction::Back => {
+                self.modal = None;
+            }
+            InputAction::Activate => {
+                let focused = match &modal {
+                    ModalState::UnpackPrompt { focused, .. } => *focused,
+                    ModalState::DeletePackagesConfirm { focused, .. } => *focused,
+                };
+                self.activate_modal_button(focused, fs, sys);
+            }
+            _ => {}
+        }
+    }
+
+    fn activate_modal_button(&mut self, btn_idx: usize, fs: &dyn PlatformFs, sys: &dyn PlatformSys) {
+        let Some(modal) = self.modal.take() else {
+            return;
+        };
+        match modal {
+            ModalState::UnpackPrompt {
+                game_idx,
+                unpacker,
+                ..
+            } => {
+                if let Some((path, _)) = unpacker {
+                    match btn_idx {
+                        0 => {
+                            if let Err(err) = sys.launch_homebrew(path, path) {
+                                self.set_toast(err);
+                            }
+                        }
+                        1 => {
+                            self.selected = game_idx.min(self.games.len().saturating_sub(1));
+                            self.game_tab = GameTab::Overview;
+                            self.game_row = 0;
+                            self.screen = Screen::GamePage;
+                        }
+                        _ => {}
+                    }
+                } else if btn_idx == 0 {
+                    self.selected = game_idx.min(self.games.len().saturating_sub(1));
+                    self.game_tab = GameTab::Overview;
+                    self.game_row = 0;
+                    self.screen = Screen::GamePage;
+                }
+            }
+            ModalState::DeletePackagesConfirm { game_idx, .. } => {
+                if btn_idx == 0 {
+                    if let Some(game) = self.games.get(game_idx).cloned() {
+                        let mut removed = 0usize;
+                        for path in &game.redundant_packages {
+                            if fs.remove_file(path) {
+                                removed += 1;
+                            }
+                        }
+                        self.rescan(fs, self.sample_fallback);
+                        self.set_toast(format!("Deleted {removed} redundant package file(s)"));
+                    }
+                }
+            }
+        }
+    }
+
     fn handle_action(&mut self, action: InputAction, fs: &dyn PlatformFs, sys: &dyn PlatformSys) {
+        if self.modal.is_some() {
+            self.handle_modal_action(action, fs, sys);
+            return;
+        }
         match self.screen {
             Screen::Home => match action {
-                InputAction::Left => {
-                    if let Some(tf) = self.top_focus {
+                InputAction::Left => match self.home_focus {
+                    HomeFocus::TopBar(tf) => {
                         if tf > 0 {
-                            self.top_focus = Some(tf - 1);
+                            self.home_focus = HomeFocus::TopBar(tf - 1);
                         }
-                    } else if self.selected > 0 {
-                        self.select_game(self.selected - 1, false);
                     }
-                }
-                InputAction::Right => {
-                    if let Some(tf) = self.top_focus {
+                    HomeFocus::CoverActions(af) => {
+                        if af > 0 {
+                            self.home_focus = HomeFocus::CoverActions(af - 1);
+                        }
+                    }
+                    HomeFocus::Cards => {
+                        if self.selected > 0 {
+                            self.select_game(self.selected - 1, false);
+                        }
+                    }
+                },
+                InputAction::Right => match self.home_focus {
+                    HomeFocus::TopBar(tf) => {
                         if tf < 1 {
-                            self.top_focus = Some(tf + 1);
+                            self.home_focus = HomeFocus::TopBar(tf + 1);
                         }
-                    } else if self.selected + 1 < self.games.len() {
-                        self.select_game(self.selected + 1, false);
                     }
-                }
-                InputAction::Up => {
-                    self.top_focus = Some(0);
-                }
-                InputAction::Down => {
-                    self.top_focus = None;
-                }
+                    HomeFocus::CoverActions(af) => {
+                        if af < 1 {
+                            self.home_focus = HomeFocus::CoverActions(af + 1);
+                        }
+                    }
+                    HomeFocus::Cards => {
+                        if self.selected + 1 < self.games.len() {
+                            self.select_game(self.selected + 1, false);
+                        }
+                    }
+                },
+                InputAction::Up => match self.home_focus {
+                    HomeFocus::CoverActions(_) => self.home_focus = HomeFocus::Cards,
+                    HomeFocus::Cards => self.home_focus = HomeFocus::TopBar(0),
+                    HomeFocus::TopBar(_) => {}
+                },
+                InputAction::Down => match self.home_focus {
+                    HomeFocus::TopBar(_) => self.home_focus = HomeFocus::Cards,
+                    HomeFocus::Cards => {
+                        if self.home_mode == HomeMode::CoverFlow && !self.games.is_empty() {
+                            self.home_focus = HomeFocus::CoverActions(0);
+                        }
+                    }
+                    HomeFocus::CoverActions(_) => {}
+                },
                 InputAction::PrevTab | InputAction::NextTab | InputAction::QuickMenu => {
                     self.home_mode = self.home_mode.toggle();
-                    self.top_focus = None;
+                    self.home_focus = HomeFocus::Cards;
                 }
                 InputAction::Options => {
                     if !self.games.is_empty() {
@@ -321,33 +542,59 @@ impl KansoApp {
                     self.settings_row = 0;
                     self.screen = Screen::Settings;
                 }
-                InputAction::Activate => {
-                    match self.top_focus {
-                        Some(0) => self.home_mode = self.home_mode.toggle(),
-                        Some(1) => {
-                            self.settings_row = 0;
-                            self.screen = Screen::Settings;
-                        }
-                        _ => self.trigger_primary(fs, sys),
+                InputAction::Activate => match self.home_focus {
+                    HomeFocus::TopBar(0) => {
+                        self.home_mode = self.home_mode.toggle();
+                        self.home_focus = HomeFocus::Cards;
                     }
-                }
+                    HomeFocus::TopBar(1) => {
+                        self.settings_row = 0;
+                        self.screen = Screen::Settings;
+                    }
+                    HomeFocus::CoverActions(1) => {
+                        if !self.games.is_empty() {
+                            self.game_tab = GameTab::Overview;
+                            self.game_row = 0;
+                            self.screen = Screen::GamePage;
+                        }
+                    }
+                    HomeFocus::TopBar(_) | HomeFocus::Cards | HomeFocus::CoverActions(_) => {
+                        self.trigger_primary(fs, sys);
+                    }
+                },
                 InputAction::Play => {
                     self.trigger_primary(fs, sys);
                 }
                 InputAction::Back => {
-                    if self.top_focus.is_some() {
-                        self.top_focus = None;
+                    if self.home_focus != HomeFocus::Cards {
+                        self.home_focus = HomeFocus::Cards;
                     }
                 }
             },
             Screen::GamePage => match action {
-                InputAction::PrevTab | InputAction::Left => self.game_tab = self.game_tab.prev(),
-                InputAction::NextTab | InputAction::Right => self.game_tab = self.game_tab.next(),
+                InputAction::PrevTab | InputAction::Left => {
+                    self.game_tab = self.game_tab.prev();
+                    self.game_row = 0;
+                }
+                InputAction::NextTab | InputAction::Right => {
+                    self.game_tab = self.game_tab.next();
+                    self.game_row = 0;
+                }
                 InputAction::Up => {
                     self.game_row = self.game_row.saturating_sub(1);
                 }
                 InputAction::Down => {
-                    self.game_row = (self.game_row + 1).min(2);
+                    let max_row = if self.game_tab == GameTab::Launch
+                        && self
+                            .games
+                            .get(self.selected)
+                            .is_some_and(|g| !g.redundant_packages.is_empty())
+                    {
+                        3
+                    } else {
+                        2
+                    };
+                    self.game_row = (self.game_row + 1).min(max_row);
                 }
                 InputAction::Play => self.trigger_primary(fs, sys),
                 InputAction::Activate => self.activate_game_page_row(fs, sys),
@@ -387,6 +634,7 @@ impl KansoApp {
         &mut self,
         tx: f32,
         ty: f32,
+        modal_hits: Option<crate::views::common::ModalHits>,
         home_hits: Option<crate::views::console_home::ConsoleHomeHits>,
         flow_hits: Option<crate::views::cover_flow::CoverFlowHits>,
         game_hits: Option<crate::views::game_page::GamePageHits>,
@@ -394,9 +642,22 @@ impl KansoApp {
         fs: &dyn PlatformFs,
         sys: &dyn PlatformSys,
     ) {
+        if let Some(mh) = modal_hits {
+            for (idx, r) in mh.buttons.iter().enumerate() {
+                if r.contains(tx, ty) {
+                    self.activate_modal_button(idx, fs, sys);
+                    return;
+                }
+            }
+            if !mh.card.contains(tx, ty) {
+                self.modal = None;
+            }
+            return;
+        }
         if let Some(h) = home_hits {
             if h.top_bar.toggle_mode.contains(tx, ty) {
                 self.home_mode = self.home_mode.toggle();
+                self.home_focus = HomeFocus::Cards;
                 return;
             }
             if h.top_bar.settings.contains(tx, ty) {
@@ -416,6 +677,7 @@ impl KansoApp {
         } else if let Some(h) = flow_hits {
             if h.top_bar.toggle_mode.contains(tx, ty) {
                 self.home_mode = self.home_mode.toggle();
+                self.home_focus = HomeFocus::Cards;
                 return;
             }
             if h.top_bar.settings.contains(tx, ty) {
@@ -427,6 +689,8 @@ impl KansoApp {
                 return;
             }
             if h.details_pill.contains(tx, ty) {
+                self.game_tab = GameTab::Overview;
+                self.game_row = 0;
                 self.screen = Screen::GamePage;
                 return;
             }
@@ -470,6 +734,14 @@ impl KansoApp {
         let Some(game) = self.games.get(self.selected).cloned() else {
             return;
         };
+        if game.status == GameStatus::NeedsExtract {
+            self.modal = Some(ModalState::UnpackPrompt {
+                game_idx: self.selected,
+                focused: 0,
+                unpacker: find_unpacker_nro(fs),
+            });
+            return;
+        }
         match launch_game(fs, sys, &game, &self.donor_tid, self.launch_mode) {
             Ok(()) => self.set_toast(format!("Launching {}...", game.title)),
             Err(err) => self.set_toast(err),
@@ -487,6 +759,18 @@ impl KansoApp {
                 Ok(false) => self.set_toast("No active LayeredFS staging found"),
                 Err(e) => self.set_toast(e),
             },
+            (GameTab::Launch, 3) => {
+                if self
+                    .games
+                    .get(self.selected)
+                    .is_some_and(|g| !g.redundant_packages.is_empty())
+                {
+                    self.modal = Some(ModalState::DeletePackagesConfirm {
+                        game_idx: self.selected,
+                        focused: 1,
+                    });
+                }
+            }
             _ => {}
         }
     }
@@ -517,7 +801,101 @@ impl KansoApp {
     }
 }
 
-pub fn virtual_canvas(width: f32, height: f32) -> (f32, f32) {
+pub fn virtual_canvas(width: f32, height: f32, is_handheld: bool) -> (f32, f32) {
     let aspect = (width / height.max(1.0)).clamp(1.2, 2.4);
-    (1080.0 * aspect, 1080.0)
+    let base_h = if is_handheld { 864.0 } else { 1080.0 };
+    (base_h * aspect, base_h)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::platform::{DirEntry, PlatformFs, PlatformSys};
+
+    struct DummyFs {
+        has_nx2_flow: bool,
+    }
+
+    impl PlatformFs for DummyFs {
+        fn exists(&self, path: &str) -> bool {
+            self.has_nx2_flow && path == "/switch/nx2-flow/nx2-flow.nro"
+        }
+        fn is_dir(&self, _path: &str) -> bool {
+            false
+        }
+        fn read_dir(&self, _path: &str) -> Vec<DirEntry> {
+            Vec::new()
+        }
+        fn read_file(&self, _path: &str) -> Option<Vec<u8>> {
+            None
+        }
+        fn write_file(&self, _path: &str, _data: &[u8]) -> bool {
+            false
+        }
+        fn create_dir_all(&self, _path: &str) -> bool {
+            false
+        }
+        fn remove_file(&self, _path: &str) -> bool {
+            false
+        }
+        fn remove_dir_all(&self, _path: &str) -> bool {
+            false
+        }
+        fn rename(&self, _from: &str, _to: &str) -> bool {
+            false
+        }
+    }
+
+    struct DummySys;
+    impl PlatformSys for DummySys {
+        fn log(&self, _msg: &str) {}
+        fn launch_application(&self, _title_id: u64) -> Result<(), String> {
+            Ok(())
+        }
+        fn launch_homebrew(&self, _path: &str, _argv: &str) -> Result<(), String> {
+            Ok(())
+        }
+        fn request_exit(&self) {}
+    }
+
+    #[test]
+    fn cover_flow_down_reaches_game_details_button() {
+        let fs = DummyFs { has_nx2_flow: true };
+        let sys = DummySys;
+        let mut app = KansoApp::new(&fs, &sys, true);
+        app.home_mode = HomeMode::CoverFlow;
+
+        let mut input = FrameInput::default();
+        input.events = alloc::vec![InputAction::Down, InputAction::Right, InputAction::Activate];
+        app.update(&input, &fs, &sys);
+
+        assert_eq!(app.home_focus, HomeFocus::CoverActions(1));
+        assert_eq!(app.screen, Screen::GamePage);
+    }
+
+    #[test]
+    fn activating_needs_extract_game_opens_unpack_modal() {
+        let fs = DummyFs { has_nx2_flow: true };
+        let sys = DummySys;
+        let mut app = KansoApp::new(&fs, &sys, true);
+        let nsz_idx = app
+            .games
+            .iter()
+            .position(|g| g.status == GameStatus::NeedsExtract)
+            .expect("sample library should contain NeedsExtract entry");
+        app.select_game(nsz_idx, true);
+
+        let mut input = FrameInput::default();
+        input.events = alloc::vec![InputAction::Activate];
+        app.update(&input, &fs, &sys);
+
+        assert!(matches!(
+            app.modal,
+            Some(ModalState::UnpackPrompt {
+                game_idx,
+                focused: 0,
+                unpacker: Some(("/switch/nx2-flow/nx2-flow.nro", _)),
+            }) if game_idx == nsz_idx
+        ));
+    }
 }

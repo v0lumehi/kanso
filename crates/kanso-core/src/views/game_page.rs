@@ -166,10 +166,11 @@ pub fn draw_game_page(
         if active {
             dl.rect(r, r.h * 0.5, color::ACCENT);
         }
+        let tab_ty = fonts.center_y_in(r.y, r.h, console::BODY_SIZE, FontWeight::Medium);
         dl.text_box(
             t.label(),
             r.x,
-            r.y + 10.0,
+            tab_ty,
             console::BODY_SIZE,
             0.0,
             if active { color::ACCENT_ON } else { color::TEXT_SECONDARY },
@@ -200,17 +201,26 @@ pub fn draw_game_page(
             );
             cy += 88.0 + space::L;
 
-            let play_sub = if game.format == crate::library::GameFormat::Nup {
-                "Launches directly without extracting (.nup loader)"
+            let (play_title, play_sub) = if game.status == GameStatus::NeedsExtract {
+                (
+                    "Unpack Package",
+                    "Opens unpack options for encrypted .nsp/.nsz packages",
+                )
+            } else if game.format == crate::library::GameFormat::Nup {
+                (
+                    "Play Game",
+                    "Launches directly without extracting (.nup loader)",
+                )
             } else if game.format == crate::library::GameFormat::GameFolder {
-                "Stages exefs + romfs via kaiHEN LayeredFS"
+                ("Play Game", "Stages exefs + romfs via kaiHEN LayeredFS")
             } else {
-                "Direct homebrew / package action"
+                ("Play Game", "Direct homebrew / package action")
             };
             row_hits.push(draw_grouped_row(
                 dl,
+                fonts,
                 Rect::new(right_x, cy, right_w, console::ROW_HEIGHT),
-                if game.status == GameStatus::Ready { "Play Game" } else { "Inspect Package" },
+                play_title,
                 play_sub,
                 Some("A"),
                 focused_row == 0,
@@ -220,6 +230,7 @@ pub fn draw_game_page(
 
             row_hits.push(draw_grouped_row(
                 dl,
+                fonts,
                 Rect::new(right_x, cy, right_w, console::ROW_HEIGHT),
                 "Launch Mode",
                 "Switch between direct NUP loader and kaiHEN LayeredFS",
@@ -235,6 +246,7 @@ pub fn draw_game_page(
             };
             row_hits.push(draw_grouped_row(
                 dl,
+                fonts,
                 Rect::new(right_x, cy, right_w, console::ROW_HEIGHT),
                 "Mods & Patches",
                 game.mods.as_ref().map(|m| m.mod_dir.as_str()).unwrap_or("Place mods in /kanso/<tid>/mods/"),
@@ -259,6 +271,7 @@ pub fn draw_game_page(
             );
             row_hits.push(draw_grouped_row(
                 dl,
+                fonts,
                 Rect::new(right_x, cy, right_w, console::ROW_HEIGHT),
                 "Active Mod Folder",
                 mod_dir,
@@ -269,6 +282,7 @@ pub fn draw_game_page(
             cy += console::ROW_HEIGHT + space::S;
             row_hits.push(draw_grouped_row(
                 dl,
+                fonts,
                 Rect::new(right_x, cy, right_w, console::ROW_HEIGHT),
                 "RomFS Overlays",
                 "UE4 .pak / loose RomFS mods layered before launch",
@@ -279,6 +293,7 @@ pub fn draw_game_page(
             cy += console::ROW_HEIGHT + space::S;
             row_hits.push(draw_grouped_row(
                 dl,
+                fonts,
                 Rect::new(right_x, cy, right_w, console::ROW_HEIGHT),
                 "ExeFS IPS Patches",
                 "Copied to /kaihen/exefs_patches/kanso/ when staged",
@@ -290,6 +305,7 @@ pub fn draw_game_page(
         GameTab::Launch => {
             row_hits.push(draw_grouped_row(
                 dl,
+                fonts,
                 Rect::new(right_x, cy, right_w, console::ROW_HEIGHT),
                 "Launch Mode",
                 "Cycle Auto / Direct NUP Loader / kaiHEN LayeredFS",
@@ -300,6 +316,7 @@ pub fn draw_game_page(
             cy += console::ROW_HEIGHT + space::S;
             row_hits.push(draw_grouped_row(
                 dl,
+                fonts,
                 Rect::new(right_x, cy, right_w, console::ROW_HEIGHT),
                 "Donor Title ID",
                 "Target installed title replaced via kaiHEN LayeredFS",
@@ -310,6 +327,7 @@ pub fn draw_game_page(
             cy += console::ROW_HEIGHT + space::S;
             row_hits.push(draw_grouped_row(
                 dl,
+                fonts,
                 Rect::new(right_x, cy, right_w, console::ROW_HEIGHT),
                 "Restore Previous LayeredFS State",
                 "Moves staged files back from /kaihen/contents/ safely",
@@ -317,6 +335,23 @@ pub fn draw_game_page(
                 focused_row == 2,
                 false,
             ));
+            if !game.redundant_packages.is_empty() {
+                cy += console::ROW_HEIGHT + space::S;
+                let sub = format!(
+                    "{} redundant archive(s) — game is already unpacked",
+                    game.redundant_packages.len()
+                );
+                row_hits.push(draw_grouped_row(
+                    dl,
+                    fonts,
+                    Rect::new(right_x, cy, right_w, console::ROW_HEIGHT),
+                    "Delete Source Packages",
+                    sub.as_str(),
+                    Some("Free Space"),
+                    focused_row == 3,
+                    true,
+                ));
+            }
         }
     }
 

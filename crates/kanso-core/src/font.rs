@@ -86,6 +86,37 @@ impl FontAtlas {
         }
     }
 
+    pub fn center_y_in(&mut self, rect_y: f32, rect_h: f32, size: f32, weight: FontWeight) -> f32 {
+        let (ascent, _, _) = self.line_metrics(size, weight);
+        let cap_h = self.glyph('H', size, weight).height;
+        let cap = if cap_h > 1.0 { cap_h } else { size * 0.72 };
+        rect_y + (rect_h + cap) * 0.5 - ascent
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn pair_y_in(
+        &mut self,
+        rect_y: f32,
+        rect_h: f32,
+        size1: f32,
+        w1: FontWeight,
+        size2: f32,
+        w2: FontWeight,
+        gap: f32,
+    ) -> (f32, f32) {
+        let (asc1, _, _) = self.line_metrics(size1, w1);
+        let (asc2, _, _) = self.line_metrics(size2, w2);
+        let h1 = self.glyph('H', size1, w1).height;
+        let h2 = self.glyph('H', size2, w2).height;
+        let cap1 = if h1 > 1.0 { h1 } else { size1 * 0.72 };
+        let cap2 = if h2 > 1.0 { h2 } else { size2 * 0.72 };
+        let block_h = cap1 + gap + cap2;
+        let top = rect_y + (rect_h - block_h) * 0.5;
+        let y1 = top + cap1 - asc1;
+        let y2 = top + cap1 + gap + cap2 - asc2;
+        (y1, y2)
+    }
+
     pub fn glyph(&mut self, ch: char, size: f32, weight: FontWeight) -> GlyphInfo {
         let px_tenths = ((size.clamp(6.0, 192.0) * 10.0) + 0.5) as u16;
         let key = GlyphKey { weight, ch, px_tenths };

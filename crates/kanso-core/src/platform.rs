@@ -29,6 +29,7 @@ pub struct FrameInput {
     pub controllers_connected: u8,
     pub battery_percent: Option<u8>,
     pub charging: bool,
+    pub is_handheld: bool,
     pub events: Vec<InputAction>,
     pub tap: Option<(f32, f32)>,
 }
@@ -44,6 +45,7 @@ impl Default for FrameInput {
             controllers_connected: 1,
             battery_percent: Some(86),
             charging: false,
+            is_handheld: false,
             events: Vec::new(),
             tap: None,
         }
