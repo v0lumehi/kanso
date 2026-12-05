@@ -67,31 +67,31 @@ pub fn draw_top_bar(
         }
         HomeMode::CoverFlow => {
             let heading = "YOUR GAMES";
-            let hy = fonts.center_y_in(y, h, console::HEADLINE_SIZE, FontWeight::SemiBold);
+            let hy = fonts.center_y_in(y, h, 18.0, FontWeight::SemiBold);
             dl.text_weighted(
                 heading,
                 inset,
                 hy,
-                console::HEADLINE_SIZE,
-                0.8,
+                18.0,
+                2.2,
                 FontWeight::SemiBold,
                 color::TEXT_PRIMARY,
                 260.0,
                 1,
                 TextAlign::Left,
             );
-            let hw = fonts.measure_line(heading, console::HEADLINE_SIZE, 0.8, FontWeight::SemiBold);
+            let hw = fonts.measure_line(heading, 18.0, 2.2, FontWeight::SemiBold);
             let counter = if total_games > 0 {
                 format!("{} of {}", selected_idx + 1, total_games)
             } else {
                 String::from("0 games")
             };
-            let cy = fonts.center_y_in(y, h, console::CALLOUT_SIZE, FontWeight::Medium);
+            let cy = fonts.center_y_in(y, h, 18.0, FontWeight::Medium);
             dl.text_box(
                 counter,
-                inset + hw + 18.0,
+                inset + hw + 14.0,
                 cy,
-                console::CALLOUT_SIZE,
+                18.0,
                 0.0,
                 color::TEXT_SECONDARY,
                 160.0,

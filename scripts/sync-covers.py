@@ -1242,6 +1242,10 @@ def main():
             nro_dst = os.path.join(nro_dst_dir, "kanso.nro")
             shutil.copy2(nro_src, nro_dst)
             print(f"SD Copied {nro_dst} ({os.path.getsize(nro_dst)} bytes)")
+            if os.path.exists(os.path.join(args.sd, "kanso", ".default_launcher")):
+                hb_dst = os.path.join(args.sd, "hbmenu.nro")
+                shutil.copy2(nro_src, hb_dst)
+                print(f"SD Copied {hb_dst} (default launcher synced)")
 
     if args.usb:
         with SwitchMtp() as mtp:
@@ -1252,11 +1256,16 @@ def main():
                 nro_path = os.path.join(ROOT, "build", "kanso.nro")
                 with open(nro_path, "rb") as f:
                     nro_data = f.read()
+                sha16 = hashlib.sha256(nro_data).hexdigest()[:16]
                 mtp.upload_file("/switch/kanso", "kanso.nro", nro_data)
                 print(
-                    f"USB Uploaded /switch/kanso/kanso.nro "
-                    f"({len(nro_data)} bytes, sha256={hashlib.sha256(nro_data).hexdigest()[:16]})"
+                    f"USB Uploaded /switch/kanso/kanso.nro ({len(nro_data)} bytes, sha256={sha16})"
                 )
+                if mtp.resolve("/kanso/.default_launcher") is not None:
+                    mtp.upload_file("/", "hbmenu.nro", nro_data)
+                    print(
+                        f"USB Uploaded /hbmenu.nro ({len(nro_data)} bytes, sha256={sha16}) (default launcher synced)"
+                    )
 
 
 if __name__ == "__main__":

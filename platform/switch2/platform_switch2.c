@@ -338,9 +338,18 @@ static int32_t sys_launch_application(uint64_t title_id) {
 }
 
 static int32_t sys_launch_homebrew(const char* path, const char* argv) {
+    if (!envHasNextLoad()) {
+        return -2;
+    }
     char sd_path[1024];
     to_sd_path(path, sd_path, sizeof(sd_path));
-    Result rc = envSetNextLoad(sd_path, argv);
+    char final_argv[2048];
+    if (!argv || !argv[0] || strcmp(argv, path) == 0 || strcmp(argv, sd_path) == 0) {
+        snprintf(final_argv, sizeof(final_argv), "\"%s\"", sd_path);
+    } else {
+        snprintf(final_argv, sizeof(final_argv), "%s", argv);
+    }
+    Result rc = envSetNextLoad(sd_path, final_argv);
     if (R_SUCCEEDED(rc)) {
         g_should_exit = true;
         return 0;
@@ -742,6 +751,7 @@ int main(int argc, char* argv[]) {
             .touch_y = last_touch_y,
         };
         kanso_frame(ctx, &frame_in);
+        if (g_should_exit) break;
         eglSwapBuffers(display, surface);
     }
 
@@ -752,6 +762,7 @@ int main(int argc, char* argv[]) {
         g_unpack_thread_alive = false;
     }
     kanso_destroy(ctx);
+    glFinish();
     eglMakeCurrent(display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
     eglDestroyContext(display, egl_ctx);
     eglDestroySurface(display, surface);

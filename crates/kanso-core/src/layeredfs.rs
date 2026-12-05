@@ -366,7 +366,8 @@ pub fn launch_game(
     mode: LaunchMode,
 ) -> Result<(), String> {
     if game.format == GameFormat::Nro {
-        return sys.launch_homebrew(&game.path, &game.path);
+        let argv = format!("\"sdmc:{}\"", game.path);
+        return sys.launch_homebrew(&game.path, &argv);
     }
 
     if game.format == GameFormat::Rom {

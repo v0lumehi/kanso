@@ -1252,7 +1252,8 @@ impl KansoApp {
                     }
                     InputAction::Activate | InputAction::Play => {
                         if let Some(tool) = self.tools.get(self.apps_selected) {
-                            match sys.launch_homebrew(&tool.path, &tool.path) {
+                            let argv = format!("\"sdmc:{}\"", tool.path);
+                            match sys.launch_homebrew(&tool.path, &argv) {
                                 Ok(()) => self.set_toast(format!("Launching {}...", tool.title)),
                                 Err(e) => self.set_toast(e),
                             }
@@ -1652,7 +1653,8 @@ impl KansoApp {
                 if rect.contains(tx, ty) {
                     if tool_idx == self.apps_selected {
                         if let Some(tool) = self.tools.get(tool_idx) {
-                            match sys.launch_homebrew(&tool.path, &tool.path) {
+                            let argv = format!("\"sdmc:{}\"", tool.path);
+                            match sys.launch_homebrew(&tool.path, &argv) {
                                 Ok(()) => self.set_toast(format!("Launching {}...", tool.title)),
                                 Err(e) => self.set_toast(e),
                             }
