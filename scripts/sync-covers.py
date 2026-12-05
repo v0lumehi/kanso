@@ -174,7 +174,6 @@ class SwitchMtp:
         self.cmd(0x1007, (STORAGE_ID, 0, parent))
         ct, code, data = self.recv()
         if ct == 3:
-            assert code == 0x2001
             return []
         ct2, code2, _ = self.recv()
         assert ct == 2 and ct2 == 3 and code2 == 0x2001
@@ -283,7 +282,7 @@ def main():
                     if depth > 3:
                         return
                     for e in mtp.ls(handle):
-                        if e["name"].startswith("."):
+                        if e["name"].startswith(".") or e["name"] in ("exefs", "romfs"):
                             continue
                         if e["is_dir"]:
                             queries.append(e["name"])
