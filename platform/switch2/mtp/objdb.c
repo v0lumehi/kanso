@@ -24,7 +24,7 @@ static bool allowed_name(uint32_t parent, const char *name) {
         if (*p < 32 || strchr("/\\:", *p)) return false;
     if (!strncasecmp(name, ".ns2usb-", 8)) return false;
     if (parent == OBJ_ROOT) {
-        const char *deny[] = {"Nintendo", "kaihen", "hbmenu.nro", "atmosphere", "bootloader", "emuMMC", NULL};
+        const char *deny[] = {"Nintendo", "atmosphere", "bootloader", "emuMMC", NULL};
         for (int i=0; deny[i]; ++i) if (!strcasecmp(name, deny[i])) return false;
     }
     return true;

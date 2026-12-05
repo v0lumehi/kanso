@@ -8,7 +8,7 @@ use alloc::vec::Vec;
 use crate::draw::{DrawCmd, DrawList, GradientDir, Rect, TextAlign, TextureId};
 use crate::font::{FontAtlas, FontWeight};
 use crate::library::{GameEntry, GameStatus};
-use crate::platform::FrameInput;
+use crate::platform::{FrameInput, UsbMtpStatus};
 use crate::tokens::{color, console, space, Color};
 use crate::views::common::{
     draw_hint_bar, draw_status_chip, draw_top_bar, HintItem, HomeMode, TopBarHits,
@@ -28,6 +28,7 @@ pub fn draw_cover_flow(
     dl: &mut DrawList,
     fonts: &mut FontAtlas,
     input: &FrameInput,
+    usb: &UsbMtpStatus,
     games: &[GameEntry],
     textures: &[TextureId],
     selected: usize,
@@ -62,6 +63,7 @@ pub fn draw_cover_flow(
         dl,
         fonts,
         input,
+        usb,
         HomeMode::CoverFlow,
         games.len(),
         selected,

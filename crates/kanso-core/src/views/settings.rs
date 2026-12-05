@@ -4,6 +4,7 @@ use alloc::vec::Vec;
 
 use crate::draw::{DrawCmd, DrawList, Rect, TextAlign, TextureId};
 use crate::font::FontAtlas;
+use crate::layeredfs::GameSortOrder;
 use crate::platform::{UsbMtpState, UsbMtpStatus};
 use crate::tokens::{color, console, space};
 use crate::views::common::{draw_grouped_row, draw_hint_bar, draw_stats_card, HintItem, HomeMode};
@@ -19,6 +20,7 @@ pub fn draw_settings_page(
     backdrop: Option<TextureId>,
     games_count: usize,
     home_mode: HomeMode,
+    sort_order: GameSortOrder,
     games_root: &str,
     donor_tid: &str,
     show_fps: bool,
@@ -103,9 +105,9 @@ pub fn draw_settings_page(
     );
 
     // Right Column Grouped Settings Rows
-    let row_h = if compact { 60.0 } else { 70.0 };
-    let row_gap = if compact { 8.0 } else { 10.0 };
-    let mut cy = if compact { 82.0 } else { 102.0 };
+    let row_h = if compact { 56.0 } else { 64.0 };
+    let row_gap = if compact { 7.0 } else { 8.0 };
+    let mut cy = if compact { 74.0 } else { 96.0 };
     let mut rows = Vec::new();
 
     rows.push(draw_grouped_row(
@@ -124,10 +126,22 @@ pub fn draw_settings_page(
         dl,
         fonts,
         Rect::new(right_x, cy, right_w, row_h),
+        "Sort Games",
+        "Order library by most recently played (Switch style) or A-Z",
+        Some(sort_order.label()),
+        focused_row == 1,
+        false,
+    ));
+    cy += row_h + row_gap;
+
+    rows.push(draw_grouped_row(
+        dl,
+        fonts,
+        Rect::new(right_x, cy, right_w, row_h),
         "Games Folder",
         "Scans depth 3 for game folders, .nup, .nsp, and .nsz",
         Some(games_root),
-        focused_row == 1,
+        focused_row == 2,
         false,
     ));
     cy += row_h + row_gap;
@@ -139,7 +153,7 @@ pub fn draw_settings_page(
         "Default Donor Title ID",
         "Installed title used by kaiHEN LayeredFS (or hold R on tile)",
         Some(donor_tid),
-        focused_row == 2,
+        focused_row == 3,
         false,
     ));
     cy += row_h + row_gap;
@@ -151,7 +165,7 @@ pub fn draw_settings_page(
         "Frame Rate Counter",
         "Show live render cadence in the top corner",
         Some(if show_fps { "On" } else { "Off" }),
-        focused_row == 3,
+        focused_row == 4,
         false,
     ));
     cy += row_h + row_gap;
@@ -163,7 +177,7 @@ pub fn draw_settings_page(
         "Default Launcher",
         "Replace /hbmenu.nro with Kanso (reversible any time; hbmenu stays in Apps)",
         Some(if kanso_is_default { "Kanso" } else { "hbmenu" }),
-        focused_row == 4,
+        focused_row == 5,
         false,
     ));
     cy += row_h + row_gap;
@@ -193,7 +207,7 @@ pub fn draw_settings_page(
         "USB File Transfer (MTP)",
         "Mount SD card over USB 3.0 SuperSpeed (Windows, macOS, Linux)",
         Some(usb_label),
-        focused_row == 5,
+        focused_row == 6,
         false,
     ));
     cy += row_h + row_gap;
@@ -205,7 +219,7 @@ pub fn draw_settings_page(
         "Rescan Library",
         "Refresh games, NACP metadata, covers, and mods on SD card",
         Some("Scan"),
-        focused_row == 6,
+        focused_row == 7,
         false,
     ));
     cy += row_h + row_gap;
@@ -217,7 +231,7 @@ pub fn draw_settings_page(
         "Restore Staged LayeredFS Files",
         "Undo active /kaihen/contents/ redirection safely",
         Some("Restore"),
-        focused_row == 7,
+        focused_row == 8,
         true,
     ));
 

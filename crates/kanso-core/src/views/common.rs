@@ -36,10 +36,12 @@ pub struct TopBarHits {
     pub toggle_mode: Rect,
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn draw_top_bar(
     dl: &mut DrawList,
     fonts: &mut FontAtlas,
     input: &FrameInput,
+    usb: &UsbMtpStatus,
     mode: HomeMode,
     total_games: usize,
     selected_idx: usize,
@@ -177,6 +179,42 @@ pub fn draw_top_bar(
         TextAlign::Center,
     );
 
+    if matches!(
+        usb.state,
+        UsbMtpState::Connected | UsbMtpState::Session | UsbMtpState::Transferring
+    ) {
+        let usb_w = h;
+        let usb_rect = Rect::new(mode_rect.x - pill_gap - usb_w, y, usb_w, h);
+        let transferring = usb.state == UsbMtpState::Transferring;
+        let dot_col = if transferring {
+            color::ACCENT
+        } else {
+            color::STATUS_READY
+        };
+        dl.stroked_rect(
+            usb_rect,
+            h * 0.5,
+            pill_fill,
+            if transferring {
+                color::ACCENT.with_alpha(0.75)
+            } else {
+                pill_border
+            },
+            1.2,
+        );
+        draw_usb_glyph(
+            dl,
+            usb_rect.x + (usb_w - 22.0) * 0.5,
+            usb_rect.y + (h - 22.0) * 0.5,
+            color::TEXT_PRIMARY,
+        );
+        dl.rect(
+            Rect::new(usb_rect.right() - 15.0, usb_rect.y + 10.0, 7.0, 7.0),
+            3.5,
+            dot_col,
+        );
+    }
+
     TopBarHits {
         toggle_mode: mode_rect,
     }
@@ -231,6 +269,32 @@ pub fn draw_glass_pill(dl: &mut DrawList, rect: Rect, r: f32, focused: bool) {
     let border_w = if focused { console::FOCUS_RING } else { 1.0 };
     let border_col = if focused { color::ACCENT } else { color::GLASS_BORDER };
     dl.stroked_rect(rect, r, color::GLASS_FILL, border_col, border_w);
+}
+
+fn draw_usb_glyph(dl: &mut DrawList, x: f32, y: f32, col: Color) {
+    // Central vertical trunk
+    dl.rect(Rect::new(x + 10.0, y + 4.5, 2.0, 12.5), 1.0, col);
+    // Top arrowhead
+    dl.rect(Rect::new(x + 9.5, y + 1.5, 3.0, 2.0), 0.8, col);
+    dl.rect(Rect::new(x + 8.0, y + 3.0, 6.0, 2.0), 0.8, col);
+    // Bottom plug circle
+    dl.rect(Rect::new(x + 8.2, y + 16.0, 5.6, 5.6), 2.8, col);
+    // Left branch + circle node
+    for i in 0..=4 {
+        let t = i as f32 / 4.0;
+        let px = x + 10.0 - 5.5 * t;
+        let py = y + 14.0 - 5.0 * t;
+        dl.rect(Rect::new(px - 0.9, py - 0.9, 1.8, 1.8), 0.9, col);
+    }
+    dl.rect(Rect::new(x + 2.5, y + 6.5, 4.2, 4.2), 2.1, col);
+    // Right branch + square node
+    for i in 0..=4 {
+        let t = i as f32 / 4.0;
+        let px = x + 11.5 + 5.5 * t;
+        let py = y + 12.0 - 4.5 * t;
+        dl.rect(Rect::new(px - 0.9, py - 0.9, 1.8, 1.8), 0.9, col);
+    }
+    dl.rect(Rect::new(x + 15.5, y + 5.0, 4.0, 4.0), 0.9, col);
 }
 
 fn draw_home_glyph(dl: &mut DrawList, x: f32, y: f32, col: Color) {
@@ -1181,13 +1245,10 @@ pub fn draw_startup_screen(
 
 pub fn draw_usb_hud(
     dl: &mut DrawList,
-    fonts: &mut FontAtlas,
+    _fonts: &mut FontAtlas,
     usb: &UsbMtpStatus,
 ) {
-    if !matches!(
-        usb.state,
-        UsbMtpState::Connected | UsbMtpState::Session | UsbMtpState::Transferring
-    ) {
+    if usb.state != UsbMtpState::Transferring {
         return;
     }
 
@@ -1195,38 +1256,6 @@ pub fn draw_usb_hud(
     let h = dl.height;
     let is_ss = usb.speed_mps >= 1024;
     let speed_tag = if is_ss { "USB 3.0" } else { "USB 2.0" };
-
-    // Top-center subtle USB connection pill
-    let chip_h = 34.0;
-    let chip_w = 132.0;
-    let chip_x = (w - chip_w) * 0.5;
-    let chip_y = 29.0;
-    let pill_fill = Color::rgba_u8(0x16, 0x16, 0x19, 0xD4);
-    let pill_border = Color::rgba_u8(0xFF, 0xFF, 0xFF, 0x26);
-    dl.stroked_rect(Rect::new(chip_x, chip_y, chip_w, chip_h), chip_h * 0.5, pill_fill, pill_border, 1.0);
-    let dot_col = if usb.state == UsbMtpState::Transferring {
-        color::ACCENT
-    } else {
-        color::STATUS_READY
-    };
-    dl.rect(Rect::new(chip_x + 14.0, chip_y + 12.0, 10.0, 10.0), 5.0, dot_col);
-    let chip_ty = fonts.center_y_in(chip_y, chip_h, 15.0, FontWeight::SemiBold);
-    dl.text_weighted(
-        speed_tag,
-        chip_x + 30.0,
-        chip_ty,
-        15.0,
-        0.0,
-        FontWeight::SemiBold,
-        color::TEXT_PRIMARY,
-        chip_w - 40.0,
-        1,
-        TextAlign::Left,
-    );
-
-    if usb.state != UsbMtpState::Transferring {
-        return;
-    }
 
     // Floating bottom-right USB transfer progress card (above footer hint bar)
     let card_w = 440.0;

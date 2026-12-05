@@ -15,16 +15,41 @@ const KAIHEN_PATCHES_KANSO: &str = "/kaihen/exefs_patches/kanso";
 const KANSO_ORIG_EXEFS: &str = "/kanso/orig_exefs";
 const DONOR_NPDM_CACHE_DIR: &str = "/kanso/donor_npdm";
 const MODS_STATE_DIR: &str = "/kanso/mods_state";
+const PLAY_HISTORY_PATH: &str = "/kanso/play_history.txt";
 const SETTINGS_PATH: &str = "/kanso/settings.ini";
 const DEFAULT_MARKER_PATH: &str = "/kanso/.default_launcher";
 const KANSO_NRO_PATH: &str = "/switch/kanso/kanso.nro";
 const HBMENU_ROOT_PATH: &str = "/hbmenu.nro";
 const HBMENU_BACKUP_PATH: &str = "/switch/hbmenu/hbmenu.nro";
 
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub enum GameSortOrder {
+    #[default]
+    RecentlyPlayed,
+    Alphabetical,
+}
+
+impl GameSortOrder {
+    pub fn label(self) -> &'static str {
+        match self {
+            GameSortOrder::RecentlyPlayed => "Recently Played",
+            GameSortOrder::Alphabetical => "Alphabetical",
+        }
+    }
+
+    pub fn toggle(self) -> Self {
+        match self {
+            GameSortOrder::RecentlyPlayed => GameSortOrder::Alphabetical,
+            GameSortOrder::Alphabetical => GameSortOrder::RecentlyPlayed,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct KansoSettings {
     pub default_prompted: bool,
     pub home_mode: HomeMode,
+    pub sort_order: GameSortOrder,
     pub show_fps: bool,
     pub delete_after_unpack: bool,
     pub usb_mtp_enabled: bool,
@@ -35,6 +60,7 @@ impl Default for KansoSettings {
         Self {
             default_prompted: false,
             home_mode: HomeMode::ConsoleHome,
+            sort_order: GameSortOrder::RecentlyPlayed,
             show_fps: false,
             delete_after_unpack: true,
             usb_mtp_enabled: true,
@@ -62,6 +88,13 @@ pub fn load_settings(fs: &dyn PlatformFs) -> KansoSettings {
                         HomeMode::ConsoleHome
                     };
                 }
+                "sort_order" => {
+                    cfg.sort_order = if val == "alpha" || val == "alphabetical" {
+                        GameSortOrder::Alphabetical
+                    } else {
+                        GameSortOrder::RecentlyPlayed
+                    };
+                }
                 "show_fps" => cfg.show_fps = val == "1" || val == "true",
                 "delete_after_unpack" => cfg.delete_after_unpack = val != "0" && val != "false",
                 "usb_mtp_enabled" => cfg.usb_mtp_enabled = val != "0" && val != "false",
@@ -78,14 +111,56 @@ pub fn save_settings(fs: &dyn PlatformFs, cfg: &KansoSettings) -> bool {
         HomeMode::ConsoleHome => "console_home",
         HomeMode::CoverFlow => "cover_flow",
     };
+    let sort = match cfg.sort_order {
+        GameSortOrder::RecentlyPlayed => "recent",
+        GameSortOrder::Alphabetical => "alpha",
+    };
     let text = format!(
-        "default_prompted={}\nhome_mode={home}\nshow_fps={}\ndelete_after_unpack={}\nusb_mtp_enabled={}\n",
+        "default_prompted={}\nhome_mode={home}\nsort_order={sort}\nshow_fps={}\ndelete_after_unpack={}\nusb_mtp_enabled={}\n",
         if cfg.default_prompted { 1 } else { 0 },
         if cfg.show_fps { 1 } else { 0 },
         if cfg.delete_after_unpack { 1 } else { 0 },
         if cfg.usb_mtp_enabled { 1 } else { 0 },
     );
     fs.write_file(SETTINGS_PATH, text.as_bytes())
+}
+
+pub fn game_history_key(game: &GameEntry) -> String {
+    if game.title_id != 0 {
+        format!("{:016x}", game.title_id)
+    } else {
+        game.path.clone()
+    }
+}
+
+pub fn load_play_history(fs: &dyn PlatformFs) -> Vec<String> {
+    let Some(bytes) = fs.read_file(PLAY_HISTORY_PATH) else {
+        return Vec::new();
+    };
+    let Ok(text) = core::str::from_utf8(&bytes) else {
+        return Vec::new();
+    };
+    text.lines()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(String::from)
+        .collect()
+}
+
+pub fn record_play_history(fs: &dyn PlatformFs, key: &str) -> Vec<String> {
+    let trimmed = key.trim();
+    let mut history = load_play_history(fs);
+    if trimmed.is_empty() {
+        return history;
+    }
+    history.retain(|k| !k.eq_ignore_ascii_case(trimmed));
+    history.insert(0, String::from(trimmed));
+    history.truncate(256);
+    fs.create_dir_all("/kanso");
+    let mut out = history.join("\n");
+    out.push('\n');
+    let _ = fs.write_file(PLAY_HISTORY_PATH, out.as_bytes());
+    history
 }
 
 pub fn is_kanso_default_launcher(fs: &dyn PlatformFs) -> bool {
@@ -1130,12 +1205,63 @@ mod tests {
         let cfg = KansoSettings {
             default_prompted: true,
             home_mode: HomeMode::CoverFlow,
+            sort_order: GameSortOrder::Alphabetical,
             show_fps: true,
             delete_after_unpack: false,
             usb_mtp_enabled: false,
         };
         assert!(save_settings(&fs, &cfg));
         assert_eq!(load_settings(&fs), cfg);
+    }
+
+    #[test]
+    fn play_history_records_most_recent_first_without_duplicates() {
+        use core::cell::RefCell;
+
+        struct HistFs(RefCell<Option<Vec<u8>>>);
+        impl PlatformFs for HistFs {
+            fn exists(&self, path: &str) -> bool {
+                path == PLAY_HISTORY_PATH && self.0.borrow().is_some()
+            }
+            fn is_dir(&self, _path: &str) -> bool { false }
+            fn read_dir(&self, _path: &str) -> Vec<crate::platform::DirEntry> { Vec::new() }
+            fn read_file(&self, path: &str) -> Option<Vec<u8>> {
+                (path == PLAY_HISTORY_PATH).then(|| self.0.borrow().clone()).flatten()
+            }
+            fn write_file(&self, path: &str, data: &[u8]) -> bool {
+                if path == PLAY_HISTORY_PATH {
+                    *self.0.borrow_mut() = Some(data.to_vec());
+                    true
+                } else {
+                    false
+                }
+            }
+            fn create_dir_all(&self, _path: &str) -> bool { true }
+            fn remove_file(&self, _path: &str) -> bool { false }
+            fn remove_dir_all(&self, _path: &str) -> bool { false }
+            fn rename(&self, _from: &str, _to: &str) -> bool { false }
+        }
+
+        let fs = HistFs(RefCell::new(None));
+        assert_eq!(
+            record_play_history(&fs, "0100a3501946e000"),
+            alloc::vec![String::from("0100a3501946e000")]
+        );
+        assert_eq!(
+            record_play_history(&fs, "0100000011d90000"),
+            alloc::vec![
+                String::from("0100000011d90000"),
+                String::from("0100a3501946e000")
+            ]
+        );
+        assert_eq!(
+            record_play_history(&fs, "0100A3501946E000"),
+            alloc::vec![
+                String::from("0100A3501946E000"),
+                String::from("0100000011d90000")
+            ]
+        );
+        assert_eq!(load_play_history(&fs).len(), 2);
     }
 
     #[test]

@@ -348,11 +348,23 @@ static uint8_t* sys_read_donor_npdm(uint64_t donor_tid, size_t* out_len) {
     char path[FS_MAX_PATH] = {0};
     NcmStorageId storage_id = NcmStorageId_BuiltInUser;
     bool resolved = false;
+    Result lr_rc = lrInitialize();
+    Result reg_rc = 0;
+    Result loc_rc = 0;
+    Result ldr_rc = 0;
+    Result code_rc = 0;
+    Result open_rc = 0;
+    Result sz_rc = 0;
+    Result rd_rc = 0;
+    s64 npdm_sz = 0;
+    u64 got = 0;
 
-    if (R_SUCCEEDED(lrInitialize())) {
+    if (R_SUCCEEDED(lr_rc)) {
         LrRegisteredLocationResolver reg;
-        if (R_SUCCEEDED(lrOpenRegisteredLocationResolver(&reg))) {
-            if (R_SUCCEEDED(lrRegLrResolveProgramPath(&reg, donor_tid, path)) && path[0] != '\0') {
+        reg_rc = lrOpenRegisteredLocationResolver(&reg);
+        if (R_SUCCEEDED(reg_rc)) {
+            reg_rc = lrRegLrResolveProgramPath(&reg, donor_tid, path);
+            if (R_SUCCEEDED(reg_rc) && path[0] != '\0') {
                 storage_id = infer_storage_from_nca_path(path, NcmStorageId_BuiltInUser);
                 resolved = true;
             }
@@ -366,8 +378,10 @@ static uint8_t* sys_read_donor_npdm(uint64_t donor_tid, size_t* out_len) {
             };
             for (int i = 0; i < 3 && !resolved; i++) {
                 LrLocationResolver lr;
-                if (R_SUCCEEDED(lrOpenLocationResolver(storages[i], &lr))) {
-                    if (R_SUCCEEDED(lrLrResolveProgramPath(&lr, donor_tid, path)) && path[0] != '\0') {
+                loc_rc = lrOpenLocationResolver(storages[i], &lr);
+                if (R_SUCCEEDED(loc_rc)) {
+                    loc_rc = lrLrResolveProgramPath(&lr, donor_tid, path);
+                    if (R_SUCCEEDED(loc_rc) && path[0] != '\0') {
                         storage_id = infer_storage_from_nca_path(path, storages[i]);
                         resolved = true;
                     }
@@ -377,35 +391,67 @@ static uint8_t* sys_read_donor_npdm(uint64_t donor_tid, size_t* out_len) {
         }
         lrExit();
     }
-    if (!resolved || path[0] == '\0') return NULL;
 
     uint8_t* out_buf = NULL;
-    if (R_SUCCEEDED(fsldrInitialize())) {
-        FsCodeInfo code_info;
-        FsFileSystem code_fs;
-        if (R_SUCCEEDED(fsldrOpenCodeFileSystem(&code_info, donor_tid, storage_id, path, FsContentAttributes_None, &code_fs))) {
-            FsFile file;
-            if (R_SUCCEEDED(fsFsOpenFile(&code_fs, "/main.npdm", FsOpenMode_Read, &file))) {
-                s64 sz = 0;
-                if (R_SUCCEEDED(fsFileGetSize(&file, &sz)) && sz >= 0x80 && sz <= 0x4000) {
-                    uint8_t* tmp = (uint8_t*)malloc((size_t)sz);
-                    if (tmp) {
-                        u64 got = 0;
-                        if (R_SUCCEEDED(fsFileRead(&file, 0, tmp, (u64)sz, FsReadOption_None, &got)) &&
-                            got >= 0x80 && memcmp(tmp, "META", 4) == 0) {
-                            out_buf = tmp;
-                            if (out_len) *out_len = (size_t)got;
-                        } else {
-                            free(tmp);
+    if (resolved && path[0] != '\0') {
+        ldr_rc = fsldrInitialize();
+        if (R_SUCCEEDED(ldr_rc)) {
+            FsCodeInfo code_info;
+            FsFileSystem code_fs;
+            code_rc = fsldrOpenCodeFileSystem(&code_info, donor_tid, storage_id, path, FsContentAttributes_None, &code_fs);
+            if (R_SUCCEEDED(code_rc)) {
+                FsFile file;
+                open_rc = fsFsOpenFile(&code_fs, "/main.npdm", FsOpenMode_Read, &file);
+                if (R_SUCCEEDED(open_rc)) {
+                    sz_rc = fsFileGetSize(&file, &npdm_sz);
+                    if (R_SUCCEEDED(sz_rc) && npdm_sz >= 0x80 && npdm_sz <= 0x4000) {
+                        uint8_t* tmp = (uint8_t*)malloc((size_t)npdm_sz);
+                        if (tmp) {
+                            rd_rc = fsFileRead(&file, 0, tmp, (u64)npdm_sz, FsReadOption_None, &got);
+                            if (R_SUCCEEDED(rd_rc) && got >= 0x80 && memcmp(tmp, "META", 4) == 0) {
+                                out_buf = tmp;
+                                if (out_len) *out_len = (size_t)got;
+                            } else {
+                                free(tmp);
+                            }
                         }
                     }
+                    fsFileClose(&file);
                 }
-                fsFileClose(&file);
+                fsFsClose(&code_fs);
             }
-            fsFsClose(&code_fs);
+            fsldrExit();
         }
-        fsldrExit();
     }
+
+    fs_create_dir_all("/kanso");
+    fs_create_dir_all("/kanso/donor_npdm");
+    char log_buf[1024];
+    int log_n = snprintf(
+        log_buf,
+        sizeof(log_buf),
+        "donor=%016llx resolved=%d storage=%u path=%s lr=0x%x reg=0x%x loc=0x%x ldr=0x%x code=0x%x open=0x%x sz_rc=0x%x sz=%lld rd=0x%x got=%llu ok=%d\n",
+        (unsigned long long)donor_tid,
+        resolved ? 1 : 0,
+        (unsigned)storage_id,
+        path[0] ? path : "(empty)",
+        (unsigned)lr_rc,
+        (unsigned)reg_rc,
+        (unsigned)loc_rc,
+        (unsigned)ldr_rc,
+        (unsigned)code_rc,
+        (unsigned)open_rc,
+        (unsigned)sz_rc,
+        (long long)npdm_sz,
+        (unsigned)rd_rc,
+        (unsigned long long)got,
+        out_buf != NULL ? 1 : 0
+    );
+    if (log_n > 0) {
+        size_t wn = (size_t)(log_n < (int)sizeof(log_buf) ? log_n : (int)sizeof(log_buf) - 1);
+        fs_write_file("/kanso/donor_npdm/last.log", (const uint8_t*)log_buf, wn);
+    }
+
     return out_buf;
 }
 

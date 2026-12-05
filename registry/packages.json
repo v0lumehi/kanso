@@ -34,6 +34,22 @@
       "default_selected": true
     },
     {
+      "id": "hbmenu",
+      "name": "nx-hbmenu (Switch 2)",
+      "category": "launcher",
+      "version": "20261201.1",
+      "summary": "Official Switch 2 Homebrew Menu from kaiHEN (installed to /hbmenu.nro or /switch/hbmenu/ when Kanso is default)",
+      "repo": "ouncebrew/kaihen",
+      "url": "https://github.com/ouncebrew/kaihen/releases/download/20261201.1/kaiHEN-20261201.1.zip",
+      "archive_kind": "zip",
+      "extract_subdir": "sdcard/hbmenu.nro",
+      "target_path": "/hbmenu.nro",
+      "preserve_files": [],
+      "rom_dirs": [],
+      "requires_reboot": false,
+      "default_selected": false
+    },
+    {
       "id": "mgba",
       "name": "mGBA (GBA / GBC)",
       "category": "emulator",

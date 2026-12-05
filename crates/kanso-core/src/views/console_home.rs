@@ -8,7 +8,7 @@ use alloc::vec::Vec;
 use crate::draw::{DrawList, GradientDir, Rect, TextAlign, TextureId};
 use crate::font::{FontAtlas, FontWeight};
 use crate::library::GameEntry;
-use crate::platform::FrameInput;
+use crate::platform::{FrameInput, UsbMtpStatus};
 use crate::tokens::{color, console, radius, space, Color};
 use crate::views::common::{
     draw_hint_bar, draw_status_chip, draw_tag_pill, draw_top_bar, HintItem, HomeMode, TopBarHits,
@@ -26,6 +26,7 @@ pub fn draw_console_home(
     dl: &mut DrawList,
     fonts: &mut FontAtlas,
     input: &FrameInput,
+    usb: &UsbMtpStatus,
     games: &[GameEntry],
     textures: &[TextureId],
     selected: usize,
@@ -89,6 +90,7 @@ pub fn draw_console_home(
         dl,
         fonts,
         input,
+        usb,
         HomeMode::ConsoleHome,
         games.len(),
         selected,

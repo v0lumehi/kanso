@@ -9,9 +9,10 @@ use crate::draw::{DrawList, Rect, TextAlign, TextureId};
 use crate::font::FontAtlas;
 use crate::image::RgbaImage;
 use crate::layeredfs::{
-    find_emulator_for_rom, is_kanso_default_launcher, launch_game, load_settings,
-    restore_hbmenu_default, restore_previous, save_disabled_mods, save_settings,
-    set_kanso_as_default, sync_default_launcher_if_needed, KansoSettings, LaunchMode,
+    find_emulator_for_rom, game_history_key, is_kanso_default_launcher, launch_game,
+    load_play_history, load_settings, record_play_history, restore_hbmenu_default,
+    restore_previous, save_disabled_mods, save_settings, set_kanso_as_default,
+    sync_default_launcher_if_needed, GameSortOrder, KansoSettings, LaunchMode,
 };
 use crate::library::{
     is_emulator_tool, load_cover_or_placeholder, preview_sample_library, preview_sample_tools,
@@ -169,6 +170,8 @@ pub struct KansoApp {
     startup_initial_count: usize,
     pub screen: Screen,
     pub home_mode: HomeMode,
+    pub sort_order: GameSortOrder,
+    play_history: Vec<String>,
     pub selected: usize,
     pub prev_selected: usize,
     pub home_focus: HomeFocus,
@@ -227,6 +230,7 @@ impl KansoApp {
         let _ = restore_previous(fs);
 
         let settings = load_settings(fs);
+        let play_history = load_play_history(fs);
         sys.set_usb_mtp_enabled(settings.usb_mtp_enabled);
         sync_default_launcher_if_needed(fs);
         let kanso_is_default = is_kanso_default_launcher(fs);
@@ -243,6 +247,7 @@ impl KansoApp {
         if games.is_empty() && sample_fallback {
             games = preview_sample_library();
         }
+        sort_games_vec(&mut games, settings.sort_order, &play_history);
         let mut tools = scan_tools(fs);
         if tools.is_empty() && sample_fallback {
             tools = preview_sample_tools();
@@ -271,6 +276,8 @@ impl KansoApp {
             startup_initial_count: 0,
             screen: Screen::Home,
             home_mode: settings.home_mode,
+            sort_order: settings.sort_order,
+            play_history,
             selected: 0,
             prev_selected: 0,
             home_focus: HomeFocus::Cards,
@@ -340,6 +347,8 @@ impl KansoApp {
             startup_initial_count: 0,
             screen: Screen::Home,
             home_mode: HomeMode::ConsoleHome,
+            sort_order: GameSortOrder::RecentlyPlayed,
+            play_history: Vec::new(),
             selected: 0,
             prev_selected: 0,
             home_focus: HomeFocus::Cards,
@@ -443,11 +452,56 @@ impl KansoApp {
             &KansoSettings {
                 default_prompted: self.default_prompted,
                 home_mode: self.home_mode,
+                sort_order: self.sort_order,
                 show_fps: self.show_fps,
                 delete_after_unpack: self.delete_after_unpack,
                 usb_mtp_enabled: self.usb_mtp_enabled,
             },
         );
+    }
+
+    fn toggle_sort_order(&mut self, fs: &dyn PlatformFs) {
+        self.sort_order = self.sort_order.toggle();
+        self.persist_settings(fs);
+        if !self.games.is_empty() {
+            let order = sorted_game_indices(&self.games, self.sort_order, &self.play_history);
+            let old_sel = self.selected.min(self.games.len() - 1);
+            let new_sel = order.iter().position(|&idx| idx == old_sel).unwrap_or(0);
+            let old_games = core::mem::take(&mut self.games);
+            let mut game_slots: Vec<Option<GameEntry>> = old_games.into_iter().map(Some).collect();
+            self.games = order
+                .iter()
+                .filter_map(|&idx| game_slots[idx].take())
+                .collect();
+
+            let t_len = self.tools.len();
+            if self.cover_images.len() == order.len() + t_len {
+                let old_imgs = core::mem::take(&mut self.cover_images);
+                let mut img_slots: Vec<Option<RgbaImage>> =
+                    old_imgs.into_iter().map(Some).collect();
+                let mut new_imgs: Vec<RgbaImage> = order
+                    .iter()
+                    .filter_map(|&idx| img_slots[idx].take())
+                    .collect();
+                new_imgs.extend(img_slots[order.len()..].iter_mut().filter_map(Option::take));
+                self.cover_images = new_imgs;
+            }
+            if self.textures.len() == order.len() {
+                let old_tex = core::mem::take(&mut self.textures);
+                self.textures = order.iter().map(|&idx| old_tex[idx]).collect();
+            }
+            if self.cover_loaded.len() == order.len() + t_len {
+                let old_loaded = core::mem::take(&mut self.cover_loaded);
+                let mut new_loaded: Vec<bool> = order.iter().map(|&idx| old_loaded[idx]).collect();
+                new_loaded.extend_from_slice(&old_loaded[order.len()..]);
+                self.cover_loaded = new_loaded;
+            }
+            self.cover_generation = self.cover_generation.wrapping_add(1);
+            self.cover_inflight = None;
+            self.pending_texture_uploads.clear();
+            self.select_game(new_sel, true);
+        }
+        self.set_toast(format!("Sorted by {}", self.sort_order.label()));
     }
 
     fn toggle_home_mode(&mut self, fs: &dyn PlatformFs) {
@@ -624,6 +678,8 @@ impl KansoApp {
         if tools.is_empty() && sample_fallback {
             tools = preview_sample_tools();
         }
+        self.play_history = load_play_history(fs);
+        sort_games_vec(&mut games, self.sort_order, &self.play_history);
         self.games = games;
         self.tools = tools;
         let initial = self.games.len().min(5);
@@ -650,9 +706,12 @@ impl KansoApp {
                 StartupStage::ScanLibrary => {
                     let _ = restore_previous(fs);
                     let settings = load_settings(fs);
+                    let play_history = load_play_history(fs);
                     sync_default_launcher_if_needed(fs);
                     let kanso_is_default = is_kanso_default_launcher(fs);
                     self.home_mode = settings.home_mode;
+                    self.sort_order = settings.sort_order;
+                    self.play_history = play_history;
                     self.show_fps = settings.show_fps;
                     self.kanso_is_default = kanso_is_default;
                     self.default_prompted = settings.default_prompted;
@@ -672,6 +731,7 @@ impl KansoApp {
                     if games.is_empty() && self.sample_fallback {
                         games = preview_sample_library();
                     }
+                    sort_games_vec(&mut games, self.sort_order, &self.play_history);
                     let mut tools = scan_tools(fs);
                     if tools.is_empty() && self.sample_fallback {
                         tools = preview_sample_tools();
@@ -773,6 +833,7 @@ impl KansoApp {
                 let launch_res = match pending.kind {
                     PendingLaunchKind::Game(idx) => {
                         if let Some(game) = self.games.get(idx).cloned() {
+                            self.play_history = record_play_history(fs, &game_history_key(&game));
                             launch_game(fs, sys, &game, &self.donor_tid, self.launch_mode)
                         } else {
                             Err(String::from("Game entry missing"))
@@ -1088,6 +1149,7 @@ impl KansoApp {
                     &mut self.draw_list,
                     &mut self.fonts,
                     input,
+                    &self.usb_status,
                     &self.games,
                     &self.textures,
                     self.selected,
@@ -1107,6 +1169,7 @@ impl KansoApp {
                     &mut self.draw_list,
                     &mut self.fonts,
                     input,
+                    &self.usb_status,
                     &self.games,
                     &self.textures,
                     self.selected,
@@ -1160,6 +1223,7 @@ impl KansoApp {
                     tex,
                     self.games.len(),
                     self.home_mode,
+                    self.sort_order,
                     &self.games_root,
                     &self.donor_tid,
                     self.show_fps,
@@ -1725,19 +1789,22 @@ impl KansoApp {
                     self.settings_row = self.settings_row.saturating_sub(1);
                 }
                 InputAction::Down => {
-                    self.settings_row = (self.settings_row + 1).min(7);
+                    self.settings_row = (self.settings_row + 1).min(8);
                 }
                 InputAction::Left | InputAction::Right if self.settings_row == 0 => {
                     self.toggle_home_mode(fs);
                 }
-                InputAction::Left | InputAction::Right if self.settings_row == 3 => {
+                InputAction::Left | InputAction::Right if self.settings_row == 1 => {
+                    self.toggle_sort_order(fs);
+                }
+                InputAction::Left | InputAction::Right if self.settings_row == 4 => {
                     self.show_fps = !self.show_fps;
                     self.persist_settings(fs);
                 }
-                InputAction::Left | InputAction::Right if self.settings_row == 4 => {
+                InputAction::Left | InputAction::Right if self.settings_row == 5 => {
                     self.toggle_default_launcher(fs);
                 }
-                InputAction::Left | InputAction::Right if self.settings_row == 5 => {
+                InputAction::Left | InputAction::Right if self.settings_row == 6 => {
                     self.toggle_usb_mtp(fs, sys);
                 }
                 InputAction::Activate => self.activate_settings_row(fs, sys),
@@ -2242,21 +2309,22 @@ impl KansoApp {
     fn activate_settings_row(&mut self, fs: &dyn PlatformFs, sys: &dyn PlatformSys) {
         match self.settings_row {
             0 => self.toggle_home_mode(fs),
-            1 => {
+            1 => self.toggle_sort_order(fs),
+            2 => {
                 self.games_root = if self.games_root == "/games" {
                     String::from("/nx2-flow/games")
                 } else {
                     String::from("/games")
                 };
             }
-            3 => {
+            4 => {
                 self.show_fps = !self.show_fps;
                 self.persist_settings(fs);
             }
-            4 => self.toggle_default_launcher(fs),
-            5 => self.toggle_usb_mtp(fs, sys),
-            6 => self.rescan(fs, self.sample_fallback),
-            7 => match restore_previous(fs) {
+            5 => self.toggle_default_launcher(fs),
+            6 => self.toggle_usb_mtp(fs, sys),
+            7 => self.rescan(fs, self.sample_fallback),
+            8 => match restore_previous(fs) {
                 Ok(true) => self.set_toast("Restored active kaiHEN LayeredFS files"),
                 Ok(false) => self.set_toast("Nothing to restore"),
                 Err(e) => self.set_toast(e),
@@ -2264,6 +2332,50 @@ impl KansoApp {
             _ => {}
         }
     }
+}
+
+fn history_rank(game: &GameEntry, history: &[String]) -> Option<usize> {
+    let key = game_history_key(game);
+    history.iter().position(|k| k.eq_ignore_ascii_case(&key))
+}
+
+fn compare_games_by_order(
+    a: &GameEntry,
+    b: &GameEntry,
+    order: GameSortOrder,
+    history: &[String],
+) -> core::cmp::Ordering {
+    if order == GameSortOrder::RecentlyPlayed {
+        match (history_rank(a, history), history_rank(b, history)) {
+            (Some(ra), Some(rb)) => {
+                let ord = ra.cmp(&rb);
+                if ord != core::cmp::Ordering::Equal {
+                    return ord;
+                }
+            }
+            (Some(_), None) => return core::cmp::Ordering::Less,
+            (None, Some(_)) => return core::cmp::Ordering::Greater,
+            (None, None) => {}
+        }
+    }
+    a.title
+        .to_ascii_lowercase()
+        .cmp(&b.title.to_ascii_lowercase())
+        .then_with(|| a.title_id.cmp(&b.title_id))
+}
+
+fn sorted_game_indices(
+    games: &[GameEntry],
+    order: GameSortOrder,
+    history: &[String],
+) -> Vec<usize> {
+    let mut idx: Vec<usize> = (0..games.len()).collect();
+    idx.sort_by(|&ia, &ib| compare_games_by_order(&games[ia], &games[ib], order, history));
+    idx
+}
+
+fn sort_games_vec(games: &mut [GameEntry], order: GameSortOrder, history: &[String]) {
+    games.sort_by(|a, b| compare_games_by_order(a, b, order, history));
 }
 
 pub fn unpack_target_dir(games_root: &str, game: &GameEntry) -> String {
@@ -2758,8 +2870,13 @@ mod tests {
         assert!(app.selected >= 1);
         assert!(app.modal.is_none());
 
-        // Short tap (<18px) on centered card does trigger primary action / unpack modal on sample[4]
-        app.select_game(4, true);
+        // Short tap (<18px) on centered NeedsExtract card triggers primary unpack modal
+        let needs_extract_idx = app
+            .games
+            .iter()
+            .position(|g| g.status == GameStatus::NeedsExtract)
+            .expect("sample library must include a NeedsExtract title");
+        app.select_game(needs_extract_idx, true);
         input.touch = Some((960.0, 420.0));
         app.update(&input, &fs, &sys);
         input.touch = Some((965.0, 422.0));
@@ -3153,12 +3270,77 @@ mod tests {
         app.update(&input, &fs, &sys);
         assert!(app.toast_msg.contains("USB transfer complete"));
 
-        // Navigate to Settings row 5 (USB File Transfer) and toggle OFF
+        // Navigate to Settings row 6 (USB File Transfer) and toggle OFF
         app.screen = Screen::Settings;
-        app.settings_row = 5;
+        app.settings_row = 6;
         input.events = alloc::vec![InputAction::Activate];
         app.update(&input, &fs, &sys);
         assert!(!app.usb_mtp_enabled);
         assert_eq!(sys.enabled_calls.borrow().last().copied(), Some(false));
+    }
+
+    #[test]
+    fn sort_order_defaults_to_recently_played_and_toggles_alphabetical() {
+        use core::cell::RefCell;
+
+        struct SortFs {
+            files: RefCell<Vec<(String, Vec<u8>)>>,
+        }
+        impl SortFs {
+            fn new() -> Self {
+                Self {
+                    files: RefCell::new(alloc::vec![(
+                        String::from("/kanso/play_history.txt"),
+                        b"01007ef00011e000\n0100a3501946e000\n".to_vec(),
+                    )]),
+                }
+            }
+        }
+        impl PlatformFs for SortFs {
+            fn exists(&self, path: &str) -> bool {
+                self.files.borrow().iter().any(|(p, _)| p == path)
+            }
+            fn is_dir(&self, _path: &str) -> bool { false }
+            fn read_dir(&self, _path: &str) -> Vec<crate::platform::DirEntry> { Vec::new() }
+            fn read_file(&self, path: &str) -> Option<Vec<u8>> {
+                self.files
+                    .borrow()
+                    .iter()
+                    .find(|(p, _)| p == path)
+                    .map(|(_, d)| d.clone())
+            }
+            fn write_file(&self, path: &str, data: &[u8]) -> bool {
+                let mut files = self.files.borrow_mut();
+                if let Some((_, existing)) = files.iter_mut().find(|(p, _)| p == path) {
+                    *existing = data.to_vec();
+                } else {
+                    files.push((String::from(path), data.to_vec()));
+                }
+                true
+            }
+            fn create_dir_all(&self, _path: &str) -> bool { true }
+            fn remove_file(&self, _path: &str) -> bool { false }
+            fn remove_dir_all(&self, _path: &str) -> bool { false }
+            fn rename(&self, _from: &str, _to: &str) -> bool { false }
+        }
+
+        let fs = SortFs::new();
+        let sys = DummySys::new();
+        let mut app = KansoApp::new(&fs, &sys, true);
+        assert_eq!(app.sort_order, GameSortOrder::RecentlyPlayed);
+        // Most recent title in history (`01007ef00011e000` Breath of the Wild) comes first, then OT2!
+        assert_eq!(app.games[0].title_id, 0x0100_7EF0_0011_E000);
+        assert_eq!(app.games[1].title_id, 0x0100_A350_1946_E000);
+
+        // Selecting row 1 in Settings toggles to Alphabetical while preserving focus
+        let selected_tid = app.games[0].title_id;
+        app.screen = Screen::Settings;
+        app.settings_row = 1;
+        let mut input = FrameInput::default();
+        input.events = alloc::vec![InputAction::Activate];
+        app.update(&input, &fs, &sys);
+        assert_eq!(app.sort_order, GameSortOrder::Alphabetical);
+        assert_eq!(app.games[app.selected].title_id, selected_tid);
+        assert!(app.games[0].title.to_ascii_lowercase() <= app.games[1].title.to_ascii_lowercase());
     }
 }

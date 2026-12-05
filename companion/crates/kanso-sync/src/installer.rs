@@ -176,10 +176,16 @@ pub fn install_packages(
             ArchiveKind::Zip => {
                 let mut zip = zip::ZipArchive::new(Cursor::new(&payload))
                     .map_err(|e| format!("Invalid ZIP for {}: {e}", spec.name))?;
-                let prefix = spec
-                    .extract_subdir
-                    .as_deref()
-                    .map(|s| format!("{}/", s.trim_matches('/')));
+                let default_kanso = backend.exists("/kanso/.default_launcher");
+                let subdir_trimmed = spec.extract_subdir.as_deref().map(|s| s.trim_matches('/'));
+                let single_file_subdir = subdir_trimmed.filter(|s| {
+                    s.rsplit('/').next().is_some_and(|tail| tail.contains('.'))
+                });
+                let prefix = if single_file_subdir.is_some() {
+                    None
+                } else {
+                    subdir_trimmed.map(|s| format!("{s}/"))
+                };
                 for i in 0..zip.len() {
                     let mut entry = zip
                         .by_index(i)
@@ -221,21 +227,36 @@ pub fn install_packages(
                         }
                     }
 
-                    let rel = if let Some(pfx) = &prefix {
-                        match raw_name.strip_prefix(pfx.as_str()) {
-                            Some(rest) if !rest.is_empty() => rest.to_string(),
-                            _ => continue,
+                    let mut dest = if let Some(target_entry) = single_file_subdir {
+                        if raw_name.trim_start_matches('/') == target_entry {
+                            spec.target_path.clone()
+                        } else {
+                            continue;
                         }
                     } else {
-                        raw_name.trim_start_matches('/').to_string()
+                        let rel = if let Some(pfx) = &prefix {
+                            match raw_name.strip_prefix(pfx.as_str()) {
+                                Some(rest) if !rest.is_empty() => rest.to_string(),
+                                _ => continue,
+                            }
+                        } else {
+                            raw_name.trim_start_matches('/').to_string()
+                        };
+
+                        let base = spec.target_path.trim_end_matches('/');
+                        if spec.extract_subdir.is_some() || base.is_empty() {
+                            format!("/{rel}")
+                        } else {
+                            format!("{base}/{rel}")
+                        }
                     };
 
-                    let base = spec.target_path.trim_end_matches('/');
-                    let dest = if spec.extract_subdir.is_some() || base.is_empty() {
-                        format!("/{rel}")
-                    } else {
-                        format!("{base}/{rel}")
-                    };
+                    if (spec.id == "hbmenu" || spec.id == "kaihen")
+                        && dest == "/hbmenu.nro"
+                        && default_kanso
+                    {
+                        dest = String::from("/switch/hbmenu/hbmenu.nro");
+                    }
 
                     if preserved.iter().any(|(p, _)| p == &dest) {
                         continue;
@@ -243,7 +264,7 @@ pub fn install_packages(
                     let mut file_bytes = Vec::new();
                     entry
                         .read_to_end(&mut file_bytes)
-                        .map_err(|e| format!("Extract {rel}: {e}"))?;
+                        .map_err(|e| format!("Extract {dest}: {e}"))?;
                     backend.write_file_bytes(&dest, &file_bytes)?;
                 }
             }
@@ -600,6 +621,67 @@ mod tests {
             .is_file());
         let ini = std::fs::read_to_string(sd_dir.join("nx2-flow/0100000011d90000/mods.ini")).unwrap();
         assert!(ini.contains("romfs:all = Resaturated"));
+
+        let _ = std::fs::remove_dir_all(&sd_dir);
+        let _ = std::fs::remove_dir_all(&work_dir);
+    }
+
+    #[test]
+    fn hbmenu_update_respects_default_launcher_flag() {
+        let sd_dir = temp_dir("hbmenu_sd");
+        let work_dir = temp_dir("hbmenu_zip");
+        let zip_path = work_dir.join("kaihen.zip");
+        let zip_bytes = make_zip(&[
+            ("sdcard/hbmenu.nro", b"NEW_HBMENU"),
+            ("sdcard/kaihen/bin/hen/main", b"HEN"),
+        ]);
+        std::fs::write(&zip_path, &zip_bytes).unwrap();
+
+        let reg = load_bundled_registry().unwrap();
+        let mut backend = SdCardBackend::open(&sd_dir).unwrap();
+        let mut local_overrides = HashMap::new();
+        local_overrides.insert(String::from("hbmenu"), zip_path);
+
+        // Without Kanso as default launcher, updates /hbmenu.nro directly
+        install_packages(
+            &mut backend,
+            &reg,
+            &InstallOptions {
+                selected_ids: vec![String::from("hbmenu")],
+                set_default_launcher: false,
+                kaihen_entrypoint: KaiHenEntrypoint::SdUpdateOnly,
+                local_kanso_nro: None,
+                export_dir: None,
+                local_overrides: local_overrides.clone(),
+            },
+            |_| {},
+        )
+        .unwrap();
+        assert_eq!(std::fs::read(sd_dir.join("hbmenu.nro")).unwrap(), b"NEW_HBMENU");
+
+        // With Kanso as default launcher, preserves /hbmenu.nro and writes /switch/hbmenu/hbmenu.nro
+        std::fs::create_dir_all(sd_dir.join("kanso")).unwrap();
+        std::fs::write(sd_dir.join("hbmenu.nro"), b"KANSO_DEFAULT").unwrap();
+        std::fs::write(sd_dir.join("kanso/.default_launcher"), b"1\n").unwrap();
+        install_packages(
+            &mut backend,
+            &reg,
+            &InstallOptions {
+                selected_ids: vec![String::from("hbmenu")],
+                set_default_launcher: false,
+                kaihen_entrypoint: KaiHenEntrypoint::SdUpdateOnly,
+                local_kanso_nro: None,
+                export_dir: None,
+                local_overrides,
+            },
+            |_| {},
+        )
+        .unwrap();
+        assert_eq!(std::fs::read(sd_dir.join("hbmenu.nro")).unwrap(), b"KANSO_DEFAULT");
+        assert_eq!(
+            std::fs::read(sd_dir.join("switch/hbmenu/hbmenu.nro")).unwrap(),
+            b"NEW_HBMENU"
+        );
 
         let _ = std::fs::remove_dir_all(&sd_dir);
         let _ = std::fs::remove_dir_all(&work_dir);
