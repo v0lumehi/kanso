@@ -68,6 +68,7 @@ enum {
     OP_GetObjectPropValue       = 0x9803,
     OP_SetObjectPropValue       = 0x9804,
     OP_GetObjectPropList        = 0x9805,
+    OP_SendObjectPropList       = 0x9808,
     OP_GetObjectReferences      = 0x9810,
     OP_SetObjectReferences      = 0x9811,
     OP_AndroidGetPartialObject64 = 0x95C1,
@@ -980,7 +981,7 @@ static int op_send_object(const req_t *rq, resp_t *rs)
     bool ok = (r == TP_OK) && f.fd >= 0 && !f.err && !res.sink_failed && res.complete;
     if (f.fd >= 0) {
         /* Trim the pre-allocation if the host sent less than announced. */
-        if (r == TP_OK && !res.sink_failed && res.got != hint && ftruncate(f.fd, (off_t)res.got) != 0) ok = false;
+        if (r == TP_OK && !res.sink_failed && hint != LEN_UNKNOWN && res.got != hint && ftruncate(f.fd, (off_t)res.got) != 0) ok = false;
         if (ok && fsync(f.fd) != 0) ok = false;
         if (close(f.fd) != 0) ok = false;
     }
@@ -1300,7 +1301,7 @@ static bool has_data_out(uint16_t code)
 {
     return code == OP_SendObjectInfo || code == OP_SendObject || code == OP_SetObjectPropValue ||
            code == OP_SetObjectReferences || code == OP_SetDevicePropValue ||
-           code == OP_AndroidSendPartialObject;
+           code == OP_SendObjectPropList || code == OP_AndroidSendPartialObject;
 }
 
 static int send_response(const req_t *rq, const resp_t *rs)
@@ -1384,8 +1385,8 @@ void mtp_run(void)
         op_fn fn = lookup_op(rq.code);
 
         if (!fn) {
+            r = has_data_out(rq.code) ? drain_data() : TP_OK;
             rs.code = RC_OperationNotSupported;
-            r = TP_OK;
         } else if (!g_session_open && rq.code != OP_GetDeviceInfo && rq.code != OP_OpenSession) {
             r = has_data_out(rq.code) ? drain_data() : TP_OK;
             rs.code = RC_SessionNotOpen;

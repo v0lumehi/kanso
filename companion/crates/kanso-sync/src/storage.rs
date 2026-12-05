@@ -3,7 +3,7 @@ use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
 use futures_lite::future::block_on;
-use nusb::transfer::{ControlOut, ControlType, Recipient, RequestBuffer};
+use nusb::transfer::{RequestBuffer, TransferError};
 use nusb::Interface;
 
 pub const SWITCH_MTP_VID: u16 = 0x057E;
@@ -295,10 +295,11 @@ impl UsbMtpBackend {
                             match ep.direction() {
                                 nusb::transfer::Direction::In => {
                                     bulk_in = Some(ep.address());
-                                    mps = ep.max_packet_size().max(512);
+                                    mps = mps.max(ep.max_packet_size());
                                 }
                                 nusb::transfer::Direction::Out => {
                                     bulk_out = Some(ep.address());
+                                    mps = mps.max(ep.max_packet_size());
                                 }
                             }
                         }
@@ -333,43 +334,45 @@ impl UsbMtpBackend {
             dir_entries: HashMap::new(),
         };
 
-        // Best-effort clear halts / open MTP session
-        let _ = client.intf.control_out(ControlOut {
-            control_type: ControlType::Standard,
-            recipient: Recipient::Device,
-            request: 0x01,
-            value: 0,
-            index: 0,
-            data: &[],
-        });
+        // Clear any leftover endpoint halts from an interrupted session before opening MTP
+        let _ = client.intf.clear_halt(client.ep_in);
+        let _ = client.intf.clear_halt(client.ep_out);
 
         client.cmd(0x1002, &[1])?;
         let (ct, code, _) = client.recv()?;
-        if ct != 3 || code != 0x2001 {
+        if ct != 3 || (code != 0x2001 && code != 0x201E) {
             return Err(format!("MTP OpenSession failed: ct={ct} code={code:#06x}"));
         }
         Ok(client)
     }
 
+    fn clear_if_stall(&self, endpoint: u8, err: TransferError) -> TransferError {
+        if err == TransferError::Stall {
+            let _ = self.intf.clear_halt(endpoint);
+        }
+        err
+    }
+
+    fn submit_out_chunk(
+        &self,
+        q: &mut nusb::transfer::Queue<Vec<u8>>,
+        chunk: Vec<u8>,
+    ) -> Result<(), String> {
+        q.submit(chunk);
+        let comp = block_on(q.next_complete());
+        comp.status
+            .map_err(|e| format!("USB bulk write failed: {}", self.clear_if_stall(self.ep_out, e)))
+    }
+
     fn write_bulk(&self, data: &[u8]) -> Result<(), String> {
+        let mut q = self.intf.bulk_out_queue(self.ep_out);
         let mut off = 0usize;
         while off < data.len() {
-            let end = (off + 262_144).min(data.len());
-            let mut q = self.intf.bulk_out_queue(self.ep_out);
-            q.submit(data[off..end].to_vec());
-            let comp = block_on(q.next_complete());
-            comp.status
-                .map_err(|e| format!("USB bulk write failed: {e}"))?;
+            let end = (off + 1_048_576).min(data.len());
+            self.submit_out_chunk(&mut q, data[off..end].to_vec())?;
             off = end;
         }
         Ok(())
-    }
-
-    fn write_zlp(&self) -> Result<(), String> {
-        let mut q = self.intf.bulk_out_queue(self.ep_out);
-        q.submit(Vec::new());
-        let comp = block_on(q.next_complete());
-        comp.status.map_err(|e| format!("USB ZLP write failed: {e}"))
     }
 
     fn recv(&self) -> Result<(u16, u16, Vec<u8>), String> {
@@ -377,7 +380,7 @@ impl UsbMtpBackend {
         q.submit(RequestBuffer::new(262_144));
         let comp = block_on(q.next_complete());
         comp.status
-            .map_err(|e| format!("USB bulk read failed: {e}"))?;
+            .map_err(|e| format!("USB bulk read failed: {}", self.clear_if_stall(self.ep_in, e)))?;
         let first = comp.data;
         if first.len() < 12 {
             return Err(format!("Short MTP header: {} bytes", first.len()));
@@ -388,11 +391,10 @@ impl UsbMtpBackend {
         let mut full = Vec::with_capacity(total.min(8 * 1024 * 1024));
         full.extend_from_slice(&first);
         while full.len() < total {
-            let mut q2 = self.intf.bulk_in_queue(self.ep_in);
-            q2.submit(RequestBuffer::new(262_144));
-            let c2 = block_on(q2.next_complete());
+            q.submit(RequestBuffer::new(262_144));
+            let c2 = block_on(q.next_complete());
             c2.status
-                .map_err(|e| format!("USB bulk read chunk failed: {e}"))?;
+                .map_err(|e| format!("USB bulk read chunk failed: {}", self.clear_if_stall(self.ep_in, e)))?;
             if c2.data.is_empty() {
                 break;
             }
@@ -463,19 +465,29 @@ impl UsbMtpBackend {
         buf
     }
 
-    fn build_prop_list(name: &str) -> Vec<u8> {
-        let utf16: Vec<u16> = name.encode_utf16().collect();
-        let mut buf = Vec::with_capacity(16 + utf16.len() * 2);
-        buf.extend_from_slice(&1u32.to_le_bytes()); // NumberOfElements
-        buf.extend_from_slice(&0u32.to_le_bytes()); // ObjectHandle
-        buf.extend_from_slice(&0xDC07u16.to_le_bytes()); // ObjectFileName
-        buf.extend_from_slice(&0xFFFFu16.to_le_bytes()); // String
-        buf.push((utf16.len() + 1) as u8);
-        for cu in utf16 {
-            buf.extend_from_slice(&cu.to_le_bytes());
+    fn read_full_or_eof(reader: &mut dyn Read, buf: &mut [u8]) -> Result<usize, String> {
+        let mut filled = 0usize;
+        while filled < buf.len() {
+            match reader.read(&mut buf[filled..]) {
+                Ok(0) => break,
+                Ok(n) => filled += n,
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(e) => return Err(format!("Read stream failed: {e}")),
+            }
         }
-        buf.extend_from_slice(&0u16.to_le_bytes());
-        buf
+        Ok(filled)
+    }
+
+    fn mtp_send_sizes(size: u64) -> (u32, u32) {
+        if size <= u32::MAX as u64 - 13 {
+            (size as u32, (12 + size) as u32)
+        } else {
+            (0xFFFF_FFFF, 0xFFFF_FFFF)
+        }
+    }
+
+    fn mtp_needs_zlp(size: u64, max_packet: usize) -> bool {
+        (12 + size) % max_packet.max(512) as u64 == 0
     }
 
     fn ls_handle(&mut self, parent: u32) -> Result<&HashMap<String, DirEntryInfo>, String> {
@@ -740,37 +752,18 @@ impl StorageBackend for UsbMtpBackend {
             self.delete_handle(parent_h, name, existing.handle)?;
         }
 
-        let hdr_len: u32 = if size < 0xFFFF_FFFF {
-            let tid = self.cmd(0x100C, &[STORAGE_ID, parent_h])?;
-            let obj = Self::build_obj_info(parent_h, name, 0x3000, size as u32);
-            self.send_data(0x100C, tid, &obj)?;
-            let (ct, code, _) = self.recv()?;
-            if ct != 3 || code != 0x2001 {
-                return Err(format!("SendObjectInfo {norm} failed: {code:#06x}"));
-            }
-            (12 + size) as u32
-        } else {
-            let hi = ((size >> 32) & 0xFFFF_FFFF) as u32;
-            let lo = (size & 0xFFFF_FFFF) as u32;
-            let tid = self.cmd(0x9808, &[STORAGE_ID, parent_h, 0x3000, hi, lo])?;
-            let props = Self::build_prop_list(name);
-            self.send_data(0x9808, tid, &props)?;
-            let (ct, code, _) = self.recv()?;
-            if ct != 3 || code != 0x2001 {
-                let tid_fb = self.cmd(0x100C, &[STORAGE_ID, parent_h])?;
-                let obj = Self::build_obj_info(parent_h, name, 0x3000, 0xFFFF_FFFF);
-                self.send_data(0x100C, tid_fb, &obj)?;
-                let (ct_f, code_f, _) = self.recv()?;
-                if ct_f != 3 || code_f != 0x2001 {
-                    return Err(format!("SendObjectInfo >4GiB {norm} failed: {code_f:#06x}"));
-                }
-            }
-            0xFFFF_FFFF
-        };
+        let (obj_size32, hdr_len) = Self::mtp_send_sizes(size);
+        let tid = self.cmd(0x100C, &[STORAGE_ID, parent_h])?;
+        let obj = Self::build_obj_info(parent_h, name, 0x3000, obj_size32);
+        self.send_data(0x100C, tid, &obj)?;
+        let (ct, code, _) = self.recv()?;
+        if ct != 3 || code != 0x2001 {
+            return Err(format!("SendObjectInfo {norm} failed: {code:#06x}"));
+        }
 
         let tid2 = self.cmd(0x100D, &[])?;
         let mut sent = 0u64;
-        let chunk_sz = 262_144usize;
+        let chunk_sz = 1_048_576usize;
         let mut buf = vec![0u8; chunk_sz];
 
         // Pack 12-byte MTP Data header together with first file chunk
@@ -779,21 +772,18 @@ impl StorageBackend for UsbMtpBackend {
         buf[6..8].copy_from_slice(&0x100Du16.to_le_bytes());
         buf[8..12].copy_from_slice(&tid2.to_le_bytes());
 
-        let first_read = reader
-            .read(&mut buf[12..])
-            .map_err(|e| format!("Read stream failed: {e}"))?;
-        self.write_bulk(&buf[..12 + first_read])?;
+        let first_read = Self::read_full_or_eof(reader, &mut buf[12..])?;
+        let mut out_q = self.intf.bulk_out_queue(self.ep_out);
+        self.submit_out_chunk(&mut out_q, buf[..12 + first_read].to_vec())?;
         sent += first_read as u64;
         on_progress(sent, size);
 
         while sent < size {
-            let n = reader
-                .read(&mut buf)
-                .map_err(|e| format!("Read stream failed: {e}"))?;
+            let n = Self::read_full_or_eof(reader, &mut buf)?;
             if n == 0 {
                 break;
             }
-            self.write_bulk(&buf[..n])?;
+            self.submit_out_chunk(&mut out_q, buf[..n].to_vec())?;
             sent += n as u64;
             on_progress(sent, size);
         }
@@ -802,10 +792,10 @@ impl StorageBackend for UsbMtpBackend {
             return Err(format!("Short read during MTP upload: {sent} != {size}"));
         }
 
-        let mps = self.max_packet.max(512) as u64;
-        if (12 + size) % mps == 0 || (12 + size) % 512 == 0 {
-            let _ = self.write_zlp();
+        if Self::mtp_needs_zlp(size, self.max_packet) {
+            let _ = self.submit_out_chunk(&mut out_q, Vec::new());
         }
+        drop(out_q);
 
         let (ct2, code2, _) = self.recv()?;
         if ct2 != 3 || code2 != 0x2001 {
@@ -840,5 +830,55 @@ mod tests {
             .map(|c| u16::from_le_bytes([c[0], c[1]]))
             .collect();
         assert_eq!(String::from_utf16(&decoded).unwrap(), name);
+    }
+
+    #[test]
+    fn mtp_send_sizes_handles_4gib_boundary_without_overflow() {
+        assert_eq!(UsbMtpBackend::mtp_send_sizes(1234), (1234, 1246));
+        assert_eq!(
+            UsbMtpBackend::mtp_send_sizes(u32::MAX as u64 - 13),
+            (u32::MAX - 13, u32::MAX - 1)
+        );
+        assert_eq!(
+            UsbMtpBackend::mtp_send_sizes(u32::MAX as u64 - 12),
+            (0xFFFF_FFFF, 0xFFFF_FFFF)
+        );
+        assert_eq!(
+            UsbMtpBackend::mtp_send_sizes(18 * 1024 * 1024 * 1024u64),
+            (0xFFFF_FFFF, 0xFFFF_FFFF)
+        );
+    }
+
+    #[test]
+    fn mtp_needs_zlp_uses_actual_endpoint_max_packet_size() {
+        // 500 + 12 = 512: needs ZLP on USB 2.0 (512B), NOT on USB 3.0 (1024B)
+        assert!(UsbMtpBackend::mtp_needs_zlp(500, 512));
+        assert!(!UsbMtpBackend::mtp_needs_zlp(500, 1024));
+        // 1012 + 12 = 1024: needs ZLP on both
+        assert!(UsbMtpBackend::mtp_needs_zlp(1012, 1024));
+    }
+
+    #[test]
+    fn read_full_or_eof_coalesces_short_reads() {
+        struct ShortReader<'a>(&'a [u8], usize);
+        impl<'a> std::io::Read for ShortReader<'a> {
+            fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
+                if self.1 >= self.0.len() {
+                    return Ok(0);
+                }
+                let take = 3.min(out.len()).min(self.0.len() - self.1);
+                out[..take].copy_from_slice(&self.0[self.1..self.1 + take]);
+                self.1 += take;
+                Ok(take)
+            }
+        }
+        let mut r = ShortReader(b"abcdefghij", 0);
+        let mut buf = [0u8; 8];
+        let n1 = UsbMtpBackend::read_full_or_eof(&mut r, &mut buf).unwrap();
+        assert_eq!(n1, 8);
+        assert_eq!(&buf, b"abcdefgh");
+        let n2 = UsbMtpBackend::read_full_or_eof(&mut r, &mut buf).unwrap();
+        assert_eq!(n2, 2);
+        assert_eq!(&buf[..n2], b"ij");
     }
 }

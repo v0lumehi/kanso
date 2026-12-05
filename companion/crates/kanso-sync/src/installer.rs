@@ -899,7 +899,7 @@ mod tests {
         kanso_nro[aset_off + 0x20..aset_off + 0x28].copy_from_slice(&0x4000u64.to_le_bytes());
         let nacp_off = aset_off + 0x38;
         kanso_nro[nacp_off..nacp_off + 5].copy_from_slice(b"Kanso");
-        kanso_nro[nacp_off + 0x3060..nacp_off + 0x3065].copy_from_slice(b"0.1.0");
+        kanso_nro[nacp_off + 0x3060..nacp_off + 0x3065].copy_from_slice(b"0.1.1");
         std::fs::write(sd_dir.join("switch/kanso/kanso.nro"), &kanso_nro).unwrap();
 
         let mut melon_nro = kanso_nro.clone();
@@ -923,7 +923,7 @@ mod tests {
         let mut backend = SdCardBackend::open(&sd_dir).unwrap();
         let pre = inspect_preflight(&mut backend);
         let kanso_rec = pre.installed.packages.iter().find(|r| r.id == "kanso").unwrap();
-        assert_eq!(kanso_rec.version, "0.1.0");
+        assert_eq!(kanso_rec.version, "0.1.1");
         let melon_rec = pre.installed.packages.iter().find(|r| r.id == "melonds").unwrap();
         assert_eq!(melon_rec.version, "0.8.3-s2-test.1");
 

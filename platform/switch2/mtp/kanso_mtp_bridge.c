@@ -69,7 +69,7 @@ void kanso_usb_mtp_set_enabled(bool enabled) {
     tp_set_serial(g_mtp_serial);
     tp_set_stop_flag(&g_mtp_stop);
 
-    static const char k_version[] = "Kanso 0.1.0";
+    static const char k_version[] = "Kanso 0.1.1";
     mtp_config_t cfg = {
         .root_path = "sdmc:/",
         .storage_desc = "SD Card",

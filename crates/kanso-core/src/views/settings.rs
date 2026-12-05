@@ -98,7 +98,7 @@ pub fn draw_settings_page(
         fonts,
         card_rect,
         &[
-            ("Version", "0.1.0"),
+            ("Version", "0.1.1"),
             ("Output", res_str.as_str()),
             ("Library", count_str.as_str()),
         ],

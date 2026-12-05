@@ -243,7 +243,7 @@ mod tests {
             packages: vec![
                 InstalledRecord {
                     id: String::from("kanso"),
-                    version: String::from("0.1.0"),
+                    version: String::from("0.1.1"),
                     nacp_version: None,
                     requires_reboot: false,
                 },
@@ -275,7 +275,7 @@ mod tests {
         };
         let updates = diff_updates(&reg, &installed);
         let kanso = updates.iter().find(|u| u.spec.id == "kanso").unwrap();
-        assert!(!kanso.needs_update, "kanso 0.1.0 matches release 0.1.0");
+        assert!(!kanso.needs_update, "kanso 0.1.1 matches release 0.1.1");
         for id in ["hbmenu", "mgba", "melonds"] {
             let item = updates.iter().find(|u| u.spec.id == id).unwrap();
             assert!(!item.needs_update, "{id} NACP alias should match latest release");
