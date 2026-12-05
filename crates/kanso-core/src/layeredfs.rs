@@ -121,6 +121,24 @@ pub fn set_kanso_as_default(fs: &dyn PlatformFs) -> Result<String, String> {
     Ok(String::from("Kanso set as default launcher (/hbmenu.nro)"))
 }
 
+pub fn sync_default_launcher_if_needed(fs: &dyn PlatformFs) {
+    if !fs.exists(DEFAULT_MARKER_PATH) || !fs.exists(KANSO_NRO_PATH) {
+        return;
+    }
+    let differs = !fs.exists(HBMENU_ROOT_PATH)
+        || fs.read_range(KANSO_NRO_PATH, 0, 256) != fs.read_range(HBMENU_ROOT_PATH, 0, 256)
+        || fs.read_range(KANSO_NRO_PATH, 0x20_0000, 1024)
+            != fs.read_range(HBMENU_ROOT_PATH, 0x20_0000, 1024);
+    if !differs {
+        return;
+    }
+    if let Some(kanso_bytes) = fs.read_file(KANSO_NRO_PATH) {
+        if kanso_bytes.len() >= 0x80 && &kanso_bytes[0x10..0x14] == b"NRO0" {
+            let _ = fs.write_file(HBMENU_ROOT_PATH, &kanso_bytes);
+        }
+    }
+}
+
 pub fn restore_hbmenu_default(fs: &dyn PlatformFs) -> Result<String, String> {
     let mut restored_original = false;
     if fs.exists(HBMENU_BACKUP_PATH) {
@@ -580,6 +598,13 @@ mod tests {
         assert!(is_kanso_default_launcher(&fs));
         assert_eq!(fs.read_file("/hbmenu.nro").unwrap()[0x20], 0x77);
         assert_eq!(fs.read_file("/switch/hbmenu/hbmenu.nro").unwrap()[0x20], 0x11);
+
+        // Simulate updating /switch/kanso/kanso.nro -> sync_default_launcher_if_needed refreshes /hbmenu.nro
+        let mut updated = fs.read_file("/switch/kanso/kanso.nro").unwrap();
+        updated[0x20] = 0x99;
+        fs.write_file("/switch/kanso/kanso.nro", &updated);
+        sync_default_launcher_if_needed(&fs);
+        assert_eq!(fs.read_file("/hbmenu.nro").unwrap()[0x20], 0x99);
 
         restore_hbmenu_default(&fs).unwrap();
         assert!(!is_kanso_default_launcher(&fs));

@@ -1262,10 +1262,19 @@ def main():
                     f"USB Uploaded /switch/kanso/kanso.nro ({len(nro_data)} bytes, sha256={sha16})"
                 )
                 if mtp.resolve("/kanso/.default_launcher") is not None:
-                    mtp.upload_file("/", "hbmenu.nro", nro_data)
-                    print(
-                        f"USB Uploaded /hbmenu.nro ({len(nro_data)} bytes, sha256={sha16}) (default launcher synced)"
-                    )
+                    hb_root = mtp.resolve("/hbmenu.nro")
+                    if hb_root is None:
+                        print(
+                            "WARN /hbmenu.nro is missing on SD root (NS2xUSBDirect MTP blocks creating /hbmenu.nro). "
+                            "Copy /switch/kanso/kanso.nro -> /hbmenu.nro (or /switch/hbmenu/hbmenu.nro -> /hbmenu.nro) "
+                            "or launch Kanso once to restore it.",
+                            file=sys.stderr,
+                        )
+                    else:
+                        print(
+                            "NOTE Default launcher is enabled; launch Kanso once from /switch/kanso/kanso.nro "
+                            "to auto-sync /hbmenu.nro."
+                        )
 
 
 if __name__ == "__main__":

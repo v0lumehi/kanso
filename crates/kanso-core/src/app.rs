@@ -9,7 +9,8 @@ use crate::font::FontAtlas;
 use crate::image::RgbaImage;
 use crate::layeredfs::{
     is_kanso_default_launcher, launch_game, load_settings, restore_hbmenu_default,
-    restore_previous, save_settings, set_kanso_as_default, KansoSettings, LaunchMode,
+    restore_previous, save_settings, set_kanso_as_default, sync_default_launcher_if_needed,
+    KansoSettings, LaunchMode,
 };
 use crate::library::{
     is_emulator_tool, load_cover_or_placeholder, preview_sample_library, preview_sample_tools,
@@ -185,6 +186,7 @@ impl KansoApp {
         let _ = restore_previous(fs);
 
         let settings = load_settings(fs);
+        sync_default_launcher_if_needed(fs);
         let kanso_is_default = is_kanso_default_launcher(fs);
         let modal = if fs.exists("/switch/kanso/kanso.nro")
             && !settings.default_prompted
