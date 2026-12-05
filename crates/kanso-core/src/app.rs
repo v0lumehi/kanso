@@ -79,6 +79,21 @@ pub enum ModalState {
     },
 }
 
+#[derive(Copy, Clone, Debug, Default)]
+struct TouchGesture {
+    active: bool,
+    start_x: f32,
+    start_y: f32,
+    last_x: f32,
+    last_y: f32,
+    max_dist: f32,
+    vel_x: f32,
+    vel_y: f32,
+    dragging: bool,
+    drag_start_pos: f32,
+    drag_start_scroll: f32,
+}
+
 pub struct KansoApp {
     pub games: Vec<GameEntry>,
     pub tools: Vec<GameEntry>,
@@ -94,6 +109,10 @@ pub struct KansoApp {
     pub apps_filter: AppsFilter,
     pub apps_selected: usize,
     apps_cols: usize,
+    apps_scroll_y: Option<f32>,
+    apps_last_scroll: f32,
+    apps_max_scroll: f32,
+    touch_gesture: TouchGesture,
     pub modal: Option<ModalState>,
     pub game_tab: GameTab,
     pub game_row: usize,
@@ -175,6 +194,10 @@ impl KansoApp {
             apps_filter: AppsFilter::All,
             apps_selected: 0,
             apps_cols: 5,
+            apps_scroll_y: None,
+            apps_last_scroll: 0.0,
+            apps_max_scroll: 0.0,
+            touch_gesture: TouchGesture::default(),
             modal,
             game_tab: GameTab::Overview,
             game_row: 0,
@@ -292,10 +315,17 @@ impl KansoApp {
 
     pub fn update(&mut self, input: &FrameInput, fs: &dyn PlatformFs, sys: &dyn PlatformSys) {
         let dt = input.dt.clamp(0.001, 0.05);
-        self.row_offset.step(dt);
+        let (vw, vh) = virtual_canvas(input.width, input.height, input.is_handheld);
+        let actively_scrubbing_home = self.touch_gesture.active
+            && self.touch_gesture.dragging
+            && self.screen == Screen::Home
+            && self.modal.is_none();
+        if !actively_scrubbing_home {
+            self.row_offset.step(dt);
+            self.cover_flow_pos.step(dt);
+        }
         self.art_fade.step(dt);
         self.focus_scale.step(dt);
-        self.cover_flow_pos.step(dt);
         if self.mode_toggle_cooldown > 0.0 {
             self.mode_toggle_cooldown = (self.mode_toggle_cooldown - dt).max(0.0);
         }
@@ -315,6 +345,8 @@ impl KansoApp {
         for &ev in &input.events {
             self.handle_action(ev, fs, sys);
         }
+
+        let (released_tap, released_swipe) = self.process_touch_input(dt, vw, vh, input);
 
         enum UnpackDoneAction {
             Success {
@@ -427,7 +459,6 @@ impl KansoApp {
         }
 
         // Virtual coordinate space: responsive 1536x864 Handheld / 1920x1080+ Docked TV
-        let (vw, vh) = virtual_canvas(input.width, input.height, input.is_handheld);
         self.draw_list.clear(vw, vh);
 
         let mut home_hits = None;
@@ -484,8 +515,11 @@ impl KansoApp {
                     &self.tool_textures,
                     self.apps_filter,
                     self.apps_selected,
+                    self.apps_scroll_y,
                 );
                 self.apps_cols = hits.cols.max(1);
+                self.apps_last_scroll = hits.current_scroll;
+                self.apps_max_scroll = hits.max_scroll;
                 apps_hits = Some(hits);
             }
             Screen::GamePage => {
@@ -525,12 +559,20 @@ impl KansoApp {
 
         let modal_hits = self.draw_active_modal();
 
-        if let Some((tx_raw, ty_raw)) = input.tap {
-            let sx = vw / input.width.max(1.0);
-            let sy = vh / input.height.max(1.0);
-            let tx = tx_raw * sx;
-            let ty = ty_raw * sy;
-            self.handle_tap(tx, ty, modal_hits, home_hits, flow_hits, apps_hits, game_hits, settings_hits, fs, sys);
+        if let Some((start_x, _start_y, dx, dy, vx, _vy)) = released_swipe {
+            self.handle_swipe_release(vw, vh, start_x, dx, dy, vx);
+        } else {
+            let tap_pt = released_tap.or_else(|| {
+                input.tap.map(|(rx, ry)| {
+                    (
+                        rx * (vw / input.width.max(1.0)),
+                        ry * (vh / input.height.max(1.0)),
+                    )
+                })
+            });
+            if let Some((tx, ty)) = tap_pt {
+                self.handle_tap(tx, ty, modal_hits, home_hits, flow_hits, apps_hits, game_hits, settings_hits, fs, sys);
+            }
         }
 
         if self.show_fps {
@@ -565,7 +607,7 @@ impl KansoApp {
                 &mut self.draw_list,
                 &mut self.fonts,
                 "Set Kanso as Default Launcher?",
-                "FIRST LAUNCH  ·  REVERSIBLE ANY TIME",
+                "",
                 "Sets Kanso as /hbmenu.nro so Album and exiting emulators return straight here. Original hbmenu stays accessible in Apps and can be restored with one click in Settings.",
                 &[
                     ("Set as Default", true, false),
@@ -1040,29 +1082,34 @@ impl KansoApp {
                 match action {
                     InputAction::Left => {
                         if pos > 0 {
+                            self.apps_scroll_y = None;
                             self.apps_selected = visible[pos - 1];
                         }
                     }
                     InputAction::Right => {
                         if pos + 1 < visible.len() {
+                            self.apps_scroll_y = None;
                             self.apps_selected = visible[pos + 1];
                         }
                     }
                     InputAction::Up => {
                         let cols = self.apps_cols.max(1);
                         if pos >= cols {
+                            self.apps_scroll_y = None;
                             self.apps_selected = visible[pos - cols];
                         }
                     }
                     InputAction::Down => {
                         let cols = self.apps_cols.max(1);
                         if !visible.is_empty() {
+                            self.apps_scroll_y = None;
                             let next = (pos + cols).min(visible.len() - 1);
                             self.apps_selected = visible[next];
                         }
                     }
                     InputAction::PrevTab | InputAction::NextTab => {
                         if self.mode_toggle_cooldown <= 0.0 {
+                            self.apps_scroll_y = None;
                             self.apps_filter = self.apps_filter.toggle();
                             self.mode_toggle_cooldown = 0.20;
                             let new_vis = self.visible_app_indices();
@@ -1157,6 +1204,178 @@ impl KansoApp {
             })
             .map(|(i, _)| i)
             .collect()
+    }
+
+    fn home_drag_stride(&self, vw: f32, vh: f32) -> f32 {
+        match self.home_mode {
+            HomeMode::CoverFlow => {
+                let compact = vh < 960.0;
+                let raw_w = (vw * 0.44).clamp(460.0, 820.0);
+                let cover_h = (raw_w * 9.0 / 16.0).min(if compact { vh * 0.39 } else { vh * 0.44 });
+                let cover_w = cover_h * 16.0 / 9.0;
+                (cover_w * 0.64).max(160.0)
+            }
+            HomeMode::ConsoleHome => 444.0,
+        }
+    }
+
+    #[allow(clippy::type_complexity)]
+    fn process_touch_input(
+        &mut self,
+        dt: f32,
+        vw: f32,
+        vh: f32,
+        input: &FrameInput,
+    ) -> (Option<(f32, f32)>, Option<(f32, f32, f32, f32, f32, f32)>) {
+        let touch_virt = input.touch.map(|(rx, ry)| {
+            (
+                rx * (vw / input.width.max(1.0)),
+                ry * (vh / input.height.max(1.0)),
+            )
+        });
+
+        match (self.touch_gesture.active, touch_virt) {
+            (false, Some((x, y))) => {
+                let start_pos = match self.home_mode {
+                    HomeMode::CoverFlow => self.cover_flow_pos.value,
+                    HomeMode::ConsoleHome => self.row_offset.current,
+                };
+                self.touch_gesture = TouchGesture {
+                    active: true,
+                    start_x: x,
+                    start_y: y,
+                    last_x: x,
+                    last_y: y,
+                    max_dist: 0.0,
+                    vel_x: 0.0,
+                    vel_y: 0.0,
+                    dragging: false,
+                    drag_start_pos: start_pos,
+                    drag_start_scroll: self.apps_scroll_y.unwrap_or(self.apps_last_scroll),
+                };
+                (None, None)
+            }
+            (true, Some((x, y))) => {
+                let step_dx = x - self.touch_gesture.last_x;
+                let step_dy = y - self.touch_gesture.last_y;
+                self.touch_gesture.last_x = x;
+                self.touch_gesture.last_y = y;
+
+                let dx = x - self.touch_gesture.start_x;
+                let dy = y - self.touch_gesture.start_y;
+                let dist_sq = dx * dx + dy * dy;
+                if dist_sq > self.touch_gesture.max_dist {
+                    self.touch_gesture.max_dist = dist_sq;
+                }
+                if dt > 0.0005 {
+                    self.touch_gesture.vel_x = self.touch_gesture.vel_x * 0.45 + (step_dx / dt) * 0.55;
+                    self.touch_gesture.vel_y = self.touch_gesture.vel_y * 0.45 + (step_dy / dt) * 0.55;
+                }
+                if self.touch_gesture.max_dist > 18.0 * 18.0 {
+                    self.touch_gesture.dragging = true;
+                }
+
+                if self.touch_gesture.dragging && self.modal.is_none() {
+                    if self.screen == Screen::Home && !self.games.is_empty() && dx.abs() > dy.abs() * 0.8 {
+                        let stride = self.home_drag_stride(vw, vh);
+                        let raw_pos = (self.touch_gesture.drag_start_pos - dx / stride)
+                            .clamp(-0.35, (self.games.len() - 1) as f32 + 0.35);
+                        match self.home_mode {
+                            HomeMode::CoverFlow => self.cover_flow_pos.set_immediate(raw_pos),
+                            HomeMode::ConsoleHome => self.row_offset.set_immediate(raw_pos),
+                        }
+                        let snapped = ((raw_pos.max(0.0) + 0.5) as usize).min(self.games.len() - 1);
+                        if snapped != self.selected {
+                            self.prev_selected = self.selected;
+                            self.selected = snapped;
+                            self.art_fade.set_immediate(0.0);
+                            self.art_fade.set_target(1.0, console::MOTION_ARTWORK);
+                        }
+                    } else if self.screen == Screen::Apps && dy.abs() >= dx.abs() * 0.8 {
+                        let next_scroll = (self.touch_gesture.drag_start_scroll - dy)
+                            .clamp(0.0, self.apps_max_scroll);
+                        self.apps_scroll_y = Some(next_scroll);
+                    }
+                }
+                (None, None)
+            }
+            (true, None) => {
+                let g = self.touch_gesture;
+                self.touch_gesture.active = false;
+                self.touch_gesture.dragging = false;
+                if g.dragging {
+                    let dx = g.last_x - g.start_x;
+                    let dy = g.last_y - g.start_y;
+                    (None, Some((g.start_x, g.start_y, dx, dy, g.vel_x, g.vel_y)))
+                } else {
+                    (Some((g.last_x, g.last_y)), None)
+                }
+            }
+            (false, None) => (None, None),
+        }
+    }
+
+    fn handle_swipe_release(&mut self, vw: f32, vh: f32, start_x: f32, dx: f32, dy: f32, vx: f32) {
+        if self.modal.is_some() {
+            return;
+        }
+        if !matches!(self.screen, Screen::Home)
+            && start_x < 80.0
+            && dx > 120.0
+            && dx.abs() > dy.abs() * 1.4
+        {
+            self.screen = Screen::Home;
+            return;
+        }
+        match self.screen {
+            Screen::Home => {
+                if self.games.is_empty() {
+                    return;
+                }
+                let stride = self.home_drag_stride(vw, vh);
+                let cur_pos = match self.home_mode {
+                    HomeMode::CoverFlow => self.cover_flow_pos.value,
+                    HomeMode::ConsoleHome => self.row_offset.current,
+                };
+                let max_idx = (self.games.len() - 1) as isize;
+                let round_pos = |v: f32| -> isize {
+                    if v >= 0.0 {
+                        (v + 0.5) as isize
+                    } else {
+                        (v - 0.5) as isize
+                    }
+                };
+                let projected = round_pos(cur_pos - (vx * 0.14) / stride).clamp(0, max_idx);
+                let start_idx = round_pos(self.touch_gesture.drag_start_pos).clamp(0, max_idx);
+                let clamped = projected
+                    .clamp(start_idx - 3, start_idx + 3)
+                    .clamp(0, max_idx) as usize;
+                self.select_game(clamped, false);
+            }
+            Screen::GamePage => {
+                if dx.abs() > 80.0 && dx.abs() > dy.abs() * 1.4 {
+                    if dx < 0.0 {
+                        self.game_tab = self.game_tab.next();
+                    } else {
+                        self.game_tab = self.game_tab.prev();
+                    }
+                    self.game_row = 0;
+                }
+            }
+            Screen::Apps => {
+                if dx.abs() > 90.0 && dx.abs() > dy.abs() * 1.5 {
+                    self.apps_scroll_y = None;
+                    self.apps_filter = self.apps_filter.toggle();
+                    let vis = self.visible_app_indices();
+                    if !vis.contains(&self.apps_selected) {
+                        if let Some(&first) = vis.first() {
+                            self.apps_selected = first;
+                        }
+                    }
+                }
+            }
+            Screen::Settings => {}
+        }
     }
 
     fn toggle_default_launcher(&mut self, fs: &dyn PlatformFs) {
@@ -1880,5 +2099,55 @@ mod tests {
                 ..
             })
         ));
+    }
+
+    #[test]
+    fn touch_swipe_scrubs_cover_flow_without_triggering_tap_and_supports_edge_back() {
+        let fs = DummyFs { has_nx2_flow: false };
+        let sys = DummySys::new();
+        let mut app = KansoApp::new(&fs, &sys, true);
+        app.home_mode = HomeMode::CoverFlow;
+        assert_eq!(app.selected, 0);
+
+        // Drag finger horizontally left by >450px across 3 frames -> advances selection without opening modal/toast
+        let mut input = FrameInput::default();
+        input.touch = Some((1200.0, 420.0));
+        app.update(&input, &fs, &sys);
+        input.touch = Some((700.0, 425.0));
+        app.update(&input, &fs, &sys);
+        input.touch = None;
+        app.update(&input, &fs, &sys);
+        assert!(app.selected >= 1);
+        assert!(app.modal.is_none());
+
+        // Short tap (<18px) on centered card does trigger primary action / unpack modal on sample[4]
+        app.select_game(4, true);
+        input.touch = Some((960.0, 420.0));
+        app.update(&input, &fs, &sys);
+        input.touch = Some((965.0, 422.0));
+        app.update(&input, &fs, &sys);
+        input.touch = None;
+        app.update(&input, &fs, &sys);
+        assert!(matches!(app.modal, Some(ModalState::UnpackPrompt { .. })));
+
+        // Close modal, open GamePage, swipe horizontally -> Next tab, then left-edge swipe right -> Home
+        app.modal = None;
+        app.screen = Screen::GamePage;
+        assert_eq!(app.game_tab, GameTab::Overview);
+        input.touch = Some((1100.0, 500.0));
+        app.update(&input, &fs, &sys);
+        input.touch = Some((900.0, 505.0));
+        app.update(&input, &fs, &sys);
+        input.touch = None;
+        app.update(&input, &fs, &sys);
+        assert_eq!(app.game_tab, GameTab::Mods);
+
+        input.touch = Some((30.0, 500.0));
+        app.update(&input, &fs, &sys);
+        input.touch = Some((260.0, 510.0));
+        app.update(&input, &fs, &sys);
+        input.touch = None;
+        app.update(&input, &fs, &sys);
+        assert_eq!(app.screen, Screen::Home);
     }
 }

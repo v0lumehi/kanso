@@ -106,6 +106,9 @@ typedef struct {
     bool has_tap;
     float tap_x;
     float tap_y;
+    bool touch_down;
+    float touch_x;
+    float touch_y;
 } CFrameInput;
 
 extern void* kanso_create(const CFsVtable* fs_vt, const CSysVtable* sys_vt, const GlApi* gl);
@@ -616,19 +619,16 @@ int main(int argc, char* argv[]) {
             stick_dir_y = 0;
         }
 
-        // Touch release -> tap event (scaled from 1280x720 touch space to 1920x1080)
-        HidTouchScreenState touch_state;
-        bool has_tap = false;
-        float tap_x = 0.0f, tap_y = 0.0f;
-        if (hidGetTouchScreenStates(&touch_state, 1) > 0 && touch_state.count > 0) {
-            prev_touch_down = true;
-            last_touch_x = (float)touch_state.touches[0].x * ((float)cur_w / 1280.0f);
-            last_touch_y = (float)touch_state.touches[0].y * ((float)cur_h / 720.0f);
-        } else if (prev_touch_down) {
-            prev_touch_down = false;
-            has_tap = true;
-            tap_x = last_touch_x;
-            tap_y = last_touch_y;
+        // Continuous touch state (zero-init prevents stale stack counts; 0-sample polls keep current state)
+        HidTouchScreenState touch_state = {0};
+        if (hidGetTouchScreenStates(&touch_state, 1) > 0) {
+            if (touch_state.count > 0) {
+                prev_touch_down = true;
+                last_touch_x = (float)touch_state.touches[0].x * ((float)cur_w / 1280.0f);
+                last_touch_y = (float)touch_state.touches[0].y * ((float)cur_h / 720.0f);
+            } else {
+                prev_touch_down = false;
+            }
         }
 
         time_t now_t = time(NULL);
@@ -663,9 +663,12 @@ int main(int argc, char* argv[]) {
             .is_handheld = is_handheld,
             .events = events,
             .event_count = ev_count,
-            .has_tap = has_tap,
-            .tap_x = tap_x,
-            .tap_y = tap_y,
+            .has_tap = false,
+            .tap_x = 0.0f,
+            .tap_y = 0.0f,
+            .touch_down = prev_touch_down,
+            .touch_x = last_touch_x,
+            .touch_y = last_touch_y,
         };
         kanso_frame(ctx, &frame_in);
         eglSwapBuffers(display, surface);

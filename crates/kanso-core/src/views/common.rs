@@ -66,7 +66,7 @@ pub fn draw_top_bar(
             );
         }
         HomeMode::CoverFlow => {
-            let heading = "KANSO";
+            let heading = "YOUR GAMES";
             let hy = fonts.center_y_in(y, h, 26.0, FontWeight::SemiBold);
             dl.text_weighted(
                 heading,
@@ -76,7 +76,7 @@ pub fn draw_top_bar(
                 0.8,
                 FontWeight::SemiBold,
                 color::TEXT_PRIMARY,
-                220.0,
+                260.0,
                 1,
                 TextAlign::Left,
             );

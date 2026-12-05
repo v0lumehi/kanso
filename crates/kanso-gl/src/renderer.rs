@@ -382,6 +382,7 @@ impl GlRenderer {
                                 dl,
                                 gl_tex,
                                 tex_size,
+                                (sx, sy),
                                 *corners,
                                 *inv_w,
                                 *size,
@@ -390,7 +391,6 @@ impl GlRenderer {
                                 *opacity,
                                 *saturation,
                                 *brightness,
-                                0.28,
                             );
                         }
                     }
@@ -548,6 +548,7 @@ impl GlRenderer {
         dl: &DrawList,
         gl_tex: GLuint,
         tex_size: (u32, u32),
+        fb_scale: (f32, f32),
         corners: [(f32, f32); 4],
         inv_w: [f32; 4],
         size: (f32, f32),
@@ -556,7 +557,6 @@ impl GlRenderer {
         opacity: f32,
         saturation: f32,
         brightness: f32,
-        sharpen: f32,
     ) {
         let gl = &self.gl;
         (gl.use_program)(self.prog_img.id);
@@ -571,6 +571,16 @@ impl GlRenderer {
         );
         (gl.uniform1f)(self.prog_img.uniform(gl, "u_radius"), radius);
         (gl.uniform1f)(self.prog_img.uniform(gl, "u_aa"), aa);
+
+        let scale_x = (size.0 * fb_scale.0) / tex_size.0.max(1) as f32;
+        let scale_y = (size.1 * fb_scale.1) / tex_size.1.max(1) as f32;
+        let upscale = ((scale_x.max(scale_y) - 1.02) / 0.35).clamp(0.0, 1.0);
+        let sharpen = if fb_scale.0 > 0.0 && size.0 >= 140.0 {
+            0.22 + 0.28 * upscale
+        } else {
+            0.0
+        };
+        (gl.uniform1f)(self.prog_img.uniform(gl, "u_upscale"), upscale);
         (gl.uniform4f)(
             self.prog_img.uniform(gl, "u_params"),
             opacity,
@@ -668,6 +678,7 @@ impl GlRenderer {
             dl,
             blurred_tex,
             (BLUR_W as u32, BLUR_H as u32),
+            (0.0, 0.0),
             [
                 (rect.x, rect.y),
                 (rect.x + rect.w, rect.y),
@@ -681,7 +692,6 @@ impl GlRenderer {
             opacity,
             1.15,
             -darken,
-            0.0,
         );
     }
 

@@ -32,6 +32,7 @@ pub struct FrameInput {
     pub is_handheld: bool,
     pub events: Vec<InputAction>,
     pub tap: Option<(f32, f32)>,
+    pub touch: Option<(f32, f32)>,
 }
 
 impl Default for FrameInput {
@@ -48,6 +49,7 @@ impl Default for FrameInput {
             is_handheld: false,
             events: Vec::new(),
             tap: None,
+            touch: None,
         }
     }
 }

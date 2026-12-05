@@ -487,7 +487,8 @@ def main():
                             if e["name"].startswith(".") or e["name"] in ("exefs", "romfs"):
                                 continue
                             if e["is_dir"]:
-                                queries.append(e["name"])
+                                if e["name"].lower() not in ("gba", "gbc", "gb", "nds", "psp", "switch1", "switch2"):
+                                    queries.append(e["name"])
                                 collect(e["handle"], exts, depth + 1)
                             elif e["name"].lower().endswith(exts):
                                 queries.append(e["name"])

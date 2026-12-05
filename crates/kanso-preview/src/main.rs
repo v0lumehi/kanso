@@ -134,6 +134,7 @@ extern "C" fn cb_tick(
             is_handheld: false,
             events,
             tap: if has_tap { Some((tx, ty)) } else { None },
+            touch: None,
         };
 
         host.app.update(&input, &host.fs, &host.sys);
@@ -226,6 +227,7 @@ fn render_snapshot(out_path: &str, view: &str, select: usize, is_handheld: bool)
         is_handheld,
         events,
         tap: None,
+        touch: None,
     };
     app.update(&input, &fs, &sys);
     renderer.render(&app.draw_list, &mut app.fonts, w, h, fbo);

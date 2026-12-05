@@ -135,6 +135,9 @@ pub struct CFrameInput {
     pub has_tap: bool,
     pub tap_x: f32,
     pub tap_y: f32,
+    pub touch_down: bool,
+    pub touch_x: f32,
+    pub touch_y: f32,
 }
 
 struct CFsBridge(CFsVtable);
@@ -402,6 +405,11 @@ pub unsafe extern "C" fn kanso_frame(ctx: *mut SwitchContext, input: *const CFra
         events,
         tap: if inp.has_tap {
             Some((inp.tap_x, inp.tap_y))
+        } else {
+            None
+        },
+        touch: if inp.touch_down {
+            Some((inp.touch_x, inp.touch_y))
         } else {
             None
         },

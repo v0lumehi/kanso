@@ -33,6 +33,8 @@ pub struct AppsHits {
     pub settings_pill: Option<Rect>,
     pub cols: usize,
     pub visible_indices: Vec<usize>,
+    pub current_scroll: f32,
+    pub max_scroll: f32,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -44,6 +46,7 @@ pub fn draw_apps_page(
     tool_textures: &[TextureId],
     filter: AppsFilter,
     selected: usize,
+    scroll_override: Option<f32>,
 ) -> AppsHits {
     let w = dl.width;
     let h = dl.height;
@@ -187,8 +190,9 @@ pub fn draw_apps_page(
     let total_rows = visible_indices.len().div_ceil(cols).max(1);
     let focused_row = sel_vis_pos / cols;
     let max_scroll = ((total_rows as f32 * row_step - gap_y) - view_h).max(0.0);
-    let target_scroll = (focused_row as f32 * row_step - (view_h - tile_s - label_h) * 0.35)
+    let auto_scroll = (focused_row as f32 * row_step - (view_h - tile_s - label_h) * 0.35)
         .clamp(0.0, max_scroll);
+    let target_scroll = scroll_override.unwrap_or(auto_scroll).clamp(0.0, max_scroll);
 
     let mut tile_hits = Vec::with_capacity(visible_indices.len());
     if visible_indices.is_empty() {
@@ -353,5 +357,7 @@ pub fn draw_apps_page(
         settings_pill: hints.right.first().copied(),
         cols,
         visible_indices,
+        current_scroll: target_scroll,
+        max_scroll,
     }
 }

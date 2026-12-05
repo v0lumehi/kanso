@@ -147,6 +147,7 @@ pub fn image_fs(gles: bool) -> String {
          uniform vec2 u_texel;\n\
          uniform float u_radius;\n\
          uniform float u_aa;\n\
+         uniform float u_upscale;\n\
          uniform vec4 u_params;\n\
          float sd_round_box(vec2 p, vec2 b, float r) {{\n\
            vec2 q = abs(p) - b + vec2(r);\n\
@@ -155,6 +156,33 @@ pub fn image_fs(gles: bool) -> String {
          void main() {{\n\
            vec4 c = {tex_fn}(u_tex, v_uv);\n\
            vec3 base_rgb = c.rgb;\n\
+           if (u_upscale > 0.001) {{\n\
+             vec2 tsize = 1.0 / max(u_texel, vec2(0.00001));\n\
+             vec2 sp = v_uv * tsize - 0.5;\n\
+             vec2 f = fract(sp);\n\
+             vec2 tc = sp - f;\n\
+             vec2 f2 = f * f;\n\
+             vec2 f3 = f2 * f;\n\
+             vec2 w0 = f2 - 0.5 * (f3 + f);\n\
+             vec2 w1 = 1.5 * f3 - 2.5 * f2 + 1.0;\n\
+             vec2 w3 = 0.5 * (f3 - f2);\n\
+             vec2 w2 = 1.0 - w0 - w1 - w3;\n\
+             vec2 w12 = w1 + w2;\n\
+             vec2 off12 = w2 / max(w12, vec2(0.0001));\n\
+             vec2 half_px = u_texel * 0.5;\n\
+             vec2 max_uv = vec2(1.0) - half_px;\n\
+             vec2 tc0  = clamp((tc - 0.5) * u_texel, half_px, max_uv);\n\
+             vec2 tc12 = clamp((tc + 0.5 + off12) * u_texel, half_px, max_uv);\n\
+             vec2 tc3  = clamp((tc + 2.5) * u_texel, half_px, max_uv);\n\
+             vec3 bc = {tex_fn}(u_tex, vec2(tc12.x, tc12.y)).rgb * (w12.x * w12.y)\n\
+                     + {tex_fn}(u_tex, vec2(tc0.x,  tc12.y)).rgb * (w0.x  * w12.y)\n\
+                     + {tex_fn}(u_tex, vec2(tc3.x,  tc12.y)).rgb * (w3.x  * w12.y)\n\
+                     + {tex_fn}(u_tex, vec2(tc12.x, tc0.y )).rgb * (w12.x * w0.y)\n\
+                     + {tex_fn}(u_tex, vec2(tc12.x, tc3.y )).rgb * (w12.x * w3.y);\n\
+             float wsum = (w12.x * w12.y) + (w0.x + w3.x) * w12.y + w12.x * (w0.y + w3.y);\n\
+             bc = clamp(bc / max(wsum, 0.0001), 0.0, 1.0);\n\
+             base_rgb = mix(base_rgb, bc, u_upscale);\n\
+           }}\n\
            if (u_params.w > 0.001) {{\n\
              vec3 n = {tex_fn}(u_tex, v_uv + vec2(0.0, -u_texel.y)).rgb;\n\
              vec3 s = {tex_fn}(u_tex, v_uv + vec2(0.0,  u_texel.y)).rgb;\n\
