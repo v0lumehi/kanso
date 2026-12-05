@@ -8,19 +8,20 @@ use crate::draw::{DrawList, Rect, TextAlign, TextureId};
 use crate::font::FontAtlas;
 use crate::image::RgbaImage;
 use crate::layeredfs::{
-    is_kanso_default_launcher, launch_game, load_settings, restore_hbmenu_default,
-    restore_previous, save_settings, set_kanso_as_default, sync_default_launcher_if_needed,
-    KansoSettings, LaunchMode,
+    find_emulator_for_rom, is_kanso_default_launcher, launch_game, load_settings,
+    restore_hbmenu_default, restore_previous, save_settings, set_kanso_as_default,
+    sync_default_launcher_if_needed, KansoSettings, LaunchMode,
 };
 use crate::library::{
     is_emulator_tool, load_cover_or_placeholder, preview_sample_library, preview_sample_tools,
-    scan_library, scan_tools, GameEntry, GameKind, GameStatus,
+    scan_library, scan_tools, GameEntry, GameFormat, GameKind, GameStatus,
 };
 use crate::platform::{FrameInput, InputAction, PlatformFs, PlatformSys, UnpackState};
 use crate::tokens::{color, console};
 use crate::views::apps::{draw_apps_page, AppsFilter};
 use crate::views::common::{
-    draw_modal_dialog, draw_modal_dialog_ex, draw_progress_modal, draw_toast, HomeMode,
+    draw_launch_screen, draw_modal_dialog, draw_modal_dialog_ex, draw_progress_modal, draw_toast,
+    HomeMode,
 };
 use crate::views::console_home::draw_console_home;
 use crate::views::cover_flow::draw_cover_flow;
@@ -57,6 +58,23 @@ struct ViewHits {
     apps_hits: Option<crate::views::apps::AppsHits>,
     game_hits: Option<crate::views::game_page::GamePageHits>,
     settings_hits: Option<crate::views::settings::SettingsHits>,
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+enum PendingLaunchKind {
+    Game(usize),
+    Tool(usize),
+}
+
+#[derive(Clone, Debug)]
+struct PendingLaunch {
+    kind: PendingLaunchKind,
+    title: String,
+    subtitle: String,
+    texture: Option<TextureId>,
+    is_square: bool,
+    frames_left: u8,
+    elapsed: f32,
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -168,6 +186,7 @@ pub struct KansoApp {
     pub focus_scale: AnimValue,
     pub cover_flow_pos: SpringValue,
     transition: Option<ScreenTransition>,
+    pending_launch: Option<PendingLaunch>,
     mode_toggle_cooldown: f32,
     fps_smooth: f32,
 }
@@ -253,6 +272,7 @@ impl KansoApp {
             focus_scale: AnimValue::new(console::FOCUS_SCALE, console::MOTION_ROW),
             cover_flow_pos: SpringValue::new(0.0, 0.24, 0.12),
             transition: None,
+            pending_launch: None,
             mode_toggle_cooldown: 0.0,
             fps_smooth: 60.0,
         }
@@ -432,6 +452,64 @@ impl KansoApp {
             }
         }
 
+        if let Some(pl) = &mut self.pending_launch {
+            pl.elapsed += dt;
+            if pl.frames_left == 0 {
+                let pending = self.pending_launch.take().unwrap();
+                let launch_res = match pending.kind {
+                    PendingLaunchKind::Game(idx) => {
+                        if let Some(game) = self.games.get(idx).cloned() {
+                            launch_game(fs, sys, &game, &self.donor_tid, self.launch_mode)
+                        } else {
+                            Err(String::from("Game entry missing"))
+                        }
+                    }
+                    PendingLaunchKind::Tool(idx) => {
+                        if let Some(tool) = self.tools.get(idx) {
+                            let argv = format!("\"sdmc:{}\"", tool.path);
+                            sys.launch_homebrew(&tool.path, &argv)
+                        } else {
+                            Err(String::from("App entry missing"))
+                        }
+                    }
+                };
+                match launch_res {
+                    Ok(()) => {
+                        self.draw_list.clear(vw, vh);
+                        draw_launch_screen(
+                            &mut self.draw_list,
+                            &mut self.fonts,
+                            &pending.title,
+                            &pending.subtitle,
+                            pending.texture,
+                            pending.is_square,
+                            pending.elapsed,
+                        );
+                        return;
+                    }
+                    Err(err) => self.set_toast(err),
+                }
+            } else {
+                pl.frames_left -= 1;
+                let title = pl.title.clone();
+                let subtitle = pl.subtitle.clone();
+                let texture = pl.texture;
+                let is_square = pl.is_square;
+                let elapsed = pl.elapsed;
+                self.draw_list.clear(vw, vh);
+                draw_launch_screen(
+                    &mut self.draw_list,
+                    &mut self.fonts,
+                    &title,
+                    &subtitle,
+                    texture,
+                    is_square,
+                    elapsed,
+                );
+                return;
+            }
+        }
+
         for &ev in &input.events {
             self.handle_action(ev, fs, sys);
         }
@@ -604,6 +682,20 @@ impl KansoApp {
             if let Some((tx, ty)) = tap_pt {
                 self.handle_tap(tx, ty, modal_hits, home_hits, flow_hits, apps_hits, game_hits, settings_hits, fs, sys);
             }
+        }
+
+        if let Some(pl) = &self.pending_launch {
+            self.draw_list.clear(vw, vh);
+            draw_launch_screen(
+                &mut self.draw_list,
+                &mut self.fonts,
+                &pl.title,
+                &pl.subtitle,
+                pl.texture,
+                pl.is_square,
+                pl.elapsed,
+            );
+            return;
         }
 
         if self.show_fps {
@@ -1253,13 +1345,7 @@ impl KansoApp {
                         }
                     }
                     InputAction::Activate | InputAction::Play => {
-                        if let Some(tool) = self.tools.get(self.apps_selected) {
-                            let argv = format!("\"sdmc:{}\"", tool.path);
-                            match sys.launch_homebrew(&tool.path, &argv) {
-                                Ok(()) => self.set_toast(format!("Launching {}...", tool.title)),
-                                Err(e) => self.set_toast(e),
-                            }
-                        }
+                        self.queue_tool_launch(self.apps_selected);
                     }
                     InputAction::Back | InputAction::QuickMenu => self.navigate_to(Screen::Home),
                     InputAction::Menu => {
@@ -1654,13 +1740,7 @@ impl KansoApp {
             for (tool_idx, rect) in h.tiles {
                 if rect.contains(tx, ty) {
                     if tool_idx == self.apps_selected {
-                        if let Some(tool) = self.tools.get(tool_idx) {
-                            let argv = format!("\"sdmc:{}\"", tool.path);
-                            match sys.launch_homebrew(&tool.path, &argv) {
-                                Ok(()) => self.set_toast(format!("Launching {}...", tool.title)),
-                                Err(e) => self.set_toast(e),
-                            }
-                        }
+                        self.queue_tool_launch(tool_idx);
                     } else {
                         self.apps_selected = tool_idx;
                     }
@@ -1693,7 +1773,22 @@ impl KansoApp {
         }
     }
 
-    fn trigger_primary(&mut self, fs: &dyn PlatformFs, sys: &dyn PlatformSys) {
+    fn queue_tool_launch(&mut self, tool_idx: usize) {
+        let Some(tool) = self.tools.get(tool_idx) else {
+            return;
+        };
+        self.pending_launch = Some(PendingLaunch {
+            kind: PendingLaunchKind::Tool(tool_idx),
+            title: tool.title.clone(),
+            subtitle: String::from("Starting app…"),
+            texture: self.tool_textures.get(tool_idx).copied(),
+            is_square: true,
+            frames_left: 1,
+            elapsed: 0.0,
+        });
+    }
+
+    fn trigger_primary(&mut self, fs: &dyn PlatformFs, _sys: &dyn PlatformSys) {
         let Some(game) = self.games.get(self.selected).cloned() else {
             return;
         };
@@ -1706,10 +1801,24 @@ impl KansoApp {
             });
             return;
         }
-        match launch_game(fs, sys, &game, &self.donor_tid, self.launch_mode) {
-            Ok(()) => self.set_toast(format!("Launching {}...", game.title)),
-            Err(err) => self.set_toast(err),
-        }
+        let subtitle = if game.format == GameFormat::Rom {
+            if let Some((_, emu_name)) = find_emulator_for_rom(fs, game.kind, self.launch_mode) {
+                format!("Launching with {emu_name}…")
+            } else {
+                String::from("Launching…")
+            }
+        } else {
+            String::from("Launching…")
+        };
+        self.pending_launch = Some(PendingLaunch {
+            kind: PendingLaunchKind::Game(self.selected),
+            title: game.title,
+            subtitle,
+            texture: self.textures.get(self.selected).copied(),
+            is_square: false,
+            frames_left: 1,
+            elapsed: 0.0,
+        });
     }
 
     fn activate_game_page_row(&mut self, fs: &dyn PlatformFs, sys: &dyn PlatformSys) {
@@ -1891,17 +2000,20 @@ mod tests {
 
     struct DummySys {
         poll_state: core::cell::Cell<u8>, // 0=none, 1=running, 2=done, 3=failed
+        launched_app: core::cell::RefCell<Option<u64>>,
     }
     impl DummySys {
         fn new() -> Self {
             Self {
                 poll_state: core::cell::Cell::new(0),
+                launched_app: core::cell::RefCell::new(None),
             }
         }
     }
     impl PlatformSys for DummySys {
         fn log(&self, _msg: &str) {}
-        fn launch_application(&self, _title_id: u64) -> Result<(), String> {
+        fn launch_application(&self, title_id: u64) -> Result<(), String> {
+            *self.launched_app.borrow_mut() = Some(title_id);
             Ok(())
         }
         fn launch_homebrew(&self, _path: &str, _argv: &str) -> Result<(), String> {
@@ -2325,5 +2437,49 @@ mod tests {
         let tr3 = app.transition.expect("expected Back transition");
         assert_eq!(tr3.from, ViewId::Apps);
         assert_eq!(tr3.to, ViewId::CoverFlow);
+    }
+
+    #[test]
+    fn launching_game_renders_launch_screen_before_executing_handoff() {
+        struct LaunchFs;
+        impl PlatformFs for LaunchFs {
+            fn exists(&self, _path: &str) -> bool { false }
+            fn is_dir(&self, path: &str) -> bool { path.ends_with("/exefs") }
+            fn read_dir(&self, _path: &str) -> Vec<DirEntry> { Vec::new() }
+            fn read_file(&self, _path: &str) -> Option<Vec<u8>> { None }
+            fn write_file(&self, _path: &str, _data: &[u8]) -> bool { false }
+            fn create_dir_all(&self, _path: &str) -> bool { true }
+            fn remove_file(&self, _path: &str) -> bool { false }
+            fn remove_dir_all(&self, _path: &str) -> bool { false }
+            fn rename(&self, _from: &str, _to: &str) -> bool { true }
+        }
+        let fs = LaunchFs;
+        let sys = DummySys::new();
+        let mut app = KansoApp::new(&fs, &sys, true);
+        let ready_idx = app
+            .games
+            .iter()
+            .position(|g| g.status == GameStatus::Ready && g.format == GameFormat::GameFolder)
+            .unwrap();
+        app.select_game(ready_idx, true);
+
+        // Frame 0: Activate queues pending_launch and renders launch screen immediately without launching yet
+        let mut input = FrameInput::default();
+        input.dt = 0.016;
+        input.events = alloc::vec![InputAction::Activate];
+        app.update(&input, &fs, &sys);
+        assert!(app.pending_launch.is_some());
+        assert!(sys.launched_app.borrow().is_none());
+
+        // Frame 1: renders 2nd frame of launch screen (frames_left 1 -> 0)
+        input.events.clear();
+        app.update(&input, &fs, &sys);
+        assert!(app.pending_launch.is_some());
+        assert!(sys.launched_app.borrow().is_none());
+
+        // Frame 2: executes launch_game handoff cleanly
+        app.update(&input, &fs, &sys);
+        assert!(app.pending_launch.is_none());
+        assert_eq!(*sys.launched_app.borrow(), Some(0x0100000000010000));
     }
 }

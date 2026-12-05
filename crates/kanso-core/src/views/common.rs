@@ -4,7 +4,7 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use crate::draw::{DrawList, Rect, TextAlign};
+use crate::draw::{DrawCmd, DrawList, GradientDir, Rect, TextAlign, TextureId};
 use crate::font::{FontAtlas, FontWeight};
 use crate::library::{GameEntry, GameStatus};
 use crate::platform::FrameInput;
@@ -1007,4 +1007,112 @@ pub fn draw_toast(dl: &mut DrawList, fonts: &mut FontAtlas, msg: &str) {
     dl.stroked_rect(rect, 24.0, color::SURFACE_RAISED, color::ACCENT.with_alpha(0.6), 1.5);
     let ty = fonts.center_y_in(rect.y, rect.h, console::CALLOUT_SIZE, FontWeight::Medium);
     dl.text_box(msg, rect.x + 16.0, ty, console::CALLOUT_SIZE, 0.0, color::TEXT_PRIMARY, w - 32.0, 1, TextAlign::Center);
+}
+
+pub fn draw_launch_screen(
+    dl: &mut DrawList,
+    _fonts: &mut FontAtlas,
+    title: &str,
+    subtitle: &str,
+    texture: Option<TextureId>,
+    is_square: bool,
+    elapsed: f32,
+) {
+    let w = dl.width;
+    let h = dl.height;
+
+    dl.rect(Rect::new(0.0, 0.0, w, h), 0.0, color::BACKGROUND);
+    if let Some(tex) = texture {
+        dl.cmds.push(DrawCmd::BlurredBackdrop {
+            texture: tex,
+            rect: Rect::new(0.0, 0.0, w, h),
+            blur_amount: 1.0,
+            darken: 0.72,
+            opacity: 0.95,
+        });
+        dl.gradient(
+            Rect::new(0.0, 0.0, w, h),
+            0.0,
+            color::BACKGROUND.with_alpha(0.28),
+            color::BACKGROUND.with_alpha(0.95),
+            GradientDir::Vertical,
+        );
+    }
+
+    let (card_w, card_h, rad) = if is_square {
+        (200.0, 200.0, 28.0)
+    } else {
+        let cw = (w * 0.30).clamp(380.0, 560.0);
+        (cw, cw * 9.0 / 16.0, 18.0)
+    };
+    let card_x = (w - card_w) * 0.5;
+    let card_y = (h * 0.41 - card_h * 0.5).max(88.0);
+    let card_rect = Rect::new(card_x, card_y, card_w, card_h);
+
+    dl.rect(card_rect.inset(-3.0, -3.0), rad + 2.0, color::SURFACE);
+    if let Some(tex) = texture {
+        dl.image_flat(tex, card_rect, rad, 1.0, 1.0, 0.0);
+    }
+    dl.stroked_rect(
+        card_rect,
+        rad,
+        Color::rgba_u8(0, 0, 0, 0),
+        color::ACCENT.with_alpha(0.32),
+        2.0,
+    );
+
+    let title_y = card_rect.bottom() + 34.0;
+    let text_w = (w * 0.75).min(1100.0);
+    let text_x = (w - text_w) * 0.5;
+    dl.text_weighted(
+        title,
+        text_x,
+        title_y,
+        34.0,
+        -0.4,
+        FontWeight::ExtraBold,
+        color::TEXT_PRIMARY,
+        text_w,
+        2,
+        TextAlign::Center,
+    );
+
+    let lines = if title.len() > 38 { 2.0 } else { 1.0 };
+    let sub_y = title_y + 42.0 * lines + 10.0;
+    dl.text_weighted(
+        subtitle,
+        text_x,
+        sub_y,
+        20.0,
+        0.0,
+        FontWeight::Medium,
+        color::TEXT_SECONDARY,
+        text_w,
+        1,
+        TextAlign::Center,
+    );
+
+    let track_w = 220.0;
+    let track_h = 5.0;
+    let track_x = (w - track_w) * 0.5;
+    let track_y = sub_y + 38.0;
+    dl.rect(
+        Rect::new(track_x, track_y, track_w, track_h),
+        track_h * 0.5,
+        Color::rgba_u8(0xFF, 0xFF, 0xFF, 0x24),
+    );
+
+    let mut cycle = if elapsed > 0.0 { elapsed * 1.45 } else { 0.0 };
+    while cycle >= 2.0 {
+        cycle -= 2.0;
+    }
+    let t = if cycle <= 1.0 { cycle } else { 2.0 - cycle };
+    let eased = t * t * (3.0 - 2.0 * t);
+    let bar_w = 84.0;
+    let bar_x = track_x + (track_w - bar_w) * eased;
+    dl.rect(
+        Rect::new(bar_x, track_y, bar_w, track_h),
+        track_h * 0.5,
+        color::ACCENT,
+    );
 }
