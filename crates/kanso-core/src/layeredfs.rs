@@ -650,7 +650,7 @@ pub fn launch_game(
                 "Place nx2-game.nro in /switch/kanso/ or /switch/nx2-flow/ to launch .nup without extracting",
             ));
         };
-        let argv = format!("{loader} \"sdmc:{}\" menu=sdmc:/switch/kanso/kanso.nro", game.path);
+        let argv = format!("\"sdmc:{loader}\" \"sdmc:{}\" menu=sdmc:/switch/kanso/kanso.nro", game.path);
         return sys.launch_homebrew(loader, &argv);
     }
 

@@ -268,7 +268,19 @@ fn build_setup_view(s: &CompanionState, k: &Kit) -> El {
                                 .help(spec.summary.clone())
                                 .key(format!("pkg-{}", spec.id)),
                         )
-                        .child(tag(&format!("v{}", spec.version), k)),
+                        .child({
+                            let is_installed = s
+                                .preflight
+                                .installed
+                                .packages
+                                .iter()
+                                .any(|r| r.id == spec.id);
+                            let mut meta = row().gap(6.0).center_y();
+                            if is_installed {
+                                meta = meta.child(package_status("Installed", c.success.fg, k));
+                            }
+                            meta.child(tag(&format!("v{}", spec.version), k))
+                        }),
                 )
                 .child(
                     text(package_caption(&spec.id, &spec.summary))
@@ -680,6 +692,7 @@ fn build_updates_view(s: &CompanionState, k: &Kit) -> El {
     let split = updates.len().div_ceil(2);
     for (index, u) in updates.into_iter().enumerate() {
         let cur_badge = match &u.installed_version {
+            Some(v) if v == "installed" => package_status("Installed", c.success.fg, k),
             Some(v) if u.needs_update => {
                 package_status(&format!("v{v} → v{}", u.spec.version), c.warning.fg, k)
             }

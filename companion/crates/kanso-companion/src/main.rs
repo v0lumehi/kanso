@@ -61,10 +61,16 @@ fn apply_worker_msg(s: &mut CompanionState, msg: WorkerMsg) {
             preflight,
             available_sds,
         } => {
+            let became_connected = s.target == DeviceTarget::None && target != DeviceTarget::None;
             s.target = target;
             s.device_label = device_label;
             s.preflight = preflight;
             s.available_sds = available_sds;
+            if became_connected {
+                s.selected_ids.retain(|id| {
+                    !s.preflight.installed.packages.iter().any(|r| &r.id == id)
+                });
+            }
         }
         WorkerMsg::Progress { label, frac } => {
             s.progress_label = label;

@@ -371,17 +371,27 @@ fn draw_usb_glyph(dl: &mut DrawList, x: f32, y: f32, col: Color) {
 fn draw_usb3_bolt_glyph(dl: &mut DrawList, x: f32, y: f32, col: Color) {
     let x = snap_px(x);
     let y = snap_px(y);
-    // Crisp SuperSpeed lightning bolt inside 22x22 box
-    dl.rect(Rect::new(x + 11.0, y + 1.0, 5.0, 2.0), 0.5, col);
-    dl.rect(Rect::new(x + 9.0, y + 3.0, 6.0, 2.0), 0.5, col);
-    dl.rect(Rect::new(x + 7.0, y + 5.0, 6.0, 2.0), 0.5, col);
-    dl.rect(Rect::new(x + 5.0, y + 7.0, 6.0, 2.0), 0.5, col);
-    dl.rect(Rect::new(x + 4.0, y + 9.0, 14.0, 3.0), 0.8, col);
-    dl.rect(Rect::new(x + 11.0, y + 12.0, 6.0, 2.0), 0.5, col);
-    dl.rect(Rect::new(x + 9.0, y + 14.0, 6.0, 2.0), 0.5, col);
-    dl.rect(Rect::new(x + 7.0, y + 16.0, 6.0, 2.0), 0.5, col);
-    dl.rect(Rect::new(x + 6.0, y + 18.0, 5.0, 2.0), 0.5, col);
-    dl.rect(Rect::new(x + 5.0, y + 20.0, 3.0, 1.5), 0.5, col);
+    // Sleek SF Symbols bolt.fill silhouette via fine 1px interpolated horizontal spans
+    for i in 0..=10 {
+        let t = i as f32 / 10.0;
+        let lx = x + 12.5 + (4.5 - 12.5) * t;
+        let rx = if t < 0.85 {
+            x + 14.0 + (11.5 - 14.0) * (t / 0.85)
+        } else {
+            x + 11.5 + (17.5 - 11.5) * ((t - 0.85) / 0.15)
+        };
+        dl.rect(Rect::new(lx, y + 1.0 + i as f32, (rx - lx).max(1.5), 1.25), 0.4, col);
+    }
+    for i in 0..=10 {
+        let t = i as f32 / 10.0;
+        let lx = if t < 0.1 {
+            x + 4.5 + (10.5 - 4.5) * (t / 0.1)
+        } else {
+            x + 10.5 + (8.0 - 10.5) * ((t - 0.1) / 0.9)
+        };
+        let rx = x + 17.5 + (9.5 - 17.5) * t;
+        dl.rect(Rect::new(lx, y + 11.0 + i as f32, (rx - lx).max(1.5), 1.25), 0.4, col);
+    }
 }
 
 fn draw_home_glyph(dl: &mut DrawList, x: f32, y: f32, col: Color) {

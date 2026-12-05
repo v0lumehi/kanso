@@ -69,11 +69,62 @@ pub fn inspect_preflight(backend: &mut dyn StorageBackend) -> PreflightStatus {
     let has_kanso = backend.exists("/switch/kanso/kanso.nro");
     let has_prod_keys = backend.exists("/switch/prod.keys");
     let has_default_hbmenu = backend.exists("/kanso/.default_launcher");
-    let installed = backend
+    let mut installed = backend
         .read_file(INSTALLED_MANIFEST_PATH)
         .ok()
         .and_then(|b| serde_json::from_slice::<InstalledManifest>(&b).ok())
         .unwrap_or_default();
+
+    let detected = [
+        ("kaihen", has_kaihen, true),
+        ("kanso", has_kanso, false),
+        (
+            "hbmenu",
+            backend.exists("/switch/hbmenu/hbmenu.nro")
+                || (backend.exists("/hbmenu.nro") && !has_default_hbmenu),
+            false,
+        ),
+        (
+            "mgba",
+            backend.exists("/switch/mgba.nro") || backend.exists("/switch/mgba/mgba.nro"),
+            false,
+        ),
+        (
+            "melonds",
+            backend.exists("/switch/melonds/melonds-switch2.nro")
+                || backend.exists("/switch/melonds/melonds.nro"),
+            false,
+        ),
+        (
+            "ppsspp",
+            backend.exists("/switch/ppsspp-nx/PPSSPP-switch2.nro")
+                || backend.exists("/switch/ppsspp/PPSSPP-switch2.nro"),
+            false,
+        ),
+        (
+            "retroarch",
+            backend.exists("/switch/retroarch_switch.nro")
+                || backend.exists("/retroarch")
+                || backend.exists("/switch/retroarch"),
+            false,
+        ),
+        (
+            "ns2xusbdirect",
+            backend.exists("/switch/NS2xUSBDirect/NS2xUSBDirect.nro")
+                || backend.exists("/switch/NS2xUSBDirect"),
+            false,
+        ),
+    ];
+
+    for (id, present, reboot) in detected {
+        if present && !installed.packages.iter().any(|r| r.id == id) {
+            installed.packages.push(InstalledRecord {
+                id: String::from(id),
+                version: String::from("installed"),
+                requires_reboot: reboot,
+            });
+        }
+    }
 
     PreflightStatus {
         has_kaihen,
@@ -685,5 +736,34 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&sd_dir);
         let _ = std::fs::remove_dir_all(&work_dir);
+    }
+
+    #[test]
+    fn inspect_preflight_detects_installed_packages_without_manifest() {
+        let sd_dir = temp_dir("preflight_auto_detect");
+        std::fs::create_dir_all(sd_dir.join("kaihen/bin/hen")).unwrap();
+        std::fs::write(sd_dir.join("kaihen/bin/hen/main"), b"HEN").unwrap();
+        std::fs::create_dir_all(sd_dir.join("switch/kanso")).unwrap();
+        std::fs::write(sd_dir.join("switch/kanso/kanso.nro"), b"KANSO").unwrap();
+        std::fs::write(sd_dir.join("switch/mgba.nro"), b"MGBA").unwrap();
+        std::fs::create_dir_all(sd_dir.join("switch/melonds")).unwrap();
+        std::fs::write(sd_dir.join("switch/melonds/melonds-switch2.nro"), b"MELON").unwrap();
+
+        let mut backend = SdCardBackend::open(&sd_dir).unwrap();
+        let pre = inspect_preflight(&mut backend);
+        assert!(pre.has_kaihen);
+        assert!(pre.has_kanso);
+        for expected in ["kaihen", "kanso", "mgba", "melonds"] {
+            assert!(
+                pre.installed
+                    .packages
+                    .iter()
+                    .any(|r| r.id == expected && r.version == "installed"),
+                "missing auto-detected {expected}"
+            );
+        }
+        assert!(!pre.installed.packages.iter().any(|r| r.id == "ppsspp"));
+
+        let _ = std::fs::remove_dir_all(&sd_dir);
     }
 }

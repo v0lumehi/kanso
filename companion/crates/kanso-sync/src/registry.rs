@@ -113,6 +113,7 @@ pub fn diff_updates(registry: &PackageRegistry, installed: &InstalledManifest) -
                 .find(|r| r.id == spec.id)
                 .map(|r| r.version.clone());
             let needs_update = match &cur {
+                Some(v) if v == "installed" => false,
                 Some(v) => v != &spec.version,
                 None => false,
             };

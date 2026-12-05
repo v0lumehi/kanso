@@ -489,6 +489,21 @@ static int32_t sys_launch_homebrew(const char* path, const char* argv) {
         snprintf(final_argv, sizeof(final_argv), "%s", argv);
     }
     Result rc = envSetNextLoad(sd_path, final_argv);
+    fs_create_dir_all("/kanso");
+    char launch_log[2048];
+    int log_n = snprintf(
+        launch_log,
+        sizeof(launch_log),
+        "host=%016llx path=%s argv=%s rc=0x%x\n",
+        (unsigned long long)sys_current_program_id(),
+        sd_path,
+        final_argv,
+        (unsigned)rc
+    );
+    if (log_n > 0) {
+        size_t wn = (size_t)(log_n < (int)sizeof(launch_log) ? log_n : (int)sizeof(launch_log) - 1);
+        fs_write_file("/kanso/launch.log", (const uint8_t*)launch_log, wn);
+    }
     if (R_SUCCEEDED(rc)) {
         g_should_exit = true;
         return 0;
@@ -1065,6 +1080,7 @@ int main(int argc, char* argv[]) {
     eglDestroyContext(display, egl_ctx);
     eglDestroySurface(display, surface);
     eglTerminate(display);
+    nwindowReleaseVi2Layer(win);
     if (has_psm) psmExit();
     return 0;
 }
