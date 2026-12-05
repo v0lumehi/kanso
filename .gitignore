@@ -10,3 +10,5 @@
 .DS_Store
 ._*
 *.png
+__pycache__/
+*.pyc

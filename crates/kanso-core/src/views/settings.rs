@@ -21,6 +21,7 @@ pub fn draw_settings_page(
     games_root: &str,
     donor_tid: &str,
     show_fps: bool,
+    show_homebrew: bool,
     focused_row: usize,
 ) -> SettingsHits {
     let w = dl.width;
@@ -141,10 +142,21 @@ pub fn draw_settings_page(
     rows.push(draw_grouped_row(
         dl,
         Rect::new(right_x, cy, right_w, console::ROW_HEIGHT),
+        "Show Homebrew Apps",
+        "Include .nro apps from /switch in the game library",
+        Some(if show_homebrew { "On" } else { "Off" }),
+        focused_row == 4,
+        false,
+    ));
+    cy += console::ROW_HEIGHT + space::S;
+
+    rows.push(draw_grouped_row(
+        dl,
+        Rect::new(right_x, cy, right_w, console::ROW_HEIGHT),
         "Rescan Library",
         "Refresh games, NACP metadata, covers, and mods on SD card",
         Some("Scan"),
-        focused_row == 4,
+        focused_row == 5,
         false,
     ));
     cy += console::ROW_HEIGHT + space::S;
@@ -155,7 +167,7 @@ pub fn draw_settings_page(
         "Restore Staged LayeredFS Files",
         "Undo active /kaihen/contents/ redirection safely",
         Some("Restore"),
-        focused_row == 5,
+        focused_row == 6,
         true,
     ));
 

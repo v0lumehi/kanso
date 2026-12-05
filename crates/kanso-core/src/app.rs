@@ -41,6 +41,8 @@ pub struct KansoApp {
     pub games_root: String,
     pub donor_tid: String,
     pub show_fps: bool,
+    pub show_homebrew: bool,
+    pub sample_fallback: bool,
     pub toast_msg: String,
     pub toast_timer: f32,
     pub fonts: FontAtlas,
@@ -64,7 +66,8 @@ impl KansoApp {
             String::from("0100000000010000")
         };
 
-        let mut games = scan_library(fs, &games_root);
+        let show_homebrew = false;
+        let mut games = scan_library(fs, &games_root, show_homebrew);
         if games.is_empty() && sample_fallback {
             games = preview_sample_library();
         }
@@ -89,6 +92,8 @@ impl KansoApp {
             games_root,
             donor_tid,
             show_fps: false,
+            show_homebrew,
+            sample_fallback,
             toast_msg: String::new(),
             toast_timer: 0.0,
             fonts: FontAtlas::new(),
@@ -131,7 +136,7 @@ impl KansoApp {
     }
 
     pub fn rescan(&mut self, fs: &dyn PlatformFs, sample_fallback: bool) {
-        let mut games = scan_library(fs, &self.games_root);
+        let mut games = scan_library(fs, &self.games_root, self.show_homebrew);
         if games.is_empty() && sample_fallback {
             games = preview_sample_library();
         }
@@ -233,6 +238,7 @@ impl KansoApp {
                     &self.games_root,
                     &self.donor_tid,
                     self.show_fps,
+                    self.show_homebrew,
                     self.settings_row,
                 ));
             }
@@ -350,13 +356,17 @@ impl KansoApp {
                     self.settings_row = self.settings_row.saturating_sub(1);
                 }
                 InputAction::Down => {
-                    self.settings_row = (self.settings_row + 1).min(5);
+                    self.settings_row = (self.settings_row + 1).min(6);
                 }
                 InputAction::Left | InputAction::Right if self.settings_row == 0 => {
                     self.home_mode = self.home_mode.toggle();
                 }
                 InputAction::Left | InputAction::Right if self.settings_row == 3 => {
                     self.show_fps = !self.show_fps;
+                }
+                InputAction::Left | InputAction::Right if self.settings_row == 4 => {
+                    self.show_homebrew = !self.show_homebrew;
+                    self.rescan(fs, self.sample_fallback);
                 }
                 InputAction::Activate => self.activate_settings_row(fs),
                 InputAction::Back | InputAction::Menu => self.screen = Screen::Home,
@@ -485,8 +495,12 @@ impl KansoApp {
                 };
             }
             3 => self.show_fps = !self.show_fps,
-            4 => self.rescan(fs, true),
-            5 => match restore_previous(fs) {
+            4 => {
+                self.show_homebrew = !self.show_homebrew;
+                self.rescan(fs, self.sample_fallback);
+            }
+            5 => self.rescan(fs, self.sample_fallback),
+            6 => match restore_previous(fs) {
                 Ok(true) => self.set_toast("Restored active kaiHEN LayeredFS files"),
                 Ok(false) => self.set_toast("Nothing to restore"),
                 Err(e) => self.set_toast(e),

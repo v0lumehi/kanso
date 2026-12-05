@@ -105,7 +105,7 @@ impl GameEntry {
     }
 }
 
-pub fn scan_library(fs: &dyn PlatformFs, games_root: &str) -> Vec<GameEntry> {
+pub fn scan_library(fs: &dyn PlatformFs, games_root: &str, include_homebrew: bool) -> Vec<GameEntry> {
     let mut out = Vec::new();
     let roots = [games_root, "/kanso/games"];
     for root in roots {
@@ -113,7 +113,7 @@ pub fn scan_library(fs: &dyn PlatformFs, games_root: &str) -> Vec<GameEntry> {
             scan_dir(fs, root, 0, &mut out);
         }
     }
-    if fs.is_dir("/switch") {
+    if include_homebrew && fs.is_dir("/switch") {
         scan_homebrew(fs, "/switch", &mut out);
     }
     out.sort_by(|a, b| a.title.to_ascii_lowercase().cmp(&b.title.to_ascii_lowercase()));
@@ -753,22 +753,6 @@ pub fn preview_sample_library() -> Vec<GameEntry> {
             }),
             last_played: String::from("On SD card"),
             play_time: String::from("--"),
-        },
-        GameEntry {
-            id: String::from("emerald-nx"),
-            title_id: 0,
-            title: String::from("Pokemon Smaragd (120Hz)"),
-            publisher: String::from("Homebrew"),
-            version: String::from("Switch 2"),
-            kind: GameKind::Homebrew,
-            format: GameFormat::Nro,
-            status: GameStatus::Ready,
-            path: String::from("/switch/emerald-nx/emerald-nx.nro"),
-            cover_path: None,
-            embedded_icon: None,
-            mods: None,
-            last_played: String::from("Installed"),
-            play_time: String::from("2h 20m"),
         },
     ]
 }
