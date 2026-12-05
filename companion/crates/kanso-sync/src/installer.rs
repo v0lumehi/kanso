@@ -1,0 +1,607 @@
+use std::collections::HashMap;
+use std::io::{Cursor, Read};
+use std::path::PathBuf;
+
+use sha2::{Digest, Sha256};
+
+use crate::classifier::{TransferItem, TransferKind};
+use crate::covers::sync_cover_for_item;
+use crate::registry::{
+    ArchiveKind, InstalledManifest, InstalledRecord, KaiHenEntrypoint, PackageRegistry, PackageSpec,
+};
+use crate::storage::StorageBackend;
+
+const INSTALLED_MANIFEST_PATH: &str = "/kanso/installed.json";
+
+#[derive(Clone, Debug)]
+pub struct ProgressEvent {
+    pub label: String,
+    pub bytes_done: u64,
+    pub bytes_total: u64,
+    pub item_index: usize,
+    pub item_count: usize,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PreflightStatus {
+    pub has_kaihen: bool,
+    pub has_kanso: bool,
+    pub has_prod_keys: bool,
+    pub has_default_hbmenu: bool,
+    pub installed: InstalledManifest,
+}
+
+#[derive(Clone, Debug)]
+pub struct InstallOptions {
+    pub selected_ids: Vec<String>,
+    pub set_default_launcher: bool,
+    pub kaihen_entrypoint: KaiHenEntrypoint,
+    /// Optional local `build/kanso.nro` used when offline or testing unreleased builds.
+    pub local_kanso_nro: Option<PathBuf>,
+    /// Directory where SmileBASIC `bootstrap.bin` is exported if selected.
+    pub export_dir: Option<PathBuf>,
+    /// Optional local downloaded package cache / zip override (id -> path) for tests & offline bundles.
+    pub local_overrides: HashMap<String, PathBuf>,
+}
+
+impl Default for InstallOptions {
+    fn default() -> Self {
+        Self {
+            selected_ids: Vec::new(),
+            set_default_launcher: true,
+            kaihen_entrypoint: KaiHenEntrypoint::Civ7,
+            local_kanso_nro: None,
+            export_dir: None,
+            local_overrides: HashMap::new(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct InstallReport {
+    pub installed_ids: Vec<String>,
+    pub requires_reboot: bool,
+    pub exported_bootstrap_path: Option<PathBuf>,
+}
+
+pub fn inspect_preflight(backend: &mut dyn StorageBackend) -> PreflightStatus {
+    let has_kaihen = backend.exists("/kaihen/bin/hen/main") || backend.exists("/kaihen");
+    let has_kanso = backend.exists("/switch/kanso/kanso.nro");
+    let has_prod_keys = backend.exists("/switch/prod.keys");
+    let has_default_hbmenu = backend.exists("/kanso/.default_launcher");
+    let installed = backend
+        .read_file(INSTALLED_MANIFEST_PATH)
+        .ok()
+        .and_then(|b| serde_json::from_slice::<InstalledManifest>(&b).ok())
+        .unwrap_or_default();
+
+    PreflightStatus {
+        has_kaihen,
+        has_kanso,
+        has_prod_keys,
+        has_default_hbmenu,
+        installed,
+    }
+}
+
+fn fetch_package_bytes(spec: &PackageSpec, opts: &InstallOptions) -> Result<Vec<u8>, String> {
+    if let Some(override_path) = opts.local_overrides.get(&spec.id) {
+        return std::fs::read(override_path)
+            .map_err(|e| format!("Read override {}: {e}", override_path.display()));
+    }
+    if spec.id == "kanso" {
+        if let Some(local_nro) = &opts.local_kanso_nro {
+            if local_nro.is_file() {
+                return std::fs::read(local_nro)
+                    .map_err(|e| format!("Read local {}: {e}", local_nro.display()));
+            }
+        }
+    }
+    let resp = ureq::get(&spec.url)
+        .set("User-Agent", "KansoCompanion/0.2")
+        .call()
+        .map_err(|e| format!("Download {} ({}) failed: {e}", spec.name, spec.url))?;
+    let mut bytes = Vec::new();
+    resp.into_reader()
+        .read_to_end(&mut bytes)
+        .map_err(|e| format!("Read download body for {}: {e}", spec.name))?;
+
+    if let Some(expected_hex) = &spec.sha256 {
+        let digest = Sha256::digest(&bytes);
+        let actual = format!("{digest:x}");
+        if !actual.eq_ignore_ascii_case(expected_hex.trim()) {
+            return Err(format!(
+                "SHA-256 mismatch for {}: expected {expected_hex}, got {actual}",
+                spec.name
+            ));
+        }
+    }
+    Ok(bytes)
+}
+
+fn ensure_base_dirs(backend: &mut dyn StorageBackend, rom_dirs: &[String]) -> Result<(), String> {
+    for d in ["/switch", "/switch/kanso", "/games/switch1", "/games/switch2", "/kanso/covers"] {
+        backend.mkdir_all(d)?;
+    }
+    for d in rom_dirs {
+        backend.mkdir_all(d)?;
+    }
+    Ok(())
+}
+
+pub fn install_packages(
+    backend: &mut dyn StorageBackend,
+    registry: &PackageRegistry,
+    opts: &InstallOptions,
+    mut on_progress: impl FnMut(ProgressEvent),
+) -> Result<InstallReport, String> {
+    let selected: Vec<&PackageSpec> = registry
+        .packages
+        .iter()
+        .filter(|p| opts.selected_ids.iter().any(|id| id == &p.id))
+        .collect();
+    if selected.is_empty() {
+        return Err(String::from("No packages selected"));
+    }
+
+    let mut installed = inspect_preflight(backend).installed;
+    let mut report = InstallReport::default();
+    let total_count = selected.len();
+
+    for (idx, spec) in selected.iter().enumerate() {
+        on_progress(ProgressEvent {
+            label: format!("Installing {} ({})...", spec.name, spec.version),
+            bytes_done: 0,
+            bytes_total: 1,
+            item_index: idx,
+            item_count: total_count,
+        });
+
+        ensure_base_dirs(backend, &spec.rom_dirs)?;
+
+        // Back up files that must survive upgrades (e.g. /kaihen/config/kaihen.ini).
+        let mut preserved: Vec<(String, Vec<u8>)> = Vec::new();
+        for p in &spec.preserve_files {
+            if let Ok(data) = backend.read_file(p) {
+                preserved.push((p.clone(), data));
+            }
+        }
+
+        let payload = fetch_package_bytes(spec, opts)?;
+
+        match spec.archive_kind {
+            ArchiveKind::Raw => {
+                backend.write_file_bytes(&spec.target_path, &payload)?;
+            }
+            ArchiveKind::Zip => {
+                let mut zip = zip::ZipArchive::new(Cursor::new(&payload))
+                    .map_err(|e| format!("Invalid ZIP for {}: {e}", spec.name))?;
+                let prefix = spec
+                    .extract_subdir
+                    .as_deref()
+                    .map(|s| format!("{}/", s.trim_matches('/')));
+                for i in 0..zip.len() {
+                    let mut entry = zip
+                        .by_index(i)
+                        .map_err(|e| format!("Read ZIP entry {i}: {e}"))?;
+                    if entry.is_dir() {
+                        continue;
+                    }
+                    let raw_name = entry.name().replace('\\', "/");
+                    if raw_name.contains("..") {
+                        continue;
+                    }
+
+                    // Special handling for kaiHEN's bootstrap.bin according to user's chosen entrypoint.
+                    if let Some(bs_name) = &spec.bootstrap_bin_entry {
+                        if raw_name.trim_start_matches('/') == bs_name {
+                            let mut bs = Vec::new();
+                            entry
+                                .read_to_end(&mut bs)
+                                .map_err(|e| format!("Read {bs_name}: {e}"))?;
+                            match opts.kaihen_entrypoint {
+                                KaiHenEntrypoint::Civ7 => {
+                                    backend.write_file_bytes("/kaihen/bin/bootstrap.bin", &bs)?;
+                                }
+                                KaiHenEntrypoint::SmileBasic => {
+                                    let out_dir = opts
+                                        .export_dir
+                                        .clone()
+                                        .or_else(dirs::download_dir)
+                                        .unwrap_or_else(|| PathBuf::from("."));
+                                    let out_file = out_dir.join("kaihen-bootstrap.bin");
+                                    std::fs::write(&out_file, &bs).map_err(|e| {
+                                        format!("Export {}: {e}", out_file.display())
+                                    })?;
+                                    report.exported_bootstrap_path = Some(out_file);
+                                }
+                                KaiHenEntrypoint::SdUpdateOnly => {}
+                            }
+                            continue;
+                        }
+                    }
+
+                    let rel = if let Some(pfx) = &prefix {
+                        match raw_name.strip_prefix(pfx.as_str()) {
+                            Some(rest) if !rest.is_empty() => rest.to_string(),
+                            _ => continue,
+                        }
+                    } else {
+                        raw_name.trim_start_matches('/').to_string()
+                    };
+
+                    let base = spec.target_path.trim_end_matches('/');
+                    let dest = if spec.extract_subdir.is_some() || base.is_empty() {
+                        format!("/{rel}")
+                    } else {
+                        format!("{base}/{rel}")
+                    };
+
+                    if preserved.iter().any(|(p, _)| p == &dest) {
+                        continue;
+                    }
+                    let mut file_bytes = Vec::new();
+                    entry
+                        .read_to_end(&mut file_bytes)
+                        .map_err(|e| format!("Extract {rel}: {e}"))?;
+                    backend.write_file_bytes(&dest, &file_bytes)?;
+                }
+            }
+        }
+
+        // Restore preserved user config files if overwritten or missing
+        for (p, data) in preserved {
+            backend.write_file_bytes(&p, &data)?;
+        }
+
+        if spec.id == "kanso" && opts.set_default_launcher {
+            if backend.exists("/hbmenu.nro")
+                && !backend.exists("/kanso/.default_launcher")
+                && !backend.exists("/switch/hbmenu/hbmenu.nro")
+            {
+                if let Ok(old_hb) = backend.read_file("/hbmenu.nro") {
+                    backend.write_file_bytes("/switch/hbmenu/hbmenu.nro", &old_hb)?;
+                }
+            }
+            backend.write_file_bytes("/hbmenu.nro", &payload)?;
+            backend.write_file_bytes("/kanso/.default_launcher", b"1\n")?;
+        }
+
+        if spec.requires_reboot {
+            report.requires_reboot = true;
+        }
+        report.installed_ids.push(spec.id.clone());
+
+        if let Some(rec) = installed.packages.iter_mut().find(|r| r.id == spec.id) {
+            rec.version = spec.version.clone();
+            rec.requires_reboot = spec.requires_reboot;
+        } else {
+            installed.packages.push(InstalledRecord {
+                id: spec.id.clone(),
+                version: spec.version.clone(),
+                requires_reboot: spec.requires_reboot,
+            });
+        }
+
+        on_progress(ProgressEvent {
+            label: format!("Installed {}", spec.name),
+            bytes_done: 1,
+            bytes_total: 1,
+            item_index: idx + 1,
+            item_count: total_count,
+        });
+    }
+
+    let manifest_json = serde_json::to_vec_pretty(&installed)
+        .map_err(|e| format!("Serialize installed manifest: {e}"))?;
+    backend.write_file_bytes(INSTALLED_MANIFEST_PATH, &manifest_json)?;
+    Ok(report)
+}
+
+fn is_mod_exefs_module(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    if lower == "main" || lower == "rtld" || lower == "sdk" {
+        return true;
+    }
+    lower
+        .strip_prefix("subsdk")
+        .is_some_and(|rest| rest.len() == 1 && rest.as_bytes()[0].is_ascii_digit())
+}
+
+fn install_mod_zip(
+    backend: &mut dyn StorageBackend,
+    item: &TransferItem,
+    on_progress: &mut dyn FnMut(u64, u64),
+) -> Result<(), String> {
+    let tid = item
+        .title_id
+        .as_deref()
+        .filter(|t| t.len() == 16)
+        .ok_or_else(|| {
+            format!(
+                "Mod ZIP '{}' filename needs the 16-hex Title ID (e.g. [0100A3501946E000])",
+                item.display_name
+            )
+        })?;
+    let base_mod_dir = format!("/nx2-flow/{tid}");
+    let raw = std::fs::read(&item.source_path)
+        .map_err(|e| format!("Read mod ZIP {}: {e}", item.source_path.display()))?;
+    let mut zip = zip::ZipArchive::new(Cursor::new(&raw))
+        .map_err(|e| format!("Invalid mod ZIP {}: {e}", item.display_name))?;
+
+    let mut romfs_count = 0usize;
+    let mut ini_lines = Vec::new();
+    let total = zip.len() as u64;
+
+    for i in 0..zip.len() {
+        let mut entry = zip
+            .by_index(i)
+            .map_err(|e| format!("Read ZIP entry {i}: {e}"))?;
+        if entry.is_dir() {
+            continue;
+        }
+        let norm = entry.name().replace('\\', "/");
+        if norm.contains("__MACOSX/") || norm.contains("..") {
+            continue;
+        }
+        let fname = norm.rsplit('/').next().unwrap_or("");
+        if fname.is_empty() || fname == ".DS_Store" || fname.starts_with("._") {
+            continue;
+        }
+
+        let mut bytes = Vec::new();
+        entry
+            .read_to_end(&mut bytes)
+            .map_err(|e| format!("Extract {norm}: {e}"))?;
+
+        if let Some((_, rel)) = norm.split_once("romfs/") {
+            if !rel.is_empty() {
+                backend.write_file_bytes(&format!("{base_mod_dir}/mods/romfs/{rel}"), &bytes)?;
+                romfs_count += 1;
+            }
+        } else if norm.to_ascii_lowercase().ends_with(".ips")
+            || norm.to_ascii_lowercase().ends_with(".ips32")
+        {
+            backend.write_file_bytes(&format!("{base_mod_dir}/exefs_patches/{fname}"), &bytes)?;
+            ini_lines.push(format!("{fname} = {} ({fname})", item.clean_title));
+        } else if norm.contains("exefs/") && is_mod_exefs_module(fname) {
+            backend.write_file_bytes(&format!("{base_mod_dir}/exefs/{fname}"), &bytes)?;
+            ini_lines.push(format!("{fname} = {} ({fname})", item.clean_title));
+        }
+        on_progress((i + 1) as u64, total.max(1));
+    }
+
+    if romfs_count > 0 {
+        ini_lines.push(format!(
+            "romfs:all = {} | RomFS Overlay · {romfs_count} files",
+            item.clean_title
+        ));
+    }
+    if !ini_lines.is_empty() {
+        let existing = backend
+            .read_file(&format!("{base_mod_dir}/mods.ini"))
+            .ok()
+            .and_then(|b| String::from_utf8(b).ok())
+            .unwrap_or_default();
+        let mut merged = existing;
+        for line in ini_lines {
+            let key = line.split('=').next().unwrap_or("").trim();
+            if !key.is_empty() && !merged.lines().any(|l| l.starts_with(key)) {
+                if !merged.is_empty() && !merged.ends_with('\n') {
+                    merged.push('\n');
+                }
+                merged.push_str(&line);
+                merged.push('\n');
+            }
+        }
+        backend.write_file_bytes(&format!("{base_mod_dir}/mods.ini"), merged.as_bytes())?;
+    }
+    Ok(())
+}
+
+pub fn transfer_items(
+    backend: &mut dyn StorageBackend,
+    items: &[TransferItem],
+    sync_covers: bool,
+    mut on_progress: impl FnMut(ProgressEvent),
+) -> Result<usize, String> {
+    let mut done_count = 0usize;
+    let total_items = items.len();
+    for (idx, item) in items.iter().enumerate() {
+        if item.kind == TransferKind::ModArchive {
+            install_mod_zip(backend, item, &mut |cur, tot| {
+                on_progress(ProgressEvent {
+                    label: format!("Installing mod {}", item.display_name),
+                    bytes_done: cur,
+                    bytes_total: tot,
+                    item_index: idx,
+                    item_count: total_items,
+                });
+            })?;
+        } else {
+            let mut file = std::fs::File::open(&item.source_path)
+                .map_err(|e| format!("Open {}: {e}", item.source_path.display()))?;
+            let size = file
+                .metadata()
+                .map(|m| m.len())
+                .unwrap_or(item.size_bytes);
+            backend.write_file_from_reader(
+                &item.target_sd_path,
+                size,
+                &mut file,
+                &mut |done, tot| {
+                    on_progress(ProgressEvent {
+                        label: format!("Copying {}", item.display_name),
+                        bytes_done: done,
+                        bytes_total: tot,
+                        item_index: idx,
+                        item_count: total_items,
+                    });
+                },
+            )?;
+            if sync_covers {
+                let _ = sync_cover_for_item(backend, item);
+            }
+        }
+        done_count += 1;
+        on_progress(ProgressEvent {
+            label: format!("Completed {}", item.display_name),
+            bytes_done: 1,
+            bytes_total: 1,
+            item_index: idx + 1,
+            item_count: total_items,
+        });
+    }
+    Ok(done_count)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::classifier::classify_path;
+    use crate::registry::load_bundled_registry;
+    use crate::storage::SdCardBackend;
+    use std::io::Write;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn temp_dir(tag: &str) -> PathBuf {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("kanso_sync_test_{tag}_{nanos}"));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn make_zip(entries: &[(&str, &[u8])]) -> Vec<u8> {
+        let mut cursor = Cursor::new(Vec::new());
+        {
+            let mut zw = zip::ZipWriter::new(&mut cursor);
+            let opts = zip::write::SimpleFileOptions::default();
+            for (name, data) in entries {
+                zw.start_file(*name, opts).unwrap();
+                zw.write_all(data).unwrap();
+            }
+            zw.finish().unwrap();
+        }
+        cursor.into_inner()
+    }
+
+    #[test]
+    fn bootstrap_handles_civ7_and_smilebasic_entrypoints_and_preserves_kaihen_ini() {
+        let sd_dir = temp_dir("bootstrap");
+        let work_dir = temp_dir("work");
+        let kaihen_zip_path = work_dir.join("kaihen.zip");
+        let kanso_nro_path = work_dir.join("kanso.nro");
+        let export_dir = temp_dir("export");
+
+        let kaihen_zip = make_zip(&[
+            ("sdcard/kaihen/bin/hen/main", b"HEN"),
+            ("sdcard/kaihen/config/kaihen.ini", b"[hbloader]\noverride_key = R\n"),
+            ("sdcard/hbmenu.nro", b"HBMENU"),
+            ("bootstrap.bin", b"BOOTBIN"),
+        ]);
+        std::fs::write(&kaihen_zip_path, &kaihen_zip).unwrap();
+        std::fs::write(&kanso_nro_path, b"KANSO_NRO").unwrap();
+
+        // Pre-existing user config must be preserved during upgrade!
+        std::fs::create_dir_all(sd_dir.join("kaihen/config")).unwrap();
+        std::fs::write(sd_dir.join("kaihen/config/kaihen.ini"), b"[hbloader]\noverride_key = ZR\n").unwrap();
+
+        let reg = load_bundled_registry().unwrap();
+        let mut backend = SdCardBackend::open(&sd_dir).unwrap();
+        let mut local_overrides = HashMap::new();
+        local_overrides.insert(String::from("kaihen"), kaihen_zip_path);
+        local_overrides.insert(String::from("kanso"), kanso_nro_path);
+
+        let report = install_packages(
+            &mut backend,
+            &reg,
+            &InstallOptions {
+                selected_ids: vec![String::from("kaihen"), String::from("kanso")],
+                set_default_launcher: true,
+                kaihen_entrypoint: KaiHenEntrypoint::Civ7,
+                local_kanso_nro: None,
+                export_dir: Some(export_dir.clone()),
+                local_overrides: local_overrides.clone(),
+            },
+            |_| {},
+        )
+        .unwrap();
+
+        assert!(report.requires_reboot);
+        assert_eq!(report.exported_bootstrap_path, None);
+        assert_eq!(
+            std::fs::read(sd_dir.join("kaihen/bin/bootstrap.bin")).unwrap(),
+            b"BOOTBIN"
+        );
+        assert_eq!(
+            std::fs::read(sd_dir.join("kaihen/config/kaihen.ini")).unwrap(),
+            b"[hbloader]\noverride_key = ZR\n"
+        );
+        assert_eq!(std::fs::read(sd_dir.join("hbmenu.nro")).unwrap(), b"KANSO_NRO");
+        assert_eq!(
+            std::fs::read(sd_dir.join("switch/hbmenu/hbmenu.nro")).unwrap(),
+            b"HBMENU"
+        );
+
+        // SmileBASIC exports bootstrap.bin locally instead of overwriting Civ7 SD path
+        let report_sb = install_packages(
+            &mut backend,
+            &reg,
+            &InstallOptions {
+                selected_ids: vec![String::from("kaihen")],
+                set_default_launcher: false,
+                kaihen_entrypoint: KaiHenEntrypoint::SmileBasic,
+                local_kanso_nro: None,
+                export_dir: Some(export_dir.clone()),
+                local_overrides,
+            },
+            |_| {},
+        )
+        .unwrap();
+        let exported = report_sb.exported_bootstrap_path.unwrap();
+        assert_eq!(std::fs::read(exported).unwrap(), b"BOOTBIN");
+
+        let _ = std::fs::remove_dir_all(&sd_dir);
+        let _ = std::fs::remove_dir_all(&work_dir);
+        let _ = std::fs::remove_dir_all(&export_dir);
+    }
+
+    #[test]
+    fn mod_zip_installs_cleanly_skips_license_and_writes_mods_ini() {
+        let sd_dir = temp_dir("mod_sd");
+        let work_dir = temp_dir("mod_zip");
+        let mod_path = work_dir.join("Resaturated [0100000011D90000].zip");
+        let mod_zip = make_zip(&[
+            ("Mod/exefs/subsdk1", b"SUBSDK"),
+            ("Mod/exefs/LICENSE", b"GPL"),
+            ("Mod/exefs/NOTICE", b"NOTICE"),
+            ("Mod/exefs/94CEAE325C205C4B.ips", b"PATCH"),
+            ("Mod/romfs/Data/file.bin", b"DATA"),
+        ]);
+        std::fs::write(&mod_path, &mod_zip).unwrap();
+
+        let item = classify_path(&mod_path);
+        assert_eq!(item.kind, TransferKind::ModArchive);
+
+        let mut backend = SdCardBackend::open(&sd_dir).unwrap();
+        let count = transfer_items(&mut backend, &[item], false, |_| {}).unwrap();
+        assert_eq!(count, 1);
+        assert!(sd_dir.join("nx2-flow/0100000011d90000/exefs/subsdk1").is_file());
+        assert!(!sd_dir.join("nx2-flow/0100000011d90000/exefs/LICENSE").exists());
+        assert!(!sd_dir.join("nx2-flow/0100000011d90000/exefs/NOTICE").exists());
+        assert!(sd_dir
+            .join("nx2-flow/0100000011d90000/exefs_patches/94CEAE325C205C4B.ips")
+            .is_file());
+        assert!(sd_dir
+            .join("nx2-flow/0100000011d90000/mods/romfs/Data/file.bin")
+            .is_file());
+        let ini = std::fs::read_to_string(sd_dir.join("nx2-flow/0100000011d90000/mods.ini")).unwrap();
+        assert!(ini.contains("romfs:all = Resaturated"));
+
+        let _ = std::fs::remove_dir_all(&sd_dir);
+        let _ = std::fs::remove_dir_all(&work_dir);
+    }
+}

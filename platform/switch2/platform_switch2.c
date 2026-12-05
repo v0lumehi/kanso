@@ -4,6 +4,7 @@
 #include <GLES2/gl2.h>
 #include <switch.h>
 #include "../common/kanso_unpack.h"
+#include "mtp/kanso_mtp_bridge.h"
 
 #include <dirent.h>
 #include <errno.h>
@@ -92,6 +93,8 @@ typedef struct {
     uint64_t (*pick_donor_tid)(uint64_t, bool);
     bool (*submit_cover_decode)(uint32_t, size_t, const char*, const uint8_t*, size_t);
     bool (*poll_cover_decode)(uint32_t*, size_t*, uint32_t*, uint32_t*, size_t*, uint8_t**);
+    void (*set_usb_mtp_enabled)(bool);
+    bool (*poll_usb_mtp)(int32_t*, uint32_t*, int32_t*, uint64_t*, uint64_t*, uint32_t*, uint32_t*, char*, size_t);
 } CSysVtable;
 
 typedef struct {
@@ -332,12 +335,14 @@ static int32_t sys_launch_application(uint64_t title_id) {
     uint64_t host = sys_current_program_id();
     Result rc = MAKERESULT(Module_Libnx, LibnxError_NotFound);
     if (host != 0 && (title_id & ~0xFFFULL) == (host & ~0xFFFULL)) {
+        kanso_usb_mtp_shutdown();
         rc = appletRestartProgram(NULL, 0);
         if (R_SUCCEEDED(rc)) {
             g_should_exit = true;
             return 0;
         }
     }
+    kanso_usb_mtp_shutdown();
     rc = appletRequestLaunchApplication(title_id, NULL);
     if (R_SUCCEEDED(rc)) {
         g_should_exit = true;
@@ -350,6 +355,7 @@ static int32_t sys_launch_homebrew(const char* path, const char* argv) {
     if (!envHasNextLoad()) {
         return -2;
     }
+    kanso_usb_mtp_shutdown();
     char sd_path[1024];
     to_sd_path(path, sd_path, sizeof(sd_path));
     char final_argv[2048];
@@ -731,7 +737,8 @@ int main(int argc, char* argv[]) {
     CSysVtable sys_vt = {
         sys_log, sys_current_program_id, sys_launch_application, sys_launch_homebrew, sys_request_exit,
         sys_start_unpack, sys_poll_unpack, sys_cancel_unpack, sys_pick_donor_tid,
-        sys_submit_cover_decode, sys_poll_cover_decode
+        sys_submit_cover_decode, sys_poll_cover_decode,
+        kanso_usb_mtp_set_enabled, kanso_usb_mtp_poll
     };
     GlApi gl_api;
     fill_gles_api(&gl_api);
@@ -926,6 +933,7 @@ int main(int argc, char* argv[]) {
         threadClose(&g_unpack_thread);
         g_unpack_thread_alive = false;
     }
+    kanso_usb_mtp_shutdown();
     kanso_destroy(ctx);
     glFinish();
     eglMakeCurrent(display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);

@@ -101,6 +101,39 @@ pub struct UnpackStatus {
     pub out_dir: String,
 }
 
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub enum UsbMtpState {
+    #[default]
+    Off,
+    Starting,
+    WaitingCable,
+    Connected,
+    Session,
+    Transferring,
+    Error,
+}
+
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub enum UsbMtpDir {
+    #[default]
+    None,
+    ToPc,
+    ToSwitch,
+    Copy,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct UsbMtpStatus {
+    pub state: UsbMtpState,
+    pub speed_mps: u32,
+    pub dir: UsbMtpDir,
+    pub done: u64,
+    pub total: u64,
+    pub speed_kbs: u32,
+    pub files_received: u32,
+    pub name: String,
+}
+
 pub trait PlatformSys {
     fn log(&self, msg: &str);
     fn current_program_id(&self) -> u64 {
@@ -136,5 +169,9 @@ pub trait PlatformSys {
     }
     fn poll_cover_decode(&self) -> Option<(u32, usize, Option<crate::image::RgbaImage>)> {
         None
+    }
+    fn set_usb_mtp_enabled(&self, _enabled: bool) {}
+    fn poll_usb_mtp(&self) -> UsbMtpStatus {
+        UsbMtpStatus::default()
     }
 }

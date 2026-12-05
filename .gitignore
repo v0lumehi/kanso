@@ -1,4 +1,5 @@
 /target/
+/companion/target/
 /build/
 /platform/switch2/build/
 **/*.o

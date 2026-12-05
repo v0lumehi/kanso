@@ -1,0 +1,10 @@
+[package]
+name = "kanso-companion"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+kanso-sync = { path = "../kanso-sync" }
+rune = { workspace = true }
+rune-kit = { workspace = true }

@@ -12,6 +12,7 @@ use core::panic::PanicInfo;
 use kanso_core::app::KansoApp;
 use kanso_core::platform::{
     DirEntry, FrameInput, InputAction, PlatformFs, PlatformSys, UnpackState, UnpackStatus,
+    UsbMtpDir, UsbMtpState, UsbMtpStatus,
 };
 use kanso_gl::gl_api::GlApi;
 use kanso_gl::renderer::GlRenderer;
@@ -126,6 +127,18 @@ pub struct CSysVtable {
         *mut u32,
         *mut usize,
         *mut *mut u8,
+    ) -> bool,
+    pub set_usb_mtp_enabled: unsafe extern "C" fn(bool),
+    pub poll_usb_mtp: unsafe extern "C" fn(
+        *mut i32,
+        *mut u32,
+        *mut i32,
+        *mut u64,
+        *mut u64,
+        *mut u32,
+        *mut u32,
+        *mut c_char,
+        usize,
     ) -> bool,
 }
 
@@ -395,6 +408,62 @@ impl PlatformSys for CSysBridge {
             None
         };
         Some((gen, slot, img))
+    }
+    fn set_usb_mtp_enabled(&self, enabled: bool) {
+        unsafe { (self.0.set_usb_mtp_enabled)(enabled) }
+    }
+    fn poll_usb_mtp(&self) -> UsbMtpStatus {
+        let mut st: i32 = 0;
+        let mut speed_mps: u32 = 0;
+        let mut dir_i: i32 = 0;
+        let mut done: u64 = 0;
+        let mut total: u64 = 0;
+        let mut speed_kbs: u32 = 0;
+        let mut files_received: u32 = 0;
+        let mut name_buf = [0u8; 192];
+        let active = unsafe {
+            (self.0.poll_usb_mtp)(
+                &mut st,
+                &mut speed_mps,
+                &mut dir_i,
+                &mut done,
+                &mut total,
+                &mut speed_kbs,
+                &mut files_received,
+                name_buf.as_mut_ptr() as *mut c_char,
+                name_buf.len(),
+            )
+        };
+        if !active {
+            return UsbMtpStatus::default();
+        }
+        let state = match st {
+            1 => UsbMtpState::Starting,
+            2 => UsbMtpState::WaitingCable,
+            3 => UsbMtpState::Connected,
+            4 => UsbMtpState::Session,
+            5 => UsbMtpState::Transferring,
+            6 => UsbMtpState::Error,
+            _ => UsbMtpState::Off,
+        };
+        let dir = match dir_i {
+            1 => UsbMtpDir::ToPc,
+            2 => UsbMtpDir::ToSwitch,
+            3 => UsbMtpDir::Copy,
+            _ => UsbMtpDir::None,
+        };
+        let end = name_buf.iter().position(|&b| b == 0).unwrap_or(name_buf.len());
+        let name = String::from(core::str::from_utf8(&name_buf[..end]).unwrap_or(""));
+        UsbMtpStatus {
+            state,
+            speed_mps,
+            dir,
+            done,
+            total,
+            speed_kbs,
+            files_received,
+            name,
+        }
     }
 }
 

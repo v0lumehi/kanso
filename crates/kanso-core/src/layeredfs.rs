@@ -26,6 +26,7 @@ pub struct KansoSettings {
     pub home_mode: HomeMode,
     pub show_fps: bool,
     pub delete_after_unpack: bool,
+    pub usb_mtp_enabled: bool,
 }
 
 impl Default for KansoSettings {
@@ -35,6 +36,7 @@ impl Default for KansoSettings {
             home_mode: HomeMode::ConsoleHome,
             show_fps: false,
             delete_after_unpack: true,
+            usb_mtp_enabled: true,
         }
     }
 }
@@ -61,6 +63,7 @@ pub fn load_settings(fs: &dyn PlatformFs) -> KansoSettings {
                 }
                 "show_fps" => cfg.show_fps = val == "1" || val == "true",
                 "delete_after_unpack" => cfg.delete_after_unpack = val != "0" && val != "false",
+                "usb_mtp_enabled" => cfg.usb_mtp_enabled = val != "0" && val != "false",
                 _ => {}
             }
         }
@@ -75,10 +78,11 @@ pub fn save_settings(fs: &dyn PlatformFs, cfg: &KansoSettings) -> bool {
         HomeMode::CoverFlow => "cover_flow",
     };
     let text = format!(
-        "default_prompted={}\nhome_mode={home}\nshow_fps={}\ndelete_after_unpack={}\n",
+        "default_prompted={}\nhome_mode={home}\nshow_fps={}\ndelete_after_unpack={}\nusb_mtp_enabled={}\n",
         if cfg.default_prompted { 1 } else { 0 },
         if cfg.show_fps { 1 } else { 0 },
         if cfg.delete_after_unpack { 1 } else { 0 },
+        if cfg.usb_mtp_enabled { 1 } else { 0 },
     );
     fs.write_file(SETTINGS_PATH, text.as_bytes())
 }
@@ -1059,6 +1063,7 @@ mod tests {
             home_mode: HomeMode::CoverFlow,
             show_fps: true,
             delete_after_unpack: false,
+            usb_mtp_enabled: false,
         };
         assert!(save_settings(&fs, &cfg));
         assert_eq!(load_settings(&fs), cfg);

@@ -7,7 +7,7 @@ use alloc::vec::Vec;
 use crate::draw::{DrawCmd, DrawList, GradientDir, Rect, TextAlign, TextureId};
 use crate::font::{FontAtlas, FontWeight};
 use crate::library::{GameEntry, GameStatus};
-use crate::platform::FrameInput;
+use crate::platform::{FrameInput, UsbMtpDir, UsbMtpState, UsbMtpStatus};
 use crate::tokens::{color, console, radius, space, Color};
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -1176,5 +1176,155 @@ pub fn draw_startup_screen(
         w,
         1,
         TextAlign::Center,
+    );
+}
+
+pub fn draw_usb_hud(
+    dl: &mut DrawList,
+    fonts: &mut FontAtlas,
+    usb: &UsbMtpStatus,
+) {
+    if !matches!(
+        usb.state,
+        UsbMtpState::Connected | UsbMtpState::Session | UsbMtpState::Transferring
+    ) {
+        return;
+    }
+
+    let w = dl.width;
+    let h = dl.height;
+    let is_ss = usb.speed_mps >= 1024;
+    let speed_tag = if is_ss { "USB 3.0" } else { "USB 2.0" };
+
+    // Top-center subtle USB connection pill
+    let chip_h = 34.0;
+    let chip_w = 132.0;
+    let chip_x = (w - chip_w) * 0.5;
+    let chip_y = 29.0;
+    let pill_fill = Color::rgba_u8(0x16, 0x16, 0x19, 0xD4);
+    let pill_border = Color::rgba_u8(0xFF, 0xFF, 0xFF, 0x26);
+    dl.stroked_rect(Rect::new(chip_x, chip_y, chip_w, chip_h), chip_h * 0.5, pill_fill, pill_border, 1.0);
+    let dot_col = if usb.state == UsbMtpState::Transferring {
+        color::ACCENT
+    } else {
+        color::STATUS_READY
+    };
+    dl.rect(Rect::new(chip_x + 14.0, chip_y + 12.0, 10.0, 10.0), 5.0, dot_col);
+    let chip_ty = fonts.center_y_in(chip_y, chip_h, 15.0, FontWeight::SemiBold);
+    dl.text_weighted(
+        speed_tag,
+        chip_x + 30.0,
+        chip_ty,
+        15.0,
+        0.0,
+        FontWeight::SemiBold,
+        color::TEXT_PRIMARY,
+        chip_w - 40.0,
+        1,
+        TextAlign::Left,
+    );
+
+    if usb.state != UsbMtpState::Transferring {
+        return;
+    }
+
+    // Floating bottom-right USB transfer progress card (above footer hint bar)
+    let card_w = 440.0;
+    let card_h = 104.0;
+    let card_x = w - space::GUTTER - card_w;
+    let card_y = h - 76.0 - card_h - 14.0;
+    let card_rect = Rect::new(card_x, card_y, card_w, card_h);
+    dl.stroked_rect(
+        card_rect,
+        radius::CARD,
+        Color::rgba_u8(0x14, 0x14, 0x18, 0xEC),
+        color::GLASS_BORDER,
+        1.2,
+    );
+
+    let dir_txt = match usb.dir {
+        UsbMtpDir::ToSwitch => "Copying to Switch",
+        UsbMtpDir::ToPc => "Copying to PC",
+        UsbMtpDir::Copy => "Copying on SD",
+        UsbMtpDir::None => "USB Transfer",
+    };
+    let title_str = format!("{speed_tag}  ·  {dir_txt}");
+    dl.text_weighted(
+        title_str,
+        card_x + 18.0,
+        card_y + 14.0,
+        15.0,
+        0.0,
+        FontWeight::SemiBold,
+        color::TEXT_SECONDARY,
+        260.0,
+        1,
+        TextAlign::Left,
+    );
+
+    if usb.speed_kbs > 0 {
+        let mb_s = usb.speed_kbs as f32 / 1024.0;
+        let spd_str = format!("{mb_s:.1} MB/s");
+        dl.text_weighted(
+            spd_str,
+            card_x + card_w - 138.0,
+            card_y + 14.0,
+            15.0,
+            0.0,
+            FontWeight::SemiBold,
+            color::ACCENT,
+            120.0,
+            1,
+            TextAlign::Right,
+        );
+    }
+
+    let file_label = if usb.name.is_empty() {
+        "Transferring file..."
+    } else {
+        usb.name.as_str()
+    };
+    dl.text_weighted(
+        file_label,
+        card_x + 18.0,
+        card_y + 38.0,
+        18.0,
+        0.0,
+        FontWeight::SemiBold,
+        color::TEXT_PRIMARY,
+        card_w - 36.0,
+        1,
+        TextAlign::Left,
+    );
+
+    let bar_x = card_x + 18.0;
+    let bar_y = card_y + 72.0;
+    let bar_w = card_w - 168.0;
+    let bar_h = 8.0;
+    dl.rect(Rect::new(bar_x, bar_y, bar_w, bar_h), 4.0, Color::rgba_u8(255, 255, 255, 28));
+    let frac = if usb.total > 0 && usb.total != u64::MAX {
+        (usb.done as f32 / usb.total as f32).clamp(0.02, 1.0)
+    } else {
+        0.35
+    };
+    dl.rect(Rect::new(bar_x, bar_y, (bar_w * frac).max(8.0), bar_h), 4.0, color::ACCENT);
+
+    let done_mb = usb.done as f64 / (1024.0 * 1024.0);
+    let bytes_txt = if usb.total > 0 && usb.total != u64::MAX {
+        let total_mb = usb.total as f64 / (1024.0 * 1024.0);
+        format!("{done_mb:.0} / {total_mb:.0} MiB")
+    } else {
+        format!("{done_mb:.1} MiB")
+    };
+    dl.text_box(
+        bytes_txt,
+        card_x + card_w - 142.0,
+        card_y + 66.0,
+        14.0,
+        0.0,
+        color::TEXT_SECONDARY,
+        124.0,
+        1,
+        TextAlign::Right,
     );
 }

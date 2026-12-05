@@ -4,6 +4,7 @@ use alloc::vec::Vec;
 
 use crate::draw::{DrawCmd, DrawList, Rect, TextAlign, TextureId};
 use crate::font::FontAtlas;
+use crate::platform::{UsbMtpState, UsbMtpStatus};
 use crate::tokens::{color, console, space};
 use crate::views::common::{draw_grouped_row, draw_hint_bar, draw_stats_card, HintItem, HomeMode};
 
@@ -22,6 +23,8 @@ pub fn draw_settings_page(
     donor_tid: &str,
     show_fps: bool,
     kanso_is_default: bool,
+    usb_mtp_enabled: bool,
+    usb_status: &UsbMtpStatus,
     fb_width: u32,
     fb_height: u32,
     is_handheld: bool,
@@ -100,9 +103,9 @@ pub fn draw_settings_page(
     );
 
     // Right Column Grouped Settings Rows
-    let row_h = if compact { 66.0 } else { console::ROW_HEIGHT };
-    let row_gap = if compact { 10.0 } else { space::S };
-    let mut cy = if compact { 84.0 } else { 112.0 };
+    let row_h = if compact { 60.0 } else { 70.0 };
+    let row_gap = if compact { 8.0 } else { 10.0 };
+    let mut cy = if compact { 82.0 } else { 102.0 };
     let mut rows = Vec::new();
 
     rows.push(draw_grouped_row(
@@ -165,6 +168,36 @@ pub fn draw_settings_page(
     ));
     cy += row_h + row_gap;
 
+    let usb_label = if !usb_mtp_enabled {
+        "Off"
+    } else {
+        match usb_status.state {
+            UsbMtpState::Off => "Off",
+            UsbMtpState::Starting => "Starting",
+            UsbMtpState::WaitingCable => "Waiting Cable",
+            UsbMtpState::Connected | UsbMtpState::Session => {
+                if usb_status.speed_mps >= 1024 {
+                    "USB 3.0 Ready"
+                } else {
+                    "USB 2.0 Ready"
+                }
+            }
+            UsbMtpState::Transferring => "Transferring",
+            UsbMtpState::Error => "USB Error",
+        }
+    };
+    rows.push(draw_grouped_row(
+        dl,
+        fonts,
+        Rect::new(right_x, cy, right_w, row_h),
+        "USB File Transfer (MTP)",
+        "Mount SD card over USB 3.0 SuperSpeed (Windows, macOS, Linux)",
+        Some(usb_label),
+        focused_row == 5,
+        false,
+    ));
+    cy += row_h + row_gap;
+
     rows.push(draw_grouped_row(
         dl,
         fonts,
@@ -172,7 +205,7 @@ pub fn draw_settings_page(
         "Rescan Library",
         "Refresh games, NACP metadata, covers, and mods on SD card",
         Some("Scan"),
-        focused_row == 5,
+        focused_row == 6,
         false,
     ));
     cy += row_h + row_gap;
@@ -184,7 +217,7 @@ pub fn draw_settings_page(
         "Restore Staged LayeredFS Files",
         "Undo active /kaihen/contents/ redirection safely",
         Some("Restore"),
-        focused_row == 6,
+        focused_row == 7,
         true,
     ));
 

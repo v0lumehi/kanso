@@ -17,12 +17,14 @@ use crate::library::{
     is_emulator_tool, load_cover_or_placeholder, preview_sample_library, preview_sample_tools,
     scan_library, scan_tools, GameEntry, GameFormat, GameKind, GameStatus,
 };
-use crate::platform::{FrameInput, InputAction, PlatformFs, PlatformSys, UnpackState};
+use crate::platform::{
+    FrameInput, InputAction, PlatformFs, PlatformSys, UnpackState, UsbMtpState, UsbMtpStatus,
+};
 use crate::tokens::{color, console};
 use crate::views::apps::{draw_apps_page, AppsFilter};
 use crate::views::common::{
     draw_launch_screen, draw_modal_dialog, draw_modal_dialog_ex, draw_progress_modal,
-    draw_startup_screen, draw_toast, HomeMode,
+    draw_startup_screen, draw_toast, draw_usb_hud, HomeMode,
 };
 use crate::views::console_home::draw_console_home;
 use crate::views::cover_flow::draw_cover_flow;
@@ -188,6 +190,10 @@ pub struct KansoApp {
     pub kanso_is_default: bool,
     pub default_prompted: bool,
     pub delete_after_unpack: bool,
+    pub usb_mtp_enabled: bool,
+    pub usb_status: UsbMtpStatus,
+    usb_last_files_received: u32,
+    usb_needs_rescan: bool,
     pub sample_fallback: bool,
     pub toast_msg: String,
     pub toast_timer: f32,
@@ -221,6 +227,7 @@ impl KansoApp {
         let _ = restore_previous(fs);
 
         let settings = load_settings(fs);
+        sys.set_usb_mtp_enabled(settings.usb_mtp_enabled);
         sync_default_launcher_if_needed(fs);
         let kanso_is_default = is_kanso_default_launcher(fs);
         let modal = if fs.exists("/switch/kanso/kanso.nro")
@@ -285,6 +292,10 @@ impl KansoApp {
             kanso_is_default,
             default_prompted: settings.default_prompted,
             delete_after_unpack: settings.delete_after_unpack,
+            usb_mtp_enabled: settings.usb_mtp_enabled,
+            usb_status: UsbMtpStatus::default(),
+            usb_last_files_received: 0,
+            usb_needs_rescan: false,
             sample_fallback,
             toast_msg: String::new(),
             toast_timer: 0.0,
@@ -350,6 +361,10 @@ impl KansoApp {
             kanso_is_default: false,
             default_prompted: false,
             delete_after_unpack: true,
+            usb_mtp_enabled: true,
+            usb_status: UsbMtpStatus::default(),
+            usb_last_files_received: 0,
+            usb_needs_rescan: false,
             sample_fallback,
             toast_msg: String::new(),
             toast_timer: 0.0,
@@ -430,6 +445,7 @@ impl KansoApp {
                 home_mode: self.home_mode,
                 show_fps: self.show_fps,
                 delete_after_unpack: self.delete_after_unpack,
+                usb_mtp_enabled: self.usb_mtp_enabled,
             },
         );
     }
@@ -641,6 +657,8 @@ impl KansoApp {
                     self.kanso_is_default = kanso_is_default;
                     self.default_prompted = settings.default_prompted;
                     self.delete_after_unpack = settings.delete_after_unpack;
+                    self.usb_mtp_enabled = settings.usb_mtp_enabled;
+                    sys.set_usb_mtp_enabled(self.usb_mtp_enabled);
                     self.modal = if fs.exists("/switch/kanso/kanso.nro")
                         && !settings.default_prompted
                         && !kanso_is_default
@@ -923,6 +941,17 @@ impl KansoApp {
         }
 
         if self.pending_launch.is_none() {
+            let next_usb = sys.poll_usb_mtp();
+            if next_usb.files_received > self.usb_last_files_received {
+                self.usb_last_files_received = next_usb.files_received;
+                self.usb_needs_rescan = true;
+            }
+            if self.usb_needs_rescan && next_usb.state != UsbMtpState::Transferring {
+                self.usb_needs_rescan = false;
+                self.rescan(fs, self.sample_fallback);
+                self.set_toast("USB transfer complete — library refreshed");
+            }
+            self.usb_status = next_usb;
             self.stream_next_cover(fs, sys);
         }
 
@@ -1034,6 +1063,8 @@ impl KansoApp {
             );
         }
 
+        draw_usb_hud(&mut self.draw_list, &mut self.fonts, &self.usb_status);
+
         if !self.toast_msg.is_empty() {
             draw_toast(&mut self.draw_list, &mut self.fonts, &self.toast_msg);
         }
@@ -1133,6 +1164,8 @@ impl KansoApp {
                     &self.donor_tid,
                     self.show_fps,
                     self.kanso_is_default,
+                    self.usb_mtp_enabled,
+                    &self.usb_status,
                     input.width.max(1.0) as u32,
                     input.height.max(1.0) as u32,
                     input.is_handheld,
@@ -1692,7 +1725,7 @@ impl KansoApp {
                     self.settings_row = self.settings_row.saturating_sub(1);
                 }
                 InputAction::Down => {
-                    self.settings_row = (self.settings_row + 1).min(6);
+                    self.settings_row = (self.settings_row + 1).min(7);
                 }
                 InputAction::Left | InputAction::Right if self.settings_row == 0 => {
                     self.toggle_home_mode(fs);
@@ -1704,7 +1737,10 @@ impl KansoApp {
                 InputAction::Left | InputAction::Right if self.settings_row == 4 => {
                     self.toggle_default_launcher(fs);
                 }
-                InputAction::Activate => self.activate_settings_row(fs),
+                InputAction::Left | InputAction::Right if self.settings_row == 5 => {
+                    self.toggle_usb_mtp(fs, sys);
+                }
+                InputAction::Activate => self.activate_settings_row(fs, sys),
                 InputAction::Back | InputAction::Menu => self.navigate_to(Screen::Home),
                 _ => {}
             },
@@ -2064,7 +2100,7 @@ impl KansoApp {
             for (idx, r) in h.rows.iter().enumerate() {
                 if r.contains(tx, ty) {
                     self.settings_row = idx;
-                    self.activate_settings_row(fs);
+                    self.activate_settings_row(fs, sys);
                     return;
                 }
             }
@@ -2191,7 +2227,19 @@ impl KansoApp {
         self.set_toast(msg);
     }
 
-    fn activate_settings_row(&mut self, fs: &dyn PlatformFs) {
+    fn toggle_usb_mtp(&mut self, fs: &dyn PlatformFs, sys: &dyn PlatformSys) {
+        self.usb_mtp_enabled = !self.usb_mtp_enabled;
+        sys.set_usb_mtp_enabled(self.usb_mtp_enabled);
+        self.persist_settings(fs);
+        if self.usb_mtp_enabled {
+            self.set_toast("USB File Transfer enabled");
+        } else {
+            self.usb_status = UsbMtpStatus::default();
+            self.set_toast("USB File Transfer disabled");
+        }
+    }
+
+    fn activate_settings_row(&mut self, fs: &dyn PlatformFs, sys: &dyn PlatformSys) {
         match self.settings_row {
             0 => self.toggle_home_mode(fs),
             1 => {
@@ -2206,8 +2254,9 @@ impl KansoApp {
                 self.persist_settings(fs);
             }
             4 => self.toggle_default_launcher(fs),
-            5 => self.rescan(fs, self.sample_fallback),
-            6 => match restore_previous(fs) {
+            5 => self.toggle_usb_mtp(fs, sys),
+            6 => self.rescan(fs, self.sample_fallback),
+            7 => match restore_previous(fs) {
                 Ok(true) => self.set_toast("Restored active kaiHEN LayeredFS files"),
                 Ok(false) => self.set_toast("Nothing to restore"),
                 Err(e) => self.set_toast(e),
@@ -3037,5 +3086,79 @@ mod tests {
         app.update(&input, &fs, &sys);
         assert!(!app.cover_loaded[target_slot]);
         assert!(app.pending_texture_uploads.is_empty());
+    }
+
+    #[test]
+    fn usb_mtp_settings_toggle_and_live_transfer_hud_refreshes_library() {
+        use core::cell::RefCell;
+        use crate::platform::UsbMtpDir;
+
+        struct UsbSys {
+            enabled_calls: RefCell<Vec<bool>>,
+            status: RefCell<UsbMtpStatus>,
+        }
+        impl UsbSys {
+            fn new() -> Self {
+                Self {
+                    enabled_calls: RefCell::new(Vec::new()),
+                    status: RefCell::new(UsbMtpStatus::default()),
+                }
+            }
+        }
+        impl PlatformSys for UsbSys {
+            fn log(&self, _msg: &str) {}
+            fn launch_application(&self, _title_id: u64) -> Result<(), String> { Ok(()) }
+            fn launch_homebrew(&self, _path: &str, _argv: &str) -> Result<(), String> { Ok(()) }
+            fn request_exit(&self) {}
+            fn set_usb_mtp_enabled(&self, enabled: bool) {
+                self.enabled_calls.borrow_mut().push(enabled);
+            }
+            fn poll_usb_mtp(&self) -> UsbMtpStatus {
+                self.status.borrow().clone()
+            }
+        }
+
+        let fs = DummyFs { has_nx2_flow: false };
+        let sys = UsbSys::new();
+        let mut app = KansoApp::new(&fs, &sys, true);
+        assert_eq!(sys.enabled_calls.borrow().as_slice(), &[true]);
+
+        // Simulate active USB 3.0 transfer in flight
+        *sys.status.borrow_mut() = UsbMtpStatus {
+            state: UsbMtpState::Transferring,
+            speed_mps: 1024,
+            dir: UsbMtpDir::ToSwitch,
+            done: 128 * 1024 * 1024,
+            total: 512 * 1024 * 1024,
+            speed_kbs: 40960,
+            files_received: 0,
+            name: String::from("Celeste.nsz"),
+        };
+        let mut input = FrameInput::default();
+        app.update(&input, &fs, &sys);
+        assert_eq!(app.usb_status.state, UsbMtpState::Transferring);
+        assert_eq!(app.usb_status.name, "Celeste.nsz");
+
+        // Transfer completes -> auto-rescan & toast notification
+        *sys.status.borrow_mut() = UsbMtpStatus {
+            state: UsbMtpState::Session,
+            speed_mps: 1024,
+            dir: UsbMtpDir::None,
+            done: 0,
+            total: 0,
+            speed_kbs: 0,
+            files_received: 1,
+            name: String::new(),
+        };
+        app.update(&input, &fs, &sys);
+        assert!(app.toast_msg.contains("USB transfer complete"));
+
+        // Navigate to Settings row 5 (USB File Transfer) and toggle OFF
+        app.screen = Screen::Settings;
+        app.settings_row = 5;
+        input.events = alloc::vec![InputAction::Activate];
+        app.update(&input, &fs, &sys);
+        assert!(!app.usb_mtp_enabled);
+        assert_eq!(sys.enabled_calls.borrow().last().copied(), Some(false));
     }
 }
