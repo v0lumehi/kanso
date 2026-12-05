@@ -137,6 +137,7 @@ pub fn find_nup_loader(fs: &dyn PlatformFs) -> Option<&'static str> {
     None
 }
 
+#[allow(dead_code)]
 pub fn find_unpacker_nro(fs: &dyn PlatformFs) -> Option<(&'static str, &'static str)> {
     for (path, label) in [
         ("/switch/nx2-flow/nx2-flow.nro", "Open nx2-flow to Unpack"),

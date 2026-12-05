@@ -3,6 +3,7 @@
 #include <EGL/egl.h>
 #include <GLES2/gl2.h>
 #include <switch.h>
+#include "../common/kanso_unpack.h"
 
 #include <dirent.h>
 #include <errno.h>
@@ -85,6 +86,9 @@ typedef struct {
     int32_t (*launch_application)(uint64_t);
     int32_t (*launch_homebrew)(const char*, const char*);
     void (*request_exit)(void);
+    int32_t (*start_unpack)(const char*, const char*, const char*);
+    bool (*poll_unpack)(int32_t*, uint64_t*, uint64_t*, char*, size_t, char*, size_t, char*, size_t);
+    void (*cancel_unpack)(void);
 } CSysVtable;
 
 typedef struct {
@@ -289,6 +293,112 @@ static void sys_request_exit(void) {
     g_should_exit = true;
 }
 
+static Mutex g_unpack_mtx;
+static Thread g_unpack_thread;
+static bool g_unpack_thread_alive = false;
+static KansoUnpackProgress g_unpack_prog;
+static volatile int g_unpack_cancel = 0;
+static char g_unpack_base[1024];
+static char g_unpack_upd[1024];
+static bool g_unpack_has_upd = false;
+static char g_unpack_out[1024];
+
+static void unpack_worker_fn(void* arg) {
+    (void)arg;
+    kanso_unpack_run(
+        g_unpack_base,
+        g_unpack_has_upd ? g_unpack_upd : NULL,
+        g_unpack_out,
+        NULL,
+        "sdmc:",
+        &g_unpack_prog,
+        &g_unpack_cancel
+    );
+}
+
+static int32_t sys_start_unpack(const char* base_path, const char* update_path, const char* out_dir) {
+    if (!base_path || !out_dir) return -1;
+    mutexLock(&g_unpack_mtx);
+    if (g_unpack_thread_alive && g_unpack_prog.state == KANSO_UNPACK_RUNNING) {
+        mutexUnlock(&g_unpack_mtx);
+        return -2;
+    }
+    if (g_unpack_thread_alive) {
+        threadWaitForExit(&g_unpack_thread);
+        threadClose(&g_unpack_thread);
+        g_unpack_thread_alive = false;
+    }
+    snprintf(g_unpack_base, sizeof(g_unpack_base), "%s", base_path);
+    if (update_path && update_path[0]) {
+        snprintf(g_unpack_upd, sizeof(g_unpack_upd), "%s", update_path);
+        g_unpack_has_upd = true;
+    } else {
+        g_unpack_upd[0] = '\0';
+        g_unpack_has_upd = false;
+    }
+    snprintf(g_unpack_out, sizeof(g_unpack_out), "%s", out_dir);
+    memset(&g_unpack_prog, 0, sizeof(g_unpack_prog));
+    g_unpack_prog.state = KANSO_UNPACK_RUNNING;
+    snprintf(g_unpack_prog.phase, sizeof(g_unpack_prog.phase), "Starting...");
+    snprintf(g_unpack_prog.out_dir, sizeof(g_unpack_prog.out_dir), "%s", out_dir);
+    g_unpack_cancel = 0;
+
+    Result rc = threadCreate(&g_unpack_thread, unpack_worker_fn, NULL, NULL, 0x20000, 0x2C, -2);
+    if (R_SUCCEEDED(rc)) {
+        rc = threadStart(&g_unpack_thread);
+        if (R_SUCCEEDED(rc)) {
+            g_unpack_thread_alive = true;
+        } else {
+            threadClose(&g_unpack_thread);
+        }
+    }
+    if (R_FAILED(rc)) {
+        g_unpack_prog.state = KANSO_UNPACK_FAILED;
+        snprintf(g_unpack_prog.error, sizeof(g_unpack_prog.error), "threadCreate failed: 0x%x", rc);
+    }
+    mutexUnlock(&g_unpack_mtx);
+    return R_SUCCEEDED(rc) ? 0 : (int32_t)rc;
+}
+
+static bool sys_poll_unpack(
+    int32_t* out_state,
+    uint64_t* out_done,
+    uint64_t* out_total,
+    char* out_phase,
+    size_t phase_cap,
+    char* out_err,
+    size_t err_cap,
+    char* out_dir,
+    size_t dir_cap
+) {
+    mutexLock(&g_unpack_mtx);
+    int32_t st = g_unpack_prog.state;
+    if (st == KANSO_UNPACK_IDLE) {
+        mutexUnlock(&g_unpack_mtx);
+        return false;
+    }
+    if (out_state) *out_state = st;
+    if (out_done) *out_done = g_unpack_prog.bytes_done;
+    if (out_total) *out_total = g_unpack_prog.bytes_total;
+    if (out_phase && phase_cap > 0) snprintf(out_phase, phase_cap, "%s", g_unpack_prog.phase);
+    if (out_err && err_cap > 0) snprintf(out_err, err_cap, "%s", g_unpack_prog.error);
+    if (out_dir && dir_cap > 0) snprintf(out_dir, dir_cap, "%s", g_unpack_prog.out_dir);
+    if (st == KANSO_UNPACK_DONE || st == KANSO_UNPACK_FAILED || st == KANSO_UNPACK_CANCELLED) {
+        if (g_unpack_thread_alive) {
+            threadWaitForExit(&g_unpack_thread);
+            threadClose(&g_unpack_thread);
+            g_unpack_thread_alive = false;
+        }
+        g_unpack_prog.state = KANSO_UNPACK_IDLE;
+    }
+    mutexUnlock(&g_unpack_mtx);
+    return true;
+}
+
+static void sys_cancel_unpack(void) {
+    g_unpack_cancel = 1;
+}
+
 static void fill_gles_api(GlApi* t) {
     memset(t, 0, sizeof(*t));
     t->is_gles = true;
@@ -402,8 +512,10 @@ int main(int argc, char* argv[]) {
         fs_exists, fs_is_dir, fs_read_dir, fs_read_file, fs_read_range, fs_free_buf,
         fs_write_file, fs_create_dir_all, fs_remove_file, fs_remove_dir_all, fs_rename
     };
+    mutexInit(&g_unpack_mtx);
     CSysVtable sys_vt = {
-        sys_log, sys_current_program_id, sys_launch_application, sys_launch_homebrew, sys_request_exit
+        sys_log, sys_current_program_id, sys_launch_application, sys_launch_homebrew, sys_request_exit,
+        sys_start_unpack, sys_poll_unpack, sys_cancel_unpack
     };
     GlApi gl_api;
     fill_gles_api(&gl_api);
@@ -559,6 +671,12 @@ int main(int argc, char* argv[]) {
         eglSwapBuffers(display, surface);
     }
 
+    if (g_unpack_thread_alive) {
+        g_unpack_cancel = 1;
+        threadWaitForExit(&g_unpack_thread);
+        threadClose(&g_unpack_thread);
+        g_unpack_thread_alive = false;
+    }
     kanso_destroy(ctx);
     eglMakeCurrent(display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
     eglDestroyContext(display, egl_ctx);

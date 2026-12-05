@@ -181,6 +181,21 @@ fn render_snapshot(out_path: &str, view: &str, select: usize, is_handheld: bool)
             app.home_mode = HomeMode::CoverFlow;
             events.push(InputAction::Activate);
         }
+        "unpack_progress" => {
+            app.screen = Screen::Home;
+            app.home_mode = HomeMode::CoverFlow;
+            app.modal = Some(kanso_core::app::ModalState::UnpackProgress {
+                game_idx: select,
+                title: app.games.get(select).map(|g| g.title.clone()).unwrap_or_default(),
+                target_dir: String::from("/games/switch1/Octopath Traveler"),
+                delete_source: true,
+                source_paths: Vec::new(),
+                bytes_done: 1_940_000_000,
+                bytes_total: 3_120_000_000,
+                phase: String::from("Extracting RomFS + Update (BKTR)"),
+                cancelling: false,
+            });
+        }
         "gamepage" => {
             app.screen = Screen::GamePage;
         }

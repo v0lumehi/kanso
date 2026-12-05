@@ -10,5 +10,6 @@
 .DS_Store
 ._*
 *.png
+!design/review/*.png
 __pycache__/
 *.pyc

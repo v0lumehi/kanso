@@ -17,6 +17,7 @@ use crate::views::common::{
 
 pub struct CoverFlowHits {
     pub top_bar: TopBarHits,
+    pub settings_pill: Option<Rect>,
     pub play_pill: Rect,
     pub details_pill: Rect,
     pub cards: Vec<(usize, Rect)>,
@@ -72,6 +73,7 @@ pub fn draw_cover_flow(
     if games.is_empty() {
         return CoverFlowHits {
             top_bar,
+            settings_pill: None,
             play_pill: Rect::default(),
             details_pill: Rect::default(),
             cards: Vec::new(),
@@ -274,7 +276,7 @@ pub fn draw_cover_flow(
     );
 
     // 5. Bottom Hint Bar
-    draw_hint_bar(
+    let settings_pill = draw_hint_bar(
         dl,
         fonts,
         h - 76.0,
@@ -305,6 +307,7 @@ pub fn draw_cover_flow(
 
     CoverFlowHits {
         top_bar,
+        settings_pill,
         play_pill: play_rect,
         details_pill: details_rect,
         cards: card_hits,

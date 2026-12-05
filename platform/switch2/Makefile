@@ -16,7 +16,7 @@ CFLAGS      := -O2 -Wall $(ARCH) -D__SWITCH__ -D__SWITCH2__ \
                -I$(PORTLIBS_SWITCH2)/include -I$(LIBNX)/include -I$(PORTLIBS)/include
 LDFLAGS     := -specs=$(LIBNX)/switch.specs $(ARCH) -Wl,-Map,$(BUILD)/$(TARGET).map
 LIBPATHS    := -L$(PORTLIBS_SWITCH2)/lib -L$(LIBNX)/lib -L$(PORTLIBS)/lib
-LIBS        := -lEGL -lGLESv2 -lglapi -ldrm_nouveau -lnx -lm
+LIBS        := -lEGL -lGLESv2 -lglapi -ldrm_nouveau -lzstd -lnx -lm
 
 CC          := $(PREFIX)gcc
 
@@ -30,11 +30,14 @@ $(BUILD):
 $(ROOT)/build:
 	@mkdir -p $(ROOT)/build
 
-$(BUILD)/platform_switch2.o: platform_switch2.c | $(BUILD)
+$(BUILD)/platform_switch2.o: platform_switch2.c ../common/kanso_unpack.h | $(BUILD)
 	$(CC) $(CFLAGS) -c $< -o $@
 
-$(BUILD)/$(TARGET).elf: $(BUILD)/platform_switch2.o $(RUST_LIB)
-	$(CC) $(LDFLAGS) $(BUILD)/platform_switch2.o $(RUST_LIB) $(LIBPATHS) $(LIBS) -o $@
+$(BUILD)/kanso_unpack.o: ../common/kanso_unpack.c ../common/kanso_unpack.h | $(BUILD)
+	$(CC) $(CFLAGS) -c $< -o $@
+
+$(BUILD)/$(TARGET).elf: $(BUILD)/platform_switch2.o $(BUILD)/kanso_unpack.o $(RUST_LIB)
+	$(CC) $(LDFLAGS) $(BUILD)/platform_switch2.o $(BUILD)/kanso_unpack.o $(RUST_LIB) $(LIBPATHS) $(LIBS) -o $@
 
 $(BUILD)/$(TARGET).nacp: | $(BUILD)
 	nacptool --create "Kanso" "Kanso Contributors" "0.1.0" $@

@@ -16,6 +16,7 @@ use crate::views::common::{
 
 pub struct ConsoleHomeHits {
     pub top_bar: TopBarHits,
+    pub settings_pill: Option<Rect>,
     pub tiles: Vec<(usize, Rect)>,
 }
 
@@ -117,7 +118,7 @@ pub fn draw_console_home(
             2,
             TextAlign::Center,
         );
-        draw_hint_bar(
+        let settings_pill = draw_hint_bar(
             dl,
             fonts,
             h - console::HINT_BAR_HEIGHT - 16.0,
@@ -131,6 +132,7 @@ pub fn draw_console_home(
         );
         return ConsoleHomeHits {
             top_bar,
+            settings_pill,
             tiles: Vec::new(),
         };
     }
@@ -304,7 +306,7 @@ pub fn draw_console_home(
     dl.cmds.push(crate::draw::DrawCmd::PopClip);
 
     // 6. Bottom Hint Bar
-    draw_hint_bar(
+    let settings_pill = draw_hint_bar(
         dl,
         fonts,
         hint_y,
@@ -335,6 +337,7 @@ pub fn draw_console_home(
 
     ConsoleHomeHits {
         top_bar,
+        settings_pill,
         tiles: tile_hits,
     }
 }

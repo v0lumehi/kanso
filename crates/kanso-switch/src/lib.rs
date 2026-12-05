@@ -10,7 +10,9 @@ use core::ffi::{c_char, c_void, CStr};
 use core::panic::PanicInfo;
 
 use kanso_core::app::KansoApp;
-use kanso_core::platform::{DirEntry, FrameInput, InputAction, PlatformFs, PlatformSys};
+use kanso_core::platform::{
+    DirEntry, FrameInput, InputAction, PlatformFs, PlatformSys, UnpackState, UnpackStatus,
+};
 use kanso_gl::gl_api::GlApi;
 use kanso_gl::renderer::GlRenderer;
 
@@ -102,6 +104,19 @@ pub struct CSysVtable {
     pub launch_application: unsafe extern "C" fn(u64) -> i32,
     pub launch_homebrew: unsafe extern "C" fn(*const c_char, *const c_char) -> i32,
     pub request_exit: unsafe extern "C" fn(),
+    pub start_unpack: unsafe extern "C" fn(*const c_char, *const c_char, *const c_char) -> i32,
+    pub poll_unpack: unsafe extern "C" fn(
+        *mut i32,
+        *mut u64,
+        *mut u64,
+        *mut c_char,
+        usize,
+        *mut c_char,
+        usize,
+        *mut c_char,
+        usize,
+    ) -> bool,
+    pub cancel_unpack: unsafe extern "C" fn(),
 }
 
 #[repr(C)]
@@ -249,6 +264,66 @@ impl PlatformSys for CSysBridge {
     }
     fn request_exit(&self) {
         unsafe { (self.0.request_exit)() }
+    }
+    fn start_unpack(&self, base_path: &str, update_path: Option<&str>, out_dir: &str) -> Result<(), String> {
+        let b = cstr_buf(base_path);
+        let u = update_path.map(cstr_buf);
+        let o = cstr_buf(out_dir);
+        let u_ptr = u.as_ref().map_or(core::ptr::null(), |v| v.as_ptr() as *const c_char);
+        let rc = unsafe {
+            (self.0.start_unpack)(b.as_ptr() as *const c_char, u_ptr, o.as_ptr() as *const c_char)
+        };
+        if rc == 0 {
+            Ok(())
+        } else {
+            Err(alloc::format!("Failed to start unpacker ({rc})"))
+        }
+    }
+    fn poll_unpack(&self) -> Option<UnpackStatus> {
+        let mut st: i32 = 0;
+        let mut done: u64 = 0;
+        let mut total: u64 = 0;
+        let mut phase_buf = [0u8; 64];
+        let mut err_buf = [0u8; 256];
+        let mut out_buf = [0u8; 512];
+        let active = unsafe {
+            (self.0.poll_unpack)(
+                &mut st,
+                &mut done,
+                &mut total,
+                phase_buf.as_mut_ptr() as *mut c_char,
+                phase_buf.len(),
+                err_buf.as_mut_ptr() as *mut c_char,
+                err_buf.len(),
+                out_buf.as_mut_ptr() as *mut c_char,
+                out_buf.len(),
+            )
+        };
+        if !active {
+            return None;
+        }
+        let state = match st {
+            1 => UnpackState::Running,
+            2 => UnpackState::Done,
+            3 => UnpackState::Failed,
+            4 => UnpackState::Cancelled,
+            _ => UnpackState::Idle,
+        };
+        let to_str = |buf: &[u8]| -> String {
+            let end = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
+            String::from(core::str::from_utf8(&buf[..end]).unwrap_or(""))
+        };
+        Some(UnpackStatus {
+            state,
+            bytes_done: done,
+            bytes_total: total,
+            phase: to_str(&phase_buf),
+            error: to_str(&err_buf),
+            out_dir: to_str(&out_buf),
+        })
+    }
+    fn cancel_unpack(&self) {
+        unsafe { (self.0.cancel_unpack)() }
     }
 }
 

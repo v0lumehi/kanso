@@ -80,6 +80,25 @@ pub trait PlatformFs {
     fn rename(&self, from: &str, to: &str) -> bool;
 }
 
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum UnpackState {
+    Idle,
+    Running,
+    Done,
+    Failed,
+    Cancelled,
+}
+
+#[derive(Clone, Debug)]
+pub struct UnpackStatus {
+    pub state: UnpackState,
+    pub bytes_done: u64,
+    pub bytes_total: u64,
+    pub phase: String,
+    pub error: String,
+    pub out_dir: String,
+}
+
 pub trait PlatformSys {
     fn log(&self, msg: &str);
     fn current_program_id(&self) -> u64 {
@@ -88,4 +107,11 @@ pub trait PlatformSys {
     fn launch_application(&self, title_id: u64) -> Result<(), String>;
     fn launch_homebrew(&self, path: &str, argv: &str) -> Result<(), String>;
     fn request_exit(&self);
+    fn start_unpack(&self, _base_path: &str, _update_path: Option<&str>, _out_dir: &str) -> Result<(), String> {
+        Err(String::from("On-console unpacker is only available on Switch 2"))
+    }
+    fn poll_unpack(&self) -> Option<UnpackStatus> {
+        None
+    }
+    fn cancel_unpack(&self) {}
 }
