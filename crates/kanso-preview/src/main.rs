@@ -161,7 +161,7 @@ fn render_snapshot(out_path: &str, view: &str, select: usize) {
     let fs = HostFs;
     let sys = HostSys;
 
-    let mut app = KansoApp::new(&fs, true);
+    let mut app = KansoApp::new(&fs, &sys, true);
     app.textures = renderer.sync_textures(&app.cover_images);
     app.select_game(select, true);
     match view {
@@ -236,7 +236,8 @@ fn main() {
     }
 
     let fs = HostFs;
-    let app = KansoApp::new(&fs, true);
+    let sys = HostSys;
+    let app = KansoApp::new(&fs, &sys, true);
     let mut host = Box::new(PreviewHost {
         app,
         renderer: None,

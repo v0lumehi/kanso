@@ -150,7 +150,7 @@ pub fn draw_cover_flow(
                     3.0,
                 );
             }
-            if game.cover_path.is_none() {
+            if !game.has_artwork() {
                 dl.text_box(
                     game.title.as_str(),
                     flat.x + 28.0,

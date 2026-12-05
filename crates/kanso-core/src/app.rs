@@ -55,9 +55,14 @@ pub struct KansoApp {
 }
 
 impl KansoApp {
-    pub fn new(fs: &dyn PlatformFs, sample_fallback: bool) -> Self {
+    pub fn new(fs: &dyn PlatformFs, sys: &dyn PlatformSys, sample_fallback: bool) -> Self {
         let games_root = String::from("/games");
-        let donor_tid = String::from("0100000000010000");
+        let host_pid = sys.current_program_id();
+        let donor_tid = if host_pid != 0 {
+            format!("{host_pid:016x}")
+        } else {
+            String::from("0100000000010000")
+        };
 
         let mut games = scan_library(fs, &games_root);
         if games.is_empty() && sample_fallback {

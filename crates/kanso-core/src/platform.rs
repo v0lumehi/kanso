@@ -62,6 +62,15 @@ pub trait PlatformFs {
     fn is_dir(&self, path: &str) -> bool;
     fn read_dir(&self, path: &str) -> Vec<DirEntry>;
     fn read_file(&self, path: &str) -> Option<Vec<u8>>;
+    fn read_range(&self, path: &str, offset: u64, len: usize) -> Option<Vec<u8>> {
+        let data = self.read_file(path)?;
+        let start = usize::try_from(offset).ok()?;
+        if start >= data.len() {
+            return None;
+        }
+        let end = start.saturating_add(len).min(data.len());
+        Some(data[start..end].to_vec())
+    }
     fn write_file(&self, path: &str, data: &[u8]) -> bool;
     fn create_dir_all(&self, path: &str) -> bool;
     fn remove_file(&self, path: &str) -> bool;
@@ -71,6 +80,9 @@ pub trait PlatformFs {
 
 pub trait PlatformSys {
     fn log(&self, msg: &str);
+    fn current_program_id(&self) -> u64 {
+        0
+    }
     fn launch_application(&self, title_id: u64) -> Result<(), String>;
     fn launch_homebrew(&self, path: &str, argv: &str) -> Result<(), String>;
     fn request_exit(&self);

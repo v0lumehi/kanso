@@ -68,6 +68,7 @@ typedef struct {
     bool (*is_dir)(const char*);
     void (*read_dir)(const char*, void*, void (*)(void*, const char*, bool, uint64_t));
     uint8_t* (*read_file)(const char*, size_t*);
+    uint8_t* (*read_range)(const char*, uint64_t, size_t, size_t*);
     void (*free_buf)(uint8_t*);
     bool (*write_file)(const char*, const uint8_t*, size_t);
     bool (*create_dir_all)(const char*);
@@ -78,6 +79,7 @@ typedef struct {
 
 typedef struct {
     void (*log)(const char*);
+    uint64_t (*current_program_id)(void);
     int32_t (*launch_application)(uint64_t);
     int32_t (*launch_homebrew)(const char*, const char*);
     void (*request_exit)(void);
@@ -165,6 +167,22 @@ static uint8_t* fs_read_file(const char* path, size_t* out_len) {
     return buf;
 }
 
+static uint8_t* fs_read_range(const char* path, uint64_t offset, size_t len, size_t* out_len) {
+    if (len == 0) return NULL;
+    char p[1024];
+    to_sd_path(path, p, sizeof(p));
+    FILE* f = fopen(p, "rb");
+    if (!f) return NULL;
+    if (fseeko(f, (off_t)offset, SEEK_SET) != 0) { fclose(f); return NULL; }
+    uint8_t* buf = (uint8_t*)malloc(len);
+    if (!buf) { fclose(f); return NULL; }
+    size_t got = fread(buf, 1, len, f);
+    fclose(f);
+    if (got == 0) { free(buf); return NULL; }
+    *out_len = got;
+    return buf;
+}
+
 static void fs_free_buf(uint8_t* buf) {
     free(buf);
 }
@@ -234,6 +252,14 @@ static bool fs_rename(const char* from, const char* to) {
 
 static void sys_log(const char* msg) {
     (void)msg;
+}
+
+static uint64_t sys_current_program_id(void) {
+    u64 pid = 0;
+    if (R_SUCCEEDED(svcGetInfo(&pid, InfoType_ProgramId, CUR_PROCESS_HANDLE, 0))) {
+        return (uint64_t)pid;
+    }
+    return 0;
 }
 
 static int32_t sys_launch_application(uint64_t title_id) {
@@ -313,8 +339,8 @@ int main(int argc, char* argv[]) {
     (void)argc;
     (void)argv;
 
-    const int32_t W = 1920;
-    const int32_t H = 1080;
+    u32 cur_w = 1920;
+    u32 cur_h = 1080;
 
     padConfigureInput(1, HidNpadStyleSet_NpadStandard);
     PadState pad;
@@ -341,7 +367,8 @@ int main(int argc, char* argv[]) {
     if (!eglChooseConfig(display, cfg_attrs, &cfg, 1, &ncfg) || ncfg < 1) return 1;
 
     NWindow* win = nwindowGetDefault();
-    nwindowSetDimensions(win, (u32)W, (u32)H);
+    nwindowSetModeDimensions(win, 0, 0, 0, 0);
+    nwindowGetDimensions(win, &cur_w, &cur_h);
     EGLSurface surface = eglCreateWindowSurface(display, cfg, (EGLNativeWindowType)win, NULL);
     if (surface == EGL_NO_SURFACE) return 1;
 
@@ -352,11 +379,11 @@ int main(int argc, char* argv[]) {
     eglSwapInterval(display, 1);
 
     CFsVtable fs_vt = {
-        fs_exists, fs_is_dir, fs_read_dir, fs_read_file, fs_free_buf,
+        fs_exists, fs_is_dir, fs_read_dir, fs_read_file, fs_read_range, fs_free_buf,
         fs_write_file, fs_create_dir_all, fs_remove_file, fs_remove_dir_all, fs_rename
     };
     CSysVtable sys_vt = {
-        sys_log, sys_launch_application, sys_launch_homebrew, sys_request_exit
+        sys_log, sys_current_program_id, sys_launch_application, sys_launch_homebrew, sys_request_exit
     };
     GlApi gl_api;
     fill_gles_api(&gl_api);
@@ -370,6 +397,18 @@ int main(int argc, char* argv[]) {
     float last_touch_x = 0.0f, last_touch_y = 0.0f;
 
     while (appletMainLoop() && !g_should_exit) {
+        u32 nw_w = cur_w, nw_h = cur_h;
+        if (R_SUCCEEDED(nwindowGetDimensions(win, &nw_w, &nw_h)) &&
+            nw_w > 0 && nw_h > 0 && (nw_w != cur_w || nw_h != cur_h)) {
+            eglMakeCurrent(display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+            eglDestroySurface(display, surface);
+            surface = eglCreateWindowSurface(display, cfg, (EGLNativeWindowType)win, NULL);
+            if (surface == EGL_NO_SURFACE) break;
+            eglMakeCurrent(display, surface, surface, egl_ctx);
+            eglSwapInterval(display, 1);
+            cur_w = nw_w;
+            cur_h = nw_h;
+        }
         u64 now_tick = armGetSystemTick();
         u64 ns = armTicksToNs(now_tick - prev_tick);
         prev_tick = now_tick;
@@ -438,8 +477,8 @@ int main(int argc, char* argv[]) {
         float tap_x = 0.0f, tap_y = 0.0f;
         if (hidGetTouchScreenStates(&touch_state, 1) > 0 && touch_state.count > 0) {
             prev_touch_down = true;
-            last_touch_x = (float)touch_state.touches[0].x * (1920.0f / 1280.0f);
-            last_touch_y = (float)touch_state.touches[0].y * (1080.0f / 720.0f);
+            last_touch_x = (float)touch_state.touches[0].x * ((float)cur_w / 1280.0f);
+            last_touch_y = (float)touch_state.touches[0].y * ((float)cur_h / 720.0f);
         } else if (prev_touch_down) {
             prev_touch_down = false;
             has_tap = true;
@@ -467,8 +506,8 @@ int main(int argc, char* argv[]) {
 
         CFrameInput frame_in = {
             .dt = dt,
-            .width = W,
-            .height = H,
+            .width = (int32_t)cur_w,
+            .height = (int32_t)cur_h,
             .clock_hour = hr,
             .clock_minute = mn,
             .controllers_connected = 1,

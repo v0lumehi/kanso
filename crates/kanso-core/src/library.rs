@@ -5,6 +5,7 @@ use alloc::string::{String, ToString};
 use alloc::vec;
 use alloc::vec::Vec;
 
+use crate::containers::{parse_nro_metadata, parse_nup_metadata};
 use crate::image::RgbaImage;
 use crate::platform::PlatformFs;
 
@@ -84,6 +85,7 @@ pub struct GameEntry {
     pub status: GameStatus,
     pub path: String,
     pub cover_path: Option<String>,
+    pub embedded_icon: Option<Vec<u8>>,
     pub mods: Option<ModInfo>,
     pub last_played: String,
     pub play_time: String,
@@ -96,6 +98,10 @@ impl GameEntry {
         } else {
             format!("{:016x}", self.title_id)
         }
+    }
+
+    pub fn has_artwork(&self) -> bool {
+        self.cover_path.is_some() || self.embedded_icon.is_some()
     }
 }
 
@@ -163,43 +169,50 @@ fn scan_homebrew(fs: &dyn PlatformFs, switch_dir: &str, out: &mut Vec<GameEntry>
             for sub in fs.read_dir(&full) {
                 if !sub.is_dir && sub.name.to_ascii_lowercase().ends_with(".nro") {
                     let nro_path = format!("{full}/{}", sub.name);
-                    let title = clean_stem(&sub.name);
-                    out.push(GameEntry {
-                        id: nro_path.clone(),
-                        title_id: 0,
-                        title,
-                        publisher: String::from("Homebrew"),
-                        version: String::new(),
-                        kind: GameKind::Homebrew,
-                        format: GameFormat::Nro,
-                        status: GameStatus::Ready,
-                        path: nro_path,
-                        cover_path: None,
-                        mods: None,
-                        last_played: String::from("Ready"),
-                        play_time: String::from("--"),
-                    });
+                    out.push(entry_from_nro(fs, &nro_path, &sub.name));
                     break;
                 }
             }
         } else if item.name.to_ascii_lowercase().ends_with(".nro") {
-            let title = clean_stem(&item.name);
-            out.push(GameEntry {
-                id: full.clone(),
-                title_id: 0,
-                title,
-                publisher: String::from("Homebrew"),
-                version: String::new(),
-                kind: GameKind::Homebrew,
-                format: GameFormat::Nro,
-                status: GameStatus::Ready,
-                path: full,
-                cover_path: None,
-                mods: None,
-                last_played: String::from("Ready"),
-                play_time: String::from("--"),
-            });
+            out.push(entry_from_nro(fs, &full, &item.name));
         }
+    }
+}
+
+fn entry_from_nro(fs: &dyn PlatformFs, nro_path: &str, filename: &str) -> GameEntry {
+    let mut title = clean_stem(filename);
+    let mut publisher = String::from("Homebrew");
+    let mut version = String::new();
+    let mut embedded_icon = None;
+
+    if let Some(meta) = parse_nro_metadata(fs, nro_path) {
+        if !meta.title.is_empty() {
+            title = meta.title;
+        }
+        if !meta.publisher.is_empty() {
+            publisher = meta.publisher;
+        }
+        if !meta.version.is_empty() {
+            version = meta.version;
+        }
+        embedded_icon = meta.icon_bytes;
+    }
+
+    GameEntry {
+        id: nro_path.to_string(),
+        title_id: 0,
+        title,
+        publisher,
+        version,
+        kind: GameKind::Homebrew,
+        format: GameFormat::Nro,
+        status: GameStatus::Ready,
+        path: nro_path.to_string(),
+        cover_path: None,
+        embedded_icon,
+        mods: None,
+        last_played: String::from("Ready"),
+        play_time: String::from("--"),
     }
 }
 
@@ -273,6 +286,7 @@ fn parse_game_folder(fs: &dyn PlatformFs, dir: &str) -> Option<GameEntry> {
         status: GameStatus::Ready,
         path: dir.to_string(),
         cover_path,
+        embedded_icon: None,
         mods,
         last_played: String::from("Installed"),
         play_time: String::from("--"),
@@ -293,7 +307,30 @@ fn entry_from_package(
         GameKind::Switch1
     };
 
-    let title_id = extract_tid_from_name(filename).unwrap_or(0);
+    let mut title_id = extract_tid_from_name(filename).unwrap_or(0);
+    let mut title = clean_package_title(filename);
+    let mut publisher = String::new();
+    let mut version = extract_version_from_name(filename);
+    let mut embedded_icon = None;
+
+    if format == GameFormat::Nup {
+        if let Some(meta) = parse_nup_metadata(fs, full_path) {
+            if meta.title_id != 0 {
+                title_id = meta.title_id;
+            }
+            if !meta.title.is_empty() {
+                title = meta.title;
+            }
+            if !meta.publisher.is_empty() {
+                publisher = meta.publisher;
+            }
+            if !meta.version.is_empty() {
+                version = meta.version;
+            }
+            embedded_icon = meta.icon_bytes;
+        }
+    }
+
     let tid_hex = format!("{title_id:016x}");
     let cover_path = if title_id != 0 {
         find_cover_path(fs, Some(parent_dir), &tid_hex)
@@ -315,14 +352,15 @@ fn entry_from_package(
     GameEntry {
         id: full_path.to_string(),
         title_id,
-        title: clean_package_title(filename),
-        publisher: String::new(),
-        version: extract_version_from_name(filename),
+        title,
+        publisher,
+        version,
         kind,
         format,
         status,
         path: full_path.to_string(),
         cover_path,
+        embedded_icon,
         mods,
         last_played: String::from("On SD card"),
         play_time: String::from("--"),
@@ -397,29 +435,45 @@ pub struct NacpMetadata {
     pub version: String,
 }
 
-/// Parses Nintendo Switch `control.nacp` (0x4000 bytes).
+/// Parses Nintendo Switch / Switch 2 `control.nacp` (0x4000 bytes, format 0 & Horizon 21+ format 1).
 pub fn parse_nacp(bytes: &[u8]) -> Option<NacpMetadata> {
     if bytes.len() < 0x3080 {
         return None;
     }
     let mut title = String::new();
     let mut publisher = String::new();
-    // 16 language entries, 0x300 bytes each (0x200 name, 0x100 publisher)
-    for i in 0..16 {
-        let off = i * 0x300;
-        let t = cstr_utf8(&bytes[off..off + 0x200]);
-        if !t.is_empty() {
-            title = t;
-            publisher = cstr_utf8(&bytes[off + 0x200..off + 0x300]);
-            break;
+    let format_flag = if bytes.len() > 0x3215 { bytes[0x3215] } else { 0 };
+
+    if format_flag == 1 {
+        let comp_len = u16::from_le_bytes([bytes[0], bytes[1]]) as usize;
+        if comp_len > 0 && comp_len <= 0x2FFE && 2 + comp_len <= bytes.len() {
+            if let Ok(raw) = miniz_oxide::inflate::decompress_to_vec(&bytes[2..2 + comp_len]) {
+                read_nacp_lang_entries(&raw, &mut title, &mut publisher);
+            }
         }
+    } else {
+        read_nacp_lang_entries(bytes, &mut title, &mut publisher);
     }
+
     let version = cstr_utf8(&bytes[0x3060..0x3070]);
     Some(NacpMetadata {
         title,
         publisher,
         version,
     })
+}
+
+fn read_nacp_lang_entries(buf: &[u8], title: &mut String, publisher: &mut String) {
+    let entries = buf.len() / 0x300;
+    for i in 0..entries {
+        let off = i * 0x300;
+        let t = cstr_utf8(&buf[off..off + 0x200]);
+        if !t.is_empty() {
+            *title = t;
+            *publisher = cstr_utf8(&buf[off + 0x200..off + 0x300]);
+            break;
+        }
+    }
 }
 
 fn cstr_utf8(slice: &[u8]) -> String {
@@ -481,6 +535,11 @@ pub fn load_cover_or_placeholder(fs: &dyn PlatformFs, game: &GameEntry) -> RgbaI
             }
         }
     }
+    if let Some(icon) = &game.embedded_icon {
+        if let Some(img) = RgbaImage::decode(icon) {
+            return img;
+        }
+    }
     RgbaImage::placeholder_for_title(&game.title)
 }
 
@@ -497,6 +556,7 @@ pub fn preview_sample_library() -> Vec<GameEntry> {
             status: GameStatus::Ready,
             path: String::from("/games/switch2/Zelda Breath of the Wild"),
             cover_path: None,
+            embedded_icon: None,
             mods: Some(ModInfo {
                 mod_dir: String::from("/kanso/01007ef00011e000"),
                 romfs_files: 3,
@@ -516,6 +576,7 @@ pub fn preview_sample_library() -> Vec<GameEntry> {
             status: GameStatus::Ready,
             path: String::from("/games/switch1/Octopath Traveler II"),
             cover_path: None,
+            embedded_icon: None,
             mods: Some(ModInfo {
                 mod_dir: String::from("/nx2-flow/0100a3501946e000"),
                 romfs_files: 1,
@@ -535,6 +596,7 @@ pub fn preview_sample_library() -> Vec<GameEntry> {
             status: GameStatus::Ready,
             path: String::from("/games/switch1/Hades"),
             cover_path: None,
+            embedded_icon: None,
             mods: None,
             last_played: String::from("3 days ago"),
             play_time: String::from("64h 10m"),
@@ -550,6 +612,7 @@ pub fn preview_sample_library() -> Vec<GameEntry> {
             status: GameStatus::Ready,
             path: String::from("/games/switch2/MarioKartWorld.nup"),
             cover_path: None,
+            embedded_icon: None,
             mods: None,
             last_played: String::from("Installed"),
             play_time: String::from("9h 05m"),
@@ -565,6 +628,7 @@ pub fn preview_sample_library() -> Vec<GameEntry> {
             status: GameStatus::NeedsExtract,
             path: String::from("/games/switch1/Octopath Traveler.nsz"),
             cover_path: None,
+            embedded_icon: None,
             mods: Some(ModInfo {
                 mod_dir: String::from("/nx2-flow/010057d006492000"),
                 romfs_files: 1,
@@ -584,6 +648,7 @@ pub fn preview_sample_library() -> Vec<GameEntry> {
             status: GameStatus::Ready,
             path: String::from("/switch/emerald-nx/emerald-nx.nro"),
             cover_path: None,
+            embedded_icon: None,
             mods: None,
             last_played: String::from("Installed"),
             play_time: String::from("2h 20m"),
@@ -609,6 +674,27 @@ mod tests {
         assert_eq!(meta.title, "Octopath Traveler II");
         assert_eq!(meta.publisher, "Square Enix");
         assert_eq!(meta.version, "1.1.1");
+    }
+
+    #[test]
+    fn parse_nacp_reads_horizon21_compressed_titles() {
+        let mut raw = vec![0u8; 0x300];
+        let title = b"Mario Kart World";
+        raw[..title.len()].copy_from_slice(title);
+        let pub_name = b"Nintendo";
+        raw[0x200..0x200 + pub_name.len()].copy_from_slice(pub_name);
+
+        let compressed = miniz_oxide::deflate::compress_to_vec(&raw, 6);
+        let mut buf = vec![0u8; 0x4000];
+        buf[0..2].copy_from_slice(&(compressed.len() as u16).to_le_bytes());
+        buf[2..2 + compressed.len()].copy_from_slice(&compressed);
+        buf[0x3060..0x3065].copy_from_slice(b"1.2.0");
+        buf[0x3215] = 1;
+
+        let meta = parse_nacp(&buf).unwrap();
+        assert_eq!(meta.title, "Mario Kart World");
+        assert_eq!(meta.publisher, "Nintendo");
+        assert_eq!(meta.version, "1.2.0");
     }
 
     #[test]

@@ -3,6 +3,7 @@
 extern crate alloc;
 
 pub mod app;
+pub mod containers;
 pub mod draw;
 pub mod font;
 pub mod image;

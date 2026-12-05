@@ -6,7 +6,7 @@ use alloc::vec;
 use alloc::vec::Vec;
 use fontdue::{Font, FontSettings};
 
-pub const ATLAS_SIZE: usize = 1024;
+pub const ATLAS_SIZE: usize = 2048;
 static MANROPE_MEDIUM: &[u8] = include_bytes!("../../../assets/fonts/Manrope-Medium.ttf");
 static MANROPE_SEMIBOLD: &[u8] = include_bytes!("../../../assets/fonts/Manrope-SemiBold.ttf");
 static MANROPE_EXTRABOLD: &[u8] = include_bytes!("../../../assets/fonts/Manrope-ExtraBold.ttf");
@@ -87,7 +87,7 @@ impl FontAtlas {
     }
 
     pub fn glyph(&mut self, ch: char, size: f32, weight: FontWeight) -> GlyphInfo {
-        let px_tenths = ((size.clamp(6.0, 96.0) * 10.0) + 0.5) as u16;
+        let px_tenths = ((size.clamp(6.0, 144.0) * 10.0) + 0.5) as u16;
         let key = GlyphKey { weight, ch, px_tenths };
         if let Some(&info) = self.glyphs.get(&key) {
             return info;

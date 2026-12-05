@@ -231,8 +231,8 @@ pub fn draw_console_home(
             dl.rect(card_rect, radius::CONSOLE_ART, color::SURFACE);
         }
 
-        // If no cover file exists, draw a quiet title inside the gradient cover like NX2Apple ConsolePlaceholder
-        if game.cover_path.is_none() {
+        // If no cover file or embedded icon exists, draw a quiet title inside the gradient cover like NX2Apple ConsolePlaceholder
+        if !game.has_artwork() {
             let alpha = if idx == selected { 0.92 } else { 0.45 };
             dl.text_box(
                 game.title.as_str(),

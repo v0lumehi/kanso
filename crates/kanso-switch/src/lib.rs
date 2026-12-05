@@ -85,6 +85,7 @@ pub struct CFsVtable {
         unsafe extern "C" fn(*mut c_void, *const c_char, bool, u64),
     ),
     pub read_file: unsafe extern "C" fn(*const c_char, *mut usize) -> *mut u8,
+    pub read_range: unsafe extern "C" fn(*const c_char, u64, usize, *mut usize) -> *mut u8,
     pub free_buf: unsafe extern "C" fn(*mut u8),
     pub write_file: unsafe extern "C" fn(*const c_char, *const u8, usize) -> bool,
     pub create_dir_all: unsafe extern "C" fn(*const c_char) -> bool,
@@ -97,6 +98,7 @@ pub struct CFsVtable {
 #[derive(Copy, Clone)]
 pub struct CSysVtable {
     pub log: unsafe extern "C" fn(*const c_char),
+    pub current_program_id: unsafe extern "C" fn() -> u64,
     pub launch_application: unsafe extern "C" fn(u64) -> i32,
     pub launch_homebrew: unsafe extern "C" fn(*const c_char, *const c_char) -> i32,
     pub request_exit: unsafe extern "C" fn(),
@@ -182,6 +184,19 @@ impl PlatformFs for CFsBridge {
             Some(data)
         }
     }
+    fn read_range(&self, path: &str, offset: u64, len: usize) -> Option<Vec<u8>> {
+        let p = cstr_buf(path);
+        let mut got = 0usize;
+        unsafe {
+            let ptr = (self.0.read_range)(p.as_ptr() as *const c_char, offset, len, &mut got);
+            if ptr.is_null() {
+                return None;
+            }
+            let data = core::slice::from_raw_parts(ptr, got).to_vec();
+            (self.0.free_buf)(ptr);
+            Some(data)
+        }
+    }
     fn write_file(&self, path: &str, data: &[u8]) -> bool {
         let p = cstr_buf(path);
         unsafe { (self.0.write_file)(p.as_ptr() as *const c_char, data.as_ptr(), data.len()) }
@@ -209,6 +224,9 @@ impl PlatformSys for CSysBridge {
     fn log(&self, msg: &str) {
         let b = cstr_buf(msg);
         unsafe { (self.0.log)(b.as_ptr() as *const c_char) }
+    }
+    fn current_program_id(&self) -> u64 {
+        unsafe { (self.0.current_program_id)() }
     }
     fn launch_application(&self, title_id: u64) -> Result<(), String> {
         let rc = unsafe { (self.0.launch_application)(title_id) };
@@ -249,7 +267,7 @@ pub unsafe extern "C" fn kanso_create(
     let fs = CFsBridge(*fs_vt);
     let sys = CSysBridge(*sys_vt);
     let mut renderer = GlRenderer::new(*gl_api);
-    let mut app = KansoApp::new(&fs, false);
+    let mut app = KansoApp::new(&fs, &sys, false);
     app.textures = renderer.sync_textures(&app.cover_images);
     Box::into_raw(Box::new(SwitchContext {
         app,

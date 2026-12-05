@@ -250,7 +250,9 @@ impl GlRenderer {
             (gl.clear_color)(0x0E as f32 / 255.0, 0x0E as f32 / 255.0, 0x0F as f32 / 255.0, 1.0);
             (gl.clear)(GL_COLOR_BUFFER_BIT);
 
-            // Ensure glyphs are rasterized before uploading atlas
+            let dpi = (fb_height as f32 / dl.height.max(1.0)).clamp(1.0, 2.0);
+
+            // Ensure glyphs are rasterized at native DPI before uploading atlas
             for cmd in &dl.cmds {
                 if let DrawCmd::Text { text, size, tracking, weight, max_width, max_lines, .. } = cmd {
                     let lines = if *max_lines > 1 && *max_width > 1.0 {
@@ -260,9 +262,10 @@ impl GlRenderer {
                     } else {
                         vec![text.clone()]
                     };
+                    let rsize = *size * dpi;
                     for line in &lines {
                         for ch in line.chars() {
-                            fonts.glyph(ch, *size, *weight);
+                            fonts.glyph(ch, rsize, *weight);
                         }
                     }
                 }
@@ -383,6 +386,7 @@ impl GlRenderer {
                         self.draw_text(
                             dl,
                             fonts,
+                            dpi,
                             text,
                             *x,
                             *y,
@@ -624,6 +628,7 @@ impl GlRenderer {
         &self,
         dl: &DrawList,
         fonts: &mut FontAtlas,
+        dpi: f32,
         text: &str,
         x: f32,
         y: f32,
@@ -649,6 +654,7 @@ impl GlRenderer {
         let (ascent, _descent, line_gap) = fonts.line_metrics(size, weight);
         let mut verts: Vec<f32> = Vec::with_capacity(text.len() * 24);
         let mut cur_y = y + ascent;
+        let rsize = size * dpi;
 
         for line in &lines {
             let line_w = fonts.measure_line(line, size, tracking, weight);
@@ -671,14 +677,14 @@ impl GlRenderer {
             };
 
             for ch in line.chars() {
-                let g = fonts.glyph(ch, size, weight);
+                let g = fonts.glyph(ch, rsize, weight);
                 if g.width > 0.0 && g.height > 0.0 {
-                    let gx = cur_x + g.xmin;
-                    let gy = cur_y - g.ymin - g.height;
+                    let gx = cur_x + g.xmin / dpi;
+                    let gy = cur_y - (g.ymin + g.height) / dpi;
                     let x0 = gx;
                     let y0 = gy;
-                    let x1 = gx + g.width;
-                    let y1 = gy + g.height;
+                    let x1 = gx + g.width / dpi;
+                    let y1 = gy + g.height / dpi;
                     verts.extend_from_slice(&[
                         x0, y0, g.u0, g.v0,
                         x1, y0, g.u1, g.v0,
@@ -688,7 +694,7 @@ impl GlRenderer {
                         x0, y1, g.u0, g.v1,
                     ]);
                 }
-                cur_x += g.advance + tracking;
+                cur_x += g.advance / dpi + tracking;
             }
             cur_y += line_gap;
         }
