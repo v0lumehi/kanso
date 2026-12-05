@@ -22,6 +22,8 @@ pub fn draw_settings_page(
     donor_tid: &str,
     show_fps: bool,
     show_homebrew: bool,
+    fb_width: u32,
+    fb_height: u32,
     focused_row: usize,
 ) -> SettingsHits {
     let w = dl.width;
@@ -80,13 +82,14 @@ pub fn draw_settings_page(
 
     let card_rect = Rect::new(gutter, 290.0, (art_col_w - 32.0).max(320.0), 88.0);
     let count_str = alloc::format!("{games_count}");
+    let res_str = alloc::format!("{fb_width}x{fb_height}");
     draw_stats_card(
         dl,
         fonts,
         card_rect,
         &[
             ("Version", "0.1.0"),
-            ("Engine", "Rust + GLES2"),
+            ("Output", res_str.as_str()),
             ("Library", count_str.as_str()),
         ],
     );

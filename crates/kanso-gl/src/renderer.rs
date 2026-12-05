@@ -67,6 +67,7 @@ pub struct GlRenderer {
 
     atlas_tex: GLuint,
     textures: Vec<GLuint>,
+    tex_sizes: Vec<(u32, u32)>,
 
     blur_fbo: [GLuint; 2],
     blur_tex: [GLuint; 2],
@@ -185,6 +186,7 @@ impl GlRenderer {
                 prog_text,
                 atlas_tex,
                 textures: Vec::new(),
+                tex_sizes: Vec::new(),
                 blur_fbo,
                 blur_tex,
                 last_blur_src: None,
@@ -200,6 +202,7 @@ impl GlRenderer {
             if !self.textures.is_empty() {
                 (self.gl.delete_textures)(self.textures.len() as GLsizei, self.textures.as_ptr());
                 self.textures.clear();
+                self.tex_sizes.clear();
             }
             self.last_blur_src = None;
             for img in images {
@@ -222,7 +225,19 @@ impl GlRenderer {
                     GL_UNSIGNED_BYTE,
                     img.pixels.as_ptr() as *const c_void,
                 );
+                if let Some(gen_mip) = self.gl.generate_mipmap {
+                    while (self.gl.get_error)() != 0 {}
+                    gen_mip(GL_TEXTURE_2D);
+                    if (self.gl.get_error)() == 0 {
+                        (self.gl.tex_parameteri)(
+                            GL_TEXTURE_2D,
+                            GL_TEXTURE_MIN_FILTER,
+                            GL_LINEAR_MIPMAP_LINEAR,
+                        );
+                    }
+                }
                 self.textures.push(tex);
+                self.tex_sizes.push((img.width, img.height));
             }
         }
         (0..self.textures.len()).map(|i| TextureId(i as u32)).collect()
@@ -251,6 +266,7 @@ impl GlRenderer {
             (gl.clear)(GL_COLOR_BUFFER_BIT);
 
             let dpi = (fb_height as f32 / dl.height.max(1.0)).clamp(1.0, 2.0);
+            let aa = (0.55 / dpi).clamp(0.25, 0.75);
 
             // Ensure glyphs are rasterized at native DPI before uploading atlas
             for cmd in &dl.cmds {
@@ -315,7 +331,15 @@ impl GlRenderer {
                         border_color,
                         border_width,
                     } => {
-                        self.draw_rounded_rect(dl, *rect, *radius, *fill, *border_color, *border_width);
+                        self.draw_rounded_rect(
+                            dl,
+                            *rect,
+                            *radius,
+                            aa,
+                            *fill,
+                            *border_color,
+                            *border_width,
+                        );
                     }
                     DrawCmd::LinearGradient {
                         rect,
@@ -324,7 +348,7 @@ impl GlRenderer {
                         bottom,
                         dir,
                     } => {
-                        self.draw_gradient(dl, *rect, *radius, *top, *bottom, *dir);
+                        self.draw_gradient(dl, *rect, *radius, aa, *top, *bottom, *dir);
                     }
                     DrawCmd::ImageQuad {
                         texture,
@@ -338,16 +362,24 @@ impl GlRenderer {
                         ..
                     } => {
                         if let Some(&gl_tex) = self.textures.get(texture.0 as usize) {
+                            let tex_size = self
+                                .tex_sizes
+                                .get(texture.0 as usize)
+                                .copied()
+                                .unwrap_or((1920, 1080));
                             self.draw_image_quad(
                                 dl,
                                 gl_tex,
+                                tex_size,
                                 *corners,
                                 *inv_w,
                                 *size,
                                 *radius,
+                                aa,
                                 *opacity,
                                 *saturation,
                                 *brightness,
+                                0.28,
                             );
                         }
                     }
@@ -405,11 +437,13 @@ impl GlRenderer {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     unsafe fn draw_rounded_rect(
         &self,
         dl: &DrawList,
         r: Rect,
         radius: f32,
+        aa: f32,
         fill: Color,
         stroke: Color,
         border_w: f32,
@@ -420,6 +454,7 @@ impl GlRenderer {
         let u_size = self.prog_rect.uniform(gl, "u_size");
         let u_radius = self.prog_rect.uniform(gl, "u_radius");
         let u_border = self.prog_rect.uniform(gl, "u_border");
+        let u_aa = self.prog_rect.uniform(gl, "u_aa");
         let u_fill = self.prog_rect.uniform(gl, "u_fill");
         let u_stroke = self.prog_rect.uniform(gl, "u_stroke");
 
@@ -427,6 +462,7 @@ impl GlRenderer {
         (gl.uniform2f)(u_size, r.w, r.h);
         (gl.uniform1f)(u_radius, radius);
         (gl.uniform1f)(u_border, border_w);
+        (gl.uniform1f)(u_aa, aa);
         (gl.uniform4f)(u_fill, fill.r, fill.g, fill.b, fill.a);
         (gl.uniform4f)(u_stroke, stroke.r, stroke.g, stroke.b, stroke.a);
 
@@ -449,11 +485,13 @@ impl GlRenderer {
         (gl.draw_arrays)(GL_TRIANGLE_STRIP, 0, 4);
     }
 
+    #[allow(clippy::too_many_arguments)]
     unsafe fn draw_gradient(
         &self,
         dl: &DrawList,
         r: Rect,
         radius: f32,
+        aa: f32,
         top: Color,
         bot: Color,
         dir: GradientDir,
@@ -463,6 +501,7 @@ impl GlRenderer {
         (gl.uniform2f)(self.prog_grad.uniform(gl, "u_screen"), dl.width, dl.height);
         (gl.uniform2f)(self.prog_grad.uniform(gl, "u_size"), r.w, r.h);
         (gl.uniform1f)(self.prog_grad.uniform(gl, "u_radius"), radius);
+        (gl.uniform1f)(self.prog_grad.uniform(gl, "u_aa"), aa);
         (gl.uniform1f)(
             self.prog_grad.uniform(gl, "u_diag"),
             match dir {
@@ -497,13 +536,16 @@ impl GlRenderer {
         &self,
         dl: &DrawList,
         gl_tex: GLuint,
+        tex_size: (u32, u32),
         corners: [(f32, f32); 4],
         inv_w: [f32; 4],
         size: (f32, f32),
         radius: f32,
+        aa: f32,
         opacity: f32,
         saturation: f32,
         brightness: f32,
+        sharpen: f32,
     ) {
         let gl = &self.gl;
         (gl.use_program)(self.prog_img.id);
@@ -511,13 +553,19 @@ impl GlRenderer {
         (gl.uniform1i)(self.prog_img.uniform(gl, "u_tex"), 0);
         (gl.uniform2f)(self.prog_img.uniform(gl, "u_screen"), dl.width, dl.height);
         (gl.uniform2f)(self.prog_img.uniform(gl, "u_size"), size.0, size.1);
+        (gl.uniform2f)(
+            self.prog_img.uniform(gl, "u_texel"),
+            1.0 / tex_size.0.max(1) as f32,
+            1.0 / tex_size.1.max(1) as f32,
+        );
         (gl.uniform1f)(self.prog_img.uniform(gl, "u_radius"), radius);
+        (gl.uniform1f)(self.prog_img.uniform(gl, "u_aa"), aa);
         (gl.uniform4f)(
             self.prog_img.uniform(gl, "u_params"),
             opacity,
             saturation,
             brightness,
-            0.0,
+            sharpen,
         );
 
         // Strip order: TL (0), TR (1), BL (3), BR (2)
@@ -608,6 +656,7 @@ impl GlRenderer {
         self.draw_image_quad(
             dl,
             blurred_tex,
+            (BLUR_W as u32, BLUR_H as u32),
             [
                 (rect.x, rect.y),
                 (rect.x + rect.w, rect.y),
@@ -617,9 +666,11 @@ impl GlRenderer {
             [1.0; 4],
             (rect.w, rect.h),
             0.0,
+            0.55,
             opacity,
             1.15,
             -darken,
+            0.0,
         );
     }
 
@@ -681,10 +732,10 @@ impl GlRenderer {
                 if g.width > 0.0 && g.height > 0.0 {
                     let gx = cur_x + g.xmin / dpi;
                     let gy = cur_y - (g.ymin + g.height) / dpi;
-                    let x0 = gx;
-                    let y0 = gy;
-                    let x1 = gx + g.width / dpi;
-                    let y1 = gy + g.height / dpi;
+                    let x0 = snap_px(gx, dpi);
+                    let y0 = snap_px(gy, dpi);
+                    let x1 = x0 + g.width / dpi;
+                    let y1 = y0 + g.height / dpi;
                     verts.extend_from_slice(&[
                         x0, y0, g.u0, g.v0,
                         x1, y0, g.u1, g.v0,
@@ -728,6 +779,16 @@ impl GlRenderer {
         (gl.vertex_attrib_pointer)(1, 2, GL_FLOAT, 0, 16, 8 as *const c_void);
         (gl.draw_arrays)(GL_TRIANGLES, 0, (verts.len() / 4) as GLsizei);
     }
+}
+
+fn snap_px(v: f32, dpi: f32) -> f32 {
+    let p = v * dpi;
+    let r = if p >= 0.0 {
+        (p + 0.5) as i32 as f32
+    } else {
+        (p - 0.5) as i32 as f32
+    };
+    r / dpi
 }
 
 unsafe fn apply_scissor(gl: &GlApi, r: Rect, sx: f32, sy: f32, fb_height: i32) {

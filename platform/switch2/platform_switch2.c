@@ -61,6 +61,8 @@ typedef struct {
     const void* delete_framebuffers;
     const void* gen_vertex_arrays;
     const void* bind_vertex_array;
+    const void* get_error;
+    const void* generate_mipmap;
 } GlApi;
 
 typedef struct {
@@ -333,6 +335,8 @@ static void fill_gles_api(GlApi* t) {
     t->delete_framebuffers = (const void*)glDeleteFramebuffers;
     t->gen_vertex_arrays = NULL;
     t->bind_vertex_array = NULL;
+    t->get_error = (const void*)glGetError;
+    t->generate_mipmap = (const void*)glGenerateMipmap;
 }
 
 int main(int argc, char* argv[]) {
@@ -367,10 +371,25 @@ int main(int argc, char* argv[]) {
     if (!eglChooseConfig(display, cfg_attrs, &cfg, 1, &ncfg) || ncfg < 1) return 1;
 
     NWindow* win = nwindowGetDefault();
-    nwindowSetModeDimensions(win, 0, 0, 0, 0);
-    nwindowGetDimensions(win, &cur_w, &cur_h);
+    nwindowSetModeDimensions(win, 1920, 1080, 0, 0);
+    nwindowSetFrameRates(win, 120, 60, true);
+    u32 win_w = cur_w, win_h = cur_h;
+    nwindowGetDimensions(win, &win_w, &win_h);
+    if (appletGetOperationMode() == AppletOperationMode_Console && (win_w < 1920 || win_h < 1080)) {
+        nwindowSetModeDimensions(win, 1920, 1080, 1920, 1080);
+        nwindowGetDimensions(win, &win_w, &win_h);
+    }
     EGLSurface surface = eglCreateWindowSurface(display, cfg, (EGLNativeWindowType)win, NULL);
     if (surface == EGL_NO_SURFACE) return 1;
+    cur_w = win_w;
+    cur_h = win_h;
+    EGLint sw = 0, sh = 0;
+    if (eglQuerySurface(display, surface, EGL_WIDTH, &sw) &&
+        eglQuerySurface(display, surface, EGL_HEIGHT, &sh) &&
+        sw > 0 && sh > 0) {
+        cur_w = (u32)sw;
+        cur_h = (u32)sh;
+    }
 
     const EGLint ctx_attrs[] = { EGL_CONTEXT_CLIENT_VERSION, 2, EGL_NONE };
     EGLContext egl_ctx = eglCreateContext(display, cfg, EGL_NO_CONTEXT, ctx_attrs);
@@ -397,17 +416,30 @@ int main(int argc, char* argv[]) {
     float last_touch_x = 0.0f, last_touch_y = 0.0f;
 
     while (appletMainLoop() && !g_should_exit) {
-        u32 nw_w = cur_w, nw_h = cur_h;
+        u32 nw_w = win_w, nw_h = win_h;
         if (R_SUCCEEDED(nwindowGetDimensions(win, &nw_w, &nw_h)) &&
-            nw_w > 0 && nw_h > 0 && (nw_w != cur_w || nw_h != cur_h)) {
+            nw_w > 0 && nw_h > 0 && (nw_w != win_w || nw_h != win_h)) {
+            if (appletGetOperationMode() == AppletOperationMode_Console && (nw_w < 1920 || nw_h < 1080)) {
+                nwindowSetModeDimensions(win, 1920, 1080, 1920, 1080);
+                nwindowGetDimensions(win, &nw_w, &nw_h);
+            }
             eglMakeCurrent(display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
             eglDestroySurface(display, surface);
             surface = eglCreateWindowSurface(display, cfg, (EGLNativeWindowType)win, NULL);
             if (surface == EGL_NO_SURFACE) break;
             eglMakeCurrent(display, surface, surface, egl_ctx);
             eglSwapInterval(display, 1);
-            cur_w = nw_w;
-            cur_h = nw_h;
+            win_w = nw_w;
+            win_h = nw_h;
+            cur_w = win_w;
+            cur_h = win_h;
+            EGLint rsw = 0, rsh = 0;
+            if (eglQuerySurface(display, surface, EGL_WIDTH, &rsw) &&
+                eglQuerySurface(display, surface, EGL_HEIGHT, &rsh) &&
+                rsw > 0 && rsh > 0) {
+                cur_w = (u32)rsw;
+                cur_h = (u32)rsh;
+            }
         }
         u64 now_tick = armGetSystemTick();
         u64 ns = armTicksToNs(now_tick - prev_tick);

@@ -53,6 +53,8 @@ typedef struct {
     const void* delete_framebuffers;
     const void* gen_vertex_arrays;
     const void* bind_vertex_array;
+    const void* get_error;
+    const void* generate_mipmap;
 } KansoGlTable;
 
 void kanso_fill_macos_gl(KansoGlTable* t) {
@@ -101,6 +103,8 @@ void kanso_fill_macos_gl(KansoGlTable* t) {
     t->delete_framebuffers = (const void*)glDeleteFramebuffers;
     t->gen_vertex_arrays = (const void*)glGenVertexArrays;
     t->bind_vertex_array = (const void*)glBindVertexArray;
+    t->get_error = (const void*)glGetError;
+    t->generate_mipmap = (const void*)glGenerateMipmap;
 }
 
 static CGLContextObj g_cgl = NULL;

@@ -54,7 +54,7 @@ impl FontAtlas {
     pub fn new() -> Self {
         let settings = FontSettings {
             collection_index: 0,
-            scale: 56.0,
+            scale: 120.0,
             load_substitutions: true,
         };
         Self {
@@ -87,7 +87,7 @@ impl FontAtlas {
     }
 
     pub fn glyph(&mut self, ch: char, size: f32, weight: FontWeight) -> GlyphInfo {
-        let px_tenths = ((size.clamp(6.0, 144.0) * 10.0) + 0.5) as u16;
+        let px_tenths = ((size.clamp(6.0, 192.0) * 10.0) + 0.5) as u16;
         let key = GlyphKey { weight, ch, px_tenths };
         if let Some(&info) = self.glyphs.get(&key) {
             return info;

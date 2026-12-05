@@ -239,6 +239,8 @@ impl KansoApp {
                     &self.donor_tid,
                     self.show_fps,
                     self.show_homebrew,
+                    input.width.max(1.0) as u32,
+                    input.height.max(1.0) as u32,
                     self.settings_row,
                 ));
             }
@@ -253,15 +255,20 @@ impl KansoApp {
         }
 
         if self.show_fps {
-            let fps_txt = format!("{:.0} FPS", self.fps_smooth);
+            let fps_txt = format!(
+                "{:.0} FPS  ·  {}x{}",
+                self.fps_smooth,
+                input.width.max(1.0) as u32,
+                input.height.max(1.0) as u32
+            );
             self.draw_list.text_box(
                 fps_txt,
-                vw - 140.0,
+                vw - 260.0,
                 14.0,
                 15.0,
                 0.0,
                 color::STATUS_READY,
-                120.0,
+                240.0,
                 1,
                 TextAlign::Right,
             );

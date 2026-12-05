@@ -45,6 +45,7 @@ pub fn rect_fs(gles: bool) -> String {
          uniform vec2 u_size;\n\
          uniform float u_radius;\n\
          uniform float u_border;\n\
+         uniform float u_aa;\n\
          uniform vec4 u_fill;\n\
          uniform vec4 u_stroke;\n\
          float sd_round_box(vec2 p, vec2 b, float r) {{\n\
@@ -55,7 +56,7 @@ pub fn rect_fs(gles: bool) -> String {
            vec2 px = (v_uv - 0.5) * u_size;\n\
            float r = min(u_radius, min(u_size.x, u_size.y) * 0.5);\n\
            float d = sd_round_box(px, u_size * 0.5, r);\n\
-           float aa = 1.0;\n\
+           float aa = max(u_aa, 0.25);\n\
            float outer_a = 1.0 - smoothstep(-aa, aa, d);\n\
            vec4 col = u_fill;\n\
            if (u_border > 0.01) {{\n\
@@ -78,6 +79,7 @@ pub fn grad_fs(gles: bool) -> String {
         "{header}\
          uniform vec2 u_size;\n\
          uniform float u_radius;\n\
+         uniform float u_aa;\n\
          uniform float u_diag;\n\
          uniform vec4 u_top;\n\
          uniform vec4 u_bot;\n\
@@ -89,7 +91,8 @@ pub fn grad_fs(gles: bool) -> String {
            vec2 px = (v_uv - 0.5) * u_size;\n\
            float r = min(u_radius, min(u_size.x, u_size.y) * 0.5);\n\
            float d = sd_round_box(px, u_size * 0.5, r);\n\
-           float a = 1.0 - smoothstep(-1.0, 1.0, d);\n\
+           float aa = max(u_aa, 0.25);\n\
+           float a = 1.0 - smoothstep(-aa, aa, d);\n\
            float t = u_diag > 0.5 ? clamp(v_uv.x * 0.55 + v_uv.y * 0.45, 0.0, 1.0) : v_uv.y;\n\
            vec4 col = mix(u_top, u_bot, t);\n\
            {out} = vec4(col.rgb, col.a * a);\n\
@@ -141,7 +144,9 @@ pub fn image_fs(gles: bool) -> String {
         "{header}\
          uniform sampler2D u_tex;\n\
          uniform vec2 u_size;\n\
+         uniform vec2 u_texel;\n\
          uniform float u_radius;\n\
+         uniform float u_aa;\n\
          uniform vec4 u_params;\n\
          float sd_round_box(vec2 p, vec2 b, float r) {{\n\
            vec2 q = abs(p) - b + vec2(r);\n\
@@ -149,15 +154,27 @@ pub fn image_fs(gles: bool) -> String {
          }}\n\
          void main() {{\n\
            vec4 c = {tex_fn}(u_tex, v_uv);\n\
-           float lum = dot(c.rgb, vec3(0.2126, 0.7152, 0.0722));\n\
-           vec3 rgb = mix(vec3(lum), c.rgb, u_params.y);\n\
+           vec3 base_rgb = c.rgb;\n\
+           if (u_params.w > 0.001) {{\n\
+             vec3 n = {tex_fn}(u_tex, v_uv + vec2(0.0, -u_texel.y)).rgb;\n\
+             vec3 s = {tex_fn}(u_tex, v_uv + vec2(0.0,  u_texel.y)).rgb;\n\
+             vec3 w = {tex_fn}(u_tex, v_uv + vec2(-u_texel.x, 0.0)).rgb;\n\
+             vec3 e = {tex_fn}(u_tex, v_uv + vec2( u_texel.x, 0.0)).rgb;\n\
+             vec3 avg = (n + s + w + e) * 0.25;\n\
+             vec3 mn = min(base_rgb, min(min(n, s), min(w, e)));\n\
+             vec3 mx = max(base_rgb, max(max(n, s), max(w, e)));\n\
+             base_rgb = clamp(base_rgb + (base_rgb - avg) * u_params.w, mn, mx);\n\
+           }}\n\
+           float lum = dot(base_rgb, vec3(0.2126, 0.7152, 0.0722));\n\
+           vec3 rgb = mix(vec3(lum), base_rgb, u_params.y);\n\
            rgb = clamp(rgb * (1.0 + u_params.z), 0.0, 1.0);\n\
            float a = c.a * u_params.x;\n\
            if (u_radius > 0.5) {{\n\
              vec2 px = (v_uv - 0.5) * u_size;\n\
              float r = min(u_radius, min(u_size.x, u_size.y) * 0.5);\n\
              float d = sd_round_box(px, u_size * 0.5, r);\n\
-             a *= 1.0 - smoothstep(-1.0, 1.0, d);\n\
+             float aa = max(u_aa, 0.25);\n\
+             a *= 1.0 - smoothstep(-aa, aa, d);\n\
            }}\n\
            {out} = vec4(rgb, a);\n\
          }}\n"

@@ -27,6 +27,7 @@ pub const GL_ALPHA: GLenum = 0x1906;
 pub const GL_RGBA: GLenum = 0x1908;
 pub const GL_NEAREST: GLint = 0x2600;
 pub const GL_LINEAR: GLint = 0x2601;
+pub const GL_LINEAR_MIPMAP_LINEAR: GLint = 0x2703;
 pub const GL_TEXTURE_MAG_FILTER: GLenum = 0x2800;
 pub const GL_TEXTURE_MIN_FILTER: GLenum = 0x2801;
 pub const GL_TEXTURE_WRAP_S: GLenum = 0x2802;
@@ -119,4 +120,6 @@ pub struct GlApi {
     /// Optional on GLES2, required on GL 3.2 Core.
     pub gen_vertex_arrays: Option<unsafe extern "C" fn(GLsizei, *mut GLuint)>,
     pub bind_vertex_array: Option<unsafe extern "C" fn(GLuint)>,
+    pub get_error: unsafe extern "C" fn() -> GLenum,
+    pub generate_mipmap: Option<unsafe extern "C" fn(GLenum)>,
 }
