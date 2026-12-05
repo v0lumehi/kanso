@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="assets/icon.jpg" width="96" alt="Kanso app icon" />
+  <img src="assets/icon.png" width="96" alt="Kanso app icon" />
 </p>
 
 <h1 align="center">Kanso (簡素)</h1>
