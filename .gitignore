@@ -11,5 +11,7 @@
 ._*
 *.png
 !design/review/*.png
+!docs/screenshots/*
+/design/
 __pycache__/
 *.pyc
