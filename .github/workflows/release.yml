@@ -50,7 +50,7 @@ jobs:
       matrix:
         include:
           - id: macos-arm64
-            os: macos-14
+            os: macos-latest
             artifact: kanso-companion-macos-arm64.zip
           - id: windows-x86_64
             os: windows-latest
@@ -93,7 +93,7 @@ jobs:
         run: cargo build --manifest-path companion/Cargo.toml --release -p kanso-companion
 
       - name: Package macOS .app bundle
-        if: matrix.os == 'macos-14'
+        if: matrix.os == 'macos-latest'
         env:
           VER: ${{ needs.prepare.outputs.version }}
         run: |
