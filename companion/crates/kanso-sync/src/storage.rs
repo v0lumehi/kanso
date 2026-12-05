@@ -381,6 +381,14 @@ impl UsbMtpBackend {
         Ok((ctype, code, full[12..end].to_vec()))
     }
 
+    /// Lightweight keepalive check (`OP_GetStorageIDs 0x1004`) confirming the Switch 2 MTP session is alive.
+    pub fn ping(&mut self) -> bool {
+        if self.cmd(0x1004, &[]).is_err() {
+            return false;
+        }
+        matches!(self.recv(), Ok((2, _, _))) && matches!(self.recv(), Ok((3, 0x2001, _)))
+    }
+
     fn cmd(&mut self, code: u16, params: &[u32]) -> Result<u32, String> {
         self.tid = self.tid.wrapping_add(1);
         let len = (12 + params.len() * 4) as u32;

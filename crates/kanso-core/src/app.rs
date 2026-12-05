@@ -1187,6 +1187,7 @@ impl KansoApp {
                     &mut self.draw_list,
                     &mut self.fonts,
                     input,
+                    &self.usb_status,
                     &self.tools,
                     &self.tool_textures,
                     self.apps_filter,
@@ -3342,5 +3343,108 @@ mod tests {
         assert_eq!(app.sort_order, GameSortOrder::Alphabetical);
         assert_eq!(app.games[app.selected].title_id, selected_tid);
         assert!(app.games[0].title.to_ascii_lowercase() <= app.games[1].title.to_ascii_lowercase());
+    }
+
+    #[test]
+    fn usb_companion_pill_renders_label_for_session_and_syncing_states() {
+        let mut fonts = crate::font::FontAtlas::new();
+
+        let has_text = |dl: &crate::draw::DrawList, needle: &str| {
+            dl.cmds.iter().any(|c| match c {
+                crate::draw::DrawCmd::Text { text, .. } => text == needle,
+                _ => false,
+            })
+        };
+
+        let mut dl_connected = crate::draw::DrawList::default();
+        dl_connected.clear(1920.0, 1080.0);
+        let usb_connected = UsbMtpStatus {
+            state: UsbMtpState::Connected,
+            ..UsbMtpStatus::default()
+        };
+        let rect_c = crate::views::common::draw_usb_pill(
+            &mut dl_connected,
+            &mut fonts,
+            &usb_connected,
+            1600.0,
+            40.0,
+            58.0,
+        )
+        .expect("Connected state renders compact USB pill");
+        assert!((rect_c.w - 58.0).abs() < 0.01);
+        assert!(!has_text(&dl_connected, "Companion"));
+
+        let mut dl_session = crate::draw::DrawList::default();
+        dl_session.clear(1920.0, 1080.0);
+        let usb_session = UsbMtpStatus {
+            state: UsbMtpState::Session,
+            speed_mps: 512,
+            ..UsbMtpStatus::default()
+        };
+        let rect_s = crate::views::common::draw_usb_pill(
+            &mut dl_session,
+            &mut fonts,
+            &usb_session,
+            1600.0,
+            40.0,
+            58.0,
+        )
+        .expect("Session state renders Companion pill");
+        assert!(rect_s.w > 58.0);
+        assert!(has_text(&dl_session, "Companion"));
+
+        let mut dl_session_usb3 = crate::draw::DrawList::default();
+        dl_session_usb3.clear(1920.0, 1080.0);
+        let usb3_session = UsbMtpStatus {
+            state: UsbMtpState::Session,
+            speed_mps: 1024,
+            ..UsbMtpStatus::default()
+        };
+        let _ = crate::views::common::draw_usb_pill(
+            &mut dl_session_usb3,
+            &mut fonts,
+            &usb3_session,
+            1600.0,
+            40.0,
+            58.0,
+        )
+        .expect("USB 3.0 Session renders Companion 3.0 pill");
+        assert!(has_text(&dl_session_usb3, "Companion 3.0"));
+
+        let mut dl_syncing = crate::draw::DrawList::default();
+        dl_syncing.clear(1920.0, 1080.0);
+        let usb_sync = UsbMtpStatus {
+            state: UsbMtpState::Transferring,
+            speed_mps: 512,
+            ..UsbMtpStatus::default()
+        };
+        let _ = crate::views::common::draw_usb_pill(
+            &mut dl_syncing,
+            &mut fonts,
+            &usb_sync,
+            1600.0,
+            40.0,
+            58.0,
+        )
+        .expect("Transferring state renders Syncing pill");
+        assert!(has_text(&dl_syncing, "Syncing"));
+
+        let mut dl_syncing_usb3 = crate::draw::DrawList::default();
+        dl_syncing_usb3.clear(1920.0, 1080.0);
+        let usb3_sync = UsbMtpStatus {
+            state: UsbMtpState::Transferring,
+            speed_mps: 1024,
+            ..UsbMtpStatus::default()
+        };
+        let _ = crate::views::common::draw_usb_pill(
+            &mut dl_syncing_usb3,
+            &mut fonts,
+            &usb3_sync,
+            1600.0,
+            40.0,
+            58.0,
+        )
+        .expect("USB 3.0 Transferring renders Syncing 3.0 pill");
+        assert!(has_text(&dl_syncing_usb3, "Syncing 3.0"));
     }
 }

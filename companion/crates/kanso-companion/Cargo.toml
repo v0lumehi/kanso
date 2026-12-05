@@ -8,3 +8,4 @@ license.workspace = true
 kanso-sync = { path = "../kanso-sync" }
 rune = { workspace = true }
 rune-kit = { workspace = true }
+image = { workspace = true }

@@ -179,45 +179,114 @@ pub fn draw_top_bar(
         TextAlign::Center,
     );
 
-    if matches!(
+    draw_usb_pill(dl, fonts, usb, mode_rect.x - pill_gap, y, h);
+
+    TopBarHits {
+        toggle_mode: mode_rect,
+    }
+}
+
+pub fn draw_usb_pill(
+    dl: &mut DrawList,
+    fonts: &mut FontAtlas,
+    usb: &UsbMtpStatus,
+    right_x: f32,
+    y: f32,
+    h: f32,
+) -> Option<Rect> {
+    if !matches!(
         usb.state,
         UsbMtpState::Connected | UsbMtpState::Session | UsbMtpState::Transferring
     ) {
+        return None;
+    }
+
+    let pill_fill = Color::rgba_u8(0x16, 0x16, 0x19, 0xD4);
+    let pill_border = Color::rgba_u8(0xFF, 0xFF, 0xFF, 0x26);
+    let transferring = usb.state == UsbMtpState::Transferring;
+    let session_active = matches!(usb.state, UsbMtpState::Session | UsbMtpState::Transferring);
+    let is_usb3 = usb.speed_mps >= 1024;
+    let dot_col = if transferring || is_usb3 {
+        color::ACCENT
+    } else {
+        color::STATUS_READY
+    };
+    let icon_col = if is_usb3 {
+        color::ACCENT
+    } else {
+        color::TEXT_PRIMARY
+    };
+    let border_col = if transferring || is_usb3 {
+        color::ACCENT.with_alpha(0.75)
+    } else if session_active {
+        color::STATUS_READY.with_alpha(0.55)
+    } else {
+        pill_border
+    };
+
+    if !session_active {
         let usb_w = h;
-        let usb_rect = Rect::new(mode_rect.x - pill_gap - usb_w, y, usb_w, h);
-        let transferring = usb.state == UsbMtpState::Transferring;
-        let dot_col = if transferring {
-            color::ACCENT
+        let usb_rect = Rect::new(right_x - usb_w, y, usb_w, h);
+        dl.stroked_rect(usb_rect, h * 0.5, pill_fill, border_col, 1.2);
+        let ix = snap_px(usb_rect.x + (usb_w - 22.0) * 0.5);
+        let iy = snap_px(usb_rect.y + (h - 22.0) * 0.5);
+        if is_usb3 {
+            draw_usb3_bolt_glyph(dl, ix, iy, icon_col);
         } else {
-            color::STATUS_READY
-        };
-        dl.stroked_rect(
-            usb_rect,
-            h * 0.5,
-            pill_fill,
-            if transferring {
-                color::ACCENT.with_alpha(0.75)
-            } else {
-                pill_border
-            },
-            1.2,
-        );
-        draw_usb_glyph(
-            dl,
-            usb_rect.x + (usb_w - 22.0) * 0.5,
-            usb_rect.y + (h - 22.0) * 0.5,
-            color::TEXT_PRIMARY,
-        );
+            draw_usb_glyph(dl, ix, iy, icon_col);
+        }
         dl.rect(
             Rect::new(usb_rect.right() - 15.0, usb_rect.y + 10.0, 7.0, 7.0),
             3.5,
             dot_col,
         );
+        return Some(usb_rect);
     }
 
-    TopBarHits {
-        toggle_mode: mode_rect,
+    let label = match (transferring, is_usb3) {
+        (true, true) => "Syncing 3.0",
+        (true, false) => "Syncing",
+        (false, true) => "Companion 3.0",
+        (false, false) => "Companion",
+    };
+    let label_size = 18.0;
+    let label_w = fonts.measure_line(label, label_size, 0.0, FontWeight::SemiBold);
+    let pad_l = 18.0;
+    let dot_d = 8.0;
+    let icon_w = 22.0;
+    let pad_r = 20.0;
+    let pill_w = pad_l + dot_d + 10.0 + icon_w + 8.0 + label_w + pad_r;
+    let usb_rect = Rect::new(right_x - pill_w, y, pill_w, h);
+    dl.stroked_rect(usb_rect, h * 0.5, pill_fill, border_col, 1.4);
+
+    let dot_x = usb_rect.x + pad_l;
+    let dot_y = usb_rect.y + (h - dot_d) * 0.5;
+    dl.rect(Rect::new(dot_x, dot_y, dot_d, dot_d), dot_d * 0.5, dot_col);
+
+    let icon_x = snap_px(dot_x + dot_d + 10.0);
+    let icon_y = snap_px(usb_rect.y + (h - icon_w) * 0.5);
+    if is_usb3 {
+        draw_usb3_bolt_glyph(dl, icon_x, icon_y, icon_col);
+    } else {
+        draw_usb_glyph(dl, icon_x, icon_y, icon_col);
     }
+
+    let text_x = icon_x + icon_w + 8.0;
+    let text_y = fonts.center_y_in(usb_rect.y, usb_rect.h, label_size, FontWeight::SemiBold);
+    dl.text_weighted(
+        label,
+        text_x,
+        text_y,
+        label_size,
+        0.0,
+        FontWeight::SemiBold,
+        color::TEXT_PRIMARY,
+        label_w + 10.0,
+        1,
+        TextAlign::Left,
+    );
+
+    Some(usb_rect)
 }
 
 pub fn draw_battery_pill(
@@ -271,30 +340,48 @@ pub fn draw_glass_pill(dl: &mut DrawList, rect: Rect, r: f32, focused: bool) {
     dl.stroked_rect(rect, r, color::GLASS_FILL, border_col, border_w);
 }
 
+fn snap_px(v: f32) -> f32 {
+    if v >= 0.0 {
+        ((v + 0.5) as i32) as f32
+    } else {
+        ((v - 0.5) as i32) as f32
+    }
+}
+
 fn draw_usb_glyph(dl: &mut DrawList, x: f32, y: f32, col: Color) {
+    let x = snap_px(x);
+    let y = snap_px(y);
     // Central vertical trunk
-    dl.rect(Rect::new(x + 10.0, y + 4.5, 2.0, 12.5), 1.0, col);
-    // Top arrowhead
-    dl.rect(Rect::new(x + 9.5, y + 1.5, 3.0, 2.0), 0.8, col);
-    dl.rect(Rect::new(x + 8.0, y + 3.0, 6.0, 2.0), 0.8, col);
-    // Bottom plug circle
-    dl.rect(Rect::new(x + 8.2, y + 16.0, 5.6, 5.6), 2.8, col);
-    // Left branch + circle node
-    for i in 0..=4 {
-        let t = i as f32 / 4.0;
-        let px = x + 10.0 - 5.5 * t;
-        let py = y + 14.0 - 5.0 * t;
-        dl.rect(Rect::new(px - 0.9, py - 0.9, 1.8, 1.8), 0.9, col);
-    }
-    dl.rect(Rect::new(x + 2.5, y + 6.5, 4.2, 4.2), 2.1, col);
-    // Right branch + square node
-    for i in 0..=4 {
-        let t = i as f32 / 4.0;
-        let px = x + 11.5 + 5.5 * t;
-        let py = y + 12.0 - 4.5 * t;
-        dl.rect(Rect::new(px - 0.9, py - 0.9, 1.8, 1.8), 0.9, col);
-    }
-    dl.rect(Rect::new(x + 15.5, y + 5.0, 4.0, 4.0), 0.9, col);
+    dl.rect(Rect::new(x + 10.0, y + 4.0, 2.0, 13.0), 0.5, col);
+    // Crisp stepped top arrowhead
+    dl.rect(Rect::new(x + 10.0, y + 1.0, 2.0, 2.0), 0.5, col);
+    dl.rect(Rect::new(x + 8.0, y + 3.0, 6.0, 2.0), 0.5, col);
+    // Crisp bottom plug dot
+    dl.rect(Rect::new(x + 8.0, y + 16.0, 6.0, 6.0), 3.0, col);
+    // Crisp orthogonal left branch + circular node
+    dl.rect(Rect::new(x + 4.0, y + 13.0, 6.0, 2.0), 0.5, col);
+    dl.rect(Rect::new(x + 4.0, y + 9.0, 2.0, 6.0), 0.5, col);
+    dl.rect(Rect::new(x + 2.5, y + 6.0, 5.0, 5.0), 2.5, col);
+    // Crisp orthogonal right branch + square node
+    dl.rect(Rect::new(x + 12.0, y + 11.0, 6.0, 2.0), 0.5, col);
+    dl.rect(Rect::new(x + 16.0, y + 7.0, 2.0, 6.0), 0.5, col);
+    dl.rect(Rect::new(x + 15.0, y + 4.0, 4.0, 4.0), 0.8, col);
+}
+
+fn draw_usb3_bolt_glyph(dl: &mut DrawList, x: f32, y: f32, col: Color) {
+    let x = snap_px(x);
+    let y = snap_px(y);
+    // Crisp SuperSpeed lightning bolt inside 22x22 box
+    dl.rect(Rect::new(x + 11.0, y + 1.0, 5.0, 2.0), 0.5, col);
+    dl.rect(Rect::new(x + 9.0, y + 3.0, 6.0, 2.0), 0.5, col);
+    dl.rect(Rect::new(x + 7.0, y + 5.0, 6.0, 2.0), 0.5, col);
+    dl.rect(Rect::new(x + 5.0, y + 7.0, 6.0, 2.0), 0.5, col);
+    dl.rect(Rect::new(x + 4.0, y + 9.0, 14.0, 3.0), 0.8, col);
+    dl.rect(Rect::new(x + 11.0, y + 12.0, 6.0, 2.0), 0.5, col);
+    dl.rect(Rect::new(x + 9.0, y + 14.0, 6.0, 2.0), 0.5, col);
+    dl.rect(Rect::new(x + 7.0, y + 16.0, 6.0, 2.0), 0.5, col);
+    dl.rect(Rect::new(x + 6.0, y + 18.0, 5.0, 2.0), 0.5, col);
+    dl.rect(Rect::new(x + 5.0, y + 20.0, 3.0, 1.5), 0.5, col);
 }
 
 fn draw_home_glyph(dl: &mut DrawList, x: f32, y: f32, col: Color) {

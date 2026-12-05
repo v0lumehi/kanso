@@ -7,9 +7,9 @@ use alloc::vec::Vec;
 use crate::draw::{DrawCmd, DrawList, GradientDir, Rect, TextAlign, TextureId};
 use crate::font::{FontAtlas, FontWeight};
 use crate::library::{is_emulator_tool, GameEntry};
-use crate::platform::FrameInput;
+use crate::platform::{FrameInput, UsbMtpStatus};
 use crate::tokens::{color, console, space, Color};
-use crate::views::common::{draw_battery_pill, draw_hint_bar, HintItem};
+use crate::views::common::{draw_battery_pill, draw_hint_bar, draw_usb_pill, HintItem};
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum AppsFilter {
@@ -42,6 +42,7 @@ pub fn draw_apps_page(
     dl: &mut DrawList,
     fonts: &mut FontAtlas,
     input: &FrameInput,
+    usb: &UsbMtpStatus,
     tools: &[GameEntry],
     tool_textures: &[TextureId],
     filter: AppsFilter,
@@ -125,7 +126,8 @@ pub fn draw_apps_page(
         TextAlign::Left,
     );
 
-    draw_battery_pill(dl, fonts, input, w - inset, top_y, 58.0);
+    let bat_rect = draw_battery_pill(dl, fonts, input, w - inset, top_y, 58.0);
+    draw_usb_pill(dl, fonts, usb, bat_rect.x - 14.0, top_y, 58.0);
 
     // 3. Filter pills: [All apps] [Emulators]
     let pill_y = 106.0;

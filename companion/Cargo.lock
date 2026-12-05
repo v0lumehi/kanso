@@ -1624,6 +1624,7 @@ dependencies = [
 name = "kanso-companion"
 version = "0.2.0"
 dependencies = [
+ "image",
  "kanso-sync",
  "rune",
  "rune-kit",

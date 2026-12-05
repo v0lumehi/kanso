@@ -12,6 +12,7 @@
 ._*
 *.png
 !assets/icon.png
+!companion/crates/kanso-companion/assets/icon-macos.png
 !design/review/*.png
 !docs/screenshots/*
 /design/

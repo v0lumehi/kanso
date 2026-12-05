@@ -1,20 +1,26 @@
 #![forbid(unsafe_code)]
 
+mod chrome;
+mod theme;
 mod views;
 mod worker;
+
+#[cfg(test)]
+mod design_tests;
 
 use std::path::PathBuf;
 use std::sync::mpsc;
 
 use kanso_sync::{
-    classify_path, load_bundled_registry, InstalledManifest, InstalledRecord, KaiHenEntrypoint,
-    PreflightStatus,
+    InstalledManifest, InstalledRecord, KaiHenEntrypoint, PreflightStatus, classify_path,
+    load_bundled_registry,
 };
-use rune::{App, AppSpec, Cx, El};
+use rune::{App, AppSpec, ColorScheme, Cx, El};
 use rune_kit::CalloutVariant;
 
-use views::{build_view, kanso_kit, CompanionState, NavTab};
-use worker::{run_worker, DeviceTarget, WorkerMsg};
+use theme::kanso_kit;
+use views::{CompanionState, NavTab, build_view};
+use worker::{DeviceTarget, WorkerMsg, run_worker};
 
 fn init_state() -> CompanionState {
     let registry = load_bundled_registry().expect("bundled registry/packages.json must parse");
@@ -76,7 +82,10 @@ fn apply_worker_msg(s: &mut CompanionState, msg: WorkerMsg) {
                         report.installed_ids.join(", ")
                     );
                     if let Some(p) = report.exported_bootstrap_path {
-                        desc.push_str(&format!(" Exported SmileBASIC bootstrap to {}.", p.display()));
+                        desc.push_str(&format!(
+                            " Exported SmileBASIC bootstrap to {}.",
+                            p.display()
+                        ));
                     }
                     if report.requires_reboot {
                         desc.push_str(" Reboot your Switch 2 so kaiHEN loads the updated files.");
@@ -116,7 +125,8 @@ fn apply_worker_msg(s: &mut CompanionState, msg: WorkerMsg) {
                     s.progress_label = String::from("Ready.");
                 }
                 Err(err) => {
-                    s.status_banner = Some((CalloutVariant::Danger, String::from("Transfer Failed"), err));
+                    s.status_banner =
+                        Some((CalloutVariant::Danger, String::from("Transfer Failed"), err));
                 }
             }
         }
@@ -152,7 +162,9 @@ fn scene_transfer(s: &mut CompanionState) {
         classify_path(&PathBuf::from(
             "/Volumes/NX/games/Celeste [01002B30028F6800][v589824].nsz",
         )),
-        classify_path(&PathBuf::from("/Users/player/Downloads/Pokemon Unbound v2.1.1.1.gba")),
+        classify_path(&PathBuf::from(
+            "/Users/player/Downloads/Pokemon Unbound v2.1.1.1.gba",
+        )),
         classify_path(&PathBuf::from(
             "/Users/player/Downloads/Luminescent Platinum 2.2F [0100000011D90000].zip",
         )),
@@ -188,20 +200,29 @@ fn scene_updates(s: &mut CompanionState) {
     };
 }
 
-fn render(s: &CompanionState, _: &mut Cx<CompanionState>) -> El {
+fn render(s: &CompanionState, cx: &mut Cx<CompanionState>) -> El {
     let k = kanso_kit();
-    build_view(s, &k)
+    build_view(s, &k, cx)
 }
 
 fn app_spec() -> AppSpec<CompanionState> {
     AppSpec {
+        min_size: Some((800.0, 640.0)),
+        fonts: theme::FONTS,
+        families: ("Manrope", "ui-monospace"),
         scenes: &[
             ("setup", scene_setup),
             ("transfer", scene_transfer),
             ("updates", scene_updates),
         ],
-        ..AppSpec::new("Kanso Studio", (1080.0, 720.0), init_state, render)
+        ..AppSpec::new("Kanso Companion", (1020.0, 680.0), init_state, render)
     }
+}
+
+fn companion_app() -> App<CompanionState> {
+    App::new(app_spec())
+        .color_scheme(ColorScheme::Dark)
+        .titlebar(chrome::TITLEBAR)
 }
 
 fn main() {
@@ -212,12 +233,19 @@ fn main() {
         )
     });
     if is_tooling {
-        rune::run(app_spec());
+        companion_app().run();
         return;
     }
 
+    #[cfg(target_os = "macos")]
+    let app_icon_bytes = include_bytes!("../assets/icon-macos.png");
+    #[cfg(not(target_os = "macos"))]
+    let app_icon_bytes = include_bytes!("../../../../assets/icon.png");
+
+    rune::set_app_icon(app_icon_bytes.to_vec())
+        .expect("bundled Kanso app icon must decode");
     let (cmd_tx, cmd_rx) = mpsc::channel();
-    let app = App::new(app_spec()).init(move || {
+    let app = companion_app().init(move || {
         let mut s = init_state();
         s.cmd_tx = Some(cmd_tx);
         s
@@ -287,7 +315,28 @@ mod tests {
             rt.state.queue[0].target_sd_path,
             "/games/switch1/Celeste/Celeste [01002B30028F6000][v0].nsz"
         );
-        assert_eq!(rt.state.queue[1].target_sd_path, "/roms/gba/Pokemon Unbound.gba");
-        assert_eq!(rt.state.queue[2].target_sd_path, "/nx2-flow/0100000011d90000/");
+        assert_eq!(
+            rt.state.queue[1].target_sd_path,
+            "/roms/gba/Pokemon Unbound.gba"
+        );
+        assert_eq!(
+            rt.state.queue[2].target_sd_path,
+            "/nx2-flow/0100000011d90000/"
+        );
+    }
+
+    #[test]
+    fn macos_platform_icon_has_native_squircle_margins() {
+        let img = image::load_from_memory(include_bytes!("../assets/icon-macos.png"))
+            .expect("icon-macos.png must decode")
+            .into_rgba8();
+        assert_eq!(img.width(), 1024);
+        assert_eq!(img.height(), 1024);
+        // Transparent outer margin matching Apple macOS icon grid
+        assert_eq!(img.get_pixel(0, 0)[3], 0);
+        assert_eq!(img.get_pixel(1023, 0)[3], 0);
+        assert_eq!(img.get_pixel(50, 50)[3], 0);
+        // Solid squircle artwork in center
+        assert_eq!(img.get_pixel(512, 512)[3], 255);
     }
 }
