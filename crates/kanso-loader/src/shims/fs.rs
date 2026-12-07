@@ -1,0 +1,1652 @@
+#![allow(dead_code, non_snake_case)]
+
+use alloc::boxed::Box;
+use alloc::vec::Vec;
+use core::ffi::{c_char, c_int, c_void};
+use core::fmt::Write as _;
+use core::sync::atomic::{AtomicBool, Ordering};
+
+use crate::elf_link::Linker;
+use crate::ffi_switch::{
+    __errno, arm_get_system_tick, close, fstat, fsync, ftruncate, lseek, open, read, s_isdir, stat,
+    svcSleepThread, unlink, write, AccountUid, CStat, KansoGameRuntimeConfig, EACCES, EEXIST,
+    ENOENT, O_CREAT, O_RDONLY, O_RDWR, O_TRUNC, RES_FS_ACCESS_DENIED, RES_FS_ALREADY_EXISTS,
+    RES_FS_INVALID_ARG, RES_FS_NOT_FOUND, RES_OK, RES_OS_OUT_OF_MEMORY, SEEK_SET,
+};
+use crate::prof::{
+    set_last_open, SpinLock, StackBuf, BOOT_DONE, PROF_FS_BYTES, PROF_FS_CALLS, PROF_FS_TICKS,
+    PROF_IN_FS, PROF_OPEN_CALLS,
+};
+use crate::romfs::{RomFsIndex, RomFsRead};
+use crate::shims::core::{
+    ensure_dir_tree, ensure_parent_dir, kanso_shims_tls_enter, kanso_shims_tls_exit, log_rust,
+    log_rust_locked,
+};
+use crate::shims::{runtime_cfg_copy, runtime_cfg_mod_romfs_dir};
+
+pub struct RomfsCacheSlot {
+    pub valid: bool,
+    pub base_off: u64,
+    pub len: usize,
+    pub lru: u64,
+    pub data: Box<[u8; 16384]>,
+}
+
+impl RomfsCacheSlot {
+    fn new() -> Self {
+        Self {
+            valid: false,
+            base_off: 0,
+            len: 0,
+            lru: 0,
+            data: Box::new([0u8; 16384]),
+        }
+    }
+}
+
+pub struct RomFsState {
+    pub fd: c_int,
+    pub index: RomFsIndex,
+    pub cache: [RomfsCacheSlot; 4],
+    pub lru_seq: u64,
+}
+
+#[derive(Clone, Copy)]
+pub struct FileSlot {
+    pub used: bool,
+    pub is_romfs: bool,
+    pub fd: c_int,
+    pub data_offset: u64,
+    pub size: i64,
+    pub mode: i32,
+}
+
+impl FileSlot {
+    const fn empty() -> Self {
+        Self {
+            used: false,
+            is_romfs: false,
+            fd: -1,
+            data_offset: 0,
+            size: 0,
+            mode: 0,
+        }
+    }
+}
+
+pub struct MountState {
+    pub rom_mounted: bool,
+    pub save_mounted: bool,
+    pub cache_mounted: bool,
+    pub cache_dir: [u8; 512],
+    pub cache_dir_len: usize,
+    pub cache_list_open: bool,
+    pub cache_list_done: bool,
+    pub temp_mounted: bool,
+    pub temp_dir: [u8; 512],
+    pub temp_dir_len: usize,
+    pub temp_mount_name: [u8; 64],
+    pub temp_mount_name_len: usize,
+}
+
+impl MountState {
+    const fn new() -> Self {
+        Self {
+            rom_mounted: false,
+            save_mounted: false,
+            cache_mounted: false,
+            cache_dir: [0u8; 512],
+            cache_dir_len: 0,
+            cache_list_open: false,
+            cache_list_done: false,
+            temp_mounted: false,
+            temp_dir: [0u8; 512],
+            temp_dir_len: 0,
+            temp_mount_name: [0u8; 64],
+            temp_mount_name_len: 0,
+        }
+    }
+}
+
+static ROMFS_STATE: SpinLock<Option<RomFsState>> = SpinLock::new_ranked(None, "ROMFS_STATE", 35);
+static FILES: SpinLock<Vec<FileSlot>> = SpinLock::new_ranked(Vec::new(), "FILES", 35);
+pub static MOUNTS: SpinLock<MountState> = SpinLock::new_ranked(MountState::new(), "MOUNTS", 35);
+static AOC_MOUNT_LOGGED: AtomicBool = AtomicBool::new(false);
+
+fn write_tid_subdir(dst: &mut [u8; 512], title_id: u64, sub: &str) -> usize {
+    let mut sb = StackBuf::<512>::new();
+    let _ = write!(sb, "sdmc:/kanso/{:016x}/{}", title_id, sub);
+    let n = sb.len.min(dst.len() - 1);
+    dst[..n].copy_from_slice(&sb.buf[..n]);
+    dst[n] = 0;
+    n
+}
+
+struct FdReader {
+    fd: c_int,
+}
+
+impl RomFsRead for FdReader {
+    fn read_at(&self, offset: u64, buf: &mut [u8]) -> Result<usize, ()> {
+        unsafe {
+            if lseek(self.fd, offset as i64, SEEK_SET) < 0 {
+                return Err(());
+            }
+            let r = read(self.fd, buf.as_mut_ptr() as *mut c_void, buf.len());
+            if r < 0 {
+                Err(())
+            } else {
+                Ok(r as usize)
+            }
+        }
+    }
+}
+
+/// # Safety
+/// `ptr` must be null or point to a valid NUL-terminated buffer readable up to `max_len` bytes.
+pub unsafe fn cstr_bytes<'a>(ptr: *const c_char, max_len: usize) -> &'a [u8] {
+    if ptr.is_null() {
+        return &[];
+    }
+    let p = ptr.cast::<u8>();
+    let mut n = 0usize;
+    while n < max_len && *p.add(n) != 0 {
+        n += 1;
+    }
+    core::slice::from_raw_parts(p, n)
+}
+
+pub fn fixed_cstr_bytes(arr: &[u8]) -> &[u8] {
+    let n = arr.iter().position(|&b| b == 0).unwrap_or(arr.len());
+    &arr[..n]
+}
+
+/// Split a Switch VFS path like `"rom:/a/b"` or `"save:foo"` into `(mount, rel)`.
+/// Strips leading slashes on `rel`.
+pub fn split_vfs_path(path: &[u8]) -> Option<(&[u8], &[u8])> {
+    let colon = path.iter().position(|&b| b == b':')?;
+    let mount = &path[..colon];
+    if mount.is_empty() {
+        return None;
+    }
+    let mut rel = &path[colon + 1..];
+    while let Some((&first, rest)) = rel.split_first() {
+        if first == b'/' || first == b'\\' {
+            rel = rest;
+        } else {
+            break;
+        }
+    }
+    Some((mount, rel))
+}
+
+pub fn join_path_to_buf(base: &[u8], rel: &[u8], out: &mut [u8]) -> Option<usize> {
+    if out.is_empty() {
+        return None;
+    }
+    let base_trimmed = trim_trailing_slashes(base);
+    let rel_trimmed = trim_leading_slashes(rel);
+    let mut pos = 0usize;
+    if !base_trimmed.is_empty() {
+        if pos + base_trimmed.len() >= out.len() {
+            return None;
+        }
+        out[pos..pos + base_trimmed.len()].copy_from_slice(base_trimmed);
+        pos += base_trimmed.len();
+    }
+    if !rel_trimmed.is_empty() {
+        if pos > 0 && out[pos - 1] != b'/' {
+            if pos + 1 >= out.len() {
+                return None;
+            }
+            out[pos] = b'/';
+            pos += 1;
+        }
+        if pos + rel_trimmed.len() >= out.len() {
+            return None;
+        }
+        for &b in rel_trimmed {
+            out[pos] = if b == b'\\' { b'/' } else { b };
+            pos += 1;
+        }
+    }
+    out[pos] = 0;
+    Some(pos)
+}
+
+fn trim_trailing_slashes(s: &[u8]) -> &[u8] {
+    let mut end = s.len();
+    while end > 0 && (s[end - 1] == b'/' || s[end - 1] == b'\\') {
+        if end >= 2 && s[end - 2] == b':' {
+            break;
+        }
+        end -= 1;
+    }
+    &s[..end]
+}
+
+fn trim_leading_slashes(s: &[u8]) -> &[u8] {
+    let mut start = 0usize;
+    while start < s.len() && (s[start] == b'/' || s[start] == b'\\') {
+        start += 1;
+    }
+    &s[start..]
+}
+
+/// Resolve a VFS path onto an SD-card path into `out` (NUL-terminated).
+/// Note: for `"rom:"`, returns `mod_romfs_dir` override path if configured (caller checks `stat` / RomFS fallback).
+pub fn resolve_sd_path(
+    cfg: &KansoGameRuntimeConfig,
+    cache_dir: &[u8],
+    path: &[u8],
+    out: &mut [u8],
+) -> Option<usize> {
+    if path.is_empty() || out.is_empty() {
+        return None;
+    }
+    if let Some((mount, rel)) = split_vfs_path(path) {
+        if mount.eq_ignore_ascii_case(b"rom") || mount.eq_ignore_ascii_case(b"romfs") {
+            let mod_dir = fixed_cstr_bytes(&cfg.mod_romfs_dir);
+            if mod_dir.is_empty() {
+                return None;
+            }
+            return join_path_to_buf(mod_dir, rel, out);
+        }
+        if mount.eq_ignore_ascii_case(b"save") {
+            let save_dir = fixed_cstr_bytes(&cfg.save_dir);
+            if save_dir.is_empty() {
+                return None;
+            }
+            return join_path_to_buf(save_dir, rel, out);
+        }
+        if mount.eq_ignore_ascii_case(b"cache") {
+            let cdir = if !cache_dir.is_empty() {
+                cache_dir
+            } else {
+                b"sdmc:/kanso/cache"
+            };
+            return join_path_to_buf(cdir, rel, out);
+        }
+        if mount.eq_ignore_ascii_case(b"temp") || mount.eq_ignore_ascii_case(b"tmp") {
+            let mut sb = StackBuf::<512>::new();
+            let tdir: &[u8] = if cfg.title_id != 0 {
+                let _ = write!(sb, "sdmc:/kanso/{:016x}/temp", cfg.title_id);
+                sb.as_bytes()
+            } else if let Some(prefix) = cache_dir.strip_suffix(b"/cache") {
+                if let Ok(p_str) = core::str::from_utf8(prefix) {
+                    let _ = write!(sb, "{}/temp", p_str);
+                    sb.as_bytes()
+                } else {
+                    b"sdmc:/kanso/temp"
+                }
+            } else {
+                b"sdmc:/kanso/temp"
+            };
+            return join_path_to_buf(tdir, rel, out);
+        }
+        if mount.eq_ignore_ascii_case(b"sdmc") {
+            return join_path_to_buf(b"sdmc:/", rel, out);
+        }
+        // Unknown mount: fall back under save_dir if available
+        let save_dir = fixed_cstr_bytes(&cfg.save_dir);
+        if !save_dir.is_empty() {
+            return join_path_to_buf(save_dir, rel, out);
+        }
+        return None;
+    }
+
+    if path[0] == b'/' {
+        return join_path_to_buf(b"sdmc:/", &path[1..], out);
+    }
+    let save_dir = fixed_cstr_bytes(&cfg.save_dir);
+    if !save_dir.is_empty() {
+        return join_path_to_buf(save_dir, path, out);
+    }
+    None
+}
+
+fn resolve_sd_path_for_runtime(
+    cfg: &KansoGameRuntimeConfig,
+    path: &[u8],
+    out: &mut [u8],
+) -> Option<usize> {
+    let (cache_buf, cache_len, temp_mounted, temp_buf, temp_len, temp_name, temp_name_len) = {
+        let m = MOUNTS.lock();
+        (
+            m.cache_dir,
+            m.cache_dir_len,
+            m.temp_mounted,
+            m.temp_dir,
+            m.temp_dir_len,
+            m.temp_mount_name,
+            m.temp_mount_name_len,
+        )
+    };
+    if temp_mounted && temp_name_len > 0 && temp_len > 0 {
+        if let Some((mount, rel)) = split_vfs_path(path) {
+            if mount.eq_ignore_ascii_case(&temp_name[..temp_name_len]) {
+                return join_path_to_buf(&temp_buf[..temp_len], rel, out);
+            }
+        }
+    }
+    resolve_sd_path(cfg, &cache_buf[..cache_len], path, out)
+}
+
+pub fn map_writable_sd_path(path: &[u8], for_create: bool, out: &mut [u8]) -> Option<usize> {
+    if let Some((mount, _)) = split_vfs_path(path) {
+        if mount.eq_ignore_ascii_case(b"rom") || mount.eq_ignore_ascii_case(b"romfs") {
+            return None;
+        }
+    }
+    let cfg = runtime_cfg_copy();
+    let len = resolve_sd_path_for_runtime(&cfg, path, out)?;
+    if for_create {
+        unsafe {
+            ensure_parent_dir(&out[..len]);
+        }
+    }
+    Some(len)
+}
+
+pub fn errno_to_fs_res(err: c_int) -> u32 {
+    match err {
+        ENOENT => RES_FS_NOT_FOUND,
+        EEXIST => RES_FS_ALREADY_EXISTS,
+        EACCES => RES_FS_ACCESS_DENIED,
+        _ => RES_FS_NOT_FOUND,
+    }
+}
+
+/// # Safety
+/// Must be called on a thread with valid newlib TLS (`KansoTlsGuard`).
+pub unsafe fn current_errno_to_fs_res() -> u32 {
+    let ep = __errno();
+    if ep.is_null() {
+        RES_FS_NOT_FOUND
+    } else {
+        errno_to_fs_res(*ep)
+    }
+}
+
+pub fn with_romfs<R>(f: impl FnOnce(&mut RomFsState) -> R) -> Option<R> {
+    let mut g = ROMFS_STATE.lock();
+    g.as_mut().map(f)
+}
+
+/// Initialize RomFS index and default cache directory under `KansoTlsGuard`.
+///
+/// # Safety
+/// Must be called under `KansoTlsGuard` during shim initialization.
+pub unsafe fn fs_init() {
+    let cfg = runtime_cfg_copy();
+    let game_dir = fixed_cstr_bytes(&cfg.game_dir);
+
+    {
+        let mut m = MOUNTS.lock();
+        m.cache_dir_len = write_tid_subdir(&mut m.cache_dir, cfg.title_id, "cache");
+        m.temp_dir_len = write_tid_subdir(&mut m.temp_dir, cfg.title_id, "temp");
+        m.rom_mounted = false;
+        m.save_mounted = false;
+        m.cache_mounted = false;
+        m.temp_mounted = false;
+        m.temp_mount_name_len = 0;
+    }
+
+    // Attempt to open `<game_dir>/romfs.bin`, else fallback `"romfs:/romfs.bin"` or `<game_dir>/romfs`
+    let mut romfs_path = [0u8; 768];
+    let mut fd: c_int = -1;
+    if !game_dir.is_empty() {
+        if let Some(len) = join_path_to_buf(game_dir, b"romfs.bin", &mut romfs_path) {
+            fd = open(romfs_path.as_ptr() as *const c_char, O_RDONLY, 0u32);
+            if fd >= 0 {
+                log_rust_locked(format_args!(
+                    "nnsdk_fs: indexing romfs.bin ({})",
+                    core::str::from_utf8(&romfs_path[..len]).unwrap_or("")
+                ));
+            }
+        }
+    }
+    if fd < 0 {
+        fd = open(
+            c"romfs:/romfs.bin".as_ptr().cast::<c_char>(),
+            O_RDONLY,
+            0u32,
+        );
+    }
+
+    if fd >= 0 {
+        let reader = FdReader { fd };
+        match RomFsIndex::parse(&reader) {
+            Ok(index) => {
+                let mut g = ROMFS_STATE.lock();
+                *g = Some(RomFsState {
+                    fd,
+                    index,
+                    cache: [
+                        RomfsCacheSlot::new(),
+                        RomfsCacheSlot::new(),
+                        RomfsCacheSlot::new(),
+                        RomfsCacheSlot::new(),
+                    ],
+                    lru_seq: 0,
+                });
+                log_rust_locked(format_args!("nnsdk_fs: RomFS index ready"));
+            }
+            Err(e) => {
+                log_rust_locked(format_args!("nnsdk_fs: RomFS parse failed: {}", e));
+                let _ = close(fd);
+            }
+        }
+    }
+
+    let save_dir = fixed_cstr_bytes(&cfg.save_dir);
+    if !save_dir.is_empty() {
+        ensure_dir_tree(save_dir);
+    }
+}
+
+/// # Safety
+/// Must be called under `KansoTlsGuard` during shutdown when no concurrent FS shims are running.
+pub unsafe fn fs_shutdown_locked() {
+    {
+        let mut files = FILES.lock();
+        for slot in files.iter_mut() {
+            if slot.used && !slot.is_romfs && slot.fd >= 0 {
+                let _ = close(slot.fd);
+            }
+            *slot = FileSlot::empty();
+        }
+        files.clear();
+    }
+    {
+        let mut g = ROMFS_STATE.lock();
+        if let Some(st) = g.take() {
+            if st.fd >= 0 {
+                let _ = close(st.fd);
+            }
+        }
+    }
+}
+
+fn alloc_file_slot(slot: FileSlot) -> u64 {
+    let mut files = FILES.lock();
+    for (idx, s) in files.iter_mut().enumerate() {
+        if !s.used {
+            *s = slot;
+            return (idx + 1) as u64;
+        }
+    }
+    files.push(slot);
+    files.len() as u64
+}
+
+pub fn romfs_read_cached_locked(st: &mut RomFsState, abs_off: u64, out: &mut [u8]) -> isize {
+    if out.is_empty() {
+        return 0;
+    }
+    let want = out.len();
+    if want <= 8192 {
+        // Check cache slots
+        let end = abs_off + want as u64;
+        st.lru_seq += 1;
+        let seq = st.lru_seq;
+        for c in st.cache.iter_mut() {
+            if c.valid && abs_off >= c.base_off && end <= c.base_off + c.len as u64 {
+                let off_in = (abs_off - c.base_off) as usize;
+                out.copy_from_slice(&c.data[off_in..off_in + want]);
+                c.lru = seq;
+                return want as isize;
+            }
+        }
+        // Cache miss: pick LRU slot and read 16 KiB aligned block
+        let mut victim = 0usize;
+        let mut best_lru = u64::MAX;
+        for (i, c) in st.cache.iter().enumerate() {
+            if !c.valid {
+                victim = i;
+                break;
+            }
+            if c.lru < best_lru {
+                best_lru = c.lru;
+                victim = i;
+            }
+        }
+        let block_base = abs_off & !0x3FFFu64;
+        let got = unsafe {
+            if lseek(st.fd, block_base as i64, SEEK_SET) < 0 {
+                -1
+            } else {
+                read(
+                    st.fd,
+                    st.cache[victim].data.as_mut_ptr() as *mut c_void,
+                    16384,
+                )
+            }
+        };
+        if got > 0 {
+            st.cache[victim].valid = true;
+            st.cache[victim].base_off = block_base;
+            st.cache[victim].len = got as usize;
+            st.cache[victim].lru = seq;
+            if abs_off >= block_base && end <= block_base + got as u64 {
+                let off_in = (abs_off - block_base) as usize;
+                out.copy_from_slice(&st.cache[victim].data[off_in..off_in + want]);
+                return want as isize;
+            }
+        }
+    }
+
+    unsafe {
+        if lseek(st.fd, abs_off as i64, SEEK_SET) < 0 {
+            return -1;
+        }
+        read(st.fd, out.as_mut_ptr() as *mut c_void, want)
+    }
+}
+
+/// Resolve a `rom:/...` path, checking `mod_romfs_dir` first, then `RomFsIndex`, then `<game_dir>/romfs/...`.
+///
+/// # Safety
+/// Must be called under `KansoTlsGuard` when invoking libc/newlib FS syscalls.
+pub unsafe fn try_open_romfs_entry(rel: &[u8]) -> Option<FileSlot> {
+    let mod_dir = runtime_cfg_mod_romfs_dir();
+    let mut sd = [0u8; 768];
+    if let Some(m) = mod_dir {
+        if join_path_to_buf(&m, rel, &mut sd).is_some() {
+            let fd = open(sd.as_ptr() as *const c_char, O_RDONLY, 0u32);
+            if fd >= 0 {
+                let mut st = CStat::default();
+                if fstat(fd, &mut st) == 0 && !s_isdir(st.st_mode) {
+                    return Some(FileSlot {
+                        used: true,
+                        is_romfs: false,
+                        fd,
+                        data_offset: 0,
+                        size: st.st_size,
+                        mode: 1,
+                    });
+                }
+                let _ = close(fd);
+            }
+        }
+    }
+
+    if let Ok(rel_str) = core::str::from_utf8(rel) {
+        let g = ROMFS_STATE.lock();
+        if let Some(ref st) = *g {
+            if let Some(entry) = st.index.lookup_file(rel_str) {
+                return Some(FileSlot {
+                    used: true,
+                    is_romfs: true,
+                    fd: st.fd,
+                    data_offset: entry.data_offset,
+                    size: entry.size as i64,
+                    mode: 1,
+                });
+            }
+        }
+    }
+
+    // Fallback: raw extracted `<game_dir>/romfs/<rel>`
+    let cfg = runtime_cfg_copy();
+    let gdir = fixed_cstr_bytes(&cfg.game_dir);
+    if !gdir.is_empty() {
+        let mut rbase = [0u8; 512];
+        if join_path_to_buf(gdir, b"romfs", &mut rbase).is_some() {
+            let rlen = fixed_cstr_bytes(&rbase).len();
+            if join_path_to_buf(&rbase[..rlen], rel, &mut sd).is_some() {
+                let fd = open(sd.as_ptr() as *const c_char, O_RDONLY, 0u32);
+                if fd >= 0 {
+                    let mut st = CStat::default();
+                    if fstat(fd, &mut st) == 0 && !s_isdir(st.st_mode) {
+                        return Some(FileSlot {
+                            used: true,
+                            is_romfs: false,
+                            fd,
+                            data_offset: 0,
+                            size: st.st_size,
+                            mode: 1,
+                        });
+                    }
+                    let _ = close(fd);
+                }
+            }
+        }
+    }
+
+    None
+}
+
+// ---------------------------------------------------------------------------
+// nn::fs shims
+// ---------------------------------------------------------------------------
+
+unsafe extern "C" fn shim_fs_QueryMountRomCacheSize(out_sz: *mut usize) -> u32 {
+    if !out_sz.is_null() {
+        *out_sz = 128 * 1024;
+    }
+    RES_OK
+}
+
+unsafe extern "C" fn shim_fs_QueryMountRomCacheSize_2(out_sz: *mut usize, _arg: u64) -> u32 {
+    shim_fs_QueryMountRomCacheSize(out_sz)
+}
+
+unsafe extern "C" fn shim_fs_SetAllocator(_alloc: *const c_void, _free: *const c_void) {}
+
+unsafe extern "C" fn shim_fs_MountRom(
+    _name: *const c_char,
+    _cache: *mut c_void,
+    _sz: usize,
+) -> u32 {
+    let mut m = MOUNTS.lock();
+    m.rom_mounted = true;
+    RES_OK
+}
+
+unsafe extern "C" fn shim_fs_MountRom_1(_name: *const c_char) -> u32 {
+    shim_fs_MountRom(_name, core::ptr::null_mut(), 0)
+}
+
+unsafe extern "C" fn shim_fs_MountRom_4(
+    _name: *const c_char,
+    _app_id: u64,
+    _cache: *mut c_void,
+    _sz: usize,
+) -> u32 {
+    shim_fs_MountRom(_name, _cache, _sz)
+}
+
+unsafe extern "C" fn shim_fs_MountSaveData(_name: *const c_char, _uid: *const AccountUid) -> u32 {
+    let guard = kanso_shims_tls_enter();
+    let cfg = runtime_cfg_copy();
+    let sdir = fixed_cstr_bytes(&cfg.save_dir);
+    if !sdir.is_empty() {
+        ensure_dir_tree(sdir);
+    }
+    MOUNTS.lock().save_mounted = true;
+    kanso_shims_tls_exit(guard);
+    RES_OK
+}
+
+unsafe extern "C" fn shim_fs_MountSaveData_val(_name: *const c_char, _u0: u64, _u1: u64) -> u32 {
+    shim_fs_MountSaveData(_name, core::ptr::null())
+}
+
+unsafe extern "C" fn shim_fs_MountSaveData_app(
+    _name: *const c_char,
+    _app_id: u64,
+    _uid: *const AccountUid,
+) -> u32 {
+    shim_fs_MountSaveData(_name, _uid)
+}
+
+unsafe extern "C" fn shim_fs_EnsureSaveData(_uid: *const AccountUid) -> u32 {
+    RES_OK
+}
+
+unsafe extern "C" fn shim_fs_Unmount(_name: *const c_char) {}
+unsafe extern "C" fn shim_fs_Commit(_name: *const c_char) -> u32 {
+    RES_OK
+}
+unsafe extern "C" fn shim_fs_Commit_opt(_name: *const c_char, _opt: *const c_void) -> u32 {
+    RES_OK
+}
+unsafe extern "C" fn shim_fs_Commit_multi(_names: *const *const c_char, _count: c_int) -> u32 {
+    RES_OK
+}
+
+unsafe extern "C" fn shim_fs_OpenFile(
+    out_handle: *mut u64,
+    path: *const c_char,
+    mode: c_int,
+) -> u32 {
+    if out_handle.is_null() || path.is_null() {
+        return RES_FS_INVALID_ARG;
+    }
+    *out_handle = 0;
+
+    let guard = kanso_shims_tls_enter();
+    let path_b = cstr_bytes(path, 512);
+    PROF_OPEN_CALLS.fetch_add(1, Ordering::Relaxed);
+    set_last_open(path_b);
+
+    if let Some((mount, rel)) = split_vfs_path(path_b) {
+        if mount.eq_ignore_ascii_case(b"rom") || mount.eq_ignore_ascii_case(b"romfs") {
+            if (mode & 2) != 0 {
+                kanso_shims_tls_exit(guard);
+                return RES_FS_ACCESS_DENIED;
+            }
+            if let Some(slot) = try_open_romfs_entry(rel) {
+                let h = alloc_file_slot(slot);
+                *out_handle = h;
+                kanso_shims_tls_exit(guard);
+                return RES_OK;
+            }
+            kanso_shims_tls_exit(guard);
+            return RES_FS_NOT_FOUND;
+        }
+    }
+
+    let cfg = runtime_cfg_copy();
+    let mut sd_path = [0u8; 768];
+    if resolve_sd_path_for_runtime(&cfg, path_b, &mut sd_path).is_none() {
+        kanso_shims_tls_exit(guard);
+        return RES_FS_NOT_FOUND;
+    }
+
+    // OpenMode_AllowAppend (mode & 3 == 2 or 3) MUST open with O_RDWR, NEVER O_APPEND.
+    let flags = match mode & 3 {
+        1 => O_RDONLY,
+        2 | 3 => O_RDWR,
+        _ => O_RDONLY,
+    };
+    let fd = open(sd_path.as_ptr() as *const c_char, flags, 0o644u32);
+    if fd < 0 {
+        let rc = current_errno_to_fs_res();
+        kanso_shims_tls_exit(guard);
+        return rc;
+    }
+    let mut st = CStat::default();
+    if fstat(fd, &mut st) != 0 || s_isdir(st.st_mode) {
+        let _ = close(fd);
+        kanso_shims_tls_exit(guard);
+        return RES_FS_NOT_FOUND;
+    }
+
+    let h = alloc_file_slot(FileSlot {
+        used: true,
+        is_romfs: false,
+        fd,
+        data_offset: 0,
+        size: st.st_size,
+        mode,
+    });
+    *out_handle = h;
+    kanso_shims_tls_exit(guard);
+    RES_OK
+}
+
+pub(crate) unsafe fn get_file_slot_copy(handle: u64) -> Option<(usize, FileSlot)> {
+    if handle == 0 {
+        return None;
+    }
+    let idx = (handle - 1) as usize;
+    let files = FILES.lock();
+    let s = *files.get(idx)?;
+    if s.used {
+        Some((idx, s))
+    } else {
+        None
+    }
+}
+
+/// Largest piece `ReadFile` reads while holding the shim lock.
+const READ_CHUNK: usize = 1 << 20;
+
+/// Reads `want` bytes in pieces of at most `chunk`: `piece(done, n)` reads `n` bytes at `done` and
+/// returns the count or a negative error. Stops at a short read (end of file). Returns the bytes
+/// read, or -1 when the first piece fails (a later failure returns what was read before it).
+fn read_in_pieces(
+    want: usize,
+    chunk: usize,
+    mut piece: impl FnMut(usize, usize) -> isize,
+) -> isize {
+    let mut done = 0usize;
+    while done < want {
+        let n = (want - done).min(chunk);
+        let r = piece(done, n);
+        if r < 0 {
+            return if done == 0 { -1 } else { done as isize };
+        }
+        done += r as usize;
+        if (r as usize) < n {
+            break;
+        }
+    }
+    done as isize
+}
+
+unsafe extern "C" fn shim_fs_ReadFile_6_opt(
+    out_read: *mut usize,
+    handle: u64,
+    offset: i64,
+    buffer: *mut c_void,
+    size: usize,
+    _option: *const c_void,
+) -> u32 {
+    if !out_read.is_null() {
+        *out_read = 0;
+    }
+    if offset < 0 || (size > 0 && buffer.is_null()) {
+        return RES_FS_INVALID_ARG;
+    }
+    let Some((_, slot)) = get_file_slot_copy(handle) else {
+        return RES_FS_INVALID_ARG;
+    };
+    if size == 0 || offset >= slot.size {
+        return RES_OK;
+    }
+
+    let avail = (slot.size - offset) as usize;
+    let want = size.min(avail);
+    if want == 0 {
+        return RES_OK;
+    }
+
+    if !BOOT_DONE.load(Ordering::Acquire) && want >= 262_144 {
+        svcSleepThread(1_000_000);
+    }
+
+    // Read in pieces and give the shim lock back after each one: a single read of a large asset
+    // (Octopath Traveler II reads its 449 MB music bank in very large blocks) otherwise holds the
+    // lock for many seconds and stalls every other game thread, audio included.
+    let got = read_in_pieces(want, READ_CHUNK, |done, n| {
+        let guard = kanso_shims_tls_enter();
+        PROF_IN_FS.fetch_add(1, Ordering::Relaxed);
+        let t0 = arm_get_system_tick();
+        let piece = core::slice::from_raw_parts_mut((buffer as *mut u8).add(done), n);
+        let off = offset as u64 + done as u64;
+        let r = if slot.is_romfs {
+            let mut g = ROMFS_STATE.lock();
+            if let Some(ref mut st) = *g {
+                romfs_read_cached_locked(st, slot.data_offset + off, piece)
+            } else {
+                -1
+            }
+        } else if lseek(slot.fd, off as i64, SEEK_SET) < 0 {
+            -1
+        } else {
+            read(slot.fd, piece.as_mut_ptr() as *mut c_void, n)
+        };
+        PROF_FS_TICKS.fetch_add(arm_get_system_tick().wrapping_sub(t0), Ordering::Relaxed);
+        PROF_FS_CALLS.fetch_add(1, Ordering::Relaxed);
+        if r > 0 {
+            PROF_FS_BYTES.fetch_add(r as u64, Ordering::Relaxed);
+        }
+        PROF_IN_FS.fetch_sub(1, Ordering::Relaxed);
+        kanso_shims_tls_exit(guard);
+        r
+    });
+
+    if got < 0 {
+        return RES_FS_NOT_FOUND;
+    }
+    if !out_read.is_null() {
+        *out_read = got as usize;
+    }
+    RES_OK
+}
+
+unsafe extern "C" fn shim_fs_ReadFile_4(
+    handle: u64,
+    offset: i64,
+    buffer: *mut c_void,
+    size: usize,
+) -> u32 {
+    let mut dummy = 0usize;
+    shim_fs_ReadFile_6_opt(&mut dummy, handle, offset, buffer, size, core::ptr::null())
+}
+
+unsafe extern "C" fn shim_fs_ReadFile_5_out(
+    out_read: *mut usize,
+    handle: u64,
+    offset: i64,
+    buffer: *mut c_void,
+    size: usize,
+) -> u32 {
+    shim_fs_ReadFile_6_opt(out_read, handle, offset, buffer, size, core::ptr::null())
+}
+
+unsafe extern "C" fn shim_fs_ReadFile_5_opt(
+    handle: u64,
+    offset: i64,
+    buffer: *mut c_void,
+    size: usize,
+    option: *const c_void,
+) -> u32 {
+    let mut dummy = 0usize;
+    shim_fs_ReadFile_6_opt(&mut dummy, handle, offset, buffer, size, option)
+}
+
+unsafe extern "C" fn shim_fs_GetFileSize(out_size: *mut i64, handle: u64) -> u32 {
+    if out_size.is_null() {
+        return RES_FS_INVALID_ARG;
+    }
+    let Some((_, slot)) = get_file_slot_copy(handle) else {
+        return RES_FS_INVALID_ARG;
+    };
+    *out_size = slot.size;
+    RES_OK
+}
+
+unsafe extern "C" fn shim_fs_CloseFile(handle: u64) {
+    if handle == 0 {
+        return;
+    }
+    let idx = (handle - 1) as usize;
+    let slot = {
+        let mut files = FILES.lock();
+        let Some(s) = files.get_mut(idx) else {
+            return;
+        };
+        if !s.used {
+            return;
+        }
+        let copy = *s;
+        *s = FileSlot::empty();
+        copy
+    };
+    if !slot.is_romfs && slot.fd >= 0 {
+        let guard = kanso_shims_tls_enter();
+        let _ = close(slot.fd);
+        kanso_shims_tls_exit(guard);
+    }
+}
+
+unsafe extern "C" fn shim_fs_CreateFile(path: *const c_char, size: i64) -> u32 {
+    if path.is_null() || size < 0 {
+        return RES_FS_INVALID_ARG;
+    }
+    let guard = kanso_shims_tls_enter();
+    let path_b = cstr_bytes(path, 512);
+    let mut sd_path = [0u8; 768];
+    if map_writable_sd_path(path_b, true, &mut sd_path).is_none() {
+        kanso_shims_tls_exit(guard);
+        return RES_FS_ACCESS_DENIED;
+    }
+    let mut st = CStat::default();
+    if stat(sd_path.as_ptr() as *const c_char, &mut st) == 0 {
+        kanso_shims_tls_exit(guard);
+        return RES_FS_ALREADY_EXISTS;
+    }
+    let fd = open(
+        sd_path.as_ptr() as *const c_char,
+        O_RDWR | O_CREAT | O_TRUNC,
+        0o644u32,
+    );
+    if fd < 0 {
+        let rc = current_errno_to_fs_res();
+        kanso_shims_tls_exit(guard);
+        return rc;
+    }
+    if size > 0 {
+        let _ = ftruncate(fd, size);
+    }
+    let _ = close(fd);
+    kanso_shims_tls_exit(guard);
+    RES_OK
+}
+
+fn set_file_slot_size(idx: usize, new_size: i64, only_grow: bool) {
+    let mut files = FILES.lock();
+    if let Some(s) = files.get_mut(idx) {
+        if s.used && (!only_grow || new_size > s.size) {
+            s.size = new_size;
+        }
+    }
+}
+
+unsafe extern "C" fn shim_fs_WriteFile(
+    handle: u64,
+    offset: i64,
+    buffer: *const c_void,
+    size: usize,
+    _option: *const c_void,
+) -> u32 {
+    if offset < 0 || (size > 0 && buffer.is_null()) {
+        return RES_FS_INVALID_ARG;
+    }
+    let Some((idx, slot)) = get_file_slot_copy(handle) else {
+        return RES_FS_INVALID_ARG;
+    };
+    if slot.is_romfs || slot.fd < 0 || (slot.mode & 2) == 0 {
+        return RES_FS_ACCESS_DENIED;
+    }
+    if size == 0 {
+        return RES_OK;
+    }
+
+    let guard = kanso_shims_tls_enter();
+    if lseek(slot.fd, offset, SEEK_SET) < 0 {
+        let rc = current_errno_to_fs_res();
+        kanso_shims_tls_exit(guard);
+        return rc;
+    }
+    let mut written = 0usize;
+    let src = buffer as *const u8;
+    while written < size {
+        let w = write(slot.fd, src.add(written) as *const c_void, size - written);
+        if w < 0 {
+            let rc = current_errno_to_fs_res();
+            kanso_shims_tls_exit(guard);
+            return rc;
+        }
+        if w == 0 {
+            break;
+        }
+        written += w as usize;
+    }
+    let end_off = offset.saturating_add(written as i64);
+    if end_off > slot.size {
+        set_file_slot_size(idx, end_off, true);
+    }
+    kanso_shims_tls_exit(guard);
+    RES_OK
+}
+
+unsafe extern "C" fn shim_fs_FlushFile(handle: u64) -> u32 {
+    let Some((_, slot)) = get_file_slot_copy(handle) else {
+        return RES_FS_INVALID_ARG;
+    };
+    if slot.is_romfs || slot.fd < 0 {
+        return RES_OK;
+    }
+    let guard = kanso_shims_tls_enter();
+    let _ = fsync(slot.fd);
+    kanso_shims_tls_exit(guard);
+    RES_OK
+}
+
+unsafe extern "C" fn shim_fs_SetFileSize(handle: u64, size: i64) -> u32 {
+    if size < 0 {
+        return RES_FS_INVALID_ARG;
+    }
+    let Some((idx, slot)) = get_file_slot_copy(handle) else {
+        return RES_FS_INVALID_ARG;
+    };
+    if slot.is_romfs || (slot.mode & 2) == 0 {
+        return RES_FS_ACCESS_DENIED;
+    }
+    let guard = kanso_shims_tls_enter();
+    if ftruncate(slot.fd, size) != 0 {
+        let rc = current_errno_to_fs_res();
+        kanso_shims_tls_exit(guard);
+        return rc;
+    }
+    set_file_slot_size(idx, size, false);
+    kanso_shims_tls_exit(guard);
+    RES_OK
+}
+
+unsafe extern "C" fn shim_fs_DeleteFile(path: *const c_char) -> u32 {
+    if path.is_null() {
+        return RES_FS_INVALID_ARG;
+    }
+    let guard = kanso_shims_tls_enter();
+    let path_b = cstr_bytes(path, 512);
+    let mut sd_path = [0u8; 768];
+    if map_writable_sd_path(path_b, false, &mut sd_path).is_none() {
+        kanso_shims_tls_exit(guard);
+        return RES_FS_ACCESS_DENIED;
+    }
+    let rc = if unlink(sd_path.as_ptr() as *const c_char) == 0 {
+        RES_OK
+    } else {
+        current_errno_to_fs_res()
+    };
+    kanso_shims_tls_exit(guard);
+    rc
+}
+
+unsafe extern "C" fn shim_fs_OpenCacheStorageList(out_h: *mut u64) -> u32 {
+    if out_h.is_null() {
+        return RES_FS_INVALID_ARG;
+    }
+    let mut m = MOUNTS.lock();
+    m.cache_list_open = true;
+    m.cache_list_done = false;
+    *out_h = 1;
+    RES_OK
+}
+
+unsafe extern "C" fn shim_fs_ReadCacheStorageList(
+    out_cnt: *mut c_int,
+    out_info: *mut u8,
+    _handle: u64,
+    max_cnt: c_int,
+) -> u32 {
+    if out_cnt.is_null() {
+        return RES_FS_INVALID_ARG;
+    }
+    let mut m = MOUNTS.lock();
+    if !m.cache_list_open || m.cache_list_done || max_cnt <= 0 || out_info.is_null() {
+        *out_cnt = 0;
+        return RES_OK;
+    }
+    m.cache_list_done = true;
+    core::ptr::write_bytes(out_info, 0, 16);
+    *out_cnt = 1;
+    RES_OK
+}
+
+unsafe extern "C" fn shim_fs_CloseCacheStorageList(_handle: u64) {
+    let mut m = MOUNTS.lock();
+    m.cache_list_open = false;
+}
+
+unsafe extern "C" fn shim_fs_MountCacheStorage(_name: *const c_char, index: c_int) -> u32 {
+    let guard = kanso_shims_tls_enter();
+    let cfg = runtime_cfg_copy();
+    {
+        let mut m = MOUNTS.lock();
+        let mut sb = StackBuf::<512>::new();
+        if index <= 0 {
+            let _ = write!(sb, "sdmc:/kanso/{:016x}/cache", cfg.title_id);
+        } else {
+            let _ = write!(sb, "sdmc:/kanso/{:016x}/cache_{}", cfg.title_id, index);
+        }
+        let n = sb.len.min(m.cache_dir.len() - 1);
+        m.cache_dir[..n].copy_from_slice(&sb.buf[..n]);
+        m.cache_dir[n] = 0;
+        m.cache_dir_len = n;
+        m.cache_mounted = true;
+        ensure_dir_tree(&m.cache_dir[..n]);
+    }
+    kanso_shims_tls_exit(guard);
+    RES_OK
+}
+
+unsafe extern "C" fn shim_fs_MountCacheStorage_1(name: *const c_char) -> u32 {
+    shim_fs_MountCacheStorage(name, 0)
+}
+
+unsafe extern "C" fn shim_fs_CreateCacheStorage(_idx: c_int, _sz: i64, _jsz: i64) -> u32 {
+    let guard = kanso_shims_tls_enter();
+    let (buf, len) = {
+        let m = MOUNTS.lock();
+        (m.cache_dir, m.cache_dir_len)
+    };
+    if len > 0 {
+        ensure_dir_tree(&buf[..len]);
+    }
+    kanso_shims_tls_exit(guard);
+    RES_OK
+}
+
+unsafe extern "C" fn shim_fs_DeleteCacheStorage(_idx: c_int) -> u32 {
+    RES_OK
+}
+unsafe extern "C" fn shim_fs_CacheUnsupported() -> u32 {
+    RES_FS_NOT_FOUND
+}
+unsafe extern "C" fn shim_fs_NoopOk() -> u32 {
+    let _ = RES_OS_OUT_OF_MEMORY;
+    RES_OK
+}
+
+unsafe extern "C" fn shim_fs_QueryMountAddOnContentCacheSize(
+    out_sz: *mut usize,
+    _idx: c_int,
+) -> u32 {
+    if !out_sz.is_null() {
+        *out_sz = 0;
+    }
+    RES_OK
+}
+
+unsafe extern "C" fn shim_fs_QueryMountAddOnContentCacheSize_3(
+    out_sz: *mut usize,
+    _app_id: u64,
+    idx: c_int,
+) -> u32 {
+    shim_fs_QueryMountAddOnContentCacheSize(out_sz, idx)
+}
+
+unsafe extern "C" fn shim_fs_MountAddOnContent(
+    name: *const c_char,
+    _idx: c_int,
+    _cache: *mut c_void,
+    _sz: usize,
+) -> u32 {
+    if !AOC_MOUNT_LOGGED.swap(true, Ordering::Relaxed) {
+        let name_s = core::str::from_utf8(cstr_bytes(name, 64)).unwrap_or("");
+        log_rust(format_args!(
+            "nn::fs::MountAddOnContent({}) -> RES_FS_NOT_FOUND",
+            name_s
+        ));
+    }
+    RES_FS_NOT_FOUND
+}
+
+unsafe extern "C" fn shim_fs_MountAddOnContent_5(
+    name: *const c_char,
+    _app_id: u64,
+    idx: c_int,
+    cache: *mut c_void,
+    sz: usize,
+) -> u32 {
+    shim_fs_MountAddOnContent(name, idx, cache, sz)
+}
+
+unsafe extern "C" fn shim_fs_MountTemporaryStorage(name: *const c_char) -> u32 {
+    let guard = kanso_shims_tls_enter();
+    let cfg = runtime_cfg_copy();
+    let name_b = cstr_bytes(name, 63);
+    let trimmed = name_b.strip_suffix(b":").unwrap_or(name_b);
+    {
+        let mut m = MOUNTS.lock();
+        let n = write_tid_subdir(&mut m.temp_dir, cfg.title_id, "temp");
+        m.temp_dir_len = n;
+        let mlen = trimmed.len().min(m.temp_mount_name.len() - 1);
+        m.temp_mount_name[..mlen].copy_from_slice(&trimmed[..mlen]);
+        m.temp_mount_name[mlen] = 0;
+        m.temp_mount_name_len = mlen;
+        m.temp_mounted = true;
+        ensure_dir_tree(&m.temp_dir[..n]);
+    }
+    kanso_shims_tls_exit(guard);
+    RES_OK
+}
+
+unsafe extern "C" fn shim_fs_CreateTemporaryStorage(_sz: i64, _work_sz: i64) -> u32 {
+    let guard = kanso_shims_tls_enter();
+    let cfg = runtime_cfg_copy();
+    let (mut buf, mut len) = {
+        let m = MOUNTS.lock();
+        (m.temp_dir, m.temp_dir_len)
+    };
+    if len == 0 {
+        len = write_tid_subdir(&mut buf, cfg.title_id, "temp");
+    }
+    ensure_dir_tree(&buf[..len]);
+    kanso_shims_tls_exit(guard);
+    RES_OK
+}
+
+unsafe extern "C" fn shim_fs_QueryMountTemporaryStorageSize(out_sz: *mut usize) -> u32 {
+    if !out_sz.is_null() {
+        *out_sz = 0;
+    }
+    RES_OK
+}
+
+pub fn register_fs(linker: &mut Linker) {
+    let mut reg = |sym: &str, addr: usize| {
+        linker.register_shim(sym, addr);
+    };
+
+    reg(
+        "_ZN2nn2fs22QueryMountRomCacheSizeEPm",
+        shim_fs_QueryMountRomCacheSize as *const () as usize,
+    );
+    reg(
+        "_ZN2nn2fs23QueryMountRomCacheSizeEPm",
+        shim_fs_QueryMountRomCacheSize as *const () as usize,
+    );
+    reg(
+        "_ZN2nn2fs22QueryMountRomCacheSizeEPmNS_13ApplicationIdE",
+        shim_fs_QueryMountRomCacheSize_2 as *const () as usize,
+    );
+    reg(
+        "_ZN2nn2fs22QueryMountRomCacheSizeEPmi",
+        shim_fs_QueryMountRomCacheSize_2 as *const () as usize,
+    );
+    reg(
+        "_ZN2nn2fs12SetAllocatorEPFPvmEPFvS1_mE",
+        shim_fs_SetAllocator as *const () as usize,
+    );
+    reg(
+        "_ZN2nn2fs8MountRomEPKcPvm",
+        shim_fs_MountRom as *const () as usize,
+    );
+    reg(
+        "_ZN2nn2fs8MountRomEPKc",
+        shim_fs_MountRom_1 as *const () as usize,
+    );
+    reg(
+        "_ZN2nn2fs8MountRomEPKciPvm",
+        shim_fs_MountRom_4 as *const () as usize,
+    );
+    reg(
+        "_ZN2nn2fs8MountRomEPKcNS_13ApplicationIdEPvm",
+        shim_fs_MountRom_4 as *const () as usize,
+    );
+    reg(
+        "_ZN2nn2fs13MountSaveDataEPKcRKNS_7account3UidE",
+        shim_fs_MountSaveData as *const () as usize,
+    );
+    reg(
+        "_ZN2nn2fs13MountSaveDataEPKcNS0_6UserIdE",
+        shim_fs_MountSaveData_val as *const () as usize,
+    );
+    reg(
+        "_ZN2nn2fs13MountSaveDataEPKcNS_13ApplicationIdERKNS_7account3UidE",
+        shim_fs_MountSaveData_app as *const () as usize,
+    );
+    reg(
+        "_ZN2nn2fs13MountSaveDataEPKcNS_3ncm13ApplicationIdENS0_6UserIdE",
+        shim_fs_MountSaveData_app as *const () as usize,
+    );
+    reg(
+        "_ZN2nn2fs21MountSaveDataReadOnlyEPKcRKNS_7account3UidE",
+        shim_fs_MountSaveData as *const () as usize,
+    );
+    reg(
+        "_ZN2nn2fs21MountSaveDataReadOnlyEPKcNS_13ApplicationIdERKNS_7account3UidE",
+        shim_fs_MountSaveData_app as *const () as usize,
+    );
+    reg(
+        "_ZN2nn2fs21MountSaveDataReadOnlyEPKcNS_3ncm13ApplicationIdENS0_6UserIdE",
+        shim_fs_MountSaveData_app as *const () as usize,
+    );
+    reg(
+        "_ZN2nn2fs14EnsureSaveDataERKNS_7account3UidE",
+        shim_fs_EnsureSaveData as *const () as usize,
+    );
+    reg(
+        "_ZN2nn2fs7UnmountEPKc",
+        shim_fs_Unmount as *const () as usize,
+    );
+    reg("_ZN2nn2fs6CommitEPKc", shim_fs_Commit as *const () as usize);
+    reg(
+        "_ZN2nn2fs6CommitEPKcRKNS0_12CommitOptionE",
+        shim_fs_Commit_opt as *const () as usize,
+    );
+    reg(
+        "_ZN2nn2fs6CommitEPKPKci",
+        shim_fs_Commit_multi as *const () as usize,
+    );
+    reg(
+        "_ZN2nn2fs14CommitSaveDataEPKc",
+        shim_fs_Commit as *const () as usize,
+    );
+    reg(
+        "_ZN2nn2fs8OpenFileEPNS0_10FileHandleEPKci",
+        shim_fs_OpenFile as *const () as usize,
+    );
+    reg(
+        "_ZN2nn2fs8ReadFileENS0_10FileHandleElPvm",
+        shim_fs_ReadFile_4 as *const () as usize,
+    );
+    reg(
+        "_ZN2nn2fs8ReadFileEPmNS0_10FileHandleElPvm",
+        shim_fs_ReadFile_5_out as *const () as usize,
+    );
+    reg(
+        "_ZN2nn2fs8ReadFileENS0_10FileHandleElPvmRKNS0_10ReadOptionE",
+        shim_fs_ReadFile_5_opt as *const () as usize,
+    );
+    reg(
+        "_ZN2nn2fs8ReadFileEPmNS0_10FileHandleElPvmRKNS0_10ReadOptionE",
+        shim_fs_ReadFile_6_opt as *const () as usize,
+    );
+    reg(
+        "_ZN2nn2fs11GetFileSizeEPlNS0_10FileHandleE",
+        shim_fs_GetFileSize as *const () as usize,
+    );
+    reg(
+        "_ZN2nn2fs9CloseFileENS0_10FileHandleE",
+        shim_fs_CloseFile as *const () as usize,
+    );
+    reg(
+        "_ZN2nn2fs10CreateFileEPKcl",
+        shim_fs_CreateFile as *const () as usize,
+    );
+    reg(
+        "_ZN2nn2fs9WriteFileENS0_10FileHandleElPKvm",
+        shim_fs_WriteFile as *const () as usize,
+    );
+    reg(
+        "_ZN2nn2fs9WriteFileENS0_10FileHandleElPKvmRKNS0_11WriteOptionE",
+        shim_fs_WriteFile as *const () as usize,
+    );
+    reg(
+        "_ZN2nn2fs9FlushFileENS0_10FileHandleE",
+        shim_fs_FlushFile as *const () as usize,
+    );
+    reg(
+        "_ZN2nn2fs11SetFileSizeENS0_10FileHandleEl",
+        shim_fs_SetFileSize as *const () as usize,
+    );
+    reg(
+        "_ZN2nn2fs10DeleteFileEPKc",
+        shim_fs_DeleteFile as *const () as usize,
+    );
+    reg(
+        "_ZN2nn2fs20OpenCacheStorageListEPNS0_22CacheStorageListHandleE",
+        shim_fs_OpenCacheStorageList as *const () as usize,
+    );
+    reg(
+        "_ZN2nn2fs20ReadCacheStorageListEPiPNS0_16CacheStorageInfoENS0_22CacheStorageListHandleEi",
+        shim_fs_ReadCacheStorageList as *const () as usize,
+    );
+    reg(
+        "_ZN2nn2fs21CloseCacheStorageListENS0_22CacheStorageListHandleE",
+        shim_fs_CloseCacheStorageList as *const () as usize,
+    );
+    reg(
+        "_ZN2nn2fs17MountCacheStorageEPKci",
+        shim_fs_MountCacheStorage as *const () as usize,
+    );
+    reg(
+        "_ZN2nn2fs17MountCacheStorageEPKc",
+        shim_fs_MountCacheStorage_1 as *const () as usize,
+    );
+    reg(
+        "_ZN2nn2fs18CreateCacheStorageEill",
+        shim_fs_CreateCacheStorage as *const () as usize,
+    );
+    reg(
+        "_ZN2nn2fs18DeleteCacheStorageEi",
+        shim_fs_DeleteCacheStorage as *const () as usize,
+    );
+    reg(
+        "_ZN2nn2fs9MountHostEPKcS2_",
+        shim_fs_CacheUnsupported as *const () as usize,
+    );
+    reg(
+        "_ZN2nn2fs30QueryMountAddOnContentCacheSizeEPmi",
+        shim_fs_QueryMountAddOnContentCacheSize as *const () as usize,
+    );
+    reg(
+        "_ZN2nn2fs30QueryMountAddOnContentCacheSizeEPmNS_13ApplicationIdEi",
+        shim_fs_QueryMountAddOnContentCacheSize_3 as *const () as usize,
+    );
+    reg(
+        "_ZN2nn2fs31QueryMountAddOnContentCacheSizeEPmi",
+        shim_fs_QueryMountAddOnContentCacheSize as *const () as usize,
+    );
+    reg(
+        "_ZN2nn2fs31QueryMountAddOnContentCacheSizeEPmNS_13ApplicationIdEi",
+        shim_fs_QueryMountAddOnContentCacheSize_3 as *const () as usize,
+    );
+    reg(
+        "_ZN2nn2fs31QueryMountAddOnContentCacheSizeEPmNS_3ncm13ApplicationIdEi",
+        shim_fs_QueryMountAddOnContentCacheSize_3 as *const () as usize,
+    );
+    reg(
+        "_ZN2nn2fs17MountAddOnContentEPKciPvm",
+        shim_fs_MountAddOnContent as *const () as usize,
+    );
+    reg(
+        "_ZN2nn2fs17MountAddOnContentEPKcNS_13ApplicationIdEiPvm",
+        shim_fs_MountAddOnContent_5 as *const () as usize,
+    );
+    reg(
+        "_ZN2nn2fs17MountAddOnContentEPKcNS_3ncm13ApplicationIdEiPvm",
+        shim_fs_MountAddOnContent_5 as *const () as usize,
+    );
+    reg(
+        "_ZN2nn2fs21MountTemporaryStorageEPKc",
+        shim_fs_MountTemporaryStorage as *const () as usize,
+    );
+    reg(
+        "_ZN2nn2fs22CreateTemporaryStorageEll",
+        shim_fs_CreateTemporaryStorage as *const () as usize,
+    );
+    reg(
+        "_ZN2nn2fs22CreateTemporaryStorageEmm",
+        shim_fs_CreateTemporaryStorage as *const () as usize,
+    );
+    reg(
+        "_ZN2nn2fs27QueryMountTemporaryStorageSizeEPm",
+        shim_fs_QueryMountTemporaryStorageSize as *const () as usize,
+    );
+    reg(
+        "_ZN2nn2fs30QueryMountTemporaryStorageSizeEPm",
+        shim_fs_QueryMountTemporaryStorageSize as *const () as usize,
+    );
+    reg(
+        "_ZN2nn2fs35QueryMountTemporaryStorageCacheSizeEPm",
+        shim_fs_QueryMountTemporaryStorageSize as *const () as usize,
+    );
+
+    crate::shims::fs_dir::register_fs_dir(linker);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn large_reads_come_back_whole_across_lock_sized_pieces() {
+        let data: Vec<u8> = (0..2_621_440usize).map(|i| (i * 7 % 251) as u8).collect();
+        let chunk = 1 << 20;
+        // A file of `data.len()` bytes read from `off`: each piece copies what is left.
+        let read_at = |off: usize, buf: &mut Vec<u8>, calls: &mut Vec<usize>| {
+            read_in_pieces(buf.len(), chunk, |done, n| {
+                calls.push(n);
+                let start = off + done;
+                let k = n.min(data.len().saturating_sub(start));
+                buf[done..done + k].copy_from_slice(&data[start..start + k]);
+                k as isize
+            })
+        };
+        let mut buf = vec![0u8; data.len()];
+        let mut calls = Vec::new();
+        assert_eq!(read_at(0, &mut buf, &mut calls), data.len() as isize);
+        assert_eq!(calls, [chunk, chunk, data.len() - 2 * chunk]);
+        assert!(buf == data);
+
+        // From inside the second piece, asking for more than is left: a short read ends it.
+        let off = chunk + 123;
+        let mut tail = vec![0u8; data.len()];
+        calls.clear();
+        let got = read_at(off, &mut tail, &mut calls) as usize;
+        assert_eq!(got, data.len() - off);
+        assert!(tail[..got] == data[off..]);
+        assert!(calls.iter().all(|&n| n <= chunk));
+
+        // A failing first piece is an error; a failure later returns what was read.
+        assert_eq!(read_in_pieces(10, 4, |_, _| -1), -1);
+        assert_eq!(
+            read_in_pieces(10, 4, |done, n| if done == 0 { n as isize } else { -1 }),
+            4
+        );
+        assert_eq!(read_in_pieces(0, 4, |_, _| unreachable!()), 0);
+    }
+
+    #[test]
+    fn split_and_resolve_vfs_paths() {
+        assert_eq!(
+            split_vfs_path(b"rom:/shaders/test.spv"),
+            Some((&b"rom"[..], &b"shaders/test.spv"[..]))
+        );
+        assert_eq!(
+            split_vfs_path(b"save:slot0.bin"),
+            Some((&b"save"[..], &b"slot0.bin"[..]))
+        );
+        assert_eq!(
+            split_vfs_path(b"sdmc://kanso/cfg.ini"),
+            Some((&b"sdmc"[..], &b"kanso/cfg.ini"[..]))
+        );
+        assert_eq!(split_vfs_path(b"plain/path.txt"), None);
+
+        let mut cfg = KansoGameRuntimeConfig::default();
+        let sdir = b"sdmc:/kanso/0100/save";
+        cfg.save_dir[..sdir.len()].copy_from_slice(sdir);
+        let mdir = b"sdmc:/kanso/0100/romfs";
+        cfg.mod_romfs_dir[..mdir.len()].copy_from_slice(mdir);
+
+        let mut out = [0u8; 256];
+        let n =
+            resolve_sd_path(&cfg, b"sdmc:/kanso/0100/cache", b"save:/a/b.sav", &mut out).unwrap();
+        assert_eq!(&out[..n], b"sdmc:/kanso/0100/save/a/b.sav");
+        let n2 = resolve_sd_path(
+            &cfg,
+            b"sdmc:/kanso/0100/cache",
+            b"cache:shader.bin",
+            &mut out,
+        )
+        .unwrap();
+        assert_eq!(&out[..n2], b"sdmc:/kanso/0100/cache/shader.bin");
+        let n3 = resolve_sd_path(&cfg, b"", b"rom:/Content/file.pak", &mut out).unwrap();
+        assert_eq!(&out[..n3], b"sdmc:/kanso/0100/romfs/Content/file.pak");
+
+        cfg.title_id = 0x0100_1234_0000_0000;
+        let n4 = resolve_sd_path(&cfg, b"", b"temp:/scratch/a.bin", &mut out).unwrap();
+        assert_eq!(
+            &out[..n4],
+            b"sdmc:/kanso/0100123400000000/temp/scratch/a.bin"
+        );
+        let n5 = resolve_sd_path(&cfg, b"", b"tmp:b.bin", &mut out).unwrap();
+        assert_eq!(&out[..n5], b"sdmc:/kanso/0100123400000000/temp/b.bin");
+    }
+
+    #[test]
+    fn aoc_and_temp_storage_shims_and_slot_size_growth() {
+        unsafe {
+            let mut sz = 123usize;
+            assert_eq!(shim_fs_QueryMountAddOnContentCacheSize(&mut sz, 0), RES_OK);
+            assert_eq!(sz, 0);
+
+            let mut sz3 = 456usize;
+            assert_eq!(
+                shim_fs_QueryMountAddOnContentCacheSize_3(&mut sz3, 0x0100, 1),
+                RES_OK
+            );
+            assert_eq!(sz3, 0);
+
+            assert_eq!(
+                shim_fs_MountAddOnContent(c"aoc".as_ptr(), 0, core::ptr::null_mut(), 0),
+                RES_FS_NOT_FOUND
+            );
+            assert_eq!(
+                shim_fs_MountAddOnContent_5(c"aoc".as_ptr(), 0x0100, 0, core::ptr::null_mut(), 0),
+                RES_FS_NOT_FOUND
+            );
+
+            let mut tsz = 999usize;
+            assert_eq!(shim_fs_QueryMountTemporaryStorageSize(&mut tsz), RES_OK);
+            assert_eq!(tsz, 0);
+        }
+
+        let handle = alloc_file_slot(FileSlot {
+            used: true,
+            is_romfs: false,
+            fd: -1,
+            data_offset: 0,
+            size: 10,
+            mode: 6, // Write | AllowAppend
+        });
+        let idx = (handle - 1) as usize;
+        set_file_slot_size(idx, 5, true);
+        assert_eq!(unsafe { get_file_slot_copy(handle) }.unwrap().1.size, 10);
+        set_file_slot_size(idx, 24, true);
+        assert_eq!(unsafe { get_file_slot_copy(handle) }.unwrap().1.size, 24);
+        set_file_slot_size(idx, 8, false);
+        assert_eq!(unsafe { get_file_slot_copy(handle) }.unwrap().1.size, 8);
+        unsafe {
+            shim_fs_CloseFile(handle);
+        }
+
+        let mut linker = Linker::new();
+        register_fs(&mut linker);
+        for sym in [
+            "_ZN2nn2fs30QueryMountAddOnContentCacheSizeEPmi",
+            "_ZN2nn2fs30QueryMountAddOnContentCacheSizeEPmNS_13ApplicationIdEi",
+            "_ZN2nn2fs31QueryMountAddOnContentCacheSizeEPmi",
+            "_ZN2nn2fs31QueryMountAddOnContentCacheSizeEPmNS_13ApplicationIdEi",
+            "_ZN2nn2fs17MountAddOnContentEPKciPvm",
+            "_ZN2nn2fs17MountAddOnContentEPKcNS_13ApplicationIdEiPvm",
+            "_ZN2nn2fs21MountTemporaryStorageEPKc",
+            "_ZN2nn2fs22CreateTemporaryStorageEll",
+            "_ZN2nn2fs22CreateTemporaryStorageEmm",
+            "_ZN2nn2fs27QueryMountTemporaryStorageSizeEPm",
+            "_ZN2nn2fs30QueryMountTemporaryStorageSizeEPm",
+        ] {
+            assert_eq!(linker.resolve_symbol(sym).1, true, "missing fs shim {sym}");
+        }
+    }
+}

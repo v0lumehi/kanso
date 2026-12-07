@@ -20,6 +20,7 @@ pub enum GameKind {
     Gbc,
     Nds,
     Psp,
+    GameCube,
 }
 
 impl GameKind {
@@ -33,7 +34,30 @@ impl GameKind {
             GameKind::Gbc => "GBC",
             GameKind::Nds => "NDS",
             GameKind::Psp => "PSP",
+            GameKind::GameCube => "GameCube",
         }
+    }
+
+    /// The console as the menu shows it in a line of text: its logo (a character of [`crate::logo_glyphs`])
+    /// where there is one, and words for the rest.
+    pub fn mark(self) -> alloc::string::String {
+        use crate::logo_glyphs as logo;
+        let mut out = alloc::string::String::new();
+        match self {
+            GameKind::Switch1 => out.push(logo::SWITCH1),
+            GameKind::Switch2 => out.push(logo::SWITCH2),
+            GameKind::EnhancedEdition => {
+                out.push(logo::SWITCH2);
+                out.push_str(" Edition");
+            }
+            GameKind::Gba => out.push(logo::GBA),
+            GameKind::Gbc => out.push(logo::GBC),
+            GameKind::Nds => out.push(logo::NDS),
+            GameKind::Psp => out.push(logo::PSP),
+            GameKind::GameCube => out.push(logo::GAMECUBE),
+            GameKind::Homebrew => out.push_str(self.label()),
+        }
+        out
     }
 }
 
@@ -56,6 +80,15 @@ impl GameFormat {
             GameFormat::Nsz => "NSZ",
             GameFormat::Nro => "NRO",
             GameFormat::Rom => "ROM",
+        }
+    }
+
+    /// The text the menu shows next to a game for its format. An unpacked game folder is the usual state of
+    /// a game and gets no text.
+    pub fn badge(self) -> Option<&'static str> {
+        match self {
+            GameFormat::GameFolder => None,
+            other => Some(other.label()),
         }
     }
 }
@@ -775,6 +808,9 @@ pub fn scan_tools(fs: &dyn PlatformFs) -> Vec<GameEntry> {
     out
 }
 
+/// GameCube disc images that Dolphin's Switch frontend opens from a launch argument.
+const GAMECUBE_EXTS: &[&str] = &[".iso", ".gcm", ".rvz", ".gcz", ".ciso", ".tgc"];
+
 fn scan_roms(fs: &dyn PlatformFs, cache: &mut ScanCache, out: &mut Vec<GameEntry>) {
     let specs: &[(&str, GameKind, &[&str], &str)] = &[
         ("/roms/gba", GameKind::Gba, &[".gba"], "Game Boy Advance"),
@@ -782,6 +818,8 @@ fn scan_roms(fs: &dyn PlatformFs, cache: &mut ScanCache, out: &mut Vec<GameEntry
         ("/roms/gb", GameKind::Gbc, &[".gb", ".gbc"], "Game Boy"),
         ("/roms/nds", GameKind::Nds, &[".nds", ".dsi"], "Nintendo DS"),
         ("/roms/psp", GameKind::Psp, &[".iso", ".cso", ".pbp"], "PlayStation Portable"),
+        ("/roms/gc", GameKind::GameCube, GAMECUBE_EXTS, "Nintendo GameCube"),
+        ("/roms/gamecube", GameKind::GameCube, GAMECUBE_EXTS, "Nintendo GameCube"),
     ];
 
     for &(dir, kind, exts, platform_name) in specs {
@@ -1810,7 +1848,7 @@ pub fn preview_sample_library() -> Vec<GameEntry> {
             title_id: 0x01007EF00011E000,
             title: String::from("The Legend of Zelda: Breath of the Wild"),
             publisher: String::from("Nintendo"),
-            version: String::from("Version 1.4.0"),
+            version: String::from("1.4.0"),
             kind: GameKind::EnhancedEdition,
             format: GameFormat::GameFolder,
             status: GameStatus::Ready,
@@ -1853,7 +1891,7 @@ pub fn preview_sample_library() -> Vec<GameEntry> {
             title_id: 0x0100A3501946E000,
             title: String::from("Octopath Traveler II"),
             publisher: String::from("Square Enix"),
-            version: String::from("Version 1.1.1"),
+            version: String::from("1.1.1"),
             kind: GameKind::Switch1,
             format: GameFormat::GameFolder,
             status: GameStatus::Ready,
@@ -1905,7 +1943,7 @@ pub fn preview_sample_library() -> Vec<GameEntry> {
             title_id: 0x0100535012974000,
             title: String::from("Hades"),
             publisher: String::from("Supergiant Games"),
-            version: String::from("Version 1.0.3"),
+            version: String::from("1.0.3"),
             kind: GameKind::Switch1,
             format: GameFormat::Nsp,
             status: GameStatus::Ready,
@@ -1924,7 +1962,7 @@ pub fn preview_sample_library() -> Vec<GameEntry> {
             title_id: 0x0100999000100000,
             title: String::from("Mario Kart World"),
             publisher: String::from("Nintendo"),
-            version: String::from("Version 1.2.0"),
+            version: String::from("1.2.0"),
             kind: GameKind::Switch2,
             format: GameFormat::Nup,
             status: GameStatus::Ready,
@@ -1943,7 +1981,7 @@ pub fn preview_sample_library() -> Vec<GameEntry> {
             title_id: 0x010057D006492000,
             title: String::from("Octopath Traveler"),
             publisher: String::from("Square Enix"),
-            version: String::from("Version 1.0.5"),
+            version: String::from("1.0.5"),
             kind: GameKind::Switch1,
             format: GameFormat::Nsz,
             status: GameStatus::NeedsExtract,
@@ -2019,6 +2057,7 @@ pub fn preview_sample_tools() -> Vec<GameEntry> {
         mk("melonDS", "Hydr8gon / S2", "0.8.3", "/switch/melonds/melonds-switch2.nro"),
         mk("RetroArch", "Libretro", "0.5.4", "/switch/retroarch/retroarch_switch.nro"),
         mk("PPSSPP", "Henrik Rydgard", "1.17", "/switch/ppsspp-nx/PPSSPP-switch2.nro"),
+        mk("Dolphin", "Dolphin Emulator Project", "1.2.3", "/switch/dolphin/dolphin-nx2.nro"),
         mk("NS2xUSBDirect", "MTP Server", "1.0", "/switch/NS2xUSBDirect/NS2xUSBDirect.nro"),
         mk("OunceShell", "File Manager", "0.4", "/switch/ounceshell/ounceshell.nro"),
         mk("nx2-flow", "Launcher", "0.6.6", "/switch/nx2-flow/nx2-flow.nro"),
@@ -2260,6 +2299,35 @@ mod tests {
         assert_eq!(bb2.title, "Pokemon Blaze Black 2 Redux");
         assert_eq!(bb2.version, "v1.4.1");
         assert_eq!(bb2.status, GameStatus::Ready);
+    }
+
+    #[test]
+    fn scan_roms_finds_gamecube_images_in_both_folders() {
+        let mut fs = MockFs::new();
+        fs.add_file("/switch/dolphin/dolphin-nx2.nro", b"NRO");
+        fs.add_file("/roms/gc/The Wind Waker (USA).rvz", b"rom");
+        fs.add_file("/roms/gc/Super Mario Sunshine.iso", b"rom");
+        fs.add_file("/roms/gc/Super Mario Sunshine.gci", b"save");
+        fs.add_file("/roms/gamecube/Luigi's Mansion.gcm", b"rom");
+
+        let games = scan_library(&fs, "/games", false);
+        assert_eq!(games.len(), 3);
+        assert!(games.iter().all(|g| g.kind == GameKind::GameCube));
+        assert!(games.iter().all(|g| g.format == GameFormat::Rom));
+        assert!(games.iter().all(|g| g.status == GameStatus::Ready));
+        let ww = games.iter().find(|g| g.title == "The Wind Waker").unwrap();
+        assert_eq!(ww.path, "/roms/gc/The Wind Waker (USA).rvz");
+        assert_eq!(ww.last_played, "Via Dolphin");
+    }
+
+    #[test]
+    fn scan_roms_marks_gamecube_image_without_dolphin() {
+        let mut fs = MockFs::new();
+        fs.add_file("/roms/gc/The Wind Waker (USA).rvz", b"rom");
+
+        let games = scan_library(&fs, "/games", false);
+        assert_eq!(games.len(), 1);
+        assert_eq!(games[0].status, GameStatus::NeedsDonor);
     }
 
     #[test]

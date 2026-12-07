@@ -4,9 +4,15 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
+[package.metadata.kanso]
+layer = "runtime"
+
 [lib]
 crate-type = ["staticlib"]
 
 [dependencies]
 kanso-core = { path = "../kanso-core" }
 kanso-gl = { path = "../kanso-gl" }
+kanso-mtp = { path = "../kanso-mtp" }
+kanso-unpack = { path = "../kanso-unpack" }
+kanso-usbmtp = { path = "../kanso-usbmtp" }

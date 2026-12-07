@@ -101,6 +101,18 @@ pub mod radius {
     pub const CONSOLE_ART: f32 = 16.0;
 }
 
+/// Times of the screen that the menu shows while a game starts.
+pub mod launch {
+    /// Seconds the launch screen fades in from black, and out to black before the game starts.
+    pub const FADE: f32 = 0.35;
+    /// Seconds the launch screen stays for a game that an emulator or the game itself shows at once, so
+    /// that the console logo can be seen.
+    pub const HOLD: f32 = 2.6;
+    /// Seconds the launch screen stays for a Switch title. The loader shows its own screen with the same
+    /// logo while it loads the title, so the menu only fades in.
+    pub const HOLD_TITLE: f32 = FADE;
+}
+
 pub mod console {
     // Typography sizes (Manrope, calibrated for 1920x1080 virtual canvas)
     pub const LARGE_TITLE_SIZE: f32 = 52.0;
@@ -112,6 +124,16 @@ pub mod console {
 
     // Controls
     pub const ROW_HEIGHT: f32 = 72.0;
+    /// The console logo at the lower right of the cover flow and of the launch screen: the row it stands in
+    /// (the row of the hint bar) and its text size.
+    pub const MARK_ROW_FROM_BOTTOM: f32 = 76.0;
+    pub const MARK_ROW_HEIGHT: f32 = 48.0;
+    pub const MARK_SIZE: f32 = 34.0;
+    /// Text size of the console logo beside the large title on the home screen.
+    pub const MARK_TITLE_SIZE: f32 = 40.0;
+
+    /// Row height on the handheld canvas (864 high): eleven settings rows end above the hint bar.
+    pub const ROW_HEIGHT_COMPACT: f32 = 58.0;
     pub const SEGMENT_HEIGHT: f32 = 52.0;
     pub const TOP_BAR_HEIGHT: f32 = 52.0;
     pub const FOCUS_RING: f32 = 4.0;

@@ -100,6 +100,22 @@
       "default_selected": false
     },
     {
+      "id": "dolphin",
+      "name": "Dolphin (GameCube)",
+      "category": "emulator",
+      "version": "1.2.3",
+      "nacp_versions": ["1.2.3"],
+      "summary": "Native Switch 2 GameCube and Wii emulator with JIT",
+      "repo": "v0lumehi/dolphin-nx",
+      "url": "https://github.com/v0lumehi/dolphin-nx/releases/download/1.2.3/dolphin-nx2.nro",
+      "archive_kind": "raw",
+      "target_path": "/switch/dolphin/dolphin-nx2.nro",
+      "preserve_files": [],
+      "rom_dirs": ["/roms/gc"],
+      "requires_reboot": false,
+      "default_selected": false
+    },
+    {
       "id": "retroarch",
       "name": "RetroArch (Multi-System)",
       "category": "emulator",

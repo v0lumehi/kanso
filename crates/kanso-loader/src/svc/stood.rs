@@ -1,0 +1,179 @@
+#![allow(dead_code)]
+
+use core::ffi::c_char;
+
+use kanso_svc::{
+    family_candidates_into, find_magic, first_answer_handle, is_core_service, PreselResult,
+    PreselectedState, StoodOutcome, StoodTable, SM_FAMILY_SUFFIXES, TLS_MSG_SIZE,
+};
+
+use crate::ffi_switch::{r_succeeded, svcCloseHandle, svcSendSyncRequest, svcSleepThread};
+use crate::prof::SpinLock;
+use crate::shims::core::kanso_shims_log;
+
+use super::ipc::session_set;
+
+static PRESEL: SpinLock<PreselectedState> =
+    SpinLock::new_ranked(PreselectedState::new(1, 0, true), "SVC_PRESEL", 38);
+static STOOD: SpinLock<StoodTable> = SpinLock::new_ranked(StoodTable::new(), "SVC_STOOD", 38);
+static REFUSED_CORE: SpinLock<[u8; 12]> = SpinLock::new_ranked([0u8; 12], "SVC_REFUSED_CORE", 38);
+
+pub(crate) fn stood_reset() {
+    PRESEL.lock().reset();
+    STOOD.lock().reset();
+    *REFUSED_CORE.lock() = [0u8; 12];
+}
+
+pub(crate) fn presel_set_uid(lo: u64, hi: u64) {
+    let mut p = PRESEL.lock();
+    p.uid_lo = lo;
+    p.uid_hi = hi;
+    p.uid_valid = true;
+}
+
+pub(crate) fn presel_alloc_storage_if_valid() -> Option<u32> {
+    let mut p = PRESEL.lock();
+    if p.uid_valid {
+        p.alloc_storage()
+    } else {
+        None
+    }
+}
+
+pub(crate) fn refused_core_copy(out: &mut [u8; 12]) {
+    *out = *REFUSED_CORE.lock();
+}
+
+pub(crate) unsafe fn handle_preselected_before(
+    m: &mut [u8; TLS_MSG_SIZE],
+    kind: u32,
+    object: u32,
+    domain_off: usize,
+    buf_addr: u64,
+    buf_size: u64,
+) -> bool {
+    let res = {
+        let mut p = PRESEL.lock();
+        p.handle_domain_call_zero_alloc(m, kind, object, domain_off, buf_addr, buf_size)
+    };
+    match res {
+        PreselResult::NotPresel => false,
+        PreselResult::Handled => true,
+        PreselResult::WriteRecv { data, len } => {
+            if len > 0 && buf_addr != 0 {
+                core::ptr::copy_nonoverlapping(data.as_ptr(), buf_addr as *mut u8, len);
+            }
+            true
+        }
+    }
+}
+
+fn bind_stood_handle(handle: u32, domain_kind: u8, index: usize, service: &str) {
+    let (tag, len) = StoodTable::format_stood_tag(domain_kind, index, service);
+    let tag_str = core::str::from_utf8(&tag[..len]).unwrap_or("~nA");
+    session_set(handle, tag_str, None, None);
+}
+
+pub(crate) unsafe fn stood_answer(r: *mut u64, m: &mut [u8; TLS_MSG_SIZE], who: &str) {
+    let handle = *r as u32;
+    let outcome: StoodOutcome = {
+        let mut st = STOOD.lock();
+        st.answer_stood(m, handle, who)
+    };
+    let service = who.get(3..).unwrap_or("");
+    if let Some((bh, dk, idx)) = outcome.bind_handle_as {
+        bind_stood_handle(bh, dk, idx, service);
+    }
+    if let Some((mh, dk, idx)) = outcome.new_move_handle {
+        bind_stood_handle(mh, dk, idx, service);
+    }
+    if outcome.sleep_ns_hint > 0 {
+        svcSleepThread(outcome.sleep_ns_hint as i64);
+    }
+    *r = u64::from(outcome.rc);
+}
+
+unsafe fn family_given(
+    m: &mut [u8; TLS_MSG_SIZE],
+    asked: &[u8; TLS_MSG_SIZE],
+    sm: u32,
+    name: &str,
+) -> bool {
+    let sfci_off = find_magic(asked, *b"SFCI");
+    let at = sfci_off.map_or(8usize, |q| q + 16);
+    if at + 8 > TLS_MSG_SIZE {
+        return false;
+    }
+
+    let mut cands = [[0u8; 8]; SM_FAMILY_SUFFIXES.len()];
+    let count = family_candidates_into(name, &mut cands);
+    for cand in &cands[..count] {
+        m.copy_from_slice(asked);
+        m[at..at + 8].copy_from_slice(cand);
+        if !r_succeeded(svcSendSyncRequest(sm)) {
+            continue;
+        }
+        let got = first_answer_handle(m);
+        if got != 0 {
+            let _ = svcCloseHandle(got);
+            return true;
+        }
+    }
+    false
+}
+
+pub(crate) unsafe fn stood_handle_refused_sm(
+    m: &mut [u8; TLS_MSG_SIZE],
+    asked: &[u8; TLS_MSG_SIZE],
+    sm: u32,
+    text_z: &[u8; 9],
+    has_sfci: bool,
+) {
+    let text_len = text_z.iter().position(|&b| b == 0).unwrap_or(8);
+    let text = core::str::from_utf8(&text_z[..text_len]).unwrap_or("");
+
+    if is_core_service(text) {
+        {
+            let mut rc = REFUSED_CORE.lock();
+            *rc = [0u8; 12];
+            let n = text_len.min(8);
+            rc[..n].copy_from_slice(&text_z[..n]);
+        }
+        kanso_shims_log(
+            c"[svc] sm: core service '%s' refused (0x1015)".as_ptr(),
+            text_z.as_ptr() as u64,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+        );
+        return;
+    }
+
+    if family_given(m, asked, sm, text) {
+        return;
+    }
+
+    let reg = STOOD.lock().register_stood(text);
+    if let Some((idx, mine)) = reg {
+        bind_stood_handle(mine, 0, idx, text);
+        StoodTable::encode_sm_stood_reply(m, mine, has_sfci);
+        kanso_shims_log(
+            c"[svc] sm: stood in for optional service '%s' (0x%x)".as_ptr(),
+            text_z.as_ptr() as u64,
+            u64::from(mine),
+            0,
+            0,
+            0,
+            0,
+            0,
+        );
+    } else {
+        m.copy_from_slice(asked);
+    }
+}
+
+#[allow(dead_code)]
+fn _cchar_marker(_: *const c_char) {}

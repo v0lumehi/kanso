@@ -97,6 +97,15 @@ impl FontAtlas {
         rect_y + (rect_h + cap) * 0.5 - ascent
     }
 
+    /// As [`Self::center_y_in`], but the middle of the small letters is at the middle of the rect. A line in
+    /// mixed case looks centred this way next to a symbol; with its capital letters centred it looks too low.
+    pub fn center_x_height_y_in(&mut self, rect_y: f32, rect_h: f32, size: f32, weight: FontWeight) -> f32 {
+        let (ascent, _, _) = self.line_metrics(size, weight);
+        let x_h = self.glyph('x', size, weight).height;
+        let x_h = if x_h > 1.0 { x_h } else { size * 0.52 };
+        rect_y + (rect_h + x_h) * 0.5 - ascent
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub fn pair_y_in(
         &mut self,
@@ -129,9 +138,13 @@ impl FontAtlas {
         }
 
         let actual_px = px_tenths as f32 / 10.0;
-        let (metrics, bitmap) = self.font_for(weight).rasterize(ch, actual_px);
-        let w = metrics.width;
-        let h = metrics.height;
+        let (w, h, xmin, ymin, advance, bitmap) = match self.logo_glyph(ch, actual_px, weight) {
+            Some(logo) => logo,
+            None => {
+                let (m, bitmap) = self.font_for(weight).rasterize(ch, actual_px);
+                (m.width, m.height, m.xmin as f32, m.ymin as f32, m.advance_width, bitmap)
+            }
+        };
 
         let mut u0 = 0.0;
         let mut v0 = 0.0;
@@ -175,12 +188,25 @@ impl FontAtlas {
             v1,
             width: w as f32,
             height: h as f32,
-            xmin: metrics.xmin as f32,
-            ymin: metrics.ymin as f32,
-            advance: metrics.advance_width,
+            xmin,
+            ymin,
+            advance,
         };
         self.glyphs.insert(key, info);
         info
+    }
+
+    /// The glyph of a console logo (see [`crate::logo_glyphs`]): width, height, left edge, bottom edge above the
+    /// baseline, advance, coverage. The logo's middle is at the middle of a capital letter.
+    fn logo_glyph(&mut self, ch: char, px: f32, weight: FontWeight) -> Option<(usize, usize, f32, f32, f32, Vec<u8>)> {
+        if !crate::logo_glyphs::is_logo(ch) {
+            return None;
+        }
+        let logo = crate::logo_glyphs::rasterize(ch, px)?;
+        let cap_h = self.glyph('H', px, weight).height;
+        let cap = if cap_h > 1.0 { cap_h } else { px * 0.72 };
+        let ymin = libm::floorf((cap - logo.height as f32) * 0.5 + 0.5);
+        Some((logo.width, logo.height, 0.0, ymin, logo.width as f32, logo.coverage))
     }
 
     pub fn measure_line(&mut self, text: &str, size: f32, tracking: f32, weight: FontWeight) -> f32 {

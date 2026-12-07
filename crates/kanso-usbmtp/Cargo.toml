@@ -1,0 +1,12 @@
+[package]
+name = "kanso-usbmtp"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+# No `[package.metadata.kanso]` layer on purpose (same as `kanso-core` /
+# `kanso-gl`): `xtask check` forbids `runtime` -> `runtime` edges, and both
+# runtime NROs (`kanso-switch`, later `kanso-loader`) link this crate.
+
+[dependencies]
+kanso-mtp = { path = "../kanso-mtp" }

@@ -1,0 +1,29 @@
+#![allow(dead_code)]
+
+pub mod cmd_capture;
+pub mod core;
+pub mod depth_bounds;
+pub mod diag_frame;
+pub mod draw;
+pub mod init;
+pub mod mem;
+pub mod pass;
+pub mod pass_cmds;
+pub mod pass_present;
+pub mod pipe;
+pub mod pipe_record;
+pub mod present;
+pub mod progress;
+pub mod replay;
+pub mod shader;
+pub mod tensor;
+pub mod tex;
+pub mod toast;
+pub mod trace;
+pub mod upscale;
+
+/// # Safety
+/// Must be called after NVN dispatch / hook tables are initialized or during valid NVN lifecycle calls.
+pub unsafe fn ovk_vk_ensure_nvn_device() -> bool {
+    init::ensure_nvn_device()
+}

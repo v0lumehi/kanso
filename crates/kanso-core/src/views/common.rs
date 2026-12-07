@@ -4,7 +4,7 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use crate::draw::{DrawCmd, DrawList, GradientDir, Rect, TextAlign, TextureId};
+use crate::draw::{DrawList, Rect, TextAlign, TextureId};
 use crate::font::{FontAtlas, FontWeight};
 use crate::library::{GameEntry, GameStatus};
 use crate::platform::{FrameInput, UsbMtpDir, UsbMtpState, UsbMtpStatus};
@@ -698,6 +698,14 @@ pub fn draw_stats_card(
     }
 }
 
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum RowTone {
+    Normal,
+    Destructive,
+    Inactive,
+}
+
+#[allow(clippy::too_many_arguments)]
 pub fn draw_grouped_row(
     dl: &mut DrawList,
     fonts: &mut FontAtlas,
@@ -708,20 +716,79 @@ pub fn draw_grouped_row(
     focused: bool,
     destructive: bool,
 ) -> Rect {
-    let fill = if destructive {
-        color::STATUS_ERROR_FILL.with_alpha(if focused { 0.35 } else { 0.16 })
-    } else if focused {
-        color::SURFACE_RAISED
+    let tone = if destructive {
+        RowTone::Destructive
     } else {
-        color::SURFACE
+        RowTone::Normal
+    };
+    draw_grouped_row_with_tone(
+        dl,
+        fonts,
+        rect,
+        title,
+        subtitle,
+        trailing_value,
+        focused,
+        tone,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn draw_grouped_row_with_tone(
+    dl: &mut DrawList,
+    fonts: &mut FontAtlas,
+    rect: Rect,
+    title: &str,
+    subtitle: &str,
+    trailing_value: Option<&str>,
+    focused: bool,
+    tone: RowTone,
+) -> Rect {
+    let fill = match tone {
+        RowTone::Destructive => {
+            color::STATUS_ERROR_FILL.with_alpha(if focused { 0.35 } else { 0.16 })
+        }
+        RowTone::Inactive => {
+            if focused {
+                color::SURFACE_RAISED.with_alpha(0.72)
+            } else {
+                color::SURFACE.with_alpha(0.65)
+            }
+        }
+        RowTone::Normal => {
+            if focused {
+                color::SURFACE_RAISED
+            } else {
+                color::SURFACE
+            }
+        }
     };
     let border_w = if focused { console::FOCUS_RING } else { 1.0 };
     let border_col = if focused {
-        if destructive { color::STATUS_ERROR } else { color::ACCENT }
+        match tone {
+            RowTone::Destructive => color::STATUS_ERROR,
+            RowTone::Inactive => color::TEXT_SECONDARY,
+            RowTone::Normal => color::ACCENT,
+        }
     } else {
         color::SEPARATOR
     };
     dl.stroked_rect(rect, radius::CONSOLE_ROW, fill, border_col, border_w);
+
+    let title_col = match tone {
+        RowTone::Destructive => color::STATUS_ERROR_ON,
+        RowTone::Inactive => color::TEXT_SECONDARY,
+        RowTone::Normal => color::TEXT_PRIMARY,
+    };
+    let subtitle_col = match tone {
+        RowTone::Inactive => color::TEXT_TERTIARY,
+        RowTone::Destructive | RowTone::Normal => color::TEXT_SECONDARY,
+    };
+    let val_col = match tone {
+        RowTone::Destructive => color::STATUS_ERROR_ON,
+        RowTone::Inactive => color::TEXT_TERTIARY,
+        RowTone::Normal => color::ACCENT,
+    };
 
     let left_x = rect.x + space::L;
     if subtitle.is_empty() {
@@ -732,7 +799,7 @@ pub fn draw_grouped_row(
             ty,
             console::BODY_SIZE,
             0.0,
-            if destructive { color::STATUS_ERROR_ON } else { color::TEXT_PRIMARY },
+            title_col,
             rect.w - 280.0,
             1,
             TextAlign::Left,
@@ -745,7 +812,7 @@ pub fn draw_grouped_row(
             FontWeight::Medium,
             console::CALLOUT_SIZE,
             FontWeight::Medium,
-            10.0,
+            7.0,
         );
         dl.text_box(
             title,
@@ -753,7 +820,7 @@ pub fn draw_grouped_row(
             y1,
             console::BODY_SIZE,
             0.0,
-            if destructive { color::STATUS_ERROR_ON } else { color::TEXT_PRIMARY },
+            title_col,
             rect.w - 300.0,
             1,
             TextAlign::Left,
@@ -764,7 +831,7 @@ pub fn draw_grouped_row(
             y2,
             console::CALLOUT_SIZE,
             0.0,
-            color::TEXT_SECONDARY,
+            subtitle_col,
             rect.w - 300.0,
             1,
             TextAlign::Left,
@@ -779,7 +846,7 @@ pub fn draw_grouped_row(
             val_ty,
             console::BODY_SIZE,
             0.0,
-            if destructive { color::STATUS_ERROR_ON } else { color::ACCENT },
+            val_col,
             256.0,
             1,
             TextAlign::Right,
@@ -792,7 +859,7 @@ pub fn draw_grouped_row(
             chev_ty,
             22.0,
             0.0,
-            color::TEXT_SECONDARY,
+            subtitle_col,
             24.0,
             1,
             TextAlign::Right,
@@ -1178,11 +1245,16 @@ pub fn draw_toast(dl: &mut DrawList, fonts: &mut FontAtlas, msg: &str) {
     dl.text_box(msg, rect.x + 16.0, ty, console::CALLOUT_SIZE, 0.0, color::TEXT_PRIMARY, w - 32.0, 1, TextAlign::Center);
 }
 
+/// The screen the menu leaves on the display while a game or an app starts. `console_mark` is the console of
+/// the game as [`crate::library::GameKind::mark`] gives it (its logo), or empty: it stands at the lower right
+/// edge, where the console shows its own logo when it starts a game.
+#[allow(clippy::too_many_arguments)]
 pub fn draw_launch_screen(
     dl: &mut DrawList,
-    _fonts: &mut FontAtlas,
+    fonts: &mut FontAtlas,
     title: &str,
     subtitle: &str,
+    console_mark: &str,
     texture: Option<TextureId>,
     is_square: bool,
     elapsed: f32,
@@ -1190,23 +1262,8 @@ pub fn draw_launch_screen(
     let w = dl.width;
     let h = dl.height;
 
-    dl.rect(Rect::new(0.0, 0.0, w, h), 0.0, color::BACKGROUND);
-    if let Some(tex) = texture {
-        dl.cmds.push(DrawCmd::BlurredBackdrop {
-            texture: tex,
-            rect: Rect::new(0.0, 0.0, w, h),
-            blur_amount: 1.0,
-            darken: 0.72,
-            opacity: 0.95,
-        });
-        dl.gradient(
-            Rect::new(0.0, 0.0, w, h),
-            0.0,
-            color::BACKGROUND.with_alpha(0.28),
-            color::BACKGROUND.with_alpha(0.95),
-            GradientDir::Vertical,
-        );
-    }
+    // Black, as the console's own screen when it starts a game.
+    dl.rect(Rect::new(0.0, 0.0, w, h), 0.0, Color::rgba_u8(0x00, 0x00, 0x00, 0xFF));
 
     let (card_w, card_h, rad) = if is_square {
         (200.0, 200.0, 28.0)
@@ -1284,6 +1341,66 @@ pub fn draw_launch_screen(
         track_h * 0.5,
         color::ACCENT,
     );
+
+    // At the lower right, in the row where the cover flow shows it: the logo stays in its place when a game
+    // starts.
+    draw_console_mark(
+        dl,
+        fonts,
+        console_mark,
+        w - space::GUTTER,
+        h - console::MARK_ROW_FROM_BOTTOM,
+        console::MARK_ROW_HEIGHT,
+        console::MARK_SIZE,
+        Color::rgba_u8(0xFF, 0xFF, 0xFF, 0xFF),
+    );
+}
+
+/// Draws the console of a game as [`crate::library::GameKind::mark`] gives it (its logo), with its right edge
+/// at `right_x` and in the middle of the row from `row_y` that is `row_h` high. A logo that has colours gets
+/// them; every other mark is drawn in `tone`.
+#[allow(clippy::too_many_arguments)]
+pub fn draw_console_mark(
+    dl: &mut DrawList,
+    fonts: &mut FontAtlas,
+    mark: &str,
+    right_x: f32,
+    row_y: f32,
+    row_h: f32,
+    size: f32,
+    tone: Color,
+) {
+    if mark.is_empty() {
+        return;
+    }
+    let mark_w = 900.0f32.min(right_x);
+    let y = fonts.center_y_in(row_y, row_h, size, FontWeight::Medium);
+    let mut chars = mark.chars();
+    let layers = match (chars.next(), chars.next()) {
+        (Some(ch), None) => crate::logo_glyphs::color_layers(ch),
+        _ => &[],
+    };
+    let mut draw = |text: alloc::string::String, col: Color| {
+        dl.text_weighted(
+            text,
+            right_x - mark_w,
+            y,
+            size,
+            0.0,
+            FontWeight::Medium,
+            col,
+            mark_w,
+            1,
+            TextAlign::Right,
+        );
+    };
+    if layers.is_empty() {
+        draw(alloc::string::String::from(mark), tone);
+    }
+    for layer in layers {
+        let (r, g, b) = layer.rgb;
+        draw(alloc::string::String::from(layer.ch), Color::rgba_u8(r, g, b, 0xFF));
+    }
 }
 
 pub fn draw_startup_screen(

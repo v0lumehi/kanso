@@ -11,7 +11,7 @@ use crate::library::{GameEntry, GameStatus};
 use crate::platform::{FrameInput, UsbMtpStatus};
 use crate::tokens::{color, console, space, Color};
 use crate::views::common::{
-    draw_hint_bar, draw_status_chip, draw_top_bar, HintItem, HomeMode, TopBarHits,
+    draw_console_mark, draw_hint_bar, draw_status_chip, draw_top_bar, HintItem, HomeMode, TopBarHits,
 };
 
 pub struct CoverFlowHits {
@@ -77,21 +77,24 @@ pub fn draw_cover_flow(
             fonts,
             h - 76.0,
             inset,
-            &[HintItem {
-                key: "-",
-                label: "Apps",
-                primary: false,
-            }],
-            &[HintItem {
-                key: "+",
-                label: "Settings",
-                primary: false,
-            }],
+            &[
+                HintItem {
+                    key: "-",
+                    label: "Apps",
+                    primary: false,
+                },
+                HintItem {
+                    key: "+",
+                    label: "Settings",
+                    primary: false,
+                },
+            ],
+            &[],
         );
         return CoverFlowHits {
             top_bar,
             apps_pill: hints.left.first().copied(),
-            settings_pill: hints.right.first().copied(),
+            settings_pill: hints.left.get(1).copied(),
             play_pill: Rect::default(),
             details_pill: Rect::default(),
             cards: Vec::new(),
@@ -245,18 +248,33 @@ pub fn draw_cover_flow(
                 label: "Apps",
                 primary: false,
             },
+            HintItem {
+                key: "+",
+                label: "Settings",
+                primary: false,
+            },
         ],
-        &[HintItem {
-            key: "+",
-            label: "Settings",
-            primary: false,
-        }],
+        &[],
     );
+
+    // The console of the focused game at the lower right, where the launch screen shows it.
+    if let Some(game) = games.get(selected) {
+        draw_console_mark(
+            dl,
+            fonts,
+            &game.kind.mark(),
+            w - inset,
+            h - console::MARK_ROW_FROM_BOTTOM,
+            console::MARK_ROW_HEIGHT,
+            console::MARK_SIZE,
+            color::TEXT_PRIMARY,
+        );
+    }
 
     CoverFlowHits {
         top_bar,
         apps_pill: hints.left.get(2).copied(),
-        settings_pill: hints.right.first().copied(),
+        settings_pill: hints.left.get(3).copied(),
         play_pill: hints.left.first().copied().unwrap_or_default(),
         details_pill: hints.left.get(1).copied().unwrap_or_default(),
         cards: card_hits,

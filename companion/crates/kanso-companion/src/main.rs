@@ -14,13 +14,15 @@ use std::sync::mpsc;
 
 use kanso_sync::{
     InstalledManifest, InstalledRecord, KaiHenEntrypoint, PreflightStatus, classify_path,
-    load_bundled_registry,
+    detect_nxb_binary, detect_prod_keys, load_bundled_registry,
 };
 use rune::{App, AppSpec, ColorScheme, Cx, El};
 use rune_kit::CalloutVariant;
 
 use theme::kanso_kit;
-use views::{CompanionState, NavTab, SetupStep, SetupWizardState, build_view};
+use views::{
+    CompanionState, NavTab, SetupStep, SetupWizardState, Switch2BuildState, build_view,
+};
 use worker::{DeviceTarget, WorkerMsg, run_worker};
 
 fn init_state() -> CompanionState {
@@ -46,11 +48,19 @@ fn init_state() -> CompanionState {
         preflight: PreflightStatus::default(),
         queue: Vec::new(),
         drop_hover: false,
+        build: Switch2BuildState {
+            keys_path: detect_prod_keys(),
+            nxb_path: detect_nxb_binary(),
+            auto_deploy: true,
+            ..Default::default()
+        },
         busy: false,
         progress_frac: 0.0,
         progress_label: String::from("Ready."),
         status_banner: None,
+        report_zip: None,
         requires_reboot: false,
+        companion_update: None,
         cmd_tx: None,
     }
 }
@@ -77,9 +87,18 @@ fn apply_worker_msg(s: &mut CompanionState, msg: WorkerMsg) {
         WorkerMsg::RegistryUpdated(reg) => {
             s.registry = reg;
         }
+        WorkerMsg::CompanionUpdateAvailable(info) => {
+            s.companion_update = Some(info);
+        }
         WorkerMsg::Progress { label, frac } => {
             s.progress_label = label;
             s.progress_frac = frac;
+        }
+        WorkerMsg::BuildLogLine(line) => {
+            if s.build.log_lines.len() >= 10 {
+                s.build.log_lines.remove(0);
+            }
+            s.build.log_lines.push(line);
         }
         WorkerMsg::InstallFinished(res) => {
             s.busy = false;
@@ -144,6 +163,136 @@ fn apply_worker_msg(s: &mut CompanionState, msg: WorkerMsg) {
                 }
             }
         }
+        WorkerMsg::CoversSynced(res) => {
+            s.busy = false;
+            match res {
+                Ok(rep) => {
+                    s.progress_frac = 1.0;
+                    s.progress_label = String::from("Ready.");
+                    s.status_banner = Some((
+                        CalloutVariant::Success,
+                        String::from("HD Cover Sync Complete"),
+                        format!(
+                            "Scanned {} game(s): synced {} new cover(s), {} already present ({} unmatched).",
+                            rep.scanned, rep.synced, rep.already_present, rep.failed
+                        ),
+                    ));
+                }
+                Err(err) => {
+                    s.progress_label = String::from("Ready.");
+                    s.status_banner =
+                        Some((CalloutVariant::Danger, String::from("Cover Sync Failed"), err));
+                }
+            }
+        }
+        WorkerMsg::Switch2BuildFinished(res) => {
+            s.busy = false;
+            match res {
+                Ok((rep, deployed_dir)) => {
+                    s.progress_frac = 1.0;
+                    s.progress_label = String::from("Ready.");
+                    let desc = match deployed_dir {
+                        Some(dir) => format!(
+                            "Built {} SPIR-V shaders for {} and deployed pack to {}.",
+                            rep.shader_count, rep.title_id, dir
+                        ),
+                        None => format!(
+                            "Built {} SPIR-V shaders for {} at {}.",
+                            rep.shader_count,
+                            rep.title_id,
+                            rep.output_dir.display()
+                        ),
+                    };
+                    s.build.last_report = Some(rep);
+                    s.status_banner = Some((
+                        CalloutVariant::Success,
+                        String::from("Switch 2 Pack Complete"),
+                        desc,
+                    ));
+                }
+                Err(err) => {
+                    s.progress_label = String::from("Ready.");
+                    s.status_banner = Some((
+                        CalloutVariant::Danger,
+                        String::from("Switch 2 Build Failed"),
+                        err,
+                    ));
+                }
+            }
+        }
+        WorkerMsg::Switch2DeployFinished(res) => {
+            s.busy = false;
+            match res {
+                Ok(dir) => {
+                    s.progress_frac = 1.0;
+                    s.progress_label = String::from("Ready.");
+                    s.status_banner = Some((
+                        CalloutVariant::Success,
+                        String::from("Switch 2 Pack Deployed"),
+                        format!("Copied shaders.spvpack and switch2_pack.json to {dir}."),
+                    ));
+                }
+                Err(err) => {
+                    s.progress_label = String::from("Ready.");
+                    s.status_banner = Some((
+                        CalloutVariant::Danger,
+                        String::from("Switch 2 Deploy Failed"),
+                        err,
+                    ));
+                }
+            }
+        }
+        WorkerMsg::SelfUpdateFinished(res) => {
+            s.busy = false;
+            match res {
+                Ok(msg) => {
+                    s.progress_frac = 1.0;
+                    s.progress_label = msg.clone();
+                    s.status_banner =
+                        Some((CalloutVariant::Success, String::from("Updating Companion"), msg));
+                    std::thread::spawn(|| {
+                        std::thread::sleep(std::time::Duration::from_millis(400));
+                        std::process::exit(0);
+                    });
+                }
+                Err(err) => {
+                    s.progress_label = String::from("Ready.");
+                    s.status_banner =
+                        Some((CalloutVariant::Danger, String::from("Companion Update Failed"), err));
+                }
+            }
+        }
+        WorkerMsg::ReportIssueFinished(res) => {
+            s.busy = false;
+            match res {
+                Ok(bundle) => {
+                    s.progress_frac = 1.0;
+                    s.progress_label = String::from("Ready.");
+                    let name = bundle
+                        .zip_path
+                        .file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_else(|| bundle.zip_path.display().to_string());
+                    s.status_banner = Some((
+                        CalloutVariant::Success,
+                        String::from("Bug Report Ready"),
+                        format!(
+                            "Created {name} ({} file(s)) and opened the GitHub issue in your browser. Drag the file below into the issue.",
+                            bundle.included_files.len()
+                        ),
+                    ));
+                    s.report_zip = Some(views::ReportZip {
+                        path: bundle.zip_path.clone(),
+                        attached: false,
+                    });
+                }
+                Err(err) => {
+                    s.progress_label = String::from("Ready.");
+                    s.status_banner =
+                        Some((CalloutVariant::Danger, String::from("Bug Report Failed"), err));
+                }
+            }
+        }
     }
 }
 
@@ -181,6 +330,8 @@ fn scene_transfer(s: &mut CompanionState) {
         classify_path(&PathBuf::from(
             "/Volumes/NX/games/Celeste [01002B30028F6800][v589824].nsz",
         )),
+        classify_path(&PathBuf::from("/Volumes/NX/games/Hades [0100535012974000][v0].nsp")),
+        classify_path(&PathBuf::from("/Volumes/NX/games/Balatro [0100CD801CE5E000][v0].nsp")),
         classify_path(&PathBuf::from(
             "/Users/player/Downloads/Pokemon Unbound v2.1.1.1.gba",
         )),
@@ -188,10 +339,43 @@ fn scene_transfer(s: &mut CompanionState) {
             "/Users/player/Downloads/Luminescent Platinum 2.2F [0100000011D90000].zip",
         )),
     ];
-    s.queue[0].size_bytes = 7_021_211_961;
-    s.queue[1].size_bytes = 242_861_201;
-    s.queue[2].size_bytes = 33_554_432;
-    s.queue[3].size_bytes = 1_484_000_000;
+    for (item, size) in s.queue.iter_mut().zip([
+        7_021_211_961,
+        242_861_201,
+        9_321_000_000,
+        61_000_000,
+        33_554_432,
+        1_484_000_000,
+    ]) {
+        item.size_bytes = size;
+    }
+}
+
+fn scene_build(s: &mut CompanionState) {
+    scene_setup(s);
+    s.setup_wizard = None;
+    s.tab = NavTab::Build;
+    let input = PathBuf::from("/Volumes/NX/games/OCTOPATH TRAVELER II [0100A3501946E000]");
+    s.build.input_graphics = kanso_sync::input_graphics(&input);
+    s.build.input_path = Some(input);
+    s.build.nxb_path = Some(PathBuf::from("/Users/nzaljic/repos/me/nxkit/target/release/nxb"));
+    s.build.keys_path = Some(PathBuf::from("/Users/nzaljic/.switch/prod.keys"));
+    s.build.auto_deploy = true;
+}
+
+fn scene_build_game(s: &mut CompanionState, folder: &str) {
+    scene_build(s);
+    let input = PathBuf::from(folder);
+    s.build.input_graphics = kanso_sync::input_graphics(&input);
+    s.build.input_path = Some(input);
+}
+
+fn scene_build_vulkan(s: &mut CompanionState) {
+    scene_build_game(s, "/Volumes/NX/games/Hades [0100535012974000]");
+}
+
+fn scene_build_opengl(s: &mut CompanionState) {
+    scene_build_game(s, "/Volumes/NX/games/Balatro [0100CD801CE5E000]");
 }
 
 fn scene_apps(s: &mut CompanionState) {
@@ -265,6 +449,9 @@ fn app_spec() -> AppSpec<CompanionState> {
         families: ("Manrope", "ui-monospace"),
         scenes: &[
             ("transfer", scene_transfer),
+            ("build", scene_build),
+            ("build-vulkan", scene_build_vulkan),
+            ("build-opengl", scene_build_opengl),
             ("apps", scene_apps),
             ("setup", scene_setup),
         ],
@@ -359,6 +546,36 @@ mod tests {
         rt.update(|s, _| s.kaihen_entrypoint = KaiHenEntrypoint::SmileBasic);
         rt.frame(5.0 / 60.0);
         assert_eq!(rt.state.kaihen_entrypoint, KaiHenEntrypoint::SmileBasic);
+    }
+
+    #[test]
+    fn a_finished_report_shows_a_card_for_the_zip_until_it_is_dismissed() {
+        let mut rt = runtime();
+        assert!(rt.find("report-zip-card").is_none());
+        let zip = PathBuf::from("/tmp/kanso-bug-report-1.zip");
+        rt.update(|s, _| {
+            apply_worker_msg(
+                s,
+                WorkerMsg::ReportIssueFinished(Ok(kanso_sync::IssueReportBundle {
+                    zip_path: zip.clone(),
+                    issue_url: String::new(),
+                    included_files: vec![String::from("summary.txt")],
+                    title_id: None,
+                    summary_line: String::new(),
+                })),
+            )
+        });
+        rt.frame(1.0 / 60.0);
+        assert!(rt.find("report-zip-card").is_some());
+        let shown = rt.state.report_zip.clone().unwrap();
+        assert_eq!((shown.path, shown.attached), (PathBuf::from("/tmp/kanso-bug-report-1.zip"), false));
+
+        let (x, y) = rt.find("report-zip-dismiss").unwrap();
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(2.0 / 60.0);
+        assert!(rt.state.report_zip.is_none());
+        assert!(rt.find("report-zip-card").is_none());
     }
 
     #[test]

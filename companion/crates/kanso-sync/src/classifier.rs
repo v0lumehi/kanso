@@ -37,6 +37,7 @@ pub struct TransferItem {
     pub title_id: Option<String>,
     pub clean_title: String,
     pub size_bytes: u64,
+    pub embedded_icon: Option<Vec<u8>>,
 }
 
 pub fn extract_title_id(name: &str) -> Option<String> {
@@ -60,22 +61,8 @@ pub fn canonical_base_tid(tid_hex: &str) -> String {
     tid_hex.to_ascii_lowercase()
 }
 
-pub fn clean_display_title(filename: &str) -> String {
-    let stem = filename
-        .rsplit_once('.')
-        .map(|(s, _)| s)
-        .unwrap_or(filename);
-    let mut out = String::new();
-    let mut in_bracket = false;
-    for ch in stem.chars() {
-        match ch {
-            '[' | '(' => in_bracket = true,
-            ']' | ')' => in_bracket = false,
-            _ if !in_bracket => out.push(ch),
-            _ => {}
-        }
-    }
-    let cleaned = out.trim().replace('_', " ");
+pub fn sanitize_title_component(raw: &str) -> String {
+    let cleaned = raw.trim().replace('_', " ");
     let safe: String = cleaned
         .chars()
         .map(|c| match c {
@@ -92,6 +79,33 @@ pub fn clean_display_title(filename: &str) -> String {
     }
 }
 
+pub fn clean_display_title(filename: &str) -> String {
+    let stem = filename
+        .rsplit_once('.')
+        .map(|(s, _)| s)
+        .unwrap_or(filename);
+    let mut out = String::new();
+    let mut in_bracket = false;
+    for ch in stem.chars() {
+        match ch {
+            '[' | '(' => in_bracket = true,
+            ']' | ')' => in_bracket = false,
+            _ if !in_bracket => out.push(ch),
+            _ => {}
+        }
+    }
+    sanitize_title_component(&out)
+}
+
+/// True when the file starts with a GameCube disc header (magic word `C2339F3D` at offset `0x1C`).
+fn is_gamecube_disc(path: &Path) -> bool {
+    use std::io::Read;
+    let mut header = [0u8; 0x20];
+    std::fs::File::open(path)
+        .and_then(|mut f| f.read_exact(&mut header))
+        .is_ok_and(|()| header[0x1C..0x20] == [0xC2, 0x33, 0x9F, 0x3D])
+}
+
 pub fn classify_path(path: &Path) -> TransferItem {
     let fname = path
         .file_name()
@@ -104,16 +118,35 @@ pub fn classify_path(path: &Path) -> TransferItem {
     let clean_title = clean_display_title(&fname);
 
     if lower.ends_with(".nup") {
-        let dir_name = format!("{clean_title} [NUP]");
+        let meta = crate::nup::read_local_nup_meta(path);
+        let resolved_title = meta
+            .as_ref()
+            .map(|m| sanitize_title_component(&m.title))
+            .filter(|t| !t.is_empty() && t != "Untitled")
+            .unwrap_or_else(|| clean_title.clone());
+        let resolved_tid = meta
+            .as_ref()
+            .filter(|m| m.title_id != 0)
+            .map(|m| canonical_base_tid(&format!("{:016x}", m.title_id)))
+            .or_else(|| tid.map(|t| canonical_base_tid(&t)));
+        let display_name = match meta.as_ref() {
+            Some(m) if !m.title.is_empty() && !m.version.is_empty() => {
+                format!("{} (v{})", m.title.trim(), crate::registry::normalize_version(&m.version))
+            }
+            Some(m) if !m.title.is_empty() => m.title.trim().to_string(),
+            _ => fname.clone(),
+        };
+        let dir_name = format!("{resolved_title} [NUP]");
         return TransferItem {
             source_path: path.to_path_buf(),
-            display_name: fname.clone(),
+            display_name,
             kind: TransferKind::Switch2Nup,
             rom_system: None,
             target_sd_path: format!("/games/switch2/{dir_name}/{fname}"),
-            title_id: tid.map(|t| canonical_base_tid(&t)),
-            clean_title,
+            title_id: resolved_tid,
+            clean_title: resolved_title,
             size_bytes,
+            embedded_icon: meta.and_then(|m| m.icon_bytes),
         };
     }
 
@@ -148,6 +181,7 @@ pub fn classify_path(path: &Path) -> TransferItem {
             title_id: tid.map(|t| canonical_base_tid(&t)),
             clean_title: folder.to_string(),
             size_bytes,
+            embedded_icon: None,
         };
     }
 
@@ -159,11 +193,16 @@ pub fn classify_path(path: &Path) -> TransferItem {
         (".psp", "psp"),
         (".iso", "psp"),
         (".cso", "psp"),
+        (".rvz", "gc"),
+        (".gcz", "gc"),
+        (".gcm", "gc"),
         (".sfc", "snes"),
         (".smc", "snes"),
         (".nes", "nes"),
     ] {
         if lower.ends_with(ext) {
+            // PSP and GameCube images share ".iso": the disc header decides.
+            let sys = if ext == ".iso" && is_gamecube_disc(path) { "gc" } else { sys };
             return TransferItem {
                 source_path: path.to_path_buf(),
                 display_name: fname.clone(),
@@ -173,6 +212,7 @@ pub fn classify_path(path: &Path) -> TransferItem {
                 title_id: None,
                 clean_title,
                 size_bytes,
+                embedded_icon: None,
             };
         }
     }
@@ -217,6 +257,7 @@ pub fn classify_path(path: &Path) -> TransferItem {
             title_id: None,
             clean_title: title_for_slug,
             size_bytes,
+            embedded_icon: None,
         };
     }
 
@@ -234,6 +275,7 @@ pub fn classify_path(path: &Path) -> TransferItem {
             title_id: tid.map(|t| canonical_base_tid(&t)),
             clean_title,
             size_bytes,
+            embedded_icon: None,
         };
     }
 
@@ -246,6 +288,7 @@ pub fn classify_path(path: &Path) -> TransferItem {
         title_id: tid,
         clean_title,
         size_bytes,
+        embedded_icon: None,
     }
 }
 
@@ -285,5 +328,32 @@ mod tests {
         assert_eq!(gba.kind, TransferKind::RetroRom);
         assert_eq!(gba.rom_system.as_deref(), Some("gba"));
         assert_eq!(gba.target_sd_path, "/roms/gba/Pokemon Unbound v2.1.1.1.gba");
+    }
+
+    #[test]
+    fn routes_gamecube_images_to_roms_gc_and_keeps_psp_iso() {
+        let rvz = classify_path(Path::new("/tmp/The Wind Waker (USA).rvz"));
+        assert_eq!(rvz.kind, TransferKind::RetroRom);
+        assert_eq!(rvz.target_sd_path, "/roms/gc/The Wind Waker (USA).rvz");
+
+        let dir = std::env::temp_dir().join(format!("kanso-classifier-gc-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let mut gc_header = [0u8; 0x40];
+        gc_header[..6].copy_from_slice(b"GZLE01");
+        gc_header[0x1C..0x20].copy_from_slice(&[0xC2, 0x33, 0x9F, 0x3D]);
+        let gc_iso = dir.join("Wind Waker.iso");
+        std::fs::write(&gc_iso, gc_header).unwrap();
+        let gc = classify_path(&gc_iso);
+        assert_eq!(gc.rom_system.as_deref(), Some("gc"));
+        assert_eq!(gc.target_sd_path, "/roms/gc/Wind Waker.iso");
+
+        let psp_iso = dir.join("Lumines.iso");
+        std::fs::write(&psp_iso, [0u8; 0x40]).unwrap();
+        let psp = classify_path(&psp_iso);
+        assert_eq!(psp.rom_system.as_deref(), Some("psp"));
+        assert_eq!(psp.target_sd_path, "/roms/psp/Lumines.iso");
+
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

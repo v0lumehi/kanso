@@ -1,0 +1,464 @@
+#![allow(dead_code)]
+
+use alloc::format;
+use alloc::string::String;
+use alloc::vec;
+use alloc::vec::Vec;
+use core::ffi::{c_char, c_void};
+use core::fmt::Write as _;
+
+use crate::elf_link::{patch_nro_svc_thunks, ElfModule, Linker};
+use crate::entry::{alloc_nso_mem, free_nso_mem, reset_nso_arena};
+use crate::ffi_switch::{
+    appletMainLoop, armDCacheFlush, armICacheInvalidate, close, closedir, consoleExit, consoleInit,
+    consoleUpdate, fstat, ldrRoLoadNro, ldrRoUnloadNro, lseek, open, opendir, padConfigureInput,
+    padUpdate, pad_get_buttons_down, pad_initialize_default, printf, r_description, r_failed,
+    r_module, read, readdir, s_isdir, CStat, PadState, ZSTD_decompress, ZSTD_isError,
+    HID_NPAD_BUTTON_B, HID_NPAD_BUTTON_PLUS, HID_NPAD_STYLE_SET_STANDARD, O_RDONLY, SEEK_END,
+    SEEK_SET,
+};
+use crate::nso::{nso_to_nro0_with_zstd, rd32};
+use crate::prof::{SpinLock, StackBuf};
+use crate::shims::core::log_rust;
+use crate::shims::diag::kanso_shims_generic_abort_addr;
+use crate::shims::fs::cstr_bytes;
+use crate::svc::{kanso_svc_entry, kanso_svc_register_module};
+
+pub struct LoadedMod {
+    pub name: String,
+    pub nro_base: u64,
+    pub nro_buf: *mut u8,
+    pub bss_buf: *mut u8,
+    pub nro_len: usize,
+    pub bss_len: usize,
+    pub map_span: usize,
+}
+
+unsafe impl Send for LoadedMod {}
+
+static LOADED_MODS: SpinLock<Vec<LoadedMod>> = SpinLock::new_ranked(Vec::new(), "LOADED_MODS", 35);
+
+unsafe extern "C" fn zstd_decompress(
+    dst: *mut u8,
+    dst_cap: usize,
+    src: *const u8,
+    src_len: usize,
+) -> usize {
+    let rc = ZSTD_decompress(dst as *mut c_void, dst_cap, src as *const c_void, src_len);
+    if ZSTD_isError(rc) != 0 {
+        0
+    } else {
+        rc
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct NsoPeek {
+    pub file_sz: u64,
+    pub flat_len: u64,
+    pub bss_sz: u64,
+    pub segs: [u32; 3],
+}
+
+#[inline]
+fn align_page_u64(v: u64) -> u64 {
+    (v + 0xFFF) & !0xFFF
+}
+
+pub fn format_addr_to_buf(addr: usize, out: &mut [u8]) -> usize {
+    if out.is_empty() {
+        return 0;
+    }
+    let stripped = addr & ((1usize << 39) - 1);
+    let mut sb = StackBuf::<128>::new();
+    {
+        let mut found = false;
+        if let Some(mods) = LOADED_MODS.try_lock() {
+            for m in mods.iter() {
+                let nro_base = m.nro_base as usize;
+                let game_base = nro_base + 0x1000;
+                if stripped >= game_base && stripped < game_base + m.map_span {
+                    let _ = write!(sb, "{}+0x{:x}", m.name, stripped - game_base);
+                    found = true;
+                    break;
+                }
+                if stripped >= nro_base && stripped < nro_base + 0x1000 {
+                    let _ = write!(sb, "{}_hdr+0x{:x}", m.name, stripped - nro_base);
+                    found = true;
+                    break;
+                }
+            }
+        }
+        if !found {
+            let _ = write!(sb, "0x{:x}", stripped);
+        }
+    }
+    let n = sb.len.min(out.len() - 1);
+    out[..n].copy_from_slice(&sb.buf[..n]);
+    out[n] = 0;
+    n
+}
+
+pub(crate) unsafe extern "C" fn format_addr_c(addr: usize, out: *mut c_char, cap: usize) {
+    if out.is_null() || cap == 0 {
+        return;
+    }
+    let slice = core::slice::from_raw_parts_mut(out.cast::<u8>(), cap);
+    format_addr_to_buf(addr, slice);
+}
+
+pub fn to_sd_path(src: &str) -> String {
+    if src.is_empty() {
+        String::from("sdmc:/")
+    } else if src.starts_with("sdmc:/") {
+        String::from(src)
+    } else if src.starts_with('/') {
+        format!("sdmc:{}", src)
+    } else {
+        format!("sdmc:/{}", src)
+    }
+}
+
+pub(crate) unsafe fn read_file_bytes(path: &str) -> Option<Vec<u8>> {
+    let mut z = Vec::with_capacity(path.len() + 1);
+    z.extend_from_slice(path.as_bytes());
+    z.push(0);
+    let fd = open(z.as_ptr() as *const c_char, O_RDONLY, 0u32);
+    if fd < 0 {
+        return None;
+    }
+    let mut st = CStat::default();
+    let fsz = if fstat(fd, &mut st) == 0 && !s_isdir(st.st_mode) && st.st_size >= 0 {
+        st.st_size as usize
+    } else {
+        let end = lseek(fd, 0, SEEK_END);
+        if end < 0 {
+            let _ = close(fd);
+            return None;
+        }
+        let _ = lseek(fd, 0, SEEK_SET);
+        end as usize
+    };
+    let mut buf = vec![0u8; fsz];
+    let mut off = 0usize;
+    while off < fsz {
+        let r = read(fd, buf[off..].as_mut_ptr() as *mut c_void, fsz - off);
+        if r <= 0 {
+            break;
+        }
+        off += r as usize;
+    }
+    let _ = close(fd);
+    buf.truncate(off);
+    Some(buf)
+}
+
+pub(crate) unsafe fn file_exists_non_dir(path: &str) -> bool {
+    let mut z = Vec::with_capacity(path.len() + 1);
+    z.extend_from_slice(path.as_bytes());
+    z.push(0);
+    let mut st = CStat::default();
+    crate::ffi_switch::stat(z.as_ptr() as *const c_char, &mut st) == 0 && !s_isdir(st.st_mode)
+}
+
+pub(crate) unsafe fn peek_nso_header(path: &str) -> Option<NsoPeek> {
+    let mut z = Vec::with_capacity(path.len() + 1);
+    z.extend_from_slice(path.as_bytes());
+    z.push(0);
+    let fd = open(z.as_ptr() as *const c_char, O_RDONLY, 0u32);
+    if fd < 0 {
+        return None;
+    }
+    let mut hdr = [0u8; 0x100];
+    let got = read(fd, hdr.as_mut_ptr() as *mut c_void, hdr.len());
+    let fsz = lseek(fd, 0, SEEK_END);
+    let _ = close(fd);
+    if got < 0x40 || fsz <= 0 || &hdr[0..4] != b"NSO0" {
+        return None;
+    }
+    let mut flat_len = 0u64;
+    let mut segs = [0u32; 3];
+    for (i, seg) in segs.iter_mut().enumerate() {
+        let mem_off = rd32(&hdr, 0x14 + i * 0x10);
+        let decomp_sz = rd32(&hdr, 0x18 + i * 0x10);
+        *seg = decomp_sz;
+        let seg_end = align_page_u64(mem_off as u64 + decomp_sz as u64);
+        if seg_end > flat_len {
+            flat_len = seg_end;
+        }
+    }
+    let bss_sz = align_page_u64(rd32(&hdr, 0x3C) as u64);
+    Some(NsoPeek {
+        file_sz: fsz as u64,
+        flat_len,
+        bss_sz,
+        segs,
+    })
+}
+
+pub(crate) unsafe fn show_fatal_error(title: &str, detail: &str) {
+    log_rust(format_args!("FATAL: {} — {}", title, detail));
+    if crate::autotest::active() {
+        // Test mode: record the error in run.result and return at once (no button wait); the caller returns
+        // from main and the next-load chain brings back the menu.
+        crate::autotest::on_fatal(title, detail);
+        return;
+    }
+    consoleInit(core::ptr::null_mut());
+    let mut tbuf = Vec::from(title.as_bytes());
+    tbuf.push(0);
+    let mut dbuf = Vec::from(detail.as_bytes());
+    dbuf.push(0);
+    printf(c"\n  Kanso Game Loader Error\n".as_ptr());
+    printf(c"  =======================\n\n".as_ptr());
+    printf(c"  ".as_ptr());
+    printf(tbuf.as_ptr() as *const c_char);
+    printf(c"\n  ".as_ptr());
+    printf(dbuf.as_ptr() as *const c_char);
+    printf(c"\n\n".as_ptr());
+    printf(c"  Log: /kanso/loader.log\n".as_ptr());
+    printf(c"  Press B or + to return to Kanso.\n".as_ptr());
+    consoleUpdate(core::ptr::null_mut());
+
+    padConfigureInput(1, HID_NPAD_STYLE_SET_STANDARD);
+    let mut pad = PadState::default();
+    pad_initialize_default(&mut pad);
+    while appletMainLoop() {
+        padUpdate(&mut pad);
+        let down = pad_get_buttons_down(&pad);
+        if (down & (HID_NPAD_BUTTON_B | HID_NPAD_BUTTON_PLUS)) != 0 {
+            break;
+        }
+        consoleUpdate(core::ptr::null_mut());
+    }
+    consoleExit(core::ptr::null_mut());
+}
+
+unsafe fn collect_patches_for_nso(patch_dir: &str, build_id: &[u8; 32]) -> Vec<Vec<u8>> {
+    let mut out = Vec::new();
+    if patch_dir.is_empty() {
+        return out;
+    }
+    let mut zd = Vec::from(patch_dir.as_bytes());
+    zd.push(0);
+    let dp = opendir(zd.as_ptr() as *const c_char);
+    if dp.is_null() {
+        return out;
+    }
+    loop {
+        let ent = readdir(dp);
+        if ent.is_null() {
+            break;
+        }
+        let nb = cstr_bytes((*ent).d_name.as_ptr() as *const c_char, 255);
+        if nb.is_empty() || nb[0] == b'.' {
+            continue;
+        }
+        let Ok(name_s) = core::str::from_utf8(nb) else {
+            continue;
+        };
+        if !kanso_core::nso_patch::ips_name_matches_build_id(name_s, build_id) {
+            continue;
+        }
+        let full = format!("{}/{}", patch_dir, name_s);
+        if let Some(raw) = read_file_bytes(&full) {
+            out.push(raw);
+        }
+    }
+    let _ = closedir(dp);
+    out
+}
+
+pub(crate) unsafe fn load_single_nso(
+    linker: &mut Linker,
+    mod_name: &str,
+    nso_path: &str,
+    patch_dir: &str,
+) -> Result<(), String> {
+    let nso_raw =
+        read_file_bytes(nso_path).ok_or_else(|| format!("Failed reading {}", nso_path))?;
+    let build_id = kanso_core::nso_patch::read_nso_build_id(&nso_raw).unwrap_or([0u8; 32]);
+    let patch_vecs = collect_patches_for_nso(patch_dir, &build_id);
+    let patch_count = patch_vecs.len();
+    let patch_refs: Vec<&[u8]> = patch_vecs.iter().map(|v| v.as_slice()).collect();
+
+    let mut nro = nso_to_nro0_with_zstd(&nso_raw, &patch_refs, Some(zstd_decompress))?;
+    drop(nso_raw);
+    drop(patch_vecs);
+
+    let bss_alloc = if nro.bss_size > 0 {
+        nro.bss_size
+    } else {
+        0x1000
+    };
+    let nro_len = nro.nro_bytes.len();
+    let nro_buf = alloc_nso_mem(nro_len);
+    let bss_buf = alloc_nso_mem(bss_alloc);
+    if nro_buf.is_null() || bss_buf.is_null() {
+        free_nso_mem(nro_buf, nro_len);
+        free_nso_mem(bss_buf, bss_alloc);
+        return Err(format!(
+            "Out of memory mapping {} (nro={} bss={} total={} bytes)",
+            mod_name,
+            nro_len,
+            bss_alloc,
+            nro_len + bss_alloc
+        ));
+    }
+
+    let nro_slice = core::slice::from_raw_parts_mut(nro_buf, nro_len);
+    nro_slice.copy_from_slice(&nro.nro_bytes);
+    core::ptr::write_bytes(bss_buf, 0, bss_alloc);
+    let bss_size = nro.bss_size;
+    let text_size_raw = nro.text_size_raw;
+    let ro_start = nro.ro_start;
+    let data_start = nro.data_start;
+    nro.nro_bytes.clear();
+
+    let svc_rep = patch_nro_svc_thunks(
+        nro_slice,
+        text_size_raw,
+        ro_start,
+        kanso_svc_entry as *const () as usize,
+    );
+    let inline_rep = linker.patch_nro_inline_shims(
+        mod_name,
+        nro_slice,
+        ro_start,
+        svc_rep.next_header_off,
+        kanso_shims_generic_abort_addr(),
+    );
+
+    armDCacheFlush(nro_buf as *mut c_void, nro_len);
+
+    let mut nro_base = 0u64;
+    let rc = ldrRoLoadNro(
+        &mut nro_base,
+        nro_buf as u64,
+        nro_len as u64,
+        bss_buf as u64,
+        bss_size as u64,
+    );
+    if r_failed(rc) {
+        free_nso_mem(nro_buf, nro_len);
+        free_nso_mem(bss_buf, bss_alloc);
+        return Err(format!(
+            "ldrRoLoadNro({}) failed: rc=0x{:x} (mod={} desc={}) nro=0x{:x}(0x{:x}) bss=0x{:x}(0x{:x})",
+            mod_name,
+            rc,
+            r_module(rc),
+            r_description(rc),
+            nro_buf as usize,
+            nro_len,
+            bss_buf as usize,
+            bss_size
+        ));
+    }
+
+    let map_span = (nro_len - 0x1000) + bss_size;
+    let game_base = (nro_base + 0x1000) as usize;
+    let elf_mod = match ElfModule::parse(mod_name, game_base, map_span) {
+        Ok(m) => m,
+        Err(e) => {
+            let _ = ldrRoUnloadNro(nro_base);
+            free_nso_mem(nro_buf, nro_len);
+            free_nso_mem(bss_buf, bss_alloc);
+            return Err(e);
+        }
+    };
+    linker.add_module(elf_mod);
+
+    let mut mname_z = Vec::from(mod_name.as_bytes());
+    mname_z.push(0);
+    kanso_svc_register_module(
+        mname_z.as_ptr() as *const c_char,
+        game_base as u64,
+        map_span,
+    );
+
+    let loaded = LoadedMod {
+        name: String::from(mod_name),
+        nro_base,
+        nro_buf,
+        bss_buf,
+        nro_len,
+        bss_len: bss_alloc,
+        map_span,
+    };
+    LOADED_MODS.lock().push(loaded);
+
+    crate::bootwd::dense::note_game_code(nro_base as u64, nro_len as u64);
+    let hooks = inline_rep.sample.join(", ");
+    log_rust(format_args!(
+        "mapped {}: nro_base=0x{:x} game_base=0x{:x} size=0x{:x} bss=0x{:x} ro=0x{:x} data=0x{:x} patches={} svc_hooks={} inline_hooks={} hooks=[{}]",
+        mod_name,
+        nro_base,
+        game_base,
+        nro_len,
+        bss_size,
+        ro_start,
+        data_start,
+        patch_count,
+        svc_rep.patched_count,
+        inline_rep.patched_count,
+        hooks
+    ));
+    Ok(())
+}
+
+pub(crate) unsafe fn unload_all_mods() {
+    let mods = core::mem::take(&mut *LOADED_MODS.lock());
+    for m in mods {
+        let _ = ldrRoUnloadNro(m.nro_base);
+        free_nso_mem(m.nro_buf, m.nro_len);
+        free_nso_mem(m.bss_buf, m.bss_len);
+    }
+    reset_nso_arena();
+}
+
+pub fn mod_count() -> usize {
+    LOADED_MODS.lock().len()
+}
+
+pub(crate) unsafe fn flush_caches() {
+    let mods = LOADED_MODS.lock();
+    for m in mods.iter() {
+        armDCacheFlush(m.nro_base as usize as *mut c_void, m.nro_len);
+        armICacheInvalidate(m.nro_base as usize as *mut c_void, m.nro_len);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn to_sd_path_normalization() {
+        assert_eq!(to_sd_path(""), "sdmc:/");
+        assert_eq!(to_sd_path("sdmc:/switch/game"), "sdmc:/switch/game");
+        assert_eq!(to_sd_path("/kanso/0100"), "sdmc:/kanso/0100");
+        assert_eq!(to_sd_path("kanso/0100"), "sdmc:/kanso/0100");
+    }
+
+    #[test]
+    fn format_addr_strips_pac_and_matches_span() {
+        {
+            let mut mods = LOADED_MODS.lock();
+            mods.clear();
+            mods.push(LoadedMod {
+                name: String::from("main"),
+                nro_base: 0x0008_0000_0000,
+                nro_buf: core::ptr::null_mut(),
+                bss_buf: core::ptr::null_mut(),
+                nro_len: 0x20_0000,
+                bss_len: 0x10_0000,
+                map_span: 0x2F_F000,
+            });
+        }
+        let mut buf = [0u8; 64];
+        let pac_addr = 0xDEAD_0008_0000_1234usize;
+        let n = format_addr_to_buf(pac_addr, &mut buf);
+        assert_eq!(&buf[..n], b"main+0x234");
+        LOADED_MODS.lock().clear();
+    }
+}

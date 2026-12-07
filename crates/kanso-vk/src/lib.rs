@@ -1,0 +1,36 @@
+#![no_std]
+
+//! Pure `#![no_std]` + `alloc` OVK/NVN-HLE and Vulkan domain logic for Kanso.
+
+extern crate alloc;
+
+pub mod bitpack;
+pub mod cap_format;
+pub mod cap_plan;
+pub mod cap_read;
+pub mod cap_tables;
+pub mod cmd_codec;
+pub mod cmd_codec_state;
+pub mod cmd_codec_table;
+pub mod cmd_guest_refs;
+pub mod cmd_ir;
+pub mod cmd_state;
+pub mod cmd_state_refs;
+pub mod config;
+pub mod font5x7;
+pub mod mem;
+pub mod nvn_shadow;
+pub mod origin;
+pub mod pass;
+pub mod pass_surface;
+pub mod pipe;
+pub mod pipe_gaps;
+pub mod retire;
+pub mod shaders;
+pub mod spv;
+pub mod toast;
+pub mod trace;
+pub mod trace_ds;
+pub mod trace_schedule;
+pub mod trace_chan;
+pub mod upscale;

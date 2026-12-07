@@ -123,7 +123,7 @@ pub fn inspect_preflight(backend: &mut dyn StorageBackend) -> PreflightStatus {
     } else {
         &["/switch/hbmenu/hbmenu.nro", "/hbmenu.nro"]
     };
-    let detected: [(&str, Option<String>, bool); 8] = [
+    let detected: [(&str, Option<String>, bool); 9] = [
         ("kaihen", probe_kaihen_version(backend, has_kaihen), true),
         (
             "kanso",
@@ -156,6 +156,15 @@ pub fn inspect_preflight(backend: &mut dyn StorageBackend) -> PreflightStatus {
                     "/switch/ppsspp-nx/PPSSPP-switch2.nro",
                     "/switch/ppsspp/PPSSPP-switch2.nro",
                 ],
+                &[],
+            ),
+            false,
+        ),
+        (
+            "dolphin",
+            probe_nro_version(
+                backend,
+                &["/switch/dolphin/dolphin-nx2.nro", "/switch/dolphin-nx2.nro"],
                 &[],
             ),
             false,
@@ -442,6 +451,11 @@ pub fn install_packages(
                 ],
                 &[],
             ),
+            "dolphin" => probe_nro_version(
+                backend,
+                &["/switch/dolphin/dolphin-nx2.nro", "/switch/dolphin-nx2.nro"],
+                &[],
+            ),
             "ns2xusbdirect" => {
                 probe_nro_version(backend, &["/switch/NS2xUSBDirect/NS2xUSBDirect.nro"], &[])
             }
@@ -620,6 +634,13 @@ pub fn transfer_items(
                 },
             )?;
             if sync_covers && item.kind != crate::classifier::TransferKind::HomebrewNro {
+                on_progress(ProgressEvent {
+                    label: format!("Syncing HD cover for {}", item.clean_title),
+                    bytes_done: 1,
+                    bytes_total: 1,
+                    item_index: idx,
+                    item_count: total_items,
+                });
                 let _ = sync_cover_for_item(backend, item);
             }
         }

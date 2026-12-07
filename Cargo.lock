@@ -114,6 +114,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "kanso-abi"
+version = "0.1.0"
+
+[[package]]
 name = "kanso-core"
 version = "0.1.0"
 dependencies = [
@@ -134,7 +138,27 @@ dependencies = [
 name = "kanso-loader"
 version = "0.1.0"
 dependencies = [
+ "kanso-abi",
  "kanso-core",
+ "kanso-nvn",
+ "kanso-svc",
+ "kanso-titles",
+ "kanso-usbmtp",
+ "kanso-vk",
+]
+
+[[package]]
+name = "kanso-mtp"
+version = "0.1.0"
+dependencies = [
+ "kanso-abi",
+]
+
+[[package]]
+name = "kanso-nvn"
+version = "0.1.0"
+dependencies = [
+ "kanso-abi",
 ]
 
 [[package]]
@@ -148,11 +172,46 @@ dependencies = [
 ]
 
 [[package]]
+name = "kanso-svc"
+version = "0.1.0"
+dependencies = [
+ "kanso-abi",
+]
+
+[[package]]
 name = "kanso-switch"
 version = "0.1.0"
 dependencies = [
  "kanso-core",
  "kanso-gl",
+ "kanso-mtp",
+ "kanso-unpack",
+ "kanso-usbmtp",
+]
+
+[[package]]
+name = "kanso-titles"
+version = "0.1.0"
+dependencies = [
+ "kanso-abi",
+]
+
+[[package]]
+name = "kanso-unpack"
+version = "0.1.0"
+
+[[package]]
+name = "kanso-usbmtp"
+version = "0.1.0"
+dependencies = [
+ "kanso-mtp",
+]
+
+[[package]]
+name = "kanso-vk"
+version = "0.1.0"
+dependencies = [
+ "kanso-abi",
 ]
 
 [[package]]
@@ -214,6 +273,10 @@ checksum = "d2df906b07856748fa3f6e0ad0cbaa047052d4a7dd609e231c4f72cee8c36f31"
 dependencies = [
  "core_maths",
 ]
+
+[[package]]
+name = "xtask"
+version = "0.1.0"
 
 [[package]]
 name = "zlib-rs"

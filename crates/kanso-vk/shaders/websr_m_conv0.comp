@@ -1,0 +1,88 @@
+#version 460
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : enable
+
+layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
+
+layout(push_constant) uniform PushConstants {
+    uint cw;
+    uint ch;
+    uint pad_w;
+    uint pad_h;
+    uint cx;
+    uint cy;
+    uint src_off;
+    uint dst_off;
+    uint w_off;
+    uint b_off;
+} pc;
+
+layout(set = 0, binding = 0) uniform sampler2D u_src;
+
+layout(set = 0, binding = 1, std430) readonly buffer WeightsBuf {
+    float16_t w_data[];
+};
+
+layout(set = 0, binding = 2, std430) writeonly buffer FeatBuf {
+    uvec2 feat_u2[];
+};
+
+shared f16vec4 s_rgb[18][18];
+shared float16_t s_w0[148];
+
+void load_pixel(uint sx, uint sy, int rx, int ry) {
+    ivec2 c = ivec2(pc.cx, pc.cy) + clamp(ivec2(rx, ry), ivec2(0), ivec2(int(pc.cw) - 1, int(pc.ch) - 1));
+    s_rgb[sy][sx] = f16vec4(texelFetch(u_src, c, 0));
+}
+
+void main() {
+    uint lx = gl_LocalInvocationID.x;
+    uint ly = gl_LocalInvocationID.y;
+    uint tid = gl_LocalInvocationIndex;
+    int tx = int(gl_WorkGroupID.x * 16u);
+    int ty = int(gl_WorkGroupID.y * 16u);
+
+    if (tid < 144u) {
+        s_w0[tid] = w_data[pc.w_off + tid];
+    } else if (tid < 148u) {
+        s_w0[tid] = w_data[pc.b_off + (tid - 144u)];
+    }
+
+    load_pixel(lx, ly, tx + int(lx) - 1, ty + int(ly) - 1);
+    if (lx < 2u) {
+        load_pixel(lx + 16u, ly, tx + int(lx) + 15, ty + int(ly) - 1);
+    }
+    if (ly < 2u) {
+        load_pixel(lx, ly + 16u, tx + int(lx) - 1, ty + int(ly) + 15);
+    }
+    if (lx < 2u && ly < 2u) {
+        load_pixel(lx + 16u, ly + 16u, tx + int(lx) + 15, ty + int(ly) + 15);
+    }
+
+    barrier();
+
+    uint gx = gl_GlobalInvocationID.x;
+    uint gy = gl_GlobalInvocationID.y;
+    if (gx >= pc.pad_w || gy >= pc.pad_h)
+        return;
+
+    uint dst_idx = pc.dst_off + gy * pc.pad_w + gx;
+    if (gx >= pc.cw || gy >= pc.ch) {
+        feat_u2[dst_idx] = uvec2(0u);
+        return;
+    }
+
+    f16vec4 acc = f16vec4(s_w0[144], s_w0[145], s_w0[146], s_w0[147]);
+    uint w_idx = 0u;
+    for (uint dx = 0u; dx < 3u; dx++) {
+        for (uint dy = 0u; dy < 3u; dy++) {
+            f16vec4 pix = s_rgb[ly + dy][lx + dx];
+            acc += pix.r * f16vec4(s_w0[w_idx + 0u], s_w0[w_idx + 1u], s_w0[w_idx + 2u], s_w0[w_idx + 3u]);
+            acc += pix.g * f16vec4(s_w0[w_idx + 4u], s_w0[w_idx + 5u], s_w0[w_idx + 6u], s_w0[w_idx + 7u]);
+            acc += pix.b * f16vec4(s_w0[w_idx + 8u], s_w0[w_idx + 9u], s_w0[w_idx + 10u], s_w0[w_idx + 11u]);
+            acc += pix.a * f16vec4(s_w0[w_idx + 12u], s_w0[w_idx + 13u], s_w0[w_idx + 14u], s_w0[w_idx + 15u]);
+            w_idx += 16u;
+        }
+    }
+
+    feat_u2[dst_idx] = uvec2(packHalf2x16(vec2(acc.xy)), packHalf2x16(vec2(acc.zw)));
+}

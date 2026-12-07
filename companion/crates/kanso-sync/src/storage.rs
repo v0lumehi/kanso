@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use futures_lite::future::block_on;
 use nusb::transfer::{RequestBuffer, TransferError};
@@ -244,6 +245,173 @@ pub fn detect_sd_mounts() -> Vec<PathBuf> {
     found
 }
 
+/// Re-enumerates the Switch 2 on the USB bus and waits until it is back. A bus reset puts both
+/// ends of every endpoint back to their initial state, which recovers a pipe whose sequence
+/// state the two ends no longer agree on (the session then hangs without any error).
+pub fn usb_reenumerate_switch() -> Result<(), String> {
+    let info = nusb::list_devices()
+        .map_err(|e| format!("USB enumeration failed: {e}"))?
+        .find(|d| d.vendor_id() == SWITCH_MTP_VID && d.product_id() == SWITCH_MTP_PID)
+        .ok_or_else(|| String::from("Switch 2 USB MTP device (057e:201d) not connected"))?;
+    let dev = info
+        .open()
+        .map_err(|e| format!("Cannot open Switch 2 USB device: {e}"))?;
+    dev.reset()
+        .map_err(|e| format!("USB reset of the Switch 2 failed: {e}"))?;
+    drop(dev);
+    let deadline = Instant::now() + Duration::from_secs(15);
+    std::thread::sleep(Duration::from_millis(500));
+    while Instant::now() < deadline {
+        if is_usb_mtp_available() {
+            // The device is listed before its MTP responder has re-posted its first read.
+            std::thread::sleep(Duration::from_millis(500));
+            return Ok(());
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    Err(String::from("Switch 2 did not come back after the USB reset"))
+}
+
+/// How long one USB transfer (one chunk of at most 1 MiB, or the wait for an answer) may take
+/// before the Switch 2 counts as hung. The limit is per chunk, not per file: a large transfer
+/// keeps making progress and never comes near it. It is long because the answer to the last
+/// chunk of an upload comes only after the Switch 2 has flushed the file to the SD card.
+const USB_IDLE_LIMIT: Duration = Duration::from_secs(120);
+
+/// The deadlines that wait now; one helper thread wakes each task when its time is up.
+#[derive(Default)]
+struct TimerTable {
+    next_id: u64,
+    entries: HashMap<u64, (Instant, std::task::Waker)>,
+}
+
+type Timers = (std::sync::Mutex<TimerTable>, std::sync::Condvar);
+
+fn timers() -> &'static Timers {
+    static TIMERS: std::sync::OnceLock<Timers> = std::sync::OnceLock::new();
+    TIMERS.get_or_init(|| {
+        // The thread waits in `timers()` until this init is done.
+        let _ = std::thread::Builder::new()
+            .name(String::from("kanso-usb-timer"))
+            .spawn(timer_loop);
+        Default::default()
+    })
+}
+
+fn timer_loop() {
+    let (lock, cv) = timers();
+    let mut t = lock.lock().unwrap_or_else(|e| e.into_inner());
+    loop {
+        let now = Instant::now();
+        t.entries.retain(|_, (at, waker)| {
+            if *at <= now {
+                waker.wake_by_ref();
+                false
+            } else {
+                true
+            }
+        });
+        let next = t.entries.values().map(|(at, _)| *at).min();
+        t = match next {
+            Some(at) => {
+                cv.wait_timeout(t, at.saturating_duration_since(now))
+                    .unwrap_or_else(|e| e.into_inner())
+                    .0
+            }
+            None => cv.wait(t).unwrap_or_else(|e| e.into_inner()),
+        };
+    }
+}
+
+/// A future that is ready at `at`. One shared helper thread wakes the task then, and a deadline
+/// that is dropped before its time is removed again, so a wait per USB chunk costs no thread.
+struct Deadline {
+    at: Instant,
+    id: Option<u64>,
+}
+
+impl Deadline {
+    fn new(at: Instant) -> Self {
+        Self { at, id: None }
+    }
+}
+
+impl Drop for Deadline {
+    fn drop(&mut self) {
+        if let Some(id) = self.id.take() {
+            let mut t = timers().0.lock().unwrap_or_else(|e| e.into_inner());
+            t.entries.remove(&id);
+        }
+    }
+}
+
+impl std::future::Future for Deadline {
+    type Output = ();
+    fn poll(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<()> {
+        if Instant::now() >= self.at {
+            return std::task::Poll::Ready(());
+        }
+        let (lock, cv) = timers();
+        let mut t = lock.lock().unwrap_or_else(|e| e.into_inner());
+        let id = match self.id {
+            Some(id) => id,
+            None => {
+                t.next_id += 1;
+                t.next_id
+            }
+        };
+        t.entries.insert(id, (self.at, cx.waker().clone()));
+        drop(t);
+        self.id = Some(id);
+        cv.notify_one();
+        std::task::Poll::Pending
+    }
+}
+
+/// How long a cancelled transfer may take to come back. A transfer that does not come back in
+/// this time is left to the queue, which cancels it again and frees it when it is dropped.
+const USB_CANCEL_LIMIT: Duration = Duration::from_secs(5);
+
+/// Waits for the next completion of the queue `$q` for at most `$limit`; on timeout the queue is
+/// cancelled and drained so no transfer stays in flight. (A macro: nusb keeps the request trait private.)
+macro_rules! next_complete_within {
+    ($q:expr, $limit:expr) => {{
+        let q = &mut $q;
+        let done = block_on(futures_lite::future::or(
+            async { Some(q.next_complete().await) },
+            async {
+                Deadline::new(Instant::now() + $limit).await;
+                None
+            },
+        ));
+        if done.is_none() {
+            q.cancel_all();
+            // The drain has its own limit: a cancel that the system does not complete must not
+            // turn the timeout into a wait without end.
+            let drain_until = Instant::now() + USB_CANCEL_LIMIT;
+            while q.pending() > 0 {
+                let drained = block_on(futures_lite::future::or(
+                    async {
+                        let _ = q.next_complete().await;
+                        true
+                    },
+                    async {
+                        Deadline::new(drain_until).await;
+                        false
+                    },
+                ));
+                if !drained {
+                    break;
+                }
+            }
+        }
+        done
+    }};
+}
+
 pub fn is_usb_mtp_available() -> bool {
     nusb::list_devices()
         .map(|devs| {
@@ -262,10 +430,32 @@ pub struct UsbMtpBackend {
     speed_label: String,
     dir_handles: HashMap<String, u32>,
     dir_entries: HashMap<u32, HashMap<String, DirEntryInfo>>,
+    /// True while the session is open and in step with the Switch 2. It is false before
+    /// `OpenSession` has answered and after a transfer timed out: the cancelled transfer may have
+    /// lost data, so the next answer on the pipe could belong to the old request. Then no further
+    /// command is sent (also no `CloseSession` in `Drop`) and the caller must open a new session.
+    session_ok: std::sync::atomic::AtomicBool,
 }
 
 impl UsbMtpBackend {
     pub fn open() -> Result<Self, String> {
+        match Self::open_once() {
+            Ok(client) => Ok(client),
+            Err(first) => {
+                // A session that does not answer is recovered with a bus reset, once.
+                usb_reenumerate_switch().map_err(|e| format!("{first}; recovery failed: {e}"))?;
+                Self::open_once().map_err(|e| format!("{e} (also after a USB reset)"))
+            }
+        }
+    }
+
+    /// Like `open`, but without the USB reset when the first try fails. For polling: a device that
+    /// is listed on the bus but does not serve MTP yet must not be reset again and again.
+    pub fn open_without_reset() -> Result<Self, String> {
+        Self::open_once()
+    }
+
+    fn open_once() -> Result<Self, String> {
         let info = nusb::list_devices()
             .map_err(|e| format!("USB enumeration failed: {e}"))?
             .find(|d| d.vendor_id() == SWITCH_MTP_VID && d.product_id() == SWITCH_MTP_PID)
@@ -332,18 +522,54 @@ impl UsbMtpBackend {
             speed_label,
             dir_handles,
             dir_entries: HashMap::new(),
+            session_ok: std::sync::atomic::AtomicBool::new(false),
         };
 
         // Clear any leftover endpoint halts from an interrupted session before opening MTP
-        let _ = client.intf.clear_halt(client.ep_in);
-        let _ = client.intf.clear_halt(client.ep_out);
+        // No unconditional CLEAR_FEATURE(ENDPOINT_HALT) here: on an endpoint that is not halted the
+        // Switch keeps its sequence state while the Mac resets its own, and the next session hangs.
+        // A real stall is cleared where it is reported (`clear_if_stall`).
+        client.open_session()?;
+        Ok(client)
+    }
 
-        client.cmd(0x1002, &[1])?;
-        let (ct, code, _) = client.recv()?;
+    /// `OpenSession(1)` with a bounded wait, so a pipe that does not answer is an error, not a hang.
+    fn open_session(&mut self) -> Result<(), String> {
+        const LIMIT: Duration = Duration::from_secs(3);
+        self.tid = self.tid.wrapping_add(1);
+        let mut pkt = Vec::with_capacity(16);
+        pkt.extend_from_slice(&16u32.to_le_bytes());
+        pkt.extend_from_slice(&1u16.to_le_bytes());
+        pkt.extend_from_slice(&0x1002u16.to_le_bytes());
+        pkt.extend_from_slice(&self.tid.to_le_bytes());
+        pkt.extend_from_slice(&1u32.to_le_bytes());
+        let mut out = self.intf.bulk_out_queue(self.ep_out);
+        out.submit(pkt);
+        let sent = next_complete_within!(out, LIMIT)
+            .ok_or("MTP OpenSession: the Switch 2 did not accept the command")?;
+        sent.status.map_err(|e| {
+            format!("MTP OpenSession write failed: {}", self.clear_if_stall(self.ep_out, e))
+        })?;
+        let mut inq = self.intf.bulk_in_queue(self.ep_in);
+        inq.submit(RequestBuffer::new(512));
+        let got = next_complete_within!(inq, LIMIT)
+            .ok_or("MTP OpenSession: the Switch 2 did not answer")?;
+        got.status.map_err(|e| {
+            format!("MTP OpenSession read failed: {}", self.clear_if_stall(self.ep_in, e))
+        })?;
+        let d = got.data;
+        let ct = d.get(4..6).map_or(0, |b| u16::from_le_bytes([b[0], b[1]]));
+        let code = d.get(6..8).map_or(0, |b| u16::from_le_bytes([b[0], b[1]]));
         if ct != 3 || (code != 0x2001 && code != 0x201E) {
             return Err(format!("MTP OpenSession failed: ct={ct} code={code:#06x}"));
         }
-        Ok(client)
+        self.session_ok.store(true, std::sync::atomic::Ordering::Relaxed);
+        Ok(())
+    }
+
+    /// Marks the session as out of step after a transfer that timed out.
+    fn session_lost(&self) {
+        self.session_ok.store(false, std::sync::atomic::Ordering::Relaxed);
     }
 
     fn clear_if_stall(&self, endpoint: u8, err: TransferError) -> TransferError {
@@ -359,7 +585,13 @@ impl UsbMtpBackend {
         chunk: Vec<u8>,
     ) -> Result<(), String> {
         q.submit(chunk);
-        let comp = block_on(q.next_complete());
+        let comp = next_complete_within!(*q, USB_IDLE_LIMIT).ok_or_else(|| {
+            self.session_lost();
+            format!(
+                "USB bulk write: the Switch 2 took no data for {} s",
+                USB_IDLE_LIMIT.as_secs()
+            )
+        })?;
         comp.status
             .map_err(|e| format!("USB bulk write failed: {}", self.clear_if_stall(self.ep_out, e)))
     }
@@ -378,7 +610,14 @@ impl UsbMtpBackend {
     fn recv(&self) -> Result<(u16, u16, Vec<u8>), String> {
         let mut q = self.intf.bulk_in_queue(self.ep_in);
         q.submit(RequestBuffer::new(262_144));
-        let comp = block_on(q.next_complete());
+        let no_answer = || {
+            self.session_lost();
+            format!(
+                "USB bulk read: no answer from the Switch 2 for {} s",
+                USB_IDLE_LIMIT.as_secs()
+            )
+        };
+        let comp = next_complete_within!(q, USB_IDLE_LIMIT).ok_or_else(no_answer)?;
         comp.status
             .map_err(|e| format!("USB bulk read failed: {}", self.clear_if_stall(self.ep_in, e)))?;
         let first = comp.data;
@@ -386,13 +625,16 @@ impl UsbMtpBackend {
             return Err(format!("Short MTP header: {} bytes", first.len()));
         }
         let total = u32::from_le_bytes([first[0], first[1], first[2], first[3]]) as usize;
+        if total < 12 {
+            return Err(format!("Bad MTP container length: {total}"));
+        }
         let ctype = u16::from_le_bytes([first[4], first[5]]);
         let code = u16::from_le_bytes([first[6], first[7]]);
         let mut full = Vec::with_capacity(total.min(8 * 1024 * 1024));
         full.extend_from_slice(&first);
         while full.len() < total {
             q.submit(RequestBuffer::new(262_144));
-            let c2 = block_on(q.next_complete());
+            let c2 = next_complete_within!(q, USB_IDLE_LIMIT).ok_or_else(no_answer)?;
             c2.status
                 .map_err(|e| format!("USB bulk read chunk failed: {}", self.clear_if_stall(self.ep_in, e)))?;
             if c2.data.is_empty() {
@@ -413,6 +655,11 @@ impl UsbMtpBackend {
     }
 
     fn cmd(&mut self, code: u16, params: &[u32]) -> Result<u32, String> {
+        if !self.session_ok.load(std::sync::atomic::Ordering::Relaxed) {
+            return Err(String::from(
+                "the MTP session is not usable after a USB timeout; connect to the Switch 2 again",
+            ));
+        }
         self.tid = self.tid.wrapping_add(1);
         let len = (12 + params.len() * 4) as u32;
         let mut pkt = Vec::with_capacity(len as usize);
@@ -510,6 +757,9 @@ impl UsbMtpBackend {
                         let h = u32::from_le_bytes([data[off], data[off + 1], data[off + 2], data[off + 3]]);
                         self.cmd(0x1008, &[h])?;
                         let (ci, _, di) = self.recv()?;
+                        if ci == 3 {
+                            continue;
+                        }
                         let (cr, coder, _) = self.recv()?;
                         if ci != 2 || cr != 3 || coder != 0x2001 || di.len() < 53 {
                             continue;
@@ -543,7 +793,10 @@ impl UsbMtpBackend {
 
     fn get_size64(&mut self, handle: u32) -> Result<u64, String> {
         self.cmd(0x9803, &[handle, 0xDC04])?;
-        let (ct, _, data) = self.recv()?;
+        let (ct, code, data) = self.recv()?;
+        if ct == 3 {
+            return Err(format!("GetObjectPropValue size64 failed ({code:#06x})"));
+        }
         let (ct_r, code_r, _) = self.recv()?;
         if ct != 2 || ct_r != 3 || code_r != 0x2001 || data.len() != 8 {
             return Err(format!("GetObjectPropValue size64 failed ({code_r:#06x})"));
@@ -630,6 +883,51 @@ impl UsbMtpBackend {
         Ok(None)
     }
 
+    /// Deletes one file on the SD card; a missing file is not an error.
+    pub fn remove_file(&mut self, sd_path: &str) -> Result<bool, String> {
+        let norm = normalize_sd_path(sd_path);
+        let (parent_dir, name) = norm
+            .rsplit_once('/')
+            .map(|(d, f)| (if d.is_empty() { "/" } else { d }, f))
+            .ok_or_else(|| format!("Invalid SD path: {sd_path}"))?;
+        let Some(parent) = self.resolve_entry(parent_dir)? else {
+            return Ok(false);
+        };
+        let Some(entry) = self.ls_handle(parent.handle)?.get(name).cloned() else {
+            return Ok(false);
+        };
+        if entry.is_dir {
+            return Err(format!("{sd_path} is a directory"));
+        }
+        self.delete_handle(parent.handle, name, entry.handle)?;
+        Ok(true)
+    }
+
+    /// Deletes one folder on the SD card with all that is in it (the device deletes the tree); a missing
+    /// folder is not an error. A file at that path is an error: [`Self::remove_file`] is for files.
+    pub fn remove_dir_all(&mut self, sd_path: &str) -> Result<bool, String> {
+        let norm = normalize_sd_path(sd_path);
+        let (parent_dir, name) = norm
+            .rsplit_once('/')
+            .map(|(d, f)| (if d.is_empty() { "/" } else { d }, f))
+            .ok_or_else(|| format!("Invalid SD path: {sd_path}"))?;
+        if name.is_empty() {
+            return Err(format!("{sd_path} is the root of the card"));
+        }
+        let Some(parent) = self.resolve_entry(parent_dir)? else {
+            return Ok(false);
+        };
+        let Some(entry) = self.ls_handle(parent.handle)?.get(name).cloned() else {
+            return Ok(false);
+        };
+        if !entry.is_dir {
+            return Err(format!("{sd_path} is a file"));
+        }
+        self.delete_handle(parent.handle, name, entry.handle)?;
+        self.dir_entries.remove(&entry.handle);
+        Ok(true)
+    }
+
     fn delete_handle(&mut self, parent_h: u32, name: &str, handle: u32) -> Result<(), String> {
         self.cmd(0x100B, &[handle, 0])?;
         let (ct, code, _) = self.recv()?;
@@ -645,8 +943,11 @@ impl UsbMtpBackend {
 
 impl Drop for UsbMtpBackend {
     fn drop(&mut self) {
-        let _ = self.cmd(0x1003, &[]);
-        let _ = self.recv();
+        // `cmd` sends nothing when the session never opened or a transfer timed out: a
+        // `CloseSession` there would only wait for the idle limit again, twice.
+        if self.cmd(0x1003, &[]).is_ok() {
+            let _ = self.recv();
+        }
     }
 }
 
@@ -677,7 +978,10 @@ impl StorageBackend for UsbMtpBackend {
             .resolve_entry(sd_path)?
             .ok_or_else(|| format!("Not found on Switch 2: {sd_path}"))?;
         self.cmd(0x1009, &[info.handle])?;
-        let (ct, _, data) = self.recv()?;
+        let (ct, code, data) = self.recv()?;
+        if ct == 3 {
+            return Err(format!("GetObject {sd_path} failed: {code:#06x}"));
+        }
         let (ct2, code2, _) = self.recv()?;
         if ct != 2 || ct2 != 3 || code2 != 0x2001 {
             return Err(format!("GetObject {sd_path} failed: {code2:#06x}"));
@@ -695,8 +999,6 @@ impl StorageBackend for UsbMtpBackend {
         if info.size > 0 && info.size < u32::MAX as u64 && offset >= info.size {
             return Ok(Vec::new());
         }
-        let off32 = u32::try_from(offset)
-            .map_err(|_| format!("GetPartialObject offset overflow for {sd_path}"))?;
         let mut len32 = u32::try_from(len).unwrap_or(u32::MAX);
         if info.size > 0 && info.size < u32::MAX as u64 {
             let remaining = (info.size - offset).min(u32::MAX as u64) as u32;
@@ -705,7 +1007,15 @@ impl StorageBackend for UsbMtpBackend {
         if len32 == 0 {
             return Ok(Vec::new());
         }
-        self.cmd(0x101B, &[info.handle, off32, len32])?;
+        // Past 4 GiB the 32-bit GetPartialObject cannot address the data; Kanso's server answers the Android
+        // 64-bit variant (handle, offset low, offset high, length).
+        match u32::try_from(offset) {
+            Ok(off32) => self.cmd(0x101B, &[info.handle, off32, len32])?,
+            Err(_) => self.cmd(
+                0x95C1,
+                &[info.handle, offset as u32, (offset >> 32) as u32, len32],
+            )?,
+        };
         let (ct, code, data) = self.recv()?;
         if ct == 3 {
             return Err(format!("GetPartialObject {sd_path} failed: {code:#06x}"));
@@ -856,6 +1166,42 @@ mod tests {
         assert!(!UsbMtpBackend::mtp_needs_zlp(500, 1024));
         // 1012 + 12 = 1024: needs ZLP on both
         assert!(UsbMtpBackend::mtp_needs_zlp(1012, 1024));
+    }
+
+    #[test]
+    fn deadline_wakes_a_waiting_task_and_a_dropped_one_leaves_no_entry() {
+        use super::{Deadline, timers};
+        use std::time::{Duration, Instant};
+        let t0 = Instant::now();
+        let got = futures_lite::future::block_on(futures_lite::future::or(
+            async {
+                std::future::pending::<()>().await;
+                1
+            },
+            async {
+                Deadline::new(Instant::now() + Duration::from_millis(50)).await;
+                2
+            },
+        ));
+        assert_eq!(got, 2);
+        assert!(t0.elapsed() >= Duration::from_millis(50));
+        // A deadline that loses the race is removed from the table.
+        for _ in 0..100 {
+            let got = futures_lite::future::block_on(futures_lite::future::or(
+                async {
+                    futures_lite::future::yield_now().await;
+                    1
+                },
+                async {
+                    Deadline::new(Instant::now() + Duration::from_secs(60)).await;
+                    2
+                },
+            ));
+            assert_eq!(got, 1);
+        }
+        let table = timers().0.lock().unwrap();
+        let far = Instant::now() + Duration::from_secs(30);
+        assert_eq!(table.entries.values().filter(|(at, _)| *at > far).count(), 0);
     }
 
     #[test]

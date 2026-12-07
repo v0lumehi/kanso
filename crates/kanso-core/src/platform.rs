@@ -80,6 +80,30 @@ pub trait PlatformFs {
     fn remove_file(&self, path: &str) -> bool;
     fn remove_dir_all(&self, path: &str) -> bool;
     fn rename(&self, from: &str, to: &str) -> bool;
+    /// Lists a folder like `read_dir`, but fills `size` for files.
+    /// `read_dir` may leave `size` at 0 to stay fast; the file browser needs real sizes.
+    fn read_dir_sized(&self, path: &str) -> Vec<DirEntry> {
+        self.read_dir(path)
+    }
+    /// Removes one file. The error text says why it failed.
+    fn delete_file(&self, path: &str) -> Result<(), String> {
+        if self.remove_file(path) {
+            Ok(())
+        } else {
+            Err(String::from("could not remove the file"))
+        }
+    }
+    /// Removes one empty folder. The error text says why it failed.
+    fn delete_empty_dir(&self, path: &str) -> Result<(), String> {
+        if !self.read_dir(path).is_empty() {
+            return Err(String::from("folder is not empty"));
+        }
+        if self.remove_dir_all(path) {
+            Ok(())
+        } else {
+            Err(String::from("could not remove the folder"))
+        }
+    }
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]

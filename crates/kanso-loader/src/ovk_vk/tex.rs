@@ -1,0 +1,2252 @@
+#![allow(dead_code, non_snake_case)]
+
+use alloc::vec;
+use core::ffi::c_void;
+use core::ptr::null;
+use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+
+use kanso_vk::cmd_ir::OVK_FIF;
+use kanso_vk::retire::RetireList;
+
+use kanso_abi::OvkLevelGeom;
+use kanso_nvn::format::{nvn_format_info, nvn_swizzle_to_vk};
+use kanso_nvn::layout::{level_swizzled_bytes, tex_level_geom_layer};
+use kanso_nvn::swizzle::deswizzle_level_tegra;
+use kanso_nvn::vspace::with_global_vspace;
+use kanso_vk::pass::{plan_tex_slot_view, texture_storage_ok};
+
+use crate::ovk_nvn::{ovk_cpu_ptr_range, NVN_TABLES, OVK_VK};
+use crate::ovk_types::{OunceTexture, OvkSubmitCtx};
+use crate::ovk_vk::core::{
+    alloc_upload_locked, alloc_upload_sc_locked, begin_work_cmd_locked, cmd_barrier_image,
+    ensure_cap_buffer_locked, ensure_pool_vk_buffer, submit_work_cmd_sync_locked,
+    upload_buf_handle, upload_ptr_base, work_acquire_slot_unlocked, work_drain_unlocked, work_lock,
+    work_unlock,
+};
+use crate::ovk_vk::mem::{mem_alloc_image_locked, mem_free_image_locked, refusal_is_logged};
+use crate::ovk_vk::pipe::invalidate_fbs_for_view_locked;
+use crate::prof::SpinLock;
+use crate::shims::core::{kanso_shims_tls_enter, kanso_shims_tls_exit, log_rust_locked};
+use crate::shims::diag::{clear_ovk_abort_ctx, set_ovk_abort_ctx, set_ovk_abort_ctx_fmt};
+use crate::vk_ffi::{
+    vkBindImageMemory, vkCmdCopyBufferToImage, vkCmdCopyImage, vkCmdCopyImageToBuffer,
+    vkCreateBufferView, vkCreateImage, vkCreateImageView, vkDestroyBufferView, vkDestroyImage,
+    vkDestroyImageView, vkGetImageMemoryRequirements, vkGetPhysicalDeviceFormatProperties,
+    VkBufferImageCopy, VkBufferView, VkBufferViewCreateInfo, VkCommandBuffer, VkComponentMapping,
+    VkExtent3D, VkFormat, VkFormatProperties, VkImage, VkImageAspectFlags, VkImageCopy,
+    VkImageCreateInfo, VkImageLayout, VkImageSubresourceLayers, VkImageSubresourceRange,
+    VkImageUsageFlags, VkImageView, VkImageViewCreateInfo, VkImageViewUsageCreateInfo,
+    VkMemoryRequirements, VkOffset3D, VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT,
+    VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_ASPECT_DEPTH_BIT, VK_IMAGE_ASPECT_STENCIL_BIT,
+    VK_IMAGE_CREATE_2D_ARRAY_COMPATIBLE_BIT, VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT,
+    VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT, VK_IMAGE_LAYOUT_GENERAL,
+    VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+    VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_TILING_OPTIMAL,
+    VK_IMAGE_TYPE_1D, VK_IMAGE_TYPE_2D, VK_IMAGE_TYPE_3D, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT,
+    VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT, VK_IMAGE_USAGE_SAMPLED_BIT,
+    VK_IMAGE_USAGE_STORAGE_BIT, VK_IMAGE_USAGE_TRANSFER_DST_BIT, VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
+    VK_IMAGE_VIEW_TYPE_1D, VK_IMAGE_VIEW_TYPE_1D_ARRAY, VK_IMAGE_VIEW_TYPE_2D,
+    VK_IMAGE_VIEW_TYPE_2D_ARRAY, VK_IMAGE_VIEW_TYPE_3D, VK_IMAGE_VIEW_TYPE_CUBE,
+    VK_IMAGE_VIEW_TYPE_CUBE_ARRAY, VK_NULL_HANDLE, VK_SAMPLE_COUNT_1_BIT,
+    VK_SHARING_MODE_EXCLUSIVE, VK_STRUCTURE_TYPE_BUFFER_VIEW_CREATE_INFO,
+    VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
+    VK_STRUCTURE_TYPE_IMAGE_VIEW_USAGE_CREATE_INFO, VK_SUCCESS,
+};
+
+#[inline]
+pub(crate) fn nvn_target_to_vk_image_type(target: i32) -> (u32, bool) {
+    match target {
+        0 | 3 => (VK_IMAGE_TYPE_1D, target == 3),
+        2 => (VK_IMAGE_TYPE_3D, false),
+        4 | 6 | 8 | 9 => (VK_IMAGE_TYPE_2D, true),
+        _ => (VK_IMAGE_TYPE_2D, false),
+    }
+}
+
+#[inline]
+pub(crate) fn nvn_target_to_vk_view_type(target: i32) -> u32 {
+    match target {
+        0 => VK_IMAGE_VIEW_TYPE_1D,
+        2 => VK_IMAGE_VIEW_TYPE_3D,
+        3 => VK_IMAGE_VIEW_TYPE_1D_ARRAY,
+        4 | 6 => VK_IMAGE_VIEW_TYPE_2D_ARRAY,
+        8 => VK_IMAGE_VIEW_TYPE_CUBE,
+        9 => VK_IMAGE_VIEW_TYPE_CUBE_ARRAY,
+        _ => VK_IMAGE_VIEW_TYPE_2D,
+    }
+}
+
+pub(crate) const MAX_VK_TEX_2D: u32 = 16_384;
+pub(crate) const MAX_VK_TEX_3D: u32 = 2_048;
+
+#[inline]
+pub(crate) fn tex_layer_count(tex: &OunceTexture) -> u32 {
+    match tex.target {
+        3 => tex.height.max(1) as u32,
+        4 | 6 => tex.depth.max(1) as u32,
+        8 => 6,
+        9 => (tex.depth.max(1) as u32).max(6),
+        _ => 1,
+    }
+}
+
+#[inline]
+pub(crate) fn vk_tex_dims(tex: &OunceTexture) -> (u32, u32, u32, u32, u32) {
+    if tex.target == 10 {
+        let elems = tex.width.max(1) as u32;
+        let w = elems.min(MAX_VK_TEX_2D);
+        let h = elems.div_ceil(MAX_VK_TEX_2D).clamp(1, MAX_VK_TEX_2D);
+        return (w, h, 1, 1, 1);
+    }
+    let (img_type, _) = nvn_target_to_vk_image_type(tex.target);
+    let (w, h, d, layers) = match img_type {
+        VK_IMAGE_TYPE_1D => (
+            (tex.width.max(1) as u32).clamp(1, MAX_VK_TEX_2D),
+            1,
+            1,
+            tex_layer_count(tex),
+        ),
+        VK_IMAGE_TYPE_3D => (
+            (tex.width.max(1) as u32).clamp(1, MAX_VK_TEX_3D),
+            (tex.height.max(1) as u32).clamp(1, MAX_VK_TEX_3D),
+            (tex.depth.max(1) as u32).clamp(1, MAX_VK_TEX_3D),
+            1,
+        ),
+        _ => (
+            (tex.width.max(1) as u32).clamp(1, MAX_VK_TEX_2D),
+            (tex.height.max(1) as u32).clamp(1, MAX_VK_TEX_2D),
+            1,
+            tex_layer_count(tex),
+        ),
+    };
+    let max_dim = w.max(h).max(d);
+    let max_mips = (32u32.saturating_sub(max_dim.leading_zeros())).clamp(1, 16);
+    let mips = (tex.levels.max(1) as u32).min(max_mips);
+    (w, h, d, layers, mips)
+}
+
+pub(crate) unsafe fn cmd_transition_tex(
+    cmd: VkCommandBuffer,
+    t: *mut OunceTexture,
+    new_layout: VkImageLayout,
+) {
+    if t.is_null() || (*t).vk_img == VK_NULL_HANDLE {
+        return;
+    }
+    let tex = &mut *t;
+    if tex.vk_layout == new_layout {
+        return;
+    }
+    let (_, _, _, layers, mips) = vk_tex_dims(tex);
+    cmd_barrier_image(
+        cmd,
+        tex.vk_img,
+        tex.vk_aspect,
+        mips,
+        layers,
+        tex.vk_layout,
+        new_layout,
+    );
+    tex.vk_layout = new_layout;
+}
+
+pub(crate) fn image_aspect_for_tex(t: &OunceTexture) -> u32 {
+    if t.is_depth && t.has_stencil {
+        VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT
+    } else if t.is_depth {
+        VK_IMAGE_ASPECT_DEPTH_BIT
+    } else if t.has_stencil {
+        VK_IMAGE_ASPECT_STENCIL_BIT
+    } else {
+        VK_IMAGE_ASPECT_COLOR_BIT
+    }
+}
+
+unsafe fn format_supports_storage(fmt: VkFormat) -> bool {
+    let phys = OVK_VK.lock().phys;
+    if phys.is_null() || fmt == 0 {
+        return false;
+    }
+    let mut fp = VkFormatProperties::default();
+    vkGetPhysicalDeviceFormatProperties(phys, fmt, &mut fp);
+    (fp.optimalTilingFeatures & VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT) != 0
+}
+
+/// How many times a texture got no Vulkan image.
+static IMAGE_NOT_CREATED: AtomicU32 = AtomicU32::new(0);
+
+/// Writes why `tex` has no Vulkan image. A texture without an image is drawn as the stand-in, so the reason
+/// must be in the log. The caller holds the shim lock.
+unsafe fn note_image_not_created(tex: &OunceTexture, what: &str, rc: i32) {
+    let n = IMAGE_NOT_CREATED.fetch_add(1, Ordering::Relaxed);
+    if !refusal_is_logged(n) {
+        return;
+    }
+    log_rust_locked(format_args!(
+        "[ouncevk] texture without image (number {}): {what}, result {rc}; key=0x{:x} nvn format=0x{:x} vk format={} {}x{}x{} levels={} target={}",
+        n + 1,
+        tex.key_obj,
+        tex.format,
+        tex.vk_format,
+        tex.width,
+        tex.height,
+        tex.depth,
+        tex.levels,
+        tex.target
+    ));
+}
+
+pub(crate) unsafe fn ensure_texture_locked(t: *mut OunceTexture) -> bool {
+    if t.is_null() {
+        return false;
+    }
+    let tex = &mut *t;
+    if tex.vk_created {
+        return true;
+    }
+    let (dev, phys) = {
+        let vk = OVK_VK.lock();
+        (vk.dev, vk.phys)
+    };
+    if dev.is_null() || phys.is_null() {
+        return false;
+    }
+    if tex.vk_format == 0 {
+        note_image_not_created(tex, "no Vulkan format for the NVN format", 0);
+        return false;
+    }
+
+    let (img_type, _is_array_or_cube) = nvn_target_to_vk_image_type(tex.target);
+    let (w, h, d, layers, mips) = vk_tex_dims(tex);
+    static LOG_FOLD_BUF: AtomicBool = AtomicBool::new(false);
+    if tex.target == 10
+        && tex.width > MAX_VK_TEX_2D as i32
+        && !LOG_FOLD_BUF.swap(true, Ordering::Relaxed)
+    {
+        log_rust_locked(format_args!(
+            "[ouncevk] fold buffer tex {} -> {}x{} fmt={:#x}",
+            tex.width, w, h, tex.vk_format
+        ));
+    }
+
+    let fmt_storage = format_supports_storage(tex.vk_format);
+    let storage_ok = texture_storage_ok(
+        tex.is_depth,
+        tex.has_stencil,
+        tex.is_compressed,
+        fmt_storage && tex.samples <= 1,
+    );
+    tex.vk_storage_ok = storage_ok;
+
+    let mut usage: VkImageUsageFlags = VK_IMAGE_USAGE_TRANSFER_SRC_BIT
+        | VK_IMAGE_USAGE_TRANSFER_DST_BIT
+        | VK_IMAGE_USAGE_SAMPLED_BIT;
+    if !tex.is_compressed && tex.samples <= 1 {
+        if tex.is_depth || tex.has_stencil {
+            usage |= VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT;
+        } else {
+            usage |= VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
+        }
+    }
+    if storage_ok {
+        usage |= VK_IMAGE_USAGE_STORAGE_BIT;
+    }
+
+    let mut flags = 0u32;
+    if tex.target == 8 || tex.target == 9 {
+        flags |= VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT;
+    }
+    if img_type == VK_IMAGE_TYPE_3D {
+        flags |= VK_IMAGE_CREATE_2D_ARRAY_COMPATIBLE_BIT | VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT;
+    } else if !tex.is_compressed && !tex.is_depth {
+        flags |= VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT;
+    }
+
+    let ici = VkImageCreateInfo {
+        sType: VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
+        pNext: null(),
+        flags,
+        imageType: img_type,
+        format: tex.vk_format,
+        extent: VkExtent3D {
+            width: w,
+            height: h,
+            depth: d,
+        },
+        mipLevels: mips,
+        arrayLayers: layers,
+        samples: VK_SAMPLE_COUNT_1_BIT,
+        tiling: VK_IMAGE_TILING_OPTIMAL,
+        usage,
+        sharingMode: VK_SHARING_MODE_EXCLUSIVE,
+        queueFamilyIndexCount: 0,
+        pQueueFamilyIndices: null(),
+        initialLayout: VK_IMAGE_LAYOUT_UNDEFINED,
+    };
+    let mut img = VK_NULL_HANDLE;
+    set_ovk_abort_ctx_fmt(format_args!(
+        "vkCreateImage t={} {}x{}x{} l={} m={} fmt={:#x} u={:#x} fl={:#x}",
+        ici.imageType,
+        ici.extent.width,
+        ici.extent.height,
+        ici.extent.depth,
+        ici.arrayLayers,
+        ici.mipLevels,
+        ici.format,
+        ici.usage,
+        ici.flags
+    ));
+    let rc_img = vkCreateImage(dev, &ici, null(), &mut img);
+    clear_ovk_abort_ctx();
+    if rc_img != VK_SUCCESS || img == VK_NULL_HANDLE {
+        note_image_not_created(tex, "vkCreateImage failed", rc_img);
+        return false;
+    }
+
+    let mut req = VkMemoryRequirements::default();
+    vkGetImageMemoryRequirements(dev, img, &mut req);
+    let mut mem = VK_NULL_HANDLE;
+    let mut mem_off = 0u64;
+    let mut slab_idx = -1i32;
+    let mut mem_sz = 0u64;
+    let got_mem = mem_alloc_image_locked(&req, &mut mem, &mut mem_off, &mut slab_idx, &mut mem_sz);
+    let rc_bind = if got_mem {
+        vkBindImageMemory(dev, img, mem, mem_off)
+    } else {
+        VK_SUCCESS
+    };
+    if !got_mem || rc_bind != VK_SUCCESS {
+        if got_mem {
+            note_image_not_created(tex, "vkBindImageMemory failed", rc_bind);
+        } else {
+            note_image_not_created(tex, "no memory for the image", 0);
+        }
+        if mem != VK_NULL_HANDLE {
+            mem_free_image_locked(slab_idx, mem, mem_off, mem_sz);
+        }
+        vkDestroyImage(dev, img, null());
+        return false;
+    }
+
+    let mut aspect = VK_IMAGE_ASPECT_COLOR_BIT;
+    if tex.is_depth {
+        aspect = if tex.depth_stencil_mode == 1 && tex.has_stencil {
+            VK_IMAGE_ASPECT_STENCIL_BIT
+        } else {
+            VK_IMAGE_ASPECT_DEPTH_BIT
+        };
+    }
+
+    let comp = VkComponentMapping {
+        r: nvn_swizzle_to_vk(tex.swizzle[0]),
+        g: nvn_swizzle_to_vk(tex.swizzle[1]),
+        b: nvn_swizzle_to_vk(tex.swizzle[2]),
+        a: nvn_swizzle_to_vk(tex.swizzle[3]),
+    };
+
+    // Sample view with VkImageViewUsageCreateInfo (`nil_fill_su_info` fix: STORAGE_BIT only for identity swizzle)
+    let sw_id = tex.swizzle == [2, 3, 4, 5];
+    let mut sample_usage = VK_IMAGE_USAGE_TRANSFER_SRC_BIT
+        | VK_IMAGE_USAGE_TRANSFER_DST_BIT
+        | VK_IMAGE_USAGE_SAMPLED_BIT;
+    if storage_ok && sw_id {
+        sample_usage |= VK_IMAGE_USAGE_STORAGE_BIT;
+    }
+    let sample_vuci = VkImageViewUsageCreateInfo {
+        sType: VK_STRUCTURE_TYPE_IMAGE_VIEW_USAGE_CREATE_INFO,
+        pNext: null(),
+        usage: sample_usage,
+    };
+    let sivci = VkImageViewCreateInfo {
+        sType: VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
+        pNext: &sample_vuci as *const _ as *const c_void,
+        flags: 0,
+        image: img,
+        viewType: nvn_target_to_vk_view_type(tex.target),
+        format: tex.vk_format,
+        components: comp,
+        subresourceRange: VkImageSubresourceRange {
+            aspectMask: aspect,
+            baseMipLevel: 0,
+            levelCount: mips,
+            baseArrayLayer: 0,
+            layerCount: layers,
+        },
+    };
+    let mut sample_view = VK_NULL_HANDLE;
+    set_ovk_abort_ctx_fmt(format_args!(
+        "vkCreateImageView(sample) tgt={} vt={} {}x{}x{} l={} m={} off={:#x} fmt={:#x} sw={:?}",
+        tex.target, sivci.viewType, w, h, d, layers, mips, mem_off, sivci.format, tex.swizzle
+    ));
+    let rc_siv = vkCreateImageView(dev, &sivci, null(), &mut sample_view);
+    clear_ovk_abort_ctx();
+    if rc_siv != VK_SUCCESS {
+        note_image_not_created(tex, "vkCreateImageView failed", rc_siv);
+        mem_free_image_locked(slab_idx, mem, mem_off, mem_sz);
+        vkDestroyImage(dev, img, null());
+        return false;
+    }
+
+    // Dedicated identity-swizzle storage view when `storage_ok && !sw_id`
+    let mut storage_view = if storage_ok && !sw_id {
+        VK_NULL_HANDLE
+    } else {
+        sample_view
+    };
+    if storage_ok && !sw_id {
+        let stor_vuci = VkImageViewUsageCreateInfo {
+            sType: VK_STRUCTURE_TYPE_IMAGE_VIEW_USAGE_CREATE_INFO,
+            pNext: null(),
+            usage: VK_IMAGE_USAGE_TRANSFER_SRC_BIT
+                | VK_IMAGE_USAGE_TRANSFER_DST_BIT
+                | VK_IMAGE_USAGE_SAMPLED_BIT
+                | VK_IMAGE_USAGE_STORAGE_BIT,
+        };
+        let stor_ivci = VkImageViewCreateInfo {
+            sType: VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
+            pNext: &stor_vuci as *const _ as *const c_void,
+            flags: 0,
+            image: img,
+            viewType: nvn_target_to_vk_view_type(tex.target),
+            format: tex.vk_format,
+            components: VkComponentMapping::default(),
+            subresourceRange: VkImageSubresourceRange {
+                aspectMask: aspect,
+                baseMipLevel: 0,
+                levelCount: mips,
+                baseArrayLayer: 0,
+                layerCount: layers,
+            },
+        };
+        let mut sv = VK_NULL_HANDLE;
+        set_ovk_abort_ctx_fmt(format_args!(
+            "vkCreateImageView(stor) vt={} fmt={:#x}",
+            stor_ivci.viewType, stor_ivci.format
+        ));
+        let rc_sv = vkCreateImageView(dev, &stor_ivci, null(), &mut sv);
+        clear_ovk_abort_ctx();
+        if rc_sv == VK_SUCCESS && sv != VK_NULL_HANDLE {
+            storage_view = sv;
+        } else {
+            tex.vk_storage_ok = false;
+        }
+    }
+
+    // Dedicated RT view (1D or 2D, levelCount=1, layerCount=1) when non-compressed
+    let mut rt_view = VK_NULL_HANDLE;
+    if !tex.is_compressed && tex.samples <= 1 {
+        let rt_aspect = image_aspect_for_tex(tex);
+        let rt_usage = if tex.is_depth || tex.has_stencil {
+            VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT
+                | VK_IMAGE_USAGE_TRANSFER_DST_BIT
+                | VK_IMAGE_USAGE_TRANSFER_SRC_BIT
+        } else {
+            VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT
+                | VK_IMAGE_USAGE_TRANSFER_DST_BIT
+                | VK_IMAGE_USAGE_TRANSFER_SRC_BIT
+        };
+        let rt_vuci = VkImageViewUsageCreateInfo {
+            sType: VK_STRUCTURE_TYPE_IMAGE_VIEW_USAGE_CREATE_INFO,
+            pNext: null(),
+            usage: rt_usage,
+        };
+        let rt_vtype = if img_type == VK_IMAGE_TYPE_1D {
+            VK_IMAGE_VIEW_TYPE_1D
+        } else {
+            VK_IMAGE_VIEW_TYPE_2D
+        };
+        let rivci = VkImageViewCreateInfo {
+            sType: VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
+            pNext: &rt_vuci as *const _ as *const c_void,
+            flags: 0,
+            image: img,
+            viewType: rt_vtype,
+            format: tex.vk_format,
+            components: VkComponentMapping::default(),
+            subresourceRange: VkImageSubresourceRange {
+                aspectMask: rt_aspect,
+                baseMipLevel: 0,
+                levelCount: 1,
+                baseArrayLayer: 0,
+                layerCount: 1,
+            },
+        };
+        set_ovk_abort_ctx_fmt(format_args!(
+            "vkCreateImageView(rt) vt={} fmt={:#x}",
+            rivci.viewType, rivci.format
+        ));
+        let _ = vkCreateImageView(dev, &rivci, null(), &mut rt_view);
+        clear_ovk_abort_ctx();
+    }
+
+    tex.vk_img = img;
+    tex.vk_mem = mem;
+    tex.vk_slab_idx = slab_idx;
+    tex.vk_slab_off = mem_off;
+    tex.vk_slab_size = mem_sz;
+    tex.vk_aspect = image_aspect_for_tex(tex);
+    tex.vk_sample_view = sample_view;
+    tex.vk_view = storage_view;
+    tex.vk_rt_view = if rt_view != VK_NULL_HANDLE {
+        rt_view
+    } else {
+        sample_view
+    };
+    tex.vk_layout = VK_IMAGE_LAYOUT_UNDEFINED;
+    tex.vk_created = true;
+    true
+}
+
+/// Returns or creates a single-mip, single-layer 1D/2D RT view for `SetRenderTargets` view subsets.
+pub(crate) unsafe fn get_or_create_rt_view_locked(
+    t: *mut OunceTexture,
+    mip: u32,
+    layer: u32,
+) -> VkImageView {
+    if t.is_null() {
+        return VK_NULL_HANDLE;
+    }
+    let tex = &mut *t;
+    let default_rt = if tex.vk_rt_view != VK_NULL_HANDLE {
+        tex.vk_rt_view
+    } else {
+        tex.vk_sample_view
+    };
+    if !tex.vk_created || tex.is_compressed || tex.samples > 1 {
+        return default_rt;
+    }
+    let (_, _, vk_d, layers, vk_mips) = vk_tex_dims(tex);
+    let m = mip.min(vk_mips.saturating_sub(1));
+    let max_ly = if tex.target == 2 { vk_d } else { layers };
+    let l = layer.min(max_ly.saturating_sub(1));
+    if m == 0 && l == 0 {
+        return default_rt;
+    }
+    for &(cmip, clay, v) in tex.slice_views.iter() {
+        if cmip == m && clay == l && v != VK_NULL_HANDLE {
+            return v;
+        }
+    }
+    let dev = OVK_VK.lock().dev;
+    if dev.is_null() {
+        return default_rt;
+    }
+    let (img_type, _) = nvn_target_to_vk_image_type(tex.target);
+    let rt_usage = if tex.is_depth || tex.has_stencil {
+        VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT
+            | VK_IMAGE_USAGE_TRANSFER_DST_BIT
+            | VK_IMAGE_USAGE_TRANSFER_SRC_BIT
+    } else {
+        VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT
+            | VK_IMAGE_USAGE_TRANSFER_DST_BIT
+            | VK_IMAGE_USAGE_TRANSFER_SRC_BIT
+    };
+    let vuci = VkImageViewUsageCreateInfo {
+        sType: VK_STRUCTURE_TYPE_IMAGE_VIEW_USAGE_CREATE_INFO,
+        pNext: null(),
+        usage: rt_usage,
+    };
+    let ivci = VkImageViewCreateInfo {
+        sType: VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
+        pNext: &vuci as *const _ as *const c_void,
+        flags: 0,
+        image: tex.vk_img,
+        viewType: if img_type == VK_IMAGE_TYPE_1D {
+            VK_IMAGE_VIEW_TYPE_1D
+        } else {
+            VK_IMAGE_VIEW_TYPE_2D
+        },
+        format: tex.vk_format,
+        components: VkComponentMapping::default(),
+        subresourceRange: VkImageSubresourceRange {
+            aspectMask: image_aspect_for_tex(tex),
+            baseMipLevel: m,
+            levelCount: 1,
+            baseArrayLayer: l,
+            layerCount: 1,
+        },
+    };
+    let mut view = VK_NULL_HANDLE;
+    if vkCreateImageView(dev, &ivci, null(), &mut view) == VK_SUCCESS && view != VK_NULL_HANDLE {
+        tex.slice_views.push((m, l, view));
+        view
+    } else {
+        default_rt
+    }
+}
+
+/// Ensures a `VkBufferView` over the backing `OuncePool::vk_buf` for `Dim=Buffer` texel buffers.
+pub(crate) unsafe fn ensure_texel_buffer_view_locked(t: *mut OunceTexture) -> VkBufferView {
+    texel_buffer_view_locked(t).unwrap_or(VK_NULL_HANDLE)
+}
+
+/// The buffer view of a texture that a shader reads as a texture buffer, or why there is none.
+pub(crate) unsafe fn texel_buffer_view_locked(
+    t: *mut OunceTexture,
+) -> Result<VkBufferView, &'static str> {
+    if t.is_null() {
+        return Err("no texture");
+    }
+    let tex = &mut *t;
+    let pool = tex.pool;
+    if pool.is_null() || !(*pool).in_use {
+        return Err("the texture has no memory pool");
+    }
+    if (*pool).is_virtual {
+        return Err("the memory pool is a virtual one");
+    }
+    if tex.vk_format == 0 {
+        return Err("the format has no Vulkan format");
+    }
+    if (*pool).vk_buf == VK_NULL_HANDLE {
+        ensure_pool_vk_buffer(pool);
+    }
+    if (*pool).vk_buf == VK_NULL_HANDLE || (*pool).vk_sz == 0 {
+        return Err("the memory pool has no Vulkan buffer");
+    }
+    let (dev, min_align) = {
+        let vk = OVK_VK.lock();
+        (
+            vk.dev,
+            vk.phys_props.limits.minTexelBufferOffsetAlignment.max(16),
+        )
+    };
+    if dev.is_null() {
+        return Err("no device");
+    }
+    let offset = tex.pool_offset.max(0) as u64;
+    if (offset % min_align) != 0 {
+        return Err("the offset in the pool is not aligned for a buffer view");
+    }
+    if offset >= (*pool).vk_sz as u64 {
+        return Err("the offset is past the pool");
+    }
+    let bpp = tex.bpp.max(1) as u64;
+    let elem_bytes = if tex.target == 10 {
+        (tex.width.max(1) as u64).saturating_mul(bpp)
+    } else {
+        (tex.width.max(1) as u64)
+            .saturating_mul(tex.height.max(1) as u64)
+            .saturating_mul(tex.depth.max(1) as u64)
+            .saturating_mul(bpp)
+    };
+    let avail_pool = ((*pool).vk_sz as u64).saturating_sub(offset);
+    let range = (elem_bytes.min(avail_pool) / bpp) * bpp;
+    if range < bpp {
+        return Err("the pool has no room for one texel");
+    }
+    if tex.content_dirty && !(*pool).cpu.is_null() && !(*pool).mapped.is_null() {
+        let copy_len = (range as usize).min((*pool).size.saturating_sub(offset as usize));
+        if copy_len > 0 {
+            core::ptr::copy_nonoverlapping(
+                (*pool).cpu.add(offset as usize),
+                ((*pool).mapped as *mut u8).add(offset as usize),
+                copy_len,
+            );
+        }
+        tex.content_dirty = false;
+    }
+    if tex.vk_buf_view != VK_NULL_HANDLE && tex.vk_buf_view_fmt == tex.vk_format {
+        return Ok(tex.vk_buf_view);
+    }
+    if tex.vk_buf_view != VK_NULL_HANDLE {
+        vkDestroyBufferView(dev, tex.vk_buf_view, null());
+        tex.vk_buf_view = VK_NULL_HANDLE;
+        tex.vk_buf_view_fmt = 0;
+    }
+    let bvci = VkBufferViewCreateInfo {
+        sType: VK_STRUCTURE_TYPE_BUFFER_VIEW_CREATE_INFO,
+        pNext: null(),
+        flags: 0,
+        buffer: (*pool).vk_buf,
+        format: tex.vk_format,
+        offset,
+        range,
+    };
+    let mut bv: VkBufferView = VK_NULL_HANDLE;
+    if vkCreateBufferView(dev, &bvci as *const _ as *const c_void, null(), &mut bv) == VK_SUCCESS
+        && bv != VK_NULL_HANDLE
+    {
+        tex.vk_buf_view = bv;
+        tex.vk_buf_view_fmt = tex.vk_format;
+        Ok(bv)
+    } else {
+        Err("vkCreateBufferView failed")
+    }
+}
+
+/// Syncs GPU-written `Dim=Buffer` bytes in `pool.vk_buf` to any aliased 2D/other `OunceTexture`s.
+pub(crate) unsafe fn sync_buffer_tex_aliases_locked(
+    sc: &mut OvkSubmitCtx,
+    src_tex: *mut OunceTexture,
+) {
+    if src_tex.is_null() || sc.cmd.is_null() {
+        return;
+    }
+    let src = &*src_tex;
+    let pool = src.pool;
+    if pool.is_null() || !(*pool).in_use || (*pool).vk_buf == VK_NULL_HANDLE {
+        return;
+    }
+    let src_off = src.pool_offset.max(0) as u64;
+    let src_bytes = (src.width.max(1) as u64).saturating_mul(src.bpp.max(1) as u64);
+    let src_end = src_off.saturating_add(src_bytes);
+    if src_end <= src_off {
+        return;
+    }
+
+    let aliases: alloc::vec::Vec<*mut OunceTexture> = {
+        let mut tbl = NVN_TABLES.lock();
+        tbl.textures
+            .iter_mut()
+            .filter_map(|t| {
+                if !t.in_use
+                    || t.target == 10
+                    || t.is_depth
+                    || t.has_stencil
+                    || t.is_compressed
+                    || !core::ptr::eq(t.pool, pool)
+                    || t.pool_offset < 0
+                {
+                    return None;
+                }
+                let tp = &mut **t as *mut OunceTexture;
+                if core::ptr::eq(tp, src_tex) {
+                    return None;
+                }
+                let doff = t.pool_offset as u64;
+                if doff >= src_off && doff < src_end {
+                    Some(tp)
+                } else {
+                    None
+                }
+            })
+            .collect()
+    };
+
+    for dst_ptr in aliases {
+        if !ensure_texture_locked(dst_ptr) {
+            continue;
+        }
+        let dst = &mut *dst_ptr;
+        let doff = dst.pool_offset.max(0) as u64;
+        let (vk_w, vk_h, _, _, _) = vk_tex_dims(dst);
+        let bpp = dst.bpp.max(1);
+        let row_texels = if dst.stride > 0 && dst.stride >= vk_w * bpp {
+            dst.stride / bpp
+        } else {
+            0
+        };
+        let row_elems = if row_texels > 0 { row_texels } else { vk_w };
+        let need_bytes = (row_elems as u64)
+            .saturating_mul(vk_h as u64)
+            .saturating_mul(bpp as u64);
+        if doff.saturating_add(need_bytes) > (*pool).vk_sz as u64 {
+            continue;
+        }
+        cmd_transition_tex(sc.cmd, dst_ptr, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+        let bic = VkBufferImageCopy {
+            bufferOffset: doff,
+            bufferRowLength: row_texels,
+            bufferImageHeight: 0,
+            imageSubresource: VkImageSubresourceLayers {
+                aspectMask: VK_IMAGE_ASPECT_COLOR_BIT,
+                mipLevel: 0,
+                baseArrayLayer: 0,
+                layerCount: 1,
+            },
+            imageOffset: VkOffset3D { x: 0, y: 0, z: 0 },
+            imageExtent: VkExtent3D {
+                width: vk_w,
+                height: vk_h,
+                depth: 1,
+            },
+        };
+        vkCmdCopyBufferToImage(
+            sc.cmd,
+            (*pool).vk_buf,
+            dst.vk_img,
+            VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+            1,
+            &bic,
+        );
+        let back = if dst.vk_storage_ok {
+            VK_IMAGE_LAYOUT_GENERAL
+        } else {
+            VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL
+        };
+        cmd_transition_tex(sc.cmd, dst_ptr, back);
+        dst.content_dirty = false;
+        static FIRST_ALIAS: AtomicBool = AtomicBool::new(false);
+        if !FIRST_ALIAS.swap(true, Ordering::Relaxed) {
+            log_rust_locked(format_args!(
+                "[ouncevk] first buf-tex alias sync src_off={:#x} -> dst {}x{} fmt={:#x} off={:#x}",
+                src_off, vk_w, vk_h, dst.vk_format, doff
+            ));
+        }
+    }
+}
+
+/// Returns or creates a 2D slice view `(mip, z)` on a 3D `2D_ARRAY_COMPATIBLE` texture.
+pub(crate) unsafe fn get_or_create_3d_slice_view_locked(
+    t: *mut OunceTexture,
+    mip: u32,
+    z: u32,
+) -> VkImageView {
+    if t.is_null() {
+        return VK_NULL_HANDLE;
+    }
+    let tex = &mut *t;
+    if !tex.vk_created || tex.target != 2 {
+        return tex.vk_rt_view;
+    }
+    for &(cmip, cz, v) in tex.slice_views.iter() {
+        if cmip == mip && cz == z && v != VK_NULL_HANDLE {
+            return v;
+        }
+    }
+    let dev = OVK_VK.lock().dev;
+    if dev.is_null() {
+        return VK_NULL_HANDLE;
+    }
+    let rt_usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT
+        | VK_IMAGE_USAGE_TRANSFER_DST_BIT
+        | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+    let vuci = VkImageViewUsageCreateInfo {
+        sType: VK_STRUCTURE_TYPE_IMAGE_VIEW_USAGE_CREATE_INFO,
+        pNext: null(),
+        usage: rt_usage,
+    };
+    let ivci = VkImageViewCreateInfo {
+        sType: VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
+        pNext: &vuci as *const _ as *const c_void,
+        flags: 0,
+        image: tex.vk_img,
+        viewType: VK_IMAGE_VIEW_TYPE_2D,
+        format: tex.vk_format,
+        components: VkComponentMapping::default(),
+        subresourceRange: VkImageSubresourceRange {
+            aspectMask: VK_IMAGE_ASPECT_COLOR_BIT,
+            baseMipLevel: mip,
+            levelCount: 1,
+            baseArrayLayer: z,
+            layerCount: 1,
+        },
+    };
+    let mut view = VK_NULL_HANDLE;
+    if vkCreateImageView(dev, &ivci, null(), &mut view) == VK_SUCCESS && view != VK_NULL_HANDLE {
+        tex.slice_views.push((mip, z, view));
+        view
+    } else {
+        tex.vk_rt_view
+    }
+}
+
+/// Returns or creates a layered `2D_ARRAY` view covering all `depth` slices for GS 3D LUT rendering.
+pub(crate) unsafe fn get_or_create_3d_layered_rt_view_locked(
+    t: *mut OunceTexture,
+    mip: u32,
+) -> VkImageView {
+    if t.is_null() {
+        return VK_NULL_HANDLE;
+    }
+    let tex = &mut *t;
+    if !tex.vk_created || tex.target != 2 {
+        return tex.vk_rt_view;
+    }
+    let sentinel_z = u32::MAX;
+    for &(cmip, cz, v) in tex.slice_views.iter() {
+        if cmip == mip && cz == sentinel_z && v != VK_NULL_HANDLE {
+            return v;
+        }
+    }
+    let dev = OVK_VK.lock().dev;
+    if dev.is_null() {
+        return VK_NULL_HANDLE;
+    }
+    let rt_usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT
+        | VK_IMAGE_USAGE_TRANSFER_DST_BIT
+        | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+    let vuci = VkImageViewUsageCreateInfo {
+        sType: VK_STRUCTURE_TYPE_IMAGE_VIEW_USAGE_CREATE_INFO,
+        pNext: null(),
+        usage: rt_usage,
+    };
+    let ivci = VkImageViewCreateInfo {
+        sType: VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
+        pNext: &vuci as *const _ as *const c_void,
+        flags: 0,
+        image: tex.vk_img,
+        viewType: VK_IMAGE_VIEW_TYPE_2D_ARRAY,
+        format: tex.vk_format,
+        components: VkComponentMapping::default(),
+        subresourceRange: VkImageSubresourceRange {
+            aspectMask: VK_IMAGE_ASPECT_COLOR_BIT,
+            baseMipLevel: mip,
+            levelCount: 1,
+            baseArrayLayer: 0,
+            layerCount: tex.depth.max(1) as u32,
+        },
+    };
+    let mut view = VK_NULL_HANDLE;
+    if vkCreateImageView(dev, &ivci, null(), &mut view) == VK_SUCCESS && view != VK_NULL_HANDLE {
+        tex.slice_views.push((mip, sentinel_z, view));
+        view
+    } else {
+        tex.vk_rt_view
+    }
+}
+
+#[inline]
+pub(crate) fn unviewed_slot_storage_ok(tex: &OunceTexture) -> bool {
+    tex.vk_storage_ok && tex.swizzle == [2, 3, 4, 5]
+}
+
+pub(crate) unsafe fn get_slot_view_locked(slot_idx: usize) -> (VkImageView, bool) {
+    let (tex_ptr, has_view, view_shadow, existing_view, existing_ok) = {
+        let tbl = NVN_TABLES.lock();
+        let Some(s) = tbl.tex_slots.get(slot_idx) else {
+            return (VK_NULL_HANDLE, false);
+        };
+        (s.tex, s.has_view, s.view, s.vk_view, s.vk_storage_ok)
+    };
+    if tex_ptr.is_null() || !ensure_texture_locked(tex_ptr) {
+        return (VK_NULL_HANDLE, false);
+    }
+    let tex = &*tex_ptr;
+    if !has_view {
+        return (tex.vk_sample_view, unviewed_slot_storage_ok(tex));
+    }
+    if existing_view != VK_NULL_HANDLE {
+        return (existing_view, existing_ok);
+    }
+
+    let dev = OVK_VK.lock().dev;
+    if dev.is_null() {
+        return (tex.vk_sample_view, false);
+    }
+
+    let eff_fmt = if (view_shadow.flags & kanso_vk::nvn_shadow::OVK_VIEW_HAS_FORMAT) != 0 {
+        nvn_format_info(view_shadow.format as i32).vk_fmt
+    } else {
+        tex.vk_format
+    };
+    let view_fmt_info = if (view_shadow.flags & kanso_vk::nvn_shadow::OVK_VIEW_HAS_FORMAT) != 0 {
+        nvn_format_info(view_shadow.format as i32)
+    } else {
+        nvn_format_info(tex.format)
+    };
+    let view_storage_feat = format_supports_storage(eff_fmt);
+    let (_, _, _, layers, mips) = vk_tex_dims(tex);
+
+    let plan = plan_tex_slot_view(
+        tex.target as u8,
+        tex.depth,
+        mips as i32,
+        layers as i32,
+        tex.swizzle,
+        tex.depth_stencil_mode,
+        view_fmt_info.is_depth,
+        view_fmt_info.is_stencil,
+        view_fmt_info.is_compressed,
+        tex.vk_storage_ok,
+        &view_shadow,
+        view_storage_feat,
+    );
+
+    let mut usage = VK_IMAGE_USAGE_TRANSFER_SRC_BIT
+        | VK_IMAGE_USAGE_TRANSFER_DST_BIT
+        | VK_IMAGE_USAGE_SAMPLED_BIT;
+    if plan.storage_ok {
+        usage |= VK_IMAGE_USAGE_STORAGE_BIT;
+    }
+    let vuci = VkImageViewUsageCreateInfo {
+        sType: VK_STRUCTURE_TYPE_IMAGE_VIEW_USAGE_CREATE_INFO,
+        pNext: null(),
+        usage,
+    };
+    let aspect = if view_fmt_info.is_depth {
+        if plan.depth_stencil_mode == 1 && view_fmt_info.is_stencil {
+            VK_IMAGE_ASPECT_STENCIL_BIT
+        } else {
+            VK_IMAGE_ASPECT_DEPTH_BIT
+        }
+    } else {
+        VK_IMAGE_ASPECT_COLOR_BIT
+    };
+    let ivci = VkImageViewCreateInfo {
+        sType: VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
+        pNext: &vuci as *const _ as *const c_void,
+        flags: 0,
+        image: tex.vk_img,
+        viewType: plan.view_type as u32,
+        format: if eff_fmt != 0 { eff_fmt } else { tex.vk_format },
+        components: VkComponentMapping {
+            r: nvn_swizzle_to_vk(plan.swizzle[0]),
+            g: nvn_swizzle_to_vk(plan.swizzle[1]),
+            b: nvn_swizzle_to_vk(plan.swizzle[2]),
+            a: nvn_swizzle_to_vk(plan.swizzle[3]),
+        },
+        subresourceRange: VkImageSubresourceRange {
+            aspectMask: aspect,
+            baseMipLevel: plan.base_mip_level,
+            levelCount: plan.level_count,
+            baseArrayLayer: plan.base_array_layer,
+            layerCount: plan.layer_count,
+        },
+    };
+    let mut vk_view = VK_NULL_HANDLE;
+    set_ovk_abort_ctx_fmt(format_args!(
+        "vkCreateImageView(slot) vt={} fmt={:#x}",
+        ivci.viewType, ivci.format
+    ));
+    let rc_slotv = vkCreateImageView(dev, &ivci, null(), &mut vk_view);
+    clear_ovk_abort_ctx();
+    if rc_slotv == VK_SUCCESS && vk_view != VK_NULL_HANDLE {
+        let mut tbl = NVN_TABLES.lock();
+        if let Some(s) = tbl.tex_slots.get_mut(slot_idx) {
+            s.vk_view = vk_view;
+            s.vk_storage_ok = plan.storage_ok;
+        }
+        (vk_view, plan.storage_ok)
+    } else {
+        (tex.vk_sample_view, false)
+    }
+}
+
+pub(crate) unsafe fn destroy_slot_view_locked(slot_idx: usize) {
+    let dev = OVK_VK.lock().dev;
+    let old_view = {
+        let mut tbl = NVN_TABLES.lock();
+        let Some(s) = tbl.tex_slots.get_mut(slot_idx) else {
+            return;
+        };
+        let v = s.vk_view;
+        s.vk_view = VK_NULL_HANDLE;
+        s.vk_storage_ok = false;
+        v
+    };
+    if old_view != VK_NULL_HANDLE && !dev.is_null() {
+        invalidate_fbs_for_view_locked(old_view);
+        vkDestroyImageView(dev, old_view, null());
+    }
+}
+
+/// Destroys Vulkan resources for `t`. Caller MUST hold `WORK_LOCK` (drained) and `SHIM_LOCK`.
+pub(crate) unsafe fn destroy_texture_work_locked(t: *mut OunceTexture) {
+    if t.is_null() {
+        return;
+    }
+    let tex = &mut *t;
+    // A texture buffer has a buffer view and no image.
+    if !tex.vk_created && tex.vk_buf_view == VK_NULL_HANDLE {
+        return;
+    }
+    let dev = OVK_VK.lock().dev;
+    if !dev.is_null() {
+        for &(_, _, sv) in &tex.slice_views {
+            if sv != VK_NULL_HANDLE {
+                invalidate_fbs_for_view_locked(sv);
+                vkDestroyImageView(dev, sv, null());
+            }
+        }
+        tex.slice_views.clear();
+        if tex.vk_rt_view != VK_NULL_HANDLE && tex.vk_rt_view != tex.vk_sample_view {
+            invalidate_fbs_for_view_locked(tex.vk_rt_view);
+            vkDestroyImageView(dev, tex.vk_rt_view, null());
+        }
+        if tex.vk_view != VK_NULL_HANDLE && tex.vk_view != tex.vk_sample_view {
+            invalidate_fbs_for_view_locked(tex.vk_view);
+            vkDestroyImageView(dev, tex.vk_view, null());
+        }
+        if tex.vk_sample_view != VK_NULL_HANDLE {
+            invalidate_fbs_for_view_locked(tex.vk_sample_view);
+            vkDestroyImageView(dev, tex.vk_sample_view, null());
+        }
+        if tex.vk_img != VK_NULL_HANDLE {
+            vkDestroyImage(dev, tex.vk_img, null());
+        }
+        if tex.vk_buf_view != VK_NULL_HANDLE {
+            vkDestroyBufferView(dev, tex.vk_buf_view, null());
+        }
+        if tex.vk_mem != VK_NULL_HANDLE {
+            mem_free_image_locked(
+                tex.vk_slab_idx,
+                tex.vk_mem,
+                tex.vk_slab_off,
+                tex.vk_slab_size,
+            );
+        }
+    }
+    tex.vk_img = VK_NULL_HANDLE;
+    tex.vk_mem = VK_NULL_HANDLE;
+    tex.vk_sample_view = VK_NULL_HANDLE;
+    tex.vk_view = VK_NULL_HANDLE;
+    tex.vk_rt_view = VK_NULL_HANDLE;
+    tex.vk_buf_view = VK_NULL_HANDLE;
+    tex.vk_buf_view_fmt = 0;
+    tex.vk_created = false;
+    tex.vk_slab_idx = -1;
+}
+
+/// The buffer views of texture buffers the game gave up, until no frame in flight can use them.
+static RETIRED_BUF_VIEWS: SpinLock<RetireList<VkBufferView, RETIRED_BUF_VIEWS_MAX>> =
+    SpinLock::new_ranked(RetireList::new(), "RETIRED_BUF_VIEWS", 36);
+const RETIRED_BUF_VIEWS_MAX: usize = 1024;
+
+/// Destroys the retired buffer views that no frame in flight can use. The caller holds the shim lock.
+unsafe fn destroy_free_buf_views_locked() {
+    let dev = OVK_VK.lock().dev;
+    loop {
+        let Some(view) = RETIRED_BUF_VIEWS.lock().pop_free() else {
+            return;
+        };
+        if !dev.is_null() && view != VK_NULL_HANDLE {
+            vkDestroyBufferView(dev, view, null());
+        }
+    }
+}
+
+/// Frame slot `slot` has completed: the buffer views that waited only for it are destroyed. The caller holds the
+/// shim lock.
+pub(crate) unsafe fn retired_buf_views_slot_done_locked(slot: usize) {
+    RETIRED_BUF_VIEWS.lock().slot_done(slot);
+    destroy_free_buf_views_locked();
+}
+
+/// The GPU has no work left and no command buffer is being recorded: all retired buffer views are destroyed.
+/// The caller holds the shim lock.
+pub(crate) unsafe fn retired_buf_views_all_done_locked() {
+    RETIRED_BUF_VIEWS.lock().all_done();
+    destroy_free_buf_views_locked();
+}
+
+/// Takes the buffer view of texture buffer `t` away and keeps it until no frame in flight can use it. `false`
+/// when the list is full: the view is still in `t`.
+unsafe fn retire_buf_view(t: *mut OunceTexture) -> bool {
+    let view = (*t).vk_buf_view;
+    if view == VK_NULL_HANDLE {
+        return true;
+    }
+    let all = RetireList::<VkBufferView, RETIRED_BUF_VIEWS_MAX>::all_slots(OVK_FIF);
+    if !RETIRED_BUF_VIEWS.lock().retire(view, all) {
+        return false;
+    }
+    (*t).vk_buf_view = VK_NULL_HANDLE;
+    (*t).vk_buf_view_fmt = 0;
+    true
+}
+
+pub(crate) unsafe fn destroy_texture(t: *mut OunceTexture) {
+    if t.is_null() {
+        return;
+    }
+    // A texture buffer has only a buffer view. A game can make one anew for each draw, so this does not wait
+    // for the GPU.
+    if !(*t).vk_created && retire_buf_view(t) {
+        return;
+    }
+    work_lock();
+    work_drain_unlocked();
+    let guard = kanso_shims_tls_enter();
+    destroy_texture_work_locked(t);
+    kanso_shims_tls_exit(guard);
+    work_unlock();
+}
+
+/// For the texture trace: how many of the first bytes (at most 64 KiB) of a texture's guest storage are 0 and
+/// 0xFF, and a hash of them. Says whether the storage had pixels when the loader read it.
+unsafe fn storage_summary(addr: u64) -> (usize, usize, usize, u32) {
+    let mut avail = 0usize;
+    let p = ovk_cpu_ptr_range(addr, &mut avail);
+    if p.is_null() {
+        return (0, 0, 0, 0);
+    }
+    let bytes = core::slice::from_raw_parts(p, avail.min(64 * 1024));
+    let mut zeros = 0;
+    let mut ones = 0;
+    let mut hash = 0x811c_9dc5u32;
+    for &b in bytes {
+        zeros += usize::from(b == 0);
+        ones += usize::from(b == 0xFF);
+        hash = (hash ^ u32::from(b)).wrapping_mul(0x0100_0193);
+    }
+    (bytes.len(), zeros, ones, hash)
+}
+
+pub(crate) unsafe fn upload_from_pool_locked(sc: &mut OvkSubmitCtx, t: *mut OunceTexture) {
+    if t.is_null() || !(*t).content_dirty || (*t).pool.is_null() || !(*(*t).pool).in_use {
+        return;
+    }
+    let tex = &mut *t;
+    if !ensure_texture_locked(t) {
+        return;
+    }
+    let desc = tex.to_desc();
+    let pool_gpu = (*tex.pool).gpu_base;
+    let base_addr = pool_gpu.wrapping_add(tex.pool_offset as u64);
+    if crate::tracechan::enabled(kanso_vk::trace_chan::Channel::Texture) {
+        let (n, zeros, ones, hash) = storage_summary(base_addr);
+        crate::trace_locked!(
+            kanso_vk::trace_chan::Channel::Texture,
+            "upload key=0x{:x} fmt=0x{:x} {}x{}x{} lv={} storage=0x{:x}: first {} bytes zero={} ff={} hash={:08x}",
+            tex.key_obj,
+            tex.format,
+            tex.width,
+            tex.height,
+            tex.depth,
+            tex.levels,
+            base_addr,
+            n,
+            zeros,
+            ones,
+            hash
+        );
+    }
+
+    let (img_type, _) = nvn_target_to_vk_image_type(tex.target);
+    let (vk_w, vk_h, z_slices, layers, mips) = vk_tex_dims(tex);
+
+    let target_layout = if tex.vk_storage_ok {
+        VK_IMAGE_LAYOUT_GENERAL
+    } else {
+        VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL
+    };
+
+    cmd_barrier_image(
+        sc.cmd,
+        tex.vk_img,
+        tex.vk_aspect,
+        mips,
+        layers,
+        tex.vk_layout,
+        VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+    );
+
+    let mut copied_any = false;
+    if tex.target == 10 {
+        let bpp = tex.bpp.max(1) as usize;
+        let total_2d = (vk_w as usize)
+            .saturating_mul(vk_h as usize)
+            .saturating_mul(bpp);
+        let elem_bytes = (tex.width.max(1) as usize)
+            .saturating_mul(bpp)
+            .min(total_2d);
+        let mut avail = 0usize;
+        let src_ptr = ovk_cpu_ptr_range(base_addr, &mut avail);
+        if !src_ptr.is_null() && avail > 0 && total_2d > 0 {
+            if let Some(off) = alloc_upload_sc_locked(Some(sc), total_2d, 256, null()) {
+                let up_base = upload_ptr_base();
+                if !up_base.is_null() {
+                    let src_slice = core::slice::from_raw_parts(src_ptr, avail);
+                    let dst_slice = core::slice::from_raw_parts_mut(up_base.add(off), total_2d);
+                    let n = avail.min(elem_bytes);
+                    dst_slice[..n].copy_from_slice(&src_slice[..n]);
+                    if n < total_2d {
+                        dst_slice[n..].fill(0);
+                    }
+                    let bic = VkBufferImageCopy {
+                        bufferOffset: off as u64,
+                        bufferRowLength: 0,
+                        bufferImageHeight: 0,
+                        imageSubresource: VkImageSubresourceLayers {
+                            aspectMask: VK_IMAGE_ASPECT_COLOR_BIT,
+                            mipLevel: 0,
+                            baseArrayLayer: 0,
+                            layerCount: 1,
+                        },
+                        imageOffset: VkOffset3D { x: 0, y: 0, z: 0 },
+                        imageExtent: VkExtent3D {
+                            width: vk_w,
+                            height: vk_h,
+                            depth: 1,
+                        },
+                    };
+                    set_ovk_abort_ctx("vkCmdCopyBufferToImage(pool_buf2d)");
+                    vkCmdCopyBufferToImage(
+                        sc.cmd,
+                        upload_buf_handle(),
+                        tex.vk_img,
+                        VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                        1,
+                        &bic,
+                    );
+                    clear_ovk_abort_ctx();
+                    copied_any = true;
+                }
+            }
+        }
+    } else {
+        let is_virt = (*tex.pool).is_virtual;
+        let is_linear = (tex.flags & kanso_vk::nvn_shadow::OVK_TEX_FLAG_LINEAR) != 0;
+        let mut scratch = alloc::vec::Vec::new();
+        for mip in 0..mips {
+            for lay in 0..layers {
+                let Some(geom) = tex_level_geom_layer(&desc, mip, lay) else {
+                    continue;
+                };
+                let addr = base_addr.wrapping_add(geom.base_offset as u64);
+                let pitch = geom.row_bytes.max(1) as usize;
+                let level_slices = geom.slices.max(1) as usize;
+                let lin_bytes = geom.linear_bytes.max(
+                    pitch
+                        .saturating_mul(geom.rows.max(1) as usize)
+                        .saturating_mul(level_slices),
+                );
+                let geom_rel = OvkLevelGeom {
+                    base_offset: 0,
+                    ..geom
+                };
+
+                let src_slice: &[u8] = if is_virt {
+                    let need_src = if is_linear {
+                        lin_bytes
+                    } else {
+                        level_swizzled_bytes(&geom).max(lin_bytes)
+                    };
+                    if need_src == 0 {
+                        continue;
+                    }
+                    scratch.resize(need_src, 0);
+                    if !with_global_vspace(|vs| vs.gather_bytes(addr, &mut scratch)) {
+                        continue;
+                    }
+                    &scratch
+                } else {
+                    let mut avail = 0usize;
+                    let src_ptr = ovk_cpu_ptr_range(addr, &mut avail);
+                    if src_ptr.is_null() || avail == 0 {
+                        continue;
+                    }
+                    core::slice::from_raw_parts(src_ptr, avail)
+                };
+
+                if let Some(off) = alloc_upload_sc_locked(Some(sc), lin_bytes, lin_bytes, null()) {
+                    let up_base = upload_ptr_base();
+                    if !up_base.is_null() {
+                        let dst_slice =
+                            core::slice::from_raw_parts_mut(up_base.add(off), lin_bytes);
+                        let ok = if is_linear {
+                            let n = src_slice.len().min(lin_bytes);
+                            dst_slice[..n].copy_from_slice(&src_slice[..n]);
+                            true
+                        } else {
+                            deswizzle_level_tegra(&geom_rel, src_slice, dst_slice, pitch)
+                        };
+                        if ok {
+                            let bic = VkBufferImageCopy {
+                                bufferOffset: off as u64,
+                                bufferRowLength: 0,
+                                bufferImageHeight: 0,
+                                imageSubresource: VkImageSubresourceLayers {
+                                    aspectMask: if tex.is_depth {
+                                        VK_IMAGE_ASPECT_DEPTH_BIT
+                                    } else {
+                                        VK_IMAGE_ASPECT_COLOR_BIT
+                                    },
+                                    mipLevel: mip,
+                                    baseArrayLayer: lay,
+                                    layerCount: 1,
+                                },
+                                imageOffset: VkOffset3D { x: 0, y: 0, z: 0 },
+                                imageExtent: VkExtent3D {
+                                    width: (vk_w >> mip).max(1),
+                                    height: if img_type == VK_IMAGE_TYPE_1D {
+                                        1
+                                    } else {
+                                        (vk_h >> mip).max(1)
+                                    },
+                                    depth: (z_slices >> mip).max(1),
+                                },
+                            };
+                            set_ovk_abort_ctx(if is_virt {
+                                "vkCmdCopyBufferToImage(pool_v)"
+                            } else {
+                                "vkCmdCopyBufferToImage(pool)"
+                            });
+                            vkCmdCopyBufferToImage(
+                                sc.cmd,
+                                upload_buf_handle(),
+                                tex.vk_img,
+                                VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                                1,
+                                &bic,
+                            );
+                            clear_ovk_abort_ctx();
+                            copied_any = true;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    cmd_barrier_image(
+        sc.cmd,
+        tex.vk_img,
+        tex.vk_aspect,
+        mips,
+        layers,
+        VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+        target_layout,
+    );
+    tex.vk_layout = target_layout;
+    if copied_any {
+        tex.content_dirty = false;
+    }
+}
+
+pub(crate) unsafe fn upload_packaged_locked(t: *mut OunceTexture) {
+    if t.is_null() || (*t).packaged_data.is_null() {
+        return;
+    }
+    work_lock();
+    let slot = work_acquire_slot_unlocked();
+    let guard = kanso_shims_tls_enter();
+    if ensure_texture_locked(t) {
+        let tex = &mut *t;
+        let (img_type, _) = nvn_target_to_vk_image_type(tex.target);
+        let layers = tex_layer_count(tex);
+        let cmd = begin_work_cmd_locked(slot);
+        let desc = tex.to_desc();
+        if let Some(geom) = tex_level_geom_layer(&desc, 0, 0) {
+            let pitch = geom.row_bytes.max(1) as usize;
+            let lin_bytes = geom.linear_bytes.max(pitch * (geom.rows.max(1) as usize));
+            if let Some(off) = alloc_upload_locked(lin_bytes, 16, null()) {
+                let up_base = upload_ptr_base();
+                if !up_base.is_null() {
+                    let src = core::slice::from_raw_parts(tex.packaged_data, lin_bytes);
+                    let dst = core::slice::from_raw_parts_mut(up_base.add(off), lin_bytes);
+                    let _ = deswizzle_level_tegra(&geom, src, dst, pitch);
+                    cmd_barrier_image(
+                        cmd,
+                        tex.vk_img,
+                        tex.vk_aspect,
+                        tex.levels.max(1) as u32,
+                        layers,
+                        tex.vk_layout,
+                        VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                    );
+                    let bic = VkBufferImageCopy {
+                        bufferOffset: off as u64,
+                        bufferRowLength: 0,
+                        bufferImageHeight: 0,
+                        imageSubresource: VkImageSubresourceLayers {
+                            aspectMask: VK_IMAGE_ASPECT_COLOR_BIT,
+                            mipLevel: 0,
+                            baseArrayLayer: 0,
+                            layerCount: 1,
+                        },
+                        imageOffset: VkOffset3D { x: 0, y: 0, z: 0 },
+                        imageExtent: VkExtent3D {
+                            width: tex.width.max(1) as u32,
+                            height: if img_type == VK_IMAGE_TYPE_1D {
+                                1
+                            } else {
+                                tex.height.max(1) as u32
+                            },
+                            depth: if img_type == VK_IMAGE_TYPE_3D {
+                                tex.depth.max(1) as u32
+                            } else {
+                                1
+                            },
+                        },
+                    };
+                    set_ovk_abort_ctx("vkCmdCopyBufferToImage(pkg_all)");
+                    vkCmdCopyBufferToImage(
+                        cmd,
+                        upload_buf_handle(),
+                        tex.vk_img,
+                        VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                        1,
+                        &bic,
+                    );
+                    clear_ovk_abort_ctx();
+                    let dst_lay = if tex.vk_storage_ok {
+                        VK_IMAGE_LAYOUT_GENERAL
+                    } else {
+                        VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL
+                    };
+                    cmd_barrier_image(
+                        cmd,
+                        tex.vk_img,
+                        tex.vk_aspect,
+                        tex.levels.max(1) as u32,
+                        layers,
+                        VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                        dst_lay,
+                    );
+                    tex.vk_layout = dst_lay;
+                    tex.content_dirty = false;
+                }
+            }
+        }
+        submit_work_cmd_sync_locked(slot);
+    }
+    kanso_shims_tls_exit(guard);
+    work_unlock();
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) unsafe fn upload_immediate_locked(
+    t: *mut OunceTexture,
+    mip: i32,
+    layer: i32,
+    x: i32,
+    y: i32,
+    z: i32,
+    w: i32,
+    h: i32,
+    d: i32,
+    data: *const u8,
+    row_stride: usize,
+) {
+    if t.is_null() || data.is_null() || w <= 0 || h <= 0 {
+        return;
+    }
+    work_lock();
+    let slot = work_acquire_slot_unlocked();
+    let guard = kanso_shims_tls_enter();
+    if ensure_texture_locked(t) {
+        let tex = &mut *t;
+        let (img_type, _) = nvn_target_to_vk_image_type(tex.target);
+        let layers = tex_layer_count(tex);
+        let bpp = tex.bpp.max(1) as usize;
+        let row_bytes = (w as usize) * bpp;
+        let pitch = if row_stride > 0 {
+            row_stride
+        } else {
+            row_bytes
+        };
+        let total_bytes = row_bytes * (h as usize) * (d.max(1) as usize);
+        if let Some(off) = alloc_upload_locked(total_bytes, 16, null()) {
+            let up = upload_ptr_base();
+            if !up.is_null() {
+                for row in 0..(h as usize * d.max(1) as usize) {
+                    core::ptr::copy_nonoverlapping(
+                        data.add(row * pitch),
+                        up.add(off + row * row_bytes),
+                        row_bytes,
+                    );
+                }
+                let cmd = begin_work_cmd_locked(slot);
+                let prev = tex.vk_layout;
+                cmd_barrier_image(
+                    cmd,
+                    tex.vk_img,
+                    tex.vk_aspect,
+                    tex.levels.max(1) as u32,
+                    layers,
+                    prev,
+                    VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                );
+                let bic = VkBufferImageCopy {
+                    bufferOffset: off as u64,
+                    bufferRowLength: 0,
+                    bufferImageHeight: 0,
+                    imageSubresource: VkImageSubresourceLayers {
+                        aspectMask: VK_IMAGE_ASPECT_COLOR_BIT,
+                        mipLevel: mip.max(0) as u32,
+                        baseArrayLayer: layer.max(0) as u32,
+                        layerCount: 1,
+                    },
+                    imageOffset: VkOffset3D {
+                        x,
+                        y: if img_type == VK_IMAGE_TYPE_1D { 0 } else { y },
+                        z: if img_type == VK_IMAGE_TYPE_3D { z } else { 0 },
+                    },
+                    imageExtent: VkExtent3D {
+                        width: w as u32,
+                        height: if img_type == VK_IMAGE_TYPE_1D {
+                            1
+                        } else {
+                            h as u32
+                        },
+                        depth: if img_type == VK_IMAGE_TYPE_3D {
+                            d.max(1) as u32
+                        } else {
+                            1
+                        },
+                    },
+                };
+                set_ovk_abort_ctx("vkCmdCopyBufferToImage(pkg_sub)");
+                vkCmdCopyBufferToImage(
+                    cmd,
+                    upload_buf_handle(),
+                    tex.vk_img,
+                    VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                    1,
+                    &bic,
+                );
+                clear_ovk_abort_ctx();
+                let dst_lay = if tex.vk_storage_ok {
+                    VK_IMAGE_LAYOUT_GENERAL
+                } else {
+                    VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL
+                };
+                cmd_barrier_image(
+                    cmd,
+                    tex.vk_img,
+                    tex.vk_aspect,
+                    tex.levels.max(1) as u32,
+                    layers,
+                    VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                    dst_lay,
+                );
+                tex.vk_layout = dst_lay;
+                tex.content_dirty = false;
+                submit_work_cmd_sync_locked(slot);
+            }
+        }
+    }
+    kanso_shims_tls_exit(guard);
+    work_unlock();
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) unsafe fn readback_immediate_locked(
+    t: *mut OunceTexture,
+    mip: i32,
+    layer: i32,
+    x: i32,
+    y: i32,
+    z: i32,
+    w: i32,
+    h: i32,
+    d: i32,
+    out_data: *mut u8,
+    row_stride: usize,
+) {
+    if t.is_null() || out_data.is_null() || w <= 0 || h <= 0 {
+        return;
+    }
+    work_lock();
+    work_drain_unlocked();
+    let guard = kanso_shims_tls_enter();
+    let tex = &mut *t;
+    let (img_type, _) = nvn_target_to_vk_image_type(tex.target);
+    let layers = tex_layer_count(tex);
+    let bpp = tex.bpp.max(1) as usize;
+    let row_bytes = (w as usize) * bpp;
+    let total = row_bytes * (h as usize) * (d.max(1) as usize);
+    if let Some((cap_ptr, cap_buf)) = ensure_cap_buffer_locked(total) {
+        let cmd = begin_work_cmd_locked(0);
+        let prev = tex.vk_layout;
+        cmd_barrier_image(
+            cmd,
+            tex.vk_img,
+            tex.vk_aspect,
+            tex.levels.max(1) as u32,
+            layers,
+            prev,
+            VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+        );
+        let bic = VkBufferImageCopy {
+            bufferOffset: 0,
+            bufferRowLength: 0,
+            bufferImageHeight: 0,
+            imageSubresource: VkImageSubresourceLayers {
+                aspectMask: VK_IMAGE_ASPECT_COLOR_BIT,
+                mipLevel: mip.max(0) as u32,
+                baseArrayLayer: layer.max(0) as u32,
+                layerCount: 1,
+            },
+            imageOffset: VkOffset3D {
+                x,
+                y: if img_type == VK_IMAGE_TYPE_1D { 0 } else { y },
+                z: if img_type == VK_IMAGE_TYPE_3D { z } else { 0 },
+            },
+            imageExtent: VkExtent3D {
+                width: w as u32,
+                height: if img_type == VK_IMAGE_TYPE_1D {
+                    1
+                } else {
+                    h as u32
+                },
+                depth: if img_type == VK_IMAGE_TYPE_3D {
+                    d.max(1) as u32
+                } else {
+                    1
+                },
+            },
+        };
+        set_ovk_abort_ctx("vkCmdCopyImageToBuffer(readback)");
+        vkCmdCopyImageToBuffer(
+            cmd,
+            tex.vk_img,
+            VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+            cap_buf,
+            1,
+            &bic,
+        );
+        clear_ovk_abort_ctx();
+        let dst_lay = if prev == VK_IMAGE_LAYOUT_UNDEFINED {
+            VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL
+        } else {
+            prev
+        };
+        cmd_barrier_image(
+            cmd,
+            tex.vk_img,
+            tex.vk_aspect,
+            tex.levels.max(1) as u32,
+            layers,
+            VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+            dst_lay,
+        );
+        tex.vk_layout = dst_lay;
+        submit_work_cmd_sync_locked(0);
+        let pitch = if row_stride > 0 {
+            row_stride
+        } else {
+            row_bytes
+        };
+        for row in 0..(h as usize * d.max(1) as usize) {
+            core::ptr::copy_nonoverlapping(
+                cap_ptr.add(row * row_bytes),
+                out_data.add(row * pitch),
+                row_bytes,
+            );
+        }
+    }
+    kanso_shims_tls_exit(guard);
+    work_unlock();
+}
+
+#[allow(clippy::too_many_arguments)]
+unsafe fn copy_tex_to_tex_record_ops(
+    cmd: VkCommandBuffer,
+    src: *mut OunceTexture,
+    dst: *mut OunceTexture,
+    src_mip: u32,
+    dst_mip: u32,
+    plan: &crate::ovk_vk::replay::CopyTexToTexPlan,
+    barrier_fn: unsafe fn(
+        VkCommandBuffer,
+        VkImage,
+        VkImageAspectFlags,
+        u32,
+        u32,
+        VkImageLayout,
+        VkImageLayout,
+    ),
+    copy_fn: unsafe fn(
+        VkCommandBuffer,
+        VkImage,
+        VkImageLayout,
+        VkImage,
+        VkImageLayout,
+        u32,
+        *const VkImageCopy,
+    ),
+) {
+    if core::ptr::eq(src, dst) {
+        let t = &mut *src;
+        let layers = tex_layer_count(t);
+        let prev = t.vk_layout;
+        let aspect = if t.is_depth {
+            VK_IMAGE_ASPECT_DEPTH_BIT
+        } else {
+            VK_IMAGE_ASPECT_COLOR_BIT
+        };
+        barrier_fn(
+            cmd,
+            t.vk_img,
+            t.vk_aspect,
+            t.levels.max(1) as u32,
+            layers,
+            prev,
+            VK_IMAGE_LAYOUT_GENERAL,
+        );
+        let region = VkImageCopy {
+            srcSubresource: VkImageSubresourceLayers {
+                aspectMask: aspect,
+                mipLevel: src_mip,
+                baseArrayLayer: plan.src_base_layer,
+                layerCount: plan.layer_count,
+            },
+            srcOffset: VkOffset3D {
+                x: plan.src_offset[0],
+                y: plan.src_offset[1],
+                z: plan.src_offset[2],
+            },
+            dstSubresource: VkImageSubresourceLayers {
+                aspectMask: aspect,
+                mipLevel: dst_mip,
+                baseArrayLayer: plan.dst_base_layer,
+                layerCount: plan.layer_count,
+            },
+            dstOffset: VkOffset3D {
+                x: plan.dst_offset[0],
+                y: plan.dst_offset[1],
+                z: plan.dst_offset[2],
+            },
+            extent: VkExtent3D {
+                width: plan.extent[0].max(1),
+                height: plan.extent[1].max(1),
+                depth: plan.extent[2].max(1),
+            },
+        };
+        copy_fn(
+            cmd,
+            t.vk_img,
+            VK_IMAGE_LAYOUT_GENERAL,
+            t.vk_img,
+            VK_IMAGE_LAYOUT_GENERAL,
+            1,
+            &region,
+        );
+        let back = if t.vk_storage_ok {
+            VK_IMAGE_LAYOUT_GENERAL
+        } else if prev == VK_IMAGE_LAYOUT_UNDEFINED {
+            VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL
+        } else {
+            prev
+        };
+        barrier_fn(
+            cmd,
+            t.vk_img,
+            t.vk_aspect,
+            t.levels.max(1) as u32,
+            layers,
+            VK_IMAGE_LAYOUT_GENERAL,
+            back,
+        );
+        t.vk_layout = back;
+        t.content_dirty = false;
+        return;
+    }
+
+    let st = &mut *src;
+    let dt = &mut *dst;
+    let st_layers = tex_layer_count(st);
+    let dt_layers = tex_layer_count(dt);
+    let st_prev = st.vk_layout;
+    let dt_prev = dt.vk_layout;
+    barrier_fn(
+        cmd,
+        st.vk_img,
+        st.vk_aspect,
+        st.levels.max(1) as u32,
+        st_layers,
+        st_prev,
+        VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+    );
+    barrier_fn(
+        cmd,
+        dt.vk_img,
+        dt.vk_aspect,
+        dt.levels.max(1) as u32,
+        dt_layers,
+        dt_prev,
+        VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+    );
+    let region = VkImageCopy {
+        srcSubresource: VkImageSubresourceLayers {
+            aspectMask: if st.is_depth {
+                VK_IMAGE_ASPECT_DEPTH_BIT
+            } else {
+                VK_IMAGE_ASPECT_COLOR_BIT
+            },
+            mipLevel: src_mip,
+            baseArrayLayer: plan.src_base_layer,
+            layerCount: plan.layer_count,
+        },
+        srcOffset: VkOffset3D {
+            x: plan.src_offset[0],
+            y: plan.src_offset[1],
+            z: plan.src_offset[2],
+        },
+        dstSubresource: VkImageSubresourceLayers {
+            aspectMask: if dt.is_depth {
+                VK_IMAGE_ASPECT_DEPTH_BIT
+            } else {
+                VK_IMAGE_ASPECT_COLOR_BIT
+            },
+            mipLevel: dst_mip,
+            baseArrayLayer: plan.dst_base_layer,
+            layerCount: plan.layer_count,
+        },
+        dstOffset: VkOffset3D {
+            x: plan.dst_offset[0],
+            y: plan.dst_offset[1],
+            z: plan.dst_offset[2],
+        },
+        extent: VkExtent3D {
+            width: plan.extent[0].max(1),
+            height: plan.extent[1].max(1),
+            depth: plan.extent[2].max(1),
+        },
+    };
+    copy_fn(
+        cmd,
+        st.vk_img,
+        VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+        dt.vk_img,
+        VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+        1,
+        &region,
+    );
+    let st_back = if st_prev == VK_IMAGE_LAYOUT_UNDEFINED {
+        VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL
+    } else {
+        st_prev
+    };
+    let dt_back = if dt.vk_storage_ok {
+        VK_IMAGE_LAYOUT_GENERAL
+    } else {
+        VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL
+    };
+    barrier_fn(
+        cmd,
+        st.vk_img,
+        st.vk_aspect,
+        st.levels.max(1) as u32,
+        st_layers,
+        VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+        st_back,
+    );
+    barrier_fn(
+        cmd,
+        dt.vk_img,
+        dt.vk_aspect,
+        dt.levels.max(1) as u32,
+        dt_layers,
+        VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+        dt_back,
+    );
+    st.vk_layout = st_back;
+    dt.vk_layout = dt_back;
+    dt.content_dirty = false;
+}
+
+pub(crate) unsafe fn cmd_copy_tex_to_tex_locked(
+    sc: &mut OvkSubmitCtx,
+    src: *mut OunceTexture,
+    dst: *mut OunceTexture,
+    src_mip: u32,
+    dst_mip: u32,
+    plan: &crate::ovk_vk::replay::CopyTexToTexPlan,
+) {
+    if src.is_null() || dst.is_null() {
+        return;
+    }
+    if !ensure_texture_locked(src) || !ensure_texture_locked(dst) {
+        return;
+    }
+    if (*src).content_dirty {
+        upload_from_pool_locked(sc, src);
+    }
+    unsafe fn live_copy(
+        cmd: VkCommandBuffer,
+        src_img: VkImage,
+        src_layout: VkImageLayout,
+        dst_img: VkImage,
+        dst_layout: VkImageLayout,
+        count: u32,
+        regions: *const VkImageCopy,
+    ) {
+        set_ovk_abort_ctx("vkCmdCopyImage");
+        vkCmdCopyImage(
+            cmd, src_img, src_layout, dst_img, dst_layout, count, regions,
+        );
+        clear_ovk_abort_ctx();
+    }
+    copy_tex_to_tex_record_ops(
+        sc.cmd,
+        src,
+        dst,
+        src_mip,
+        dst_mip,
+        plan,
+        cmd_barrier_image,
+        live_copy,
+    );
+    let _ = (vec![0u8; 0], log_rust_locked);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn nvn_texture_targets_and_layer_counts_match_abi() {
+        let mut t = OunceTexture {
+            width: 64,
+            height: 12,
+            depth: 5,
+            target: 0,
+            ..OunceTexture::default()
+        };
+        assert_eq!(nvn_target_to_vk_image_type(0), (VK_IMAGE_TYPE_1D, false));
+        assert_eq!(nvn_target_to_vk_view_type(0), VK_IMAGE_VIEW_TYPE_1D);
+        assert_eq!(tex_layer_count(&t), 1);
+
+        // 1 = 2D
+        t.target = 1;
+        assert_eq!(nvn_target_to_vk_image_type(1), (VK_IMAGE_TYPE_2D, false));
+        assert_eq!(nvn_target_to_vk_view_type(1), VK_IMAGE_VIEW_TYPE_2D);
+        assert_eq!(tex_layer_count(&t), 1);
+
+        // 2 = 3D
+        t.target = 2;
+        assert_eq!(nvn_target_to_vk_image_type(2), (VK_IMAGE_TYPE_3D, false));
+        assert_eq!(nvn_target_to_vk_view_type(2), VK_IMAGE_VIEW_TYPE_3D);
+        assert_eq!(tex_layer_count(&t), 1);
+
+        // 3 = 1D_ARRAY (layers stored in height)
+        t.target = 3;
+        assert_eq!(nvn_target_to_vk_image_type(3), (VK_IMAGE_TYPE_1D, true));
+        assert_eq!(nvn_target_to_vk_view_type(3), VK_IMAGE_VIEW_TYPE_1D_ARRAY);
+        assert_eq!(tex_layer_count(&t), 12);
+
+        // 4 = 2D_ARRAY
+        t.target = 4;
+        assert_eq!(nvn_target_to_vk_image_type(4), (VK_IMAGE_TYPE_2D, true));
+        assert_eq!(nvn_target_to_vk_view_type(4), VK_IMAGE_VIEW_TYPE_2D_ARRAY);
+        assert_eq!(tex_layer_count(&t), 5);
+
+        // 5 = 2D_MS
+        t.target = 5;
+        assert_eq!(nvn_target_to_vk_image_type(5), (VK_IMAGE_TYPE_2D, false));
+        assert_eq!(nvn_target_to_vk_view_type(5), VK_IMAGE_VIEW_TYPE_2D);
+        assert_eq!(tex_layer_count(&t), 1);
+
+        // 6 = 2D_MS_ARRAY
+        t.target = 6;
+        assert_eq!(nvn_target_to_vk_image_type(6), (VK_IMAGE_TYPE_2D, true));
+        assert_eq!(nvn_target_to_vk_view_type(6), VK_IMAGE_VIEW_TYPE_2D_ARRAY);
+        assert_eq!(tex_layer_count(&t), 5);
+
+        // 8 = CUBE
+        t.target = 8;
+        assert_eq!(nvn_target_to_vk_image_type(8), (VK_IMAGE_TYPE_2D, true));
+        assert_eq!(nvn_target_to_vk_view_type(8), VK_IMAGE_VIEW_TYPE_CUBE);
+        assert_eq!(tex_layer_count(&t), 6);
+
+        // 9 = CUBE_ARRAY
+        t.target = 9;
+        assert_eq!(nvn_target_to_vk_image_type(9), (VK_IMAGE_TYPE_2D, true));
+        assert_eq!(nvn_target_to_vk_view_type(9), VK_IMAGE_VIEW_TYPE_CUBE_ARRAY);
+        assert_eq!(tex_layer_count(&t), 6);
+        t.depth = 12;
+        assert_eq!(tex_layer_count(&t), 12);
+    }
+
+    #[test]
+    fn unviewed_slot_storage_ok_requires_identity_swizzle() {
+        let mut t = OunceTexture {
+            vk_storage_ok: true,
+            swizzle: [2, 3, 4, 5],
+            ..OunceTexture::default()
+        };
+        assert!(unviewed_slot_storage_ok(&t));
+
+        t.swizzle = [2, 3, 4, 2];
+        assert!(!unviewed_slot_storage_ok(&t));
+
+        t.swizzle = [2, 3, 4, 5];
+        t.vk_storage_ok = false;
+        assert!(!unviewed_slot_storage_ok(&t));
+    }
+
+    #[derive(Debug, PartialEq, Eq)]
+    enum CopyTraceEvent {
+        Barrier {
+            old: VkImageLayout,
+            new: VkImageLayout,
+        },
+        Copy {
+            src_layout: VkImageLayout,
+            dst_layout: VkImageLayout,
+        },
+    }
+
+    std::thread_local! {
+        static COPY_TRACE: core::cell::RefCell<alloc::vec::Vec<CopyTraceEvent>> =
+            const { core::cell::RefCell::new(alloc::vec::Vec::new()) };
+    }
+
+    unsafe fn trace_barrier(
+        _cmd: VkCommandBuffer,
+        _img: VkImage,
+        _aspect: VkImageAspectFlags,
+        _levels: u32,
+        _layers: u32,
+        old: VkImageLayout,
+        new: VkImageLayout,
+    ) {
+        if old != new {
+            COPY_TRACE.with(|c| c.borrow_mut().push(CopyTraceEvent::Barrier { old, new }));
+        }
+    }
+
+    unsafe fn trace_copy(
+        _cmd: VkCommandBuffer,
+        _src_img: VkImage,
+        src_layout: VkImageLayout,
+        _dst_img: VkImage,
+        dst_layout: VkImageLayout,
+        _count: u32,
+        _regions: *const VkImageCopy,
+    ) {
+        COPY_TRACE.with(|c| {
+            c.borrow_mut().push(CopyTraceEvent::Copy {
+                src_layout,
+                dst_layout,
+            })
+        });
+    }
+
+    #[test]
+    fn cmd_copy_tex_to_tex_self_copy_uses_single_general_roundtrip_without_aliasing() {
+        let mut tex = OunceTexture {
+            width: 64,
+            height: 64,
+            depth: 1,
+            levels: 4,
+            target: 1,
+            vk_img: 0x4097,
+            vk_aspect: VK_IMAGE_ASPECT_COLOR_BIT,
+            vk_layout: VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+            vk_storage_ok: false,
+            content_dirty: false,
+            ..OunceTexture::default()
+        };
+        let plan = crate::ovk_vk::replay::CopyTexToTexPlan {
+            src_base_layer: 0,
+            dst_base_layer: 0,
+            layer_count: 1,
+            src_offset: [0, 0, 0],
+            dst_offset: [0, 0, 0],
+            extent: [32, 32, 1],
+        };
+        let mut sc = OvkSubmitCtx::default();
+        sc.cmd = 0x1000usize as VkCommandBuffer;
+
+        // 1. Direct production call with src == dst (proves zero aliasing UB and coherent layout).
+        unsafe {
+            let ptr = &mut tex as *mut OunceTexture;
+            cmd_copy_tex_to_tex_locked(&mut sc, ptr, ptr, 0, 1, &plan);
+        }
+        assert_eq!(tex.vk_layout, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        assert!(!tex.content_dirty);
+
+        // 2. Exact barrier & VkCmdCopyImage layout sequence trace for src == dst.
+        COPY_TRACE.with(|c| c.borrow_mut().clear());
+        unsafe {
+            let ptr = &mut tex as *mut OunceTexture;
+            copy_tex_to_tex_record_ops(sc.cmd, ptr, ptr, 0, 1, &plan, trace_barrier, trace_copy);
+        }
+        let events = COPY_TRACE.with(|c| core::mem::take(&mut *c.borrow_mut()));
+        assert_eq!(
+            events,
+            vec![
+                CopyTraceEvent::Barrier {
+                    old: VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                    new: VK_IMAGE_LAYOUT_GENERAL,
+                },
+                CopyTraceEvent::Copy {
+                    src_layout: VK_IMAGE_LAYOUT_GENERAL,
+                    dst_layout: VK_IMAGE_LAYOUT_GENERAL,
+                },
+                CopyTraceEvent::Barrier {
+                    old: VK_IMAGE_LAYOUT_GENERAL,
+                    new: VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                },
+            ]
+        );
+
+        // 3. Self-copy when vk_storage_ok = true from UNDEFINED stays in GENERAL cleanly.
+        tex.vk_storage_ok = true;
+        tex.vk_layout = VK_IMAGE_LAYOUT_UNDEFINED;
+        unsafe {
+            let ptr = &mut tex as *mut OunceTexture;
+            copy_tex_to_tex_record_ops(sc.cmd, ptr, ptr, 0, 1, &plan, trace_barrier, trace_copy);
+        }
+        let events2 = COPY_TRACE.with(|c| core::mem::take(&mut *c.borrow_mut()));
+        assert_eq!(
+            events2,
+            vec![
+                CopyTraceEvent::Barrier {
+                    old: VK_IMAGE_LAYOUT_UNDEFINED,
+                    new: VK_IMAGE_LAYOUT_GENERAL,
+                },
+                CopyTraceEvent::Copy {
+                    src_layout: VK_IMAGE_LAYOUT_GENERAL,
+                    dst_layout: VK_IMAGE_LAYOUT_GENERAL,
+                },
+            ]
+        );
+        assert_eq!(tex.vk_layout, VK_IMAGE_LAYOUT_GENERAL);
+    }
+
+    #[test]
+    fn vk_tex_dims_folds_buffer_and_clamps_bounds() {
+        let buf = OunceTexture {
+            target: 10,
+            width: 300_000,
+            height: 1,
+            depth: 1,
+            levels: 4,
+            ..OunceTexture::default()
+        };
+        assert_eq!(vk_tex_dims(&buf), (16_384, 19, 1, 1, 1));
+
+        let small_buf = OunceTexture {
+            target: 10,
+            width: 1024,
+            levels: 3,
+            ..OunceTexture::default()
+        };
+        assert_eq!(vk_tex_dims(&small_buf), (1024, 1, 1, 1, 1));
+
+        let huge_3d = OunceTexture {
+            target: 2,
+            width: 4096,
+            height: 4096,
+            depth: 4096,
+            levels: 20,
+            ..OunceTexture::default()
+        };
+        assert_eq!(vk_tex_dims(&huge_3d), (2048, 2048, 2048, 1, 12));
+
+        let huge_2d = OunceTexture {
+            target: 4,
+            width: 32768,
+            height: 128,
+            depth: 8,
+            levels: 20,
+            ..OunceTexture::default()
+        };
+        assert_eq!(vk_tex_dims(&huge_2d), (16_384, 128, 1, 8, 15));
+    }
+
+    #[test]
+    fn deswizzle_sliced_mip1_uses_zeroed_base_offset() {
+        let t = OunceTexture {
+            target: 1,
+            width: 64,
+            height: 64,
+            depth: 1,
+            levels: 4,
+            format: 0x25,
+            ..OunceTexture::default()
+        };
+        let geom1 = tex_level_geom_layer(&t.to_desc(), 1, 0).expect("mip1");
+        assert!(geom1.base_offset > 0);
+        let swz_len = level_swizzled_bytes(&geom1);
+        assert!(swz_len > 0);
+        let swz = vec![0x5Au8; swz_len];
+        let mut lin = vec![0u8; geom1.linear_bytes];
+        let pitch = geom1.row_bytes as usize;
+        let geom_rel = OvkLevelGeom {
+            base_offset: 0,
+            ..geom1
+        };
+        assert!(deswizzle_level_tegra(&geom_rel, &swz, &mut lin, pitch));
+        assert!(lin.iter().all(|&b| b == 0x5A));
+        // Unzeroed geom fails or mis-indexes when sliced at base_offset.
+        assert!(!deswizzle_level_tegra(&geom1, &swz, &mut lin, pitch));
+    }
+}

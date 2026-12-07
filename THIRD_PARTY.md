@@ -21,3 +21,107 @@ WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
 ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
 OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 ```
+
+## `nx2-relink` (`crates/kanso-loader/`, `platform/switch2/loader/`)
+
+Kanso's Switch 2 direct-game loader (`kanso-loader.nro`) adapts the ZBIC-to-Zstd transcoder design and Switch 2 SVC / `appletOE` / heap / PreselectedUser runtime conventions from [Olmectron/nx2-relink](https://github.com/Olmectron/nx2-relink), licensed under the MIT License:
+
+```text
+MIT License
+
+Copyright (c) 2026 Olmectron
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
+## nxnative (`crates/kanso-loader/src/shims/`, `crates/kanso-loader/src/shim_audit.rs`)
+
+Kanso's HLE shims for `nn::friends`, `nn::pctl`, `nn::bcat`, `nn::ssl`, `nn::account`, `nn::aoc`, `nn::fs`, `nn::err` and `nn::diag`, and the reference catalog of the shim audit, follow the HLE behaviour notes of [seedds/nxnative](https://github.com/seedds/nxnative), licensed under the MIT License:
+
+```text
+MIT License
+
+Copyright (c) 2026 seedds
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
+## NVN function names (`crates/kanso-nvn/data/nvn_names.txt`)
+
+The file lists the names of the 743 functions of the NVN API, one per line. It is a copy of
+`crates/nxkit-nvn/data/nvn_names.txt` of the nxkit repository (<https://github.com/v0lumehi/nxkit>, same owner),
+commit `fa6c203b56aaae2338e52d65d1d602a6064e2bcc`. nxkit is MIT licensed (Copyright (c) 2026 v0lumehi); its
+`THIRD_PARTY.md` names no other licence for this file. The file holds only names of functions that a game looks up
+by string. Kanso uses it (`kanso_nvn::nvn_names`) to give every name that it does not implement its own stub, and
+to report which functions are covered.
+
+## Console logos (`assets/logos/`)
+
+The menu shows the console of a game with the console's logo (`crates/kanso-core/src/logo_glyphs.rs`). The images
+are from Wikimedia Commons, downloaded on 2026-12-07 as rendered PNG files. Each was cut to its edges, made one
+colour (white with an alpha channel) and made smaller; `gba.png` keeps the letters without their outline, and
+`nds.png` and `psp.png` are without the trademark sign (`psp.png` also without the line "PlayStation Portable").
+`gbc_0.png` to `gbc_5.png` and `gba_0.png`, `gba_1.png` are the two Game Boy logos cut into one image for each
+colour, for the launch screen.
+
+| File | Source |
+| --- | --- |
+| `switch1.png` | <https://commons.wikimedia.org/wiki/File:Nintendo_Switch_Logo_(without_text).svg> |
+| `switch2.png` | <https://commons.wikimedia.org/wiki/File:Nintendo_Switch_2_logo_transparent_without_text.svg> |
+| `nds.png` | <https://commons.wikimedia.org/wiki/File:Nintendo_DS_Logo.svg> |
+| `gba.png` | <https://commons.wikimedia.org/wiki/File:Game_Boy_Advance_logo.svg> |
+| `gbc.png` | <https://commons.wikimedia.org/wiki/File:Game_Boy_Color_logo_horizontal.svg> |
+| `psp.png` | <https://commons.wikimedia.org/wiki/File:PSP_Logo.svg> |
+| `gamecube.png` | <https://commons.wikimedia.org/wiki/File:Nintendo_GameCube_Official_Logo.svg> |
+
+Wikimedia Commons marks each of these files as in the public domain, because it has only simple shapes and text
+and does not meet the threshold of originality for copyright. The logos are trademarks of Nintendo Co., Ltd.
+(`psp.png`: Sony Interactive Entertainment Inc.). Kanso uses them only to name the console a game is for. Kanso is
+not affiliated with, endorsed by or sponsored by these companies.
+
+`assets/logos/loader/switch1.pgm` and `switch2.pgm` are `switch1.png` and `switch2.png` as small greyscale
+pictures (the alpha channel, 37 pixels high). The loader shows them on its loading screen
+(`crates/kanso-loader/src/splash.rs`).
+
+## Cover images (`companion/crates/kanso-sync/src/covers/`)
+
+The Companion downloads cover images at run time, when the user starts a cover sync. Kanso does not contain these
+images and does not distribute them.
+
+| Source | Use |
+| --- | --- |
+| Nintendo of Europe game search (`searching.nintendo-europe.com`) | Images for Switch titles, and wide images for GameCube titles, found by title |
+| GameTDB (`www.gametdb.com/wiitdb.txt`, `art.gametdb.com`) | The list that gives the title of a GameCube disc ID, and GameCube box art by disc ID when Nintendo has no wide image. No licence text was found for this data |
+| libretro-thumbnails (<https://github.com/libretro-thumbnails>) | Title screens and screenshots for PSP games, and box art by name as the last source |

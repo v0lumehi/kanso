@@ -13,6 +13,9 @@ pub struct SettingsHits {
     pub rows: Vec<Rect>,
 }
 
+/// The rows of the settings page.
+const SETTINGS_ROWS: usize = 11;
+
 #[allow(clippy::too_many_arguments)]
 pub fn draw_settings_page(
     dl: &mut DrawList,
@@ -24,6 +27,7 @@ pub fn draw_settings_page(
     games_root: &str,
     donor_tid: &str,
     show_fps: bool,
+    show_log: bool,
     kanso_is_default: bool,
     usb_mtp_enabled: bool,
     usb_status: &UsbMtpStatus,
@@ -105,9 +109,13 @@ pub fn draw_settings_page(
     );
 
     // Right Column Grouped Settings Rows
-    let row_h = if compact { 56.0 } else { 64.0 };
-    let row_gap = if compact { 7.0 } else { 8.0 };
-    let mut cy = if compact { 74.0 } else { 96.0 };
+    let row_gap = if compact { 6.0 } else { 8.0 };
+    let mut cy = if compact { 68.0 } else { 88.0 };
+    // The rows keep their height where the canvas has room; on a lower canvas they get lower, so that the
+    // last row ends above the hint bar.
+    let wanted_h = if compact { console::ROW_HEIGHT_COMPACT } else { console::ROW_HEIGHT };
+    let room = h - 76.0 - 20.0 - cy;
+    let row_h = wanted_h.min((room + row_gap) / SETTINGS_ROWS as f32 - row_gap);
     let mut rows = Vec::new();
 
     rows.push(draw_grouped_row(
@@ -174,10 +182,22 @@ pub fn draw_settings_page(
         dl,
         fonts,
         Rect::new(right_x, cy, right_w, row_h),
+        "On-Screen Debug Log",
+        "Show live loader log overlay during boot and gameplay",
+        Some(if show_log { "On" } else { "Off" }),
+        focused_row == 5,
+        false,
+    ));
+    cy += row_h + row_gap;
+
+    rows.push(draw_grouped_row(
+        dl,
+        fonts,
+        Rect::new(right_x, cy, right_w, row_h),
         "Default Launcher",
         "Replace /hbmenu.nro with Kanso (reversible any time; hbmenu stays in Apps)",
         Some(if kanso_is_default { "Kanso" } else { "hbmenu" }),
-        focused_row == 5,
+        focused_row == 6,
         false,
     ));
     cy += row_h + row_gap;
@@ -207,7 +227,7 @@ pub fn draw_settings_page(
         "USB File Transfer (MTP)",
         "Mount SD card over USB 3.0 SuperSpeed (Windows, macOS, Linux)",
         Some(usb_label),
-        focused_row == 6,
+        focused_row == 7,
         false,
     ));
     cy += row_h + row_gap;
@@ -219,7 +239,7 @@ pub fn draw_settings_page(
         "Rescan Library",
         "Refresh games, NACP metadata, covers, and mods on SD card",
         Some("Scan"),
-        focused_row == 7,
+        focused_row == 8,
         false,
     ));
     cy += row_h + row_gap;
@@ -231,8 +251,20 @@ pub fn draw_settings_page(
         "Restore Staged LayeredFS Files",
         "Undo active /kaihen/contents/ redirection safely",
         Some("Restore"),
-        focused_row == 8,
+        focused_row == 9,
         true,
+    ));
+    cy += row_h + row_gap;
+
+    rows.push(draw_grouped_row(
+        dl,
+        fonts,
+        Rect::new(right_x, cy, right_w, row_h),
+        "SD Card Files",
+        "Browse the SD card and delete files or folders on the console",
+        Some("Open"),
+        focused_row == 10,
+        false,
     ));
 
     draw_hint_bar(

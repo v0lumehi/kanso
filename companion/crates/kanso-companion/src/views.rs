@@ -1,10 +1,14 @@
 use std::path::PathBuf;
 
 use kanso_sync::{
-    KaiHenEntrypoint, PackageCategory, PackageRegistry, PreflightStatus, TransferItem,
+    CompanionUpdateInfo, FpsPreset, KaiHenEntrypoint, PackageCategory, PackageRegistry,
+    PreflightStatus, ResolutionPreset, Switch2BuildOptions, Switch2BuildReport, TransferItem,
     diff_updates, normalize_version,
 };
-use rune::{Color, Cursor, Cx, El, FileDialogOptions, ScrollSpec, Tx, col, el, row, spacer, text};
+use rune::{
+    Color, Cursor, Cx, DragItem, DragOutcome, El, FileDialogError, FileDialogOptions, ScrollSpec,
+    Tx, col, el, row, spacer, text,
+};
 use rune_kit::{
     Button, ButtonVariant, Callout, CalloutVariant, Checkbox, ControlSize, Kit, Progress,
     SegmentedControl, Switch,
@@ -20,6 +24,7 @@ use crate::worker::{DeviceTarget, WorkerCmd, send_cmd};
 pub enum NavTab {
     #[default]
     Transfer,
+    Build,
     Apps,
 }
 
@@ -27,9 +32,23 @@ impl NavTab {
     pub fn label(self) -> &'static str {
         match self {
             Self::Transfer => "Transfer",
+            Self::Build => "Build",
             Self::Apps => "Apps",
         }
     }
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Switch2BuildState {
+    pub input_path: Option<PathBuf>,
+    pub input_graphics: Option<kanso_sync::InputGraphics>,
+    pub keys_path: Option<PathBuf>,
+    pub nxb_path: Option<PathBuf>,
+    pub auto_deploy: bool,
+    pub copy_game: bool,
+    pub drop_hover: bool,
+    pub last_report: Option<Switch2BuildReport>,
+    pub log_lines: Vec<String>,
 }
 
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
@@ -76,6 +95,14 @@ pub struct SetupWizardState {
     pub completed: bool,
 }
 
+/// The bug report zip of the last "Report Issue". The user drags its card into the GitHub issue.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReportZip {
+    pub path: PathBuf,
+    /// A drop target took the file (the issue box in the browser).
+    pub attached: bool,
+}
+
 pub struct CompanionState {
     pub tab: NavTab,
     pub setup_wizard: Option<SetupWizardState>,
@@ -90,12 +117,23 @@ pub struct CompanionState {
     pub preflight: PreflightStatus,
     pub queue: Vec<TransferItem>,
     pub drop_hover: bool,
+    pub build: Switch2BuildState,
     pub busy: bool,
     pub progress_frac: f32,
     pub progress_label: String,
     pub status_banner: Option<(CalloutVariant, String, String)>,
+    pub report_zip: Option<ReportZip>,
     pub requires_reboot: bool,
+    pub companion_update: Option<CompanionUpdateInfo>,
     pub cmd_tx: Option<std::sync::mpsc::Sender<WorkerCmd>>,
+}
+
+pub fn report_dialog_error(st: &mut CompanionState, err: FileDialogError) {
+    st.status_banner = Some((
+        CalloutVariant::Danger,
+        String::from("File Dialog Failed"),
+        err.to_string(),
+    ));
 }
 
 pub fn open_setup_wizard(s: &mut CompanionState) {
@@ -132,9 +170,24 @@ pub fn build_view(s: &CompanionState, k: &Kit, cx: &mut Cx<CompanionState>) -> E
     } else {
         match s.tab {
             NavTab::Transfer => build_transfer_view(s, k),
+            NavTab::Build => build_recomp_view(s, k),
             NavTab::Apps => build_apps_view(s, k),
         }
     };
+    let mut page_inner = col()
+        .key("page-content")
+        .w_full()
+        .max_w(CONTENT_WIDTH)
+        .min_w(0.0)
+        .h_full()
+        .min_h(0.0);
+    if s.setup_wizard.is_none() {
+        if let Some(banner) = build_companion_update_banner(s, k) {
+            page_inner = page_inner.gap(12.0).child(banner);
+        }
+    }
+    page_inner = page_inner.child(content);
+
     col()
         .w_full()
         .h_full()
@@ -150,18 +203,80 @@ pub fn build_view(s: &CompanionState, k: &Kit, cx: &mut Cx<CompanionState>) -> E
                 .w_full()
                 .padding(24.0)
                 .center()
-                .child(
-                    col()
-                        .key("page-content")
-                        .w_full()
-                        .max_w(CONTENT_WIDTH)
-                        .min_w(0.0)
-                        .h_full()
-                        .min_h(0.0)
-                        .child(content),
-                ),
+                .child(page_inner),
         )
         .child(connection_bar(s, k))
+}
+
+fn build_companion_update_banner(s: &CompanionState, k: &Kit) -> Option<El> {
+    let up = s.companion_update.as_ref()?;
+    let c = &k.c;
+    let info_clone = up.clone();
+    Some(
+        row()
+            .key("companion-update-banner")
+            .w_full()
+            .px(14.0)
+            .py(10.0)
+            .radius(CARD_RADIUS)
+            .fill(c.layer_01)
+            .border(1.0, c.border_base)
+            .center_y()
+            .gap(10.0)
+            .child(
+                col()
+                    .grow(1.0)
+                    .min_w(0.0)
+                    .gap(1.0)
+                    .child(
+                        text(format!("Kanso Companion v{} is available", up.latest_version))
+                            .font(BODY_STRONG)
+                            .color(c.std_text)
+                            .truncate(),
+                    )
+                    .child(
+                        text("Includes USB MTP fixes, game detection & cover sync.")
+                            .font(CAPTION)
+                            .color(c.text_weak)
+                            .truncate(),
+                    ),
+            )
+            .child(
+                Button::new("Later")
+                    .variant(ButtonVariant::Ghost)
+                    .control_size(ControlSize::Small)
+                    .state(if s.busy {
+                        rune_kit::State::Disabled
+                    } else {
+                        rune_kit::State::Rest
+                    })
+                    .on_press(|st: &mut CompanionState| {
+                        st.companion_update = None;
+                    })
+                    .build(k)
+                    .key("companion-update-dismiss"),
+            )
+            .child(
+                Button::new("Update & Restart")
+                    .variant(ButtonVariant::Contrast)
+                    .control_size(ControlSize::Small)
+                    .state(if s.busy {
+                        rune_kit::State::Disabled
+                    } else {
+                        rune_kit::State::Rest
+                    })
+                    .on_press(move |st: &mut CompanionState| {
+                        st.busy = true;
+                        st.progress_frac = 0.05;
+                        st.progress_label =
+                            format!("Downloading Companion v{}…", info_clone.latest_version);
+                        st.status_banner = None;
+                        send_cmd(&st.cmd_tx, WorkerCmd::SelfUpdate(info_clone.clone()));
+                    })
+                    .build(k)
+                    .key("companion-update-btn"),
+            ),
+    )
 }
 
 fn page_header_with_action(title: &str, subtitle: &str, action: El, k: &Kit) -> El {
@@ -511,13 +626,15 @@ fn build_setup_wizard(s: &CompanionState, wiz: &SetupWizardState, k: &Kit) -> El
                                             };
                                             tx.open_folder(
                                                 opts,
-                                                |st: &mut CompanionState, res, _| {
-                                                    if let Ok(Some(path)) = res {
+                                                |st: &mut CompanionState, res, _| match res {
+                                                    Ok(Some(path)) => {
                                                         send_cmd(
                                                             &st.cmd_tx,
                                                             WorkerCmd::Scan(Some(path)),
                                                         );
                                                     }
+                                                    Ok(None) => {}
+                                                    Err(err) => report_dialog_error(st, err),
                                                 },
                                             );
                                         })
@@ -897,8 +1014,8 @@ fn build_transfer_view(s: &CompanionState, k: &Kit) -> El {
                 title: String::from("Add games, ROMs, .nro apps, or mods"),
                 ..Default::default()
             };
-            tx.open_files(opts, |st: &mut CompanionState, res, _| {
-                if let Ok(Some(files)) = res {
+            tx.open_files(opts, |st: &mut CompanionState, res, _| match res {
+                Ok(Some(files)) => {
                     for p in files {
                         let item = kanso_sync::classify_path(&p);
                         if !st.queue.iter().any(|q| q.source_path == item.source_path) {
@@ -906,6 +1023,8 @@ fn build_transfer_view(s: &CompanionState, k: &Kit) -> El {
                         }
                     }
                 }
+                Ok(None) => {}
+                Err(err) => report_dialog_error(st, err),
             });
         })
         .build(k)
@@ -985,13 +1104,38 @@ fn build_transfer_view(s: &CompanionState, k: &Kit) -> El {
                 .key("clear-queue-btn"),
         );
     }
-    queue_header = queue_header.child(
-        Switch::new(s.sync_covers)
-            .label("Sync HD covers")
-            .on_toggle(|st: &mut CompanionState| st.sync_covers = !st.sync_covers)
-            .build(k)
-            .key("sync-covers-switch"),
-    );
+    queue_header = queue_header
+        .child(
+            Switch::new(s.sync_covers)
+                .label("Sync HD cover after copy")
+                .on_toggle(|st: &mut CompanionState| st.sync_covers = !st.sync_covers)
+                .build(k)
+                .key("sync-covers-switch"),
+        )
+        .child(
+            Button::new("Sync Library Covers")
+                .variant(ButtonVariant::Outline)
+                .control_size(ControlSize::Small)
+                .state(if s.busy || s.target == DeviceTarget::None {
+                    rune_kit::State::Disabled
+                } else {
+                    rune_kit::State::Rest
+                })
+                .on_press(|st: &mut CompanionState| {
+                    st.busy = true;
+                    st.progress_frac = 0.05;
+                    st.progress_label = String::from("Scanning library for missing HD covers…");
+                    st.status_banner = None;
+                    send_cmd(
+                        &st.cmd_tx,
+                        WorkerCmd::SyncCovers {
+                            target: st.target.clone(),
+                        },
+                    );
+                })
+                .build(k)
+                .key("sync-covers-btn"),
+        );
 
     let mut queue_col = group().fill(c.layer_01).border(1.0, c.border_weak);
     if s.queue.is_empty() {
@@ -1022,27 +1166,7 @@ fn build_transfer_view(s: &CompanionState, k: &Kit) -> El {
                     .center_y()
                     .gap(10.0)
                     .child(el().w(64.0).child(tag(item.kind.badge(), k)))
-                    .child(
-                        col()
-                            .grow(1.0)
-                            .shrink()
-                            .min_w(0.0)
-                            .gap(2.0)
-                            .child(
-                                text(item.display_name.clone())
-                                    .font(BODY_STRONG)
-                                    .color(c.std_text)
-                                    .truncate()
-                                    .help(item.display_name.clone()),
-                            )
-                            .child(
-                                text(item.target_sd_path.clone())
-                                    .font(CAPTION)
-                                    .color(c.text_weak)
-                                    .truncate_middle()
-                                    .help(item.target_sd_path.clone()),
-                            ),
-                    )
+                    .child(queue_item_text(item, k))
                     .child(
                         text(format_bytes(item.size_bytes))
                             .font(CAPTION)
@@ -1135,6 +1259,411 @@ fn build_transfer_view(s: &CompanionState, k: &Kit) -> El {
     out
 }
 
+fn build_recomp_view(s: &CompanionState, k: &Kit) -> El {
+    let c = &k.c;
+    let b = &s.build;
+    let connected = s.target != DeviceTarget::None;
+    let api_ok = b
+        .input_graphics
+        .as_ref()
+        .is_none_or(|g| kanso_sync::needs_shader_pack(g.api));
+    let can_build = !s.busy && b.input_path.is_some() && b.nxb_path.is_some() && api_ok;
+
+    let start_label = if b.auto_deploy && connected {
+        "Build & Deploy"
+    } else {
+        "Build Pack"
+    };
+    let start_btn = Button::new(start_label)
+        .variant(ButtonVariant::Contrast)
+        .control_size(ControlSize::Regular)
+        .state(if can_build {
+            rune_kit::State::Rest
+        } else {
+            rune_kit::State::Disabled
+        })
+        .on_press(|st: &mut CompanionState| {
+            let Some(input) = st.build.input_path.clone() else {
+                return;
+            };
+            st.busy = true;
+            st.progress_frac = 0.05;
+            st.progress_label = String::from("Starting Switch 2 shader build…");
+            st.status_banner = None;
+            st.build.log_lines.clear();
+            let opts = Switch2BuildOptions {
+                input_path: input,
+                keys_path: st.build.keys_path.clone(),
+                output_dir: None,
+                nxb_path: st.build.nxb_path.clone(),
+                resolution: ResolutionPreset::Ultra2x,
+                fps: FpsPreset::Fps60,
+                auto_analyze: false,
+            };
+            let deploy_target = if st.build.auto_deploy && st.target != DeviceTarget::None {
+                Some(st.target.clone())
+            } else {
+                None
+            };
+            send_cmd(
+                &st.cmd_tx,
+                WorkerCmd::BuildSwitch2 {
+                    opts,
+                    deploy_target,
+                    copy_game: st.build.copy_game,
+                    sync_covers: st.sync_covers,
+                },
+            );
+        })
+        .build(k)
+        .key("build-start-btn");
+
+    let header = page_header_with_action(
+        "Build for Switch 2",
+        "Recompile Switch 1 shaders for Switch 2 (1080p handheld · 4K TV · 60 FPS default).",
+        start_btn,
+        k,
+    );
+
+    let choose_folder_btn = Button::new("Choose Folder…")
+        .variant(ButtonVariant::Neutral)
+        .control_size(ControlSize::Regular)
+        .state(if s.busy {
+            rune_kit::State::Disabled
+        } else {
+            rune_kit::State::Rest
+        })
+        .on_press_tx(|_: &mut CompanionState, tx: &mut Tx| {
+            let opts = FileDialogOptions {
+                title: String::from("Select Switch 1 game folder (base, update, DLC)"),
+                ..Default::default()
+            };
+            tx.open_folder(opts, |st: &mut CompanionState, res, _| match res {
+                Ok(Some(dir)) => set_build_input(st, dir),
+                Ok(None) => {}
+                Err(err) => report_dialog_error(st, err),
+            });
+        })
+        .build(k)
+        .key("build-choose-folder-btn");
+
+    let (input_title, input_sub) = match &b.input_path {
+        Some(p) => {
+            let name = p
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or("Selected input")
+                .to_string();
+            (name, p.to_string_lossy().into_owned())
+        }
+        None => (
+            String::from("Drop game folder (base + update + DLC)"),
+            String::from("Folder with .nsp, .nsz, .xci, .xcz or .nup → writes /kanso/<tid>/switch2/"),
+        ),
+    };
+
+    let accent = c.bg_accent;
+    let dropzone = row()
+        .key("build-drop-zone")
+        .w_full()
+        .px(16.0)
+        .py(14.0)
+        .radius(CARD_RADIUS)
+        .center_y()
+        .gap(12.0)
+        .fill(if b.drop_hover {
+            Color { a: 0.14, ..accent }
+        } else {
+            c.layer_01
+        })
+        .border(
+            if b.drop_hover { 2.0 } else { 1.0 },
+            if b.drop_hover { accent } else { c.border_base },
+        )
+        .on_drop_hover(|st: &mut CompanionState, over, _| st.build.drop_hover = over)
+        .on_drop_files(|st: &mut CompanionState, files, _| {
+            st.build.drop_hover = false;
+            if let Some(first) = files.iter().next() {
+                let folder = if first.is_dir() {
+                    Some(first.clone())
+                } else {
+                    first.parent().map(std::path::Path::to_path_buf)
+                };
+                if let Some(dir) = folder {
+                    set_build_input(st, dir);
+                }
+            }
+        })
+        .child(
+            col()
+                .grow(1.0)
+                .shrink()
+                .min_w(0.0)
+                .gap(2.0)
+                .child(text(input_title).font(HEADLINE).color(c.std_text).truncate())
+                .child(
+                    text(input_sub)
+                        .font(FOOTNOTE)
+                        .color(c.text_weak)
+                        .truncate_middle(),
+                ),
+        )
+        .child(choose_folder_btn);
+
+    let options_card = group()
+        .fill(c.layer_01)
+        .border(1.0, c.border_weak)
+        .child(
+            col()
+                .w_full()
+                .px(14.0)
+                .py(10.0)
+                .gap(8.0)
+                .child(
+                    Switch::new(b.auto_deploy)
+                        .label("Deploy SPIR-V pack to Switch 2 after build")
+                        .on_toggle(|st: &mut CompanionState| {
+                            st.build.auto_deploy = !st.build.auto_deploy;
+                        })
+                        .build(k)
+                        .key("build-auto-deploy"),
+                )
+                .child(
+                    Switch::new(b.copy_game)
+                        .label("Also copy packages in folder to Switch 2 on deploy")
+                        .on_toggle(|st: &mut CompanionState| {
+                            st.build.copy_game = !st.build.copy_game;
+                        })
+                        .build(k)
+                        .key("build-copy-game"),
+                ),
+        );
+
+    let nxb_status = match &b.nxb_path {
+        Some(p) => package_status("nxb · Ready", c.success.fg, k).help(p.display().to_string()),
+        None => package_status("nxb not found", c.warning.fg, k),
+    };
+    let keys_status = match &b.keys_path {
+        Some(p) => {
+            package_status("prod.keys · Ready", c.success.fg, k).help(p.display().to_string())
+        }
+        None => tag("prod.keys optional for .nup", k),
+    };
+    let toolchain_card = group()
+        .fill(c.layer_01)
+        .border(1.0, c.border_weak)
+        .child(
+            row()
+                .w_full()
+                .px(14.0)
+                .py(10.0)
+                .center_y()
+                .gap(10.0)
+                .child(
+                    col()
+                        .grow(1.0)
+                        .shrink()
+                        .min_w(0.0)
+                        .gap(4.0)
+                        .child(text("nxkit toolchain").font(BODY_STRONG).color(c.std_text))
+                        .child(row().gap(8.0).child(nxb_status).child(keys_status)),
+                )
+                .child(
+                    Button::new("Locate nxb…")
+                        .variant(ButtonVariant::Ghost)
+                        .control_size(ControlSize::Small)
+                        .state(if s.busy {
+                            rune_kit::State::Disabled
+                        } else {
+                            rune_kit::State::Rest
+                        })
+                        .on_press_tx(|_: &mut CompanionState, tx: &mut Tx| {
+                            let opts = FileDialogOptions {
+                                title: String::from("Select nxkit nxb binary"),
+                                ..Default::default()
+                            };
+                            tx.open_files(opts, |st: &mut CompanionState, res, _| match res {
+                                Ok(Some(files)) => {
+                                    if let Some(p) = files.into_iter().next() {
+                                        st.build.nxb_path = Some(p);
+                                    }
+                                }
+                                Ok(None) => {}
+                                Err(err) => report_dialog_error(st, err),
+                            });
+                        })
+                        .build(k)
+                        .key("build-pick-nxb"),
+                )
+                .child(
+                    Button::new("Select keys…")
+                        .variant(ButtonVariant::Ghost)
+                        .control_size(ControlSize::Small)
+                        .state(if s.busy {
+                            rune_kit::State::Disabled
+                        } else {
+                            rune_kit::State::Rest
+                        })
+                        .on_press_tx(|_: &mut CompanionState, tx: &mut Tx| {
+                            let opts = FileDialogOptions {
+                                title: String::from("Select Switch prod.keys"),
+                                ..Default::default()
+                            };
+                            tx.open_files(opts, |st: &mut CompanionState, res, _| match res {
+                                Ok(Some(files)) => {
+                                    if let Some(p) = files.into_iter().next() {
+                                        st.build.keys_path = Some(p);
+                                    }
+                                }
+                                Ok(None) => {}
+                                Err(err) => report_dialog_error(st, err),
+                            });
+                        })
+                        .build(k)
+                        .key("build-pick-keys"),
+                ),
+        );
+
+    let mut scroll_inner = col()
+        .key("build-scroll-content")
+        .w_full()
+        .gap(12.0)
+        .child(dropzone);
+    if let Some(g) = &b.input_graphics {
+        scroll_inner = scroll_inner.child(api_callout(g, k));
+    }
+    scroll_inner = scroll_inner
+        .child(options_card)
+        .child(toolchain_card);
+
+    if let Some(rep) = &b.last_report {
+        let rep_clone = rep.clone();
+        let fps_str = if rep.target_fps == 0 {
+            String::from("Uncapped")
+        } else {
+            format!("{} FPS", rep.target_fps)
+        };
+        scroll_inner = scroll_inner.child(
+            row()
+                .key("build-result-card")
+                .w_full()
+                .px(14.0)
+                .py(10.0)
+                .radius(CARD_RADIUS)
+                .fill(c.layer_01)
+                .border(1.0, c.border_base)
+                .center_y()
+                .gap(10.0)
+                .child(
+                    col()
+                        .grow(1.0)
+                        .shrink()
+                        .min_w(0.0)
+                        .gap(2.0)
+                        .child(
+                            text(format!(
+                                "Pack ready · {} · {} shaders ({})",
+                                rep.title_id,
+                                rep.shader_count,
+                                format_bytes(rep.pack_bytes)
+                            ))
+                            .font(BODY_STRONG)
+                            .color(c.std_text)
+                            .truncate(),
+                        )
+                        .child(
+                            text(format!(
+                                "{:.2}× scale · {} · {}",
+                                rep.resolution_scale,
+                                fps_str,
+                                rep.output_dir.display()
+                            ))
+                            .font(CAPTION)
+                            .color(c.text_weak)
+                            .truncate_middle(),
+                        ),
+                )
+                .child(
+                    Button::new("Deploy to Switch 2")
+                        .variant(ButtonVariant::Outline)
+                        .control_size(ControlSize::Small)
+                        .state(if s.busy || !connected {
+                            rune_kit::State::Disabled
+                        } else {
+                            rune_kit::State::Rest
+                        })
+                        .on_press(move |st: &mut CompanionState| {
+                            st.busy = true;
+                            st.progress_frac = 0.05;
+                            st.progress_label = String::from("Deploying Switch 2 pack…");
+                            st.status_banner = None;
+                            let src = if st.build.copy_game {
+                                st.build.input_path.clone()
+                            } else {
+                                None
+                            };
+                            send_cmd(
+                                &st.cmd_tx,
+                                WorkerCmd::DeploySwitch2Pack {
+                                    target: st.target.clone(),
+                                    report: rep_clone.clone(),
+                                    source_game: src,
+                                    sync_covers: st.sync_covers,
+                                },
+                            );
+                        })
+                        .build(k)
+                        .key("build-deploy-btn"),
+                ),
+        );
+    }
+
+    if !b.log_lines.is_empty() {
+        let mut log_card = col()
+            .key("build-log-card")
+            .w_full()
+            .px(14.0)
+            .py(10.0)
+            .radius(CARD_RADIUS)
+            .fill(c.layer_01)
+            .border(1.0, c.border_weak)
+            .gap(3.0)
+            .child(text("Build output").font(FOOTNOTE).color(c.text_weak));
+        for line in &b.log_lines {
+            log_card = log_card.child(
+                text(line.clone())
+                    .font(FOOTNOTE)
+                    .color(c.text_weak)
+                    .truncate(),
+            );
+        }
+        scroll_inner = scroll_inner.child(log_card);
+    }
+
+    let scroll_area = col()
+        .key("build-viewport")
+        .grow(1.0)
+        .min_h(0.0)
+        .w_full()
+        .scroll(ScrollSpec::default())
+        .child(scroll_inner);
+
+    let mut out = col()
+        .w_full()
+        .h_full()
+        .min_h(0.0)
+        .gap(12.0)
+        .child(header)
+        .child(scroll_area);
+    if let Some(prog) = build_progress_strip(s, Some("build-progress"), k) {
+        out = out.child(prog);
+    }
+    if let Some(banner) = build_status_banner(s, k) {
+        out = out.child(banner);
+    }
+    out
+}
+
 fn build_apps_view(s: &CompanionState, k: &Kit) -> El {
     let c = &k.c;
     let updates = diff_updates(&s.registry, &s.preflight.installed);
@@ -1144,7 +1673,7 @@ fn build_apps_view(s: &CompanionState, k: &Kit) -> El {
         .map(|u| u.spec.id.clone())
         .collect();
 
-    let install_nro_btn = Button::new("Install .nro…")
+    let install_nro_btn = Button::new("Choose…")
         .variant(ButtonVariant::Neutral)
         .control_size(ControlSize::Regular)
         .state(if s.busy {
@@ -1157,8 +1686,8 @@ fn build_apps_view(s: &CompanionState, k: &Kit) -> El {
                 title: String::from("Select Homebrew .nro apps"),
                 ..Default::default()
             };
-            tx.open_files(opts, |st: &mut CompanionState, res, _| {
-                if let Ok(Some(files)) = res {
+            tx.open_files(opts, |st: &mut CompanionState, res, _| match res {
+                Ok(Some(files)) => {
                     let mut added = false;
                     for p in files {
                         if p.extension()
@@ -1176,6 +1705,8 @@ fn build_apps_view(s: &CompanionState, k: &Kit) -> El {
                         st.tab = NavTab::Transfer;
                     }
                 }
+                Ok(None) => {}
+                Err(err) => report_dialog_error(st, err),
             });
         })
         .build(k)
@@ -1215,33 +1746,29 @@ fn build_apps_view(s: &CompanionState, k: &Kit) -> El {
     let header = page_header_with_action(
         "Apps & updates",
         "Manage installed homebrew, emulators and updates on your Switch 2.",
-        row()
-            .gap(8.0)
-            .center_y()
-            .child(install_nro_btn)
-            .child(update_button),
+        update_button,
         k,
     );
 
     let preflight_row = build_preflight_badges(s, k);
 
-    let mut left_items = Vec::new();
-    let mut right_items = Vec::new();
+    // One list in two columns, split by count and not by category, so at most one cell stays
+    // empty: system and tools first, then emulators, then the row for any other .nro.
+    let mut ordered = Vec::new();
+    let mut emulators = Vec::new();
     for u in updates {
         if matches!(u.spec.category, PackageCategory::Emulator) {
-            right_items.push(u);
+            emulators.push(u);
         } else {
-            left_items.push(u);
+            ordered.push(u);
         }
     }
+    ordered.extend(emulators);
 
     let has_local_kanso = detect_local_kanso_nro().is_some();
-    let render_col = |items: Vec<kanso_sync::UpdateItem>| {
-        let mut col_card = group().fill(c.layer_01).border(1.0, c.border_weak);
-        for (index, u) in items.into_iter().enumerate() {
-            if index > 0 {
-                col_card = col_card.child(el().w_full().px(14.0).child(rule(k)));
-            }
+    let package_rows = |items: Vec<kanso_sync::UpdateItem>| {
+        let mut rows = Vec::new();
+        for u in items {
             let latest_clean = normalize_version(&u.spec.version);
             let is_local_unreleased = u.spec.unreleased;
             let (cur_badge, btn_label, btn_enabled) = if is_local_unreleased {
@@ -1283,8 +1810,9 @@ fn build_apps_view(s: &CompanionState, k: &Kit) -> El {
                         c.warning.fg,
                         k,
                     ),
+                    // The green dot says "up to date"; the words cost the name its room.
                     Some(v) => package_status(
-                        &format!("v{} · Up to date", normalize_version(v)),
+                        &format!("v{}", normalize_version(v)),
                         c.success.fg,
                         k,
                     ),
@@ -1306,26 +1834,34 @@ fn build_apps_view(s: &CompanionState, k: &Kit) -> El {
                 .key(format!("update-row-{}", u.spec.id))
                 .w_full()
                 .px(14.0)
-                .py(8.0)
+                .py(6.0)
                 .center_y()
                 .gap(10.0)
                 .child(
-                    col()
+                    // Name and version badge share one line, so a row is as high as its button.
+                    row()
                         .grow(1.0)
                         .shrink()
                         .min_w(0.0)
-                        .gap(3.0)
+                        .center_y()
+                        .gap(8.0)
                         .child(
                             text(pkg_name)
                                 .font(BODY_STRONG)
                                 .color(c.std_text)
+                                .shrink()
+                                .min_w(0.0)
                                 .truncate(),
                         )
-                        .child(row().child(cur_badge)),
+                        .child(cur_badge),
                 )
                 .child(
                     Button::new(btn_label)
-                        .variant(ButtonVariant::Neutral)
+                        .variant(if matches!(btn_label, "Reinstall" | "Local only") {
+                            ButtonVariant::Ghost
+                        } else {
+                            ButtonVariant::Neutral
+                        })
                         .control_size(ControlSize::Regular)
                         .state(
                             if !btn_enabled || s.busy || s.target == DeviceTarget::None {
@@ -1354,25 +1890,50 @@ fn build_apps_view(s: &CompanionState, k: &Kit) -> El {
                         .build(k)
                         .key(format!("update-{}", u.spec.id)),
                 );
-            col_card = col_card.child(package_row);
+            rows.push(package_row);
         }
-        col_card
+        rows
     };
 
-    let left_col = col()
-        .w(0.0)
-        .grow(1.0)
-        .min_w(0.0)
-        .gap(6.0)
-        .child(text("System & tools").font(HEADLINE).color(c.text_weak).pl(4.0))
-        .child(render_col(left_items));
-    let right_col = col()
-        .w(0.0)
-        .grow(1.0)
-        .min_w(0.0)
-        .gap(6.0)
-        .child(text("Emulators").font(HEADLINE).color(c.text_weak).pl(4.0))
-        .child(render_col(right_items));
+    let install_nro_row = row()
+        .key("install-nro-row")
+        .w_full()
+        .px(14.0)
+        .py(6.0)
+        .center_y()
+        .gap(10.0)
+        .child(
+            row()
+                .grow(1.0)
+                .shrink()
+                .min_w(0.0)
+                .center_y()
+                .gap(8.0)
+                .child(
+                    text("Other homebrew")
+                        .font(BODY_STRONG)
+                        .color(c.std_text)
+                        .shrink()
+                        .min_w(0.0)
+                        .truncate(),
+                )
+                .child(tag("Any .nro", k)),
+        )
+        .child(install_nro_btn);
+
+    let mut left_rows = package_rows(ordered);
+    left_rows.push(install_nro_row);
+    let right_rows = left_rows.split_off(left_rows.len().div_ceil(2));
+    let column = |rows: Vec<El>| {
+        let mut out = col().w(0.0).grow(1.0).min_w(0.0);
+        for (index, package_row) in rows.into_iter().enumerate() {
+            if index > 0 {
+                out = out.child(el().w_full().px(14.0).child(rule(k)));
+            }
+            out = out.child(package_row);
+        }
+        out
+    };
 
     let scroll_area = col()
         .key("apps-viewport")
@@ -1384,9 +1945,17 @@ fn build_apps_view(s: &CompanionState, k: &Kit) -> El {
             row()
                 .key("apps-packages")
                 .w_full()
-                .gap(16.0)
-                .child(left_col)
-                .child(right_col),
+                .items_stretch()
+                .radius(CARD_RADIUS)
+                .fill(c.layer_01)
+                .border(1.0, c.border_weak)
+                .child(column(left_rows))
+                .child(
+                    col()
+                        .py(12.0)
+                        .child(el().w(1.0).grow(1.0).fill(c.border_weak)),
+                )
+                .child(column(right_rows)),
         );
 
     let mut out = col()
@@ -1480,6 +2049,60 @@ fn build_preflight_badges(s: &CompanionState, k: &Kit) -> El {
         ))
 }
 
+/// Name, SD path and, for a Switch game, its graphics API and what that means for the transfer.
+fn queue_item_text(item: &TransferItem, k: &Kit) -> El {
+    use kanso_sync::GraphicsApi;
+    use kanso_sync::TransferKind;
+    let c = &k.c;
+    let is_game = matches!(
+        item.kind,
+        TransferKind::Switch1Package | TransferKind::UpdatePackage | TransferKind::DlcPackage
+    );
+    let api = item
+        .title_id
+        .as_deref()
+        .filter(|_| is_game)
+        .map(kanso_sync::api_for_tid_hex);
+    let mut name_row = row().gap(6.0).center_y().min_w(0.0).child(
+        text(item.display_name.clone())
+            .font(BODY_STRONG)
+            .color(c.std_text)
+            .truncate()
+            .help(item.display_name.clone()),
+    );
+    if let Some(api) = api.filter(|a| *a != GraphicsApi::Unknown) {
+        name_row = name_row.child(tag(kanso_sync::api_label(api), k));
+    }
+    let mut col_el = col()
+        .grow(1.0)
+        .shrink()
+        .min_w(0.0)
+        .gap(2.0)
+        .child(name_row)
+        .child(
+            text(item.target_sd_path.clone())
+                .font(CAPTION)
+                .color(c.text_weak)
+                .truncate_middle()
+                .help(item.target_sd_path.clone()),
+        );
+    let note = match api {
+        Some(GraphicsApi::Nvn) => Some((
+            "NVN game: it needs its Switch 2 shader pack, built in the Build tab.",
+            c.text_weak,
+        )),
+        Some(GraphicsApi::OpenGl) => Some((
+            "OpenGL game: Kanso cannot run OpenGL games yet.",
+            c.warning.fg,
+        )),
+        _ => None,
+    };
+    if let Some((msg, color)) = note {
+        col_el = col_el.child(text(msg).font(CAPTION).color(color).wrap());
+    }
+    col_el
+}
+
 fn tag(label: &str, k: &Kit) -> El {
     el().px(8.0)
         .py(2.0)
@@ -1534,9 +2157,35 @@ fn status_badge(label: &str, status: Option<bool>, k: &Kit) -> El {
         )
 }
 
+fn set_build_input(st: &mut CompanionState, dir: PathBuf) {
+    st.build.input_graphics = kanso_sync::input_graphics(&dir);
+    st.build.input_path = Some(dir);
+    st.build.last_report = None;
+}
+
+/// What the selected game's graphics API means, stated before the build starts.
+fn api_callout(g: &kanso_sync::InputGraphics, k: &Kit) -> El {
+    use kanso_sync::GraphicsApi;
+    let (variant, title) = match g.api {
+        GraphicsApi::Nvn => (CalloutVariant::Success, "NVN · Shader pack needed"),
+        GraphicsApi::Vulkan => (CalloutVariant::Info, "Vulkan · No shader pack needed"),
+        GraphicsApi::Switch2Native => (CalloutVariant::Info, "Switch 2 game · Runs natively"),
+        GraphicsApi::OpenGl => (CalloutVariant::Warning, "OpenGL · Not supported yet"),
+        GraphicsApi::Unknown => (CalloutVariant::Info, "Graphics API not known yet"),
+    };
+    Callout::new()
+        .variant(variant)
+        .title(String::from(title))
+        .description(kanso_sync::api_guidance(g.api, &g.name))
+        .build(k)
+        .fill(k.c.layer_01)
+        .border(1.0, k.c.border_weak)
+        .radius(CARD_RADIUS)
+        .key("build-api-callout")
+}
+
 fn build_status_banner(s: &CompanionState, k: &Kit) -> Option<El> {
-    let (variant, title, desc) = s.status_banner.as_ref()?;
-    Some(
+    let banner = s.status_banner.as_ref().map(|(variant, title, desc)| {
         Callout::new()
             .variant(*variant)
             .title(title.clone())
@@ -1544,7 +2193,72 @@ fn build_status_banner(s: &CompanionState, k: &Kit) -> Option<El> {
             .build(k)
             .fill(k.c.layer_01)
             .border(1.0, k.c.border_weak)
-            .radius(CARD_RADIUS),
+            .radius(CARD_RADIUS)
+    });
+    match (banner, report_zip_card(s, k)) {
+        (Some(banner), Some(card)) => Some(col().w_full().gap(8.0).child(banner).child(card)),
+        (banner, card) => banner.or(card),
+    }
+}
+
+/// The card of the bug report zip. The whole card is a drag source: the user drags it into the issue box in
+/// the browser, so no file manager window is needed.
+fn report_zip_card(s: &CompanionState, k: &Kit) -> Option<El> {
+    let zip = s.report_zip.as_ref()?;
+    let c = &k.c;
+    let name = zip
+        .path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| zip.path.display().to_string());
+    let hint = if zip.attached {
+        "Attached. Submit the issue in your browser."
+    } else {
+        "Drag this file into the issue in your browser."
+    };
+    Some(
+        row()
+            .key("report-zip-card")
+            .w_full()
+            .px(14.0)
+            .py(10.0)
+            .radius(CARD_RADIUS)
+            .fill(c.layer_01)
+            .border(1.0, c.border_base)
+            .center_y()
+            .gap(10.0)
+            .cursor(Cursor::Grab)
+            .drag_out(|st: &CompanionState| {
+                let zip = st.report_zip.as_ref()?;
+                Some(DragItem::new().file(zip.path.clone()))
+            })
+            .on_drag_end(|st: &mut CompanionState, outcome, _| {
+                let taken = matches!(
+                    outcome,
+                    DragOutcome::Copied | DragOutcome::Moved | DragOutcome::Linked
+                );
+                if let (true, Some(zip)) = (taken, st.report_zip.as_mut()) {
+                    zip.attached = true;
+                }
+            })
+            .child(
+                col()
+                    .grow(1.0)
+                    .min_w(0.0)
+                    .gap(1.0)
+                    .child(text(name).font(BODY_STRONG).color(c.std_text).truncate())
+                    .child(text(hint).font(CAPTION).color(c.text_weak).truncate()),
+            )
+            .child(
+                Button::new("Dismiss")
+                    .variant(ButtonVariant::Ghost)
+                    .control_size(ControlSize::Small)
+                    .on_press(|st: &mut CompanionState| {
+                        st.report_zip = None;
+                    })
+                    .build(k)
+                    .key("report-zip-dismiss"),
+            ),
     )
 }
 
@@ -1565,6 +2279,7 @@ fn package_caption<'a>(id: &str, fallback: &'a str) -> &'a str {
         "mgba" => "Game Boy Advance and Game Boy Color",
         "melonds" => "Nintendo DS with OpenGL renderer",
         "ppsspp" => "PlayStation Portable emulator with JIT",
+        "dolphin" => "GameCube and Wii emulator with JIT",
         "retroarch" => "Multi-system retro cores",
         "ns2xusbdirect" => "Optional standalone USB MTP app",
         _ => fallback,

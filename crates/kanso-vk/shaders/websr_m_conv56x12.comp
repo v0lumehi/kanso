@@ -1,0 +1,115 @@
+#version 460
+#pragma use_vulkan_memory_model
+#extension GL_KHR_shader_subgroup_basic : enable
+#extension GL_KHR_cooperative_matrix : enable
+#extension GL_KHR_memory_scope_semantics : enable
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : enable
+
+layout(local_size_x = 128, local_size_y = 1, local_size_z = 1) in;
+
+layout(push_constant) uniform PushConstants {
+    uint cw;
+    uint ch;
+    uint pad_w;
+    uint pad_h;
+    uint cx;
+    uint cy;
+    uint src_off;
+    uint dst_off;
+    uint w_off;
+    uint b_off;
+} pc;
+
+layout(set = 0, binding = 0) uniform sampler2D u_src;
+
+layout(set = 0, binding = 1, std430) readonly buffer WeightsBuf {
+    float16_t w_data[];
+};
+
+layout(set = 0, binding = 2, std430) readonly buffer FeatBuf {
+    uvec2 feat_u2[];
+};
+
+layout(set = 0, binding = 3, rgba8) writeonly uniform image2D u_out_img;
+
+shared float16_t s_in[4u * 16u * 16u];
+shared float16_t s_w[4u * 16u * 16u];
+shared float16_t s_b[16u * 16u];
+
+void main() {
+    uint tid = gl_LocalInvocationIndex;
+    uint tile_x = gl_WorkGroupID.x * 16u;
+    uint tile_y = gl_WorkGroupID.y * 4u;
+    uint layer_stride = pc.pad_w * pc.pad_h;
+
+    for (uint i = tid; i < 1024u; i += 128u) {
+        s_w[i] = w_data[pc.w_off + i];
+    }
+    for (uint i = tid; i < 256u; i += 128u) {
+        s_b[i] = w_data[pc.b_off + (i & 15u)];
+    }
+
+    barrier();
+
+    uint sg = gl_SubgroupID;
+    uint lane = gl_SubgroupInvocationID;
+    uint gy = tile_y + sg;
+    uint s_sg_base = sg * 256u;
+    uint px = lane & 15u;
+    uint half_idx = lane >> 4u;
+    uint gx = tile_x + px;
+    uint dst_base = s_sg_base + px * 16u + half_idx * 8u;
+
+    coopmat<float16_t, gl_ScopeSubgroup, 16, 16, gl_MatrixUseAccumulator> acc;
+    coopMatLoad(acc, s_b, 0u, 16u, gl_CooperativeMatrixLayoutRowMajor);
+
+    for (uint p = 0u; p < 4u; p++) {
+        uint src_l = p * 2u + half_idx;
+        if (src_l < 7u && gx < pc.cw && gy < pc.ch) {
+            uvec2 pk = feat_u2[src_l * layer_stride + gy * pc.pad_w + gx];
+            f16vec2 lo = f16vec2(unpackHalf2x16(pk.x));
+            f16vec2 hi = f16vec2(unpackHalf2x16(pk.y));
+            s_in[dst_base + 0u] = max(lo.x, float16_t(0.0));
+            s_in[dst_base + 1u] = max(lo.y, float16_t(0.0));
+            s_in[dst_base + 2u] = max(hi.x, float16_t(0.0));
+            s_in[dst_base + 3u] = max(hi.y, float16_t(0.0));
+            s_in[dst_base + 4u] = max(-lo.x, float16_t(0.0));
+            s_in[dst_base + 5u] = max(-lo.y, float16_t(0.0));
+            s_in[dst_base + 6u] = max(-hi.x, float16_t(0.0));
+            s_in[dst_base + 7u] = max(-hi.y, float16_t(0.0));
+        } else {
+            for (uint c = 0u; c < 8u; c++)
+                s_in[dst_base + c] = float16_t(0.0);
+        }
+
+        subgroupMemoryBarrierShared();
+        subgroupBarrier();
+
+        coopmat<float16_t, gl_ScopeSubgroup, 16, 16, gl_MatrixUseA> matA;
+        coopmat<float16_t, gl_ScopeSubgroup, 16, 16, gl_MatrixUseB> matB;
+        coopMatLoad(matA, s_in, s_sg_base, 16u, gl_CooperativeMatrixLayoutRowMajor);
+        coopMatLoad(matB, s_w, p * 256u, 16u, gl_CooperativeMatrixLayoutRowMajor);
+        acc = coopMatMulAdd(matA, matB, acc);
+
+        subgroupBarrier();
+    }
+
+    coopMatStore(acc, s_in, s_sg_base, 16u, gl_CooperativeMatrixLayoutRowMajor);
+    subgroupMemoryBarrierShared();
+    subgroupBarrier();
+
+    if (gx < pc.cw && gy < pc.ch) {
+        vec2 inv_sz = 1.0 / vec2(textureSize(u_src, 0));
+        vec2 uv_min = (vec2(pc.cx, pc.cy) + 0.5) * inv_sz;
+        vec2 uv_max = (vec2(pc.cx + pc.cw, pc.cy + pc.ch) - 0.5) * inv_sz;
+        uint pbase = s_sg_base + px * 16u;
+        uint oy = half_idx;
+        for (uint ox = 0u; ox < 2u; ox++) {
+            uint c_idx = oy * 2u + ox;
+            vec2 uv = clamp((vec2(pc.cx + gx, pc.cy + gy) + vec2(float(ox) * 0.5 + 0.25, float(oy) * 0.5 + 0.25)) * inv_sz, uv_min, uv_max);
+            vec3 base_rgb = textureLod(u_src, uv, 0.0).rgb;
+            vec3 res = vec3(float(s_in[pbase + c_idx]), float(s_in[pbase + 4u + c_idx]), float(s_in[pbase + 8u + c_idx]));
+            imageStore(u_out_img, ivec2(int(gx * 2u + ox), int(gy * 2u + oy)), vec4(clamp(base_rgb + res, 0.0, 1.0), 1.0));
+        }
+    }
+}

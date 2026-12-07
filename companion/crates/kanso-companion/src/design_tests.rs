@@ -52,6 +52,7 @@ fn all_views_fit_the_minimum_and_default_windows() {
     for size in [(800.0, 640.0), (1080.0, 840.0), (1440.0, 900.0)] {
         for scene in [
             scene_transfer,
+            scene_build,
             scene_apps,
             updating,
             scene_wizard_connect,
@@ -69,7 +70,7 @@ fn all_views_fit_the_minimum_and_default_windows() {
                     element.rect
                 );
             }
-            for key in ["scan-device", "pick-sd"] {
+            for key in ["report-issue", "scan-device", "pick-sd"] {
                 let (x, y) = rt.find(key).expect("persistent shell control");
                 assert!(x > 0.0 && x < size.0 && y > 0.0 && y < size.1, "{key}");
             }
@@ -79,7 +80,7 @@ fn all_views_fit_the_minimum_and_default_windows() {
                     assert!(x > 0.0 && x < size.0 && y > 0.0 && y < size.1, "{key}");
                 }
             } else {
-                for key in ["nav-transfer", "nav-apps", "setup-wizard-btn"] {
+                for key in ["nav-transfer", "nav-build", "nav-apps", "setup-wizard-btn"] {
                     let (x, y) = rt.find(key).expect("main shell control");
                     assert!(x > 0.0 && x < size.0 && y > 0.0 && y < size.1, "{key}");
                 }
@@ -142,10 +143,10 @@ fn navigation_preserves_the_queue_and_cover_selection() {
     assert_eq!(rt.state.tab, NavTab::Apps);
     rt.click("nav-transfer");
     assert_eq!(rt.state.tab, NavTab::Transfer);
-    assert_eq!(rt.state.queue.len(), 4);
+    assert_eq!(rt.state.queue.len(), 6);
     assert!(!rt.state.sync_covers);
     rt.click("remove-queue-0");
-    assert_eq!(rt.state.queue.len(), 3);
+    assert_eq!(rt.state.queue.len(), 5);
 }
 
 #[test]
@@ -165,10 +166,10 @@ fn transfer_dispatches_the_visible_options_and_locks_the_queue() {
         panic!("expected a transfer command");
     };
     assert_eq!(target, DeviceTarget::UsbSwitch2);
-    assert_eq!(items.len(), 4);
+    assert_eq!(items.len(), 6);
     assert!(!sync_covers);
     rt.click("remove-queue-0");
-    assert_eq!(rt.state.queue.len(), 4);
+    assert_eq!(rt.state.queue.len(), 6);
 }
 
 #[test]
@@ -275,4 +276,99 @@ fn tab_changes_are_immediate_without_fading_old_content() {
     rt.click("nav-transfer");
     assert!(!rt.elements().iter().any(|e| e.exiting));
     assert_eq!(rt.presented("drop-zone").unwrap().1, 1.0);
+}
+
+#[test]
+fn companion_update_banner_and_sync_covers_fit_all_windows() {
+    fn with_update(s: &mut CompanionState) {
+        scene_transfer(s);
+        s.companion_update = Some(kanso_sync::CompanionUpdateInfo {
+            latest_version: String::from("0.2.0"),
+            asset_name: String::from("kanso-companion-macos-arm64.zip"),
+            download_url: String::from("https://example.invalid/update.zip"),
+            release_url: String::from("https://example.invalid/release"),
+            notes: String::new(),
+        });
+    }
+
+    for size in [(800.0, 640.0), (1080.0, 840.0), (1440.0, 900.0)] {
+        let rt = runtime(size, with_update);
+        assert!(rt.find("companion-update-banner").is_some());
+        assert!(rt.find("companion-update-btn").is_some());
+        assert!(rt.find("sync-covers-btn").is_some());
+        for element in rt.elements() {
+            let [x, _, w, _] = element.rect;
+            assert!(
+                x >= -0.5 && x + w <= size.0 + 0.5,
+                "{:?} at {size:?} overflows horizontally: {:?}",
+                element.text.as_deref().or(element.key.as_deref()),
+                element.rect
+            );
+        }
+    }
+
+    let mut rt = runtime((1080.0, 840.0), with_update);
+    let (tx, rx) = mpsc::channel();
+    rt.update(|s, _| s.cmd_tx = Some(tx));
+    rt.click("sync-covers-btn");
+    assert!(rt.state.busy);
+    assert!(matches!(rx.try_recv().unwrap(), WorkerCmd::SyncCovers { .. }));
+    rt.update(|s, _| s.busy = false);
+    rt.click("companion-update-dismiss");
+    assert!(rt.state.companion_update.is_none());
+}
+
+#[test]
+fn build_tab_configures_options_and_dispatches_switch2_build() {
+    let mut rt = runtime((1080.0, 840.0), scene_transfer);
+    rt.click("nav-build");
+    assert_eq!(rt.state.tab, NavTab::Build);
+
+    let (tx, rx) = mpsc::channel();
+    rt.update(|s, _| {
+        s.cmd_tx = Some(tx);
+        s.target = DeviceTarget::UsbSwitch2;
+        s.build.input_path = Some(PathBuf::from("/tmp/Celeste"));
+        s.build.nxb_path = Some(PathBuf::from("/usr/local/bin/nxb"));
+        s.build.copy_game = false;
+    });
+
+    rt.click("build-copy-game");
+    assert!(rt.state.build.copy_game);
+
+    rt.click("build-start-btn");
+    assert!(rt.state.busy);
+
+    let WorkerCmd::BuildSwitch2 {
+        opts,
+        deploy_target,
+        copy_game,
+        ..
+    } = rx.try_recv().unwrap()
+    else {
+        panic!("expected a BuildSwitch2 command");
+    };
+    assert_eq!(opts.resolution, kanso_sync::ResolutionPreset::Ultra2x);
+    assert_eq!(opts.fps, kanso_sync::FpsPreset::Fps60);
+    assert!(!opts.auto_analyze);
+    assert_eq!(deploy_target, Some(DeviceTarget::UsbSwitch2));
+    assert!(copy_game);
+}
+
+#[test]
+fn build_tab_states_the_graphics_api_and_blocks_games_without_a_shader_pack() {
+    for scene in [scene_build_vulkan, scene_build_opengl] {
+        let mut rt = runtime((1080.0, 840.0), scene);
+        assert!(rt.find("build-api-callout").is_some());
+        let (tx, rx) = mpsc::channel();
+        rt.update(|s, _| s.cmd_tx = Some(tx));
+        rt.click("build-start-btn");
+        assert!(!rt.state.busy);
+        assert!(rx.try_recv().is_err());
+    }
+    let rt = runtime((1080.0, 840.0), scene_build);
+    assert_eq!(
+        rt.state.build.input_graphics.as_ref().map(|g| g.api),
+        Some(kanso_sync::GraphicsApi::Nvn)
+    );
 }

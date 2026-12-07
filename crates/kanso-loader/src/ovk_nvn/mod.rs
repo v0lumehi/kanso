@@ -1,0 +1,431 @@
+#![allow(dead_code, non_snake_case)]
+
+pub mod cmdbuf;
+pub mod coverage;
+#[cfg(test)]
+mod coverage_report;
+pub mod device;
+pub mod dispatch;
+pub mod lookup;
+pub mod tex;
+
+use alloc::collections::BTreeMap;
+use alloc::string::String;
+use core::ffi::{c_char, c_void};
+use core::ptr::null_mut;
+use core::sync::atomic::AtomicBool;
+
+use kanso_abi::OvkProcEntry;
+use kanso_nvn::state::fill_state_procs;
+use kanso_nvn::vspace::with_global_vspace;
+
+use crate::elf_link::Linker;
+use crate::ovk_types::{
+    OunceCmdBuf, OunceDescPool, OuncePool, OunceProgram, OunceTexture, OunceWindow, OvkNvnTables,
+    OvkVkCore,
+};
+use crate::prof::SpinLock;
+use crate::shims::core::{kanso_shims_tls_enter, kanso_shims_tls_exit, log_rust};
+use crate::shims::fs::cstr_bytes;
+
+pub static NVN_TABLES: SpinLock<OvkNvnTables> =
+    SpinLock::new_ranked(OvkNvnTables::new(), "NVN_TABLES", 35);
+/// Where a texture and a program were found last. Read and written with `NVN_TABLES` held.
+static TEXTURE_INDEX: lookup::KeyIndex = lookup::KeyIndex::new();
+static PROGRAM_INDEX: lookup::KeyIndex = lookup::KeyIndex::new();
+static PROC_TABLE: SpinLock<Option<BTreeMap<&'static str, usize>>> =
+    SpinLock::new_ranked(None, "PROC_TABLE", 35);
+static UNIMPL_PROCS: SpinLock<alloc::vec::Vec<String>> =
+    SpinLock::new_ranked(alloc::vec::Vec::new(), "UNIMPL_PROCS", 35);
+
+// Initialized lazily because VkCore contains non-const fields if needed, though Default is cheap
+static OVK_VK_OPT: SpinLock<Option<OvkVkCore>> = SpinLock::new_ranked(None, "OVK_VK_OPT", 32);
+
+pub struct OvkVkHandle<'a>(crate::prof::SpinGuard<'a, Option<OvkVkCore>>);
+
+impl core::ops::Deref for OvkVkHandle<'_> {
+    type Target = OvkVkCore;
+    fn deref(&self) -> &Self::Target {
+        self.0.as_ref().unwrap()
+    }
+}
+
+impl core::ops::DerefMut for OvkVkHandle<'_> {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        self.0.as_mut().unwrap()
+    }
+}
+
+pub struct OvkVkLock;
+pub static OVK_VK: OvkVkLock = OvkVkLock;
+
+#[cfg(test)]
+pub(crate) static TEST_OVK_VK_MUTEX: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+impl OvkVkLock {
+    pub fn lock(&self) -> OvkVkHandle<'_> {
+        let mut g = OVK_VK_OPT.lock();
+        if g.is_none() {
+            *g = Some(OvkVkCore::default());
+        }
+        OvkVkHandle(g)
+    }
+}
+
+unsafe extern "C" fn shim_nvn_unimpl_zero() -> u64 {
+    0
+}
+unsafe extern "C" fn shim_nvn_unimpl_true() -> u64 {
+    1
+}
+
+pub fn register_table(_tbl: &mut BTreeMap<&'static str, usize>) {}
+
+fn ensure_proc_table() {
+    {
+        let g = PROC_TABLE.lock();
+        if g.is_some() {
+            return;
+        }
+    }
+    let guard = unsafe { kanso_shims_tls_enter() };
+    {
+        let mut g = PROC_TABLE.lock();
+        if g.is_none() {
+            let mut map = BTreeMap::new();
+            device::register_device_procs(&mut map);
+            tex::register_tex_procs(&mut map);
+            cmdbuf::register_cmdbuf_procs(&mut map);
+
+            let mut state_buf = [OvkProcEntry {
+                name: core::ptr::null(),
+                fn_ptr: null_mut(),
+            }; 128];
+            let n_state = unsafe { fill_state_procs(&mut state_buf) };
+            for entry in state_buf.iter().take(n_state) {
+                if !entry.name.is_null() && !entry.fn_ptr.is_null() {
+                    let s = unsafe { core::str::from_utf8_unchecked(cstr_bytes(entry.name, 128)) };
+                    map.insert(s, entry.fn_ptr as usize);
+                }
+            }
+            *g = Some(map);
+        }
+    }
+    unsafe { kanso_shims_tls_exit(guard) };
+}
+
+/// # Safety
+/// `dev` and `name` must follow the `nvnDeviceGetProcAddress` ABI (`name` is a valid NUL-terminated C string).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kanso_ouncevk_get_proc_address(
+    _device: *mut c_void,
+    name: *const c_char,
+) -> *mut c_void {
+    if name.is_null() {
+        return null_mut();
+    }
+    ensure_proc_table();
+    let nb = cstr_bytes(name, 128);
+    let Ok(ns) = core::str::from_utf8(nb) else {
+        return shim_nvn_unimpl_zero as *mut c_void;
+    };
+    {
+        let g = PROC_TABLE.lock();
+        if let Some(ref map) = *g {
+            if let Some(&addr) = map.get(ns) {
+                return addr as *mut c_void;
+            }
+        }
+    }
+    {
+        let guard = kanso_shims_tls_enter();
+        let added = {
+            let mut unimpl = UNIMPL_PROCS.lock();
+            if !unimpl.iter().any(|s| s == ns) {
+                unimpl.push(String::from(ns));
+                true
+            } else {
+                false
+            }
+        };
+        if added {
+            crate::shims::core::log_rust_locked(format_args!(
+                "[ouncevk] nvnGetProc fallback stub: {}",
+                ns
+            ));
+        }
+        kanso_shims_tls_exit(guard);
+    }
+    // A name of the NVN list gets its own stub, which logs the name at the first real call. A name that is
+    // not in the list shares one of two fallbacks.
+    if let Some(addr) = coverage::stub_address(ns) {
+        return addr as *mut c_void;
+    }
+    if ns.contains("Initialize") {
+        shim_nvn_unimpl_true as *mut c_void
+    } else {
+        shim_nvn_unimpl_zero as *mut c_void
+    }
+}
+
+/// # Safety
+/// `name` must be null or a valid NUL-terminated C string.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kanso_ouncevk_bootstrap_loader(name: *const c_char) -> *mut c_void {
+    static LOGGED: AtomicBool = AtomicBool::new(false);
+    if !LOGGED.swap(true, core::sync::atomic::Ordering::Relaxed) {
+        let s = if name.is_null() {
+            "<null>"
+        } else {
+            core::str::from_utf8(cstr_bytes(name, 128)).unwrap_or("<non-utf8>")
+        };
+        log_rust(format_args!("[ouncevk] nvnBootstrapLoader({})", s));
+    }
+    crate::ovk_vk::ovk_vk_ensure_nvn_device();
+    if name.is_null() {
+        return null_mut();
+    }
+    let nb = cstr_bytes(name, 128);
+    if nb == b"nvnDeviceGetProcAddress" {
+        return kanso_ouncevk_get_proc_address as *mut c_void;
+    }
+    kanso_ouncevk_get_proc_address(null_mut(), name)
+}
+
+/// # Safety
+/// Must be called from the NVN bootstrap loader before/with valid `NVNdevice` initialization.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kanso_ouncevk_init(tid_hex: *const c_char) -> bool {
+    let tid_s = if tid_hex.is_null() {
+        ""
+    } else {
+        core::str::from_utf8(cstr_bytes(tid_hex, 24)).unwrap_or("")
+    };
+    let guard = kanso_shims_tls_enter();
+    let ok = crate::ovk_vk::init::init(tid_s);
+    kanso_shims_tls_exit(guard);
+    ok
+}
+
+/// # Safety
+/// Must be called at most once during teardown when no concurrent NVN/Vulkan calls are running.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kanso_ouncevk_shutdown() {
+    dispatch::vi_vsync_stop();
+    crate::ovk_vk::init::shutdown();
+}
+
+pub fn register_shims(linker: &mut Linker) {
+    dispatch::register_dispatch_shims(linker);
+}
+
+pub(crate) unsafe fn ovk_find_pool(key: *const c_void) -> *mut OuncePool {
+    if key.is_null() {
+        return null_mut();
+    }
+    let k = key as usize as u64;
+    let mut tbl = NVN_TABLES.lock();
+    tbl.pools
+        .iter_mut()
+        .find(|p| p.in_use && p.key_obj == k)
+        .map(|p| &mut **p as *mut OuncePool)
+        .unwrap_or(null_mut())
+}
+
+pub(crate) unsafe fn ovk_find_texture(key: *const c_void) -> *mut OunceTexture {
+    if key.is_null() {
+        return null_mut();
+    }
+    let k = key as usize as u64;
+    let mut tbl = NVN_TABLES.lock();
+    crate::ovk_vk::progress::textures(tbl.textures.len());
+    match texture_record_at(&tbl.textures, k) {
+        Some(at) => &mut *tbl.textures[at] as *mut OunceTexture,
+        None => null_mut(),
+    }
+}
+
+/// The place in `textures` of the record for the game's texture object at address `k`.
+///
+/// The texture pool keeps what a texture was when the game registered it, also after the game has finalized the
+/// texture object. A game uses that: it makes a texture buffer in one object, registers it, finalizes the object
+/// and makes the next texture buffer in the same object. So a finalized record belongs to the pool slots that
+/// refer to it, and a new texture at the same address gets a record of its own. The record of the object is the
+/// one that is not finalized; only when there is none, a finalized record with that address is the answer (the
+/// object the game finalized last is still found, as before).
+///
+/// The caller holds `NVN_TABLES`.
+pub(crate) fn texture_record_at(
+    textures: &[alloc::boxed::Box<OunceTexture>],
+    k: u64,
+) -> Option<usize> {
+    TEXTURE_INDEX
+        .find(textures, k, |t| t.in_use && !t.finalized && t.key_obj == k)
+        .or_else(|| {
+            textures
+                .iter()
+                .position(|t| t.in_use && t.finalized && t.key_obj == k)
+        })
+}
+
+pub(crate) unsafe fn ovk_find_window(key: *const c_void) -> *mut OunceWindow {
+    if key.is_null() {
+        return null_mut();
+    }
+    let k = key as usize as u64;
+    let mut tbl = NVN_TABLES.lock();
+    tbl.windows
+        .iter_mut()
+        .find(|w| w.in_use && w.key_obj == k)
+        .map(|w| &mut **w as *mut OunceWindow)
+        .unwrap_or(null_mut())
+}
+
+pub(crate) unsafe fn ovk_find_tex_pool(key: *const c_void) -> *mut OunceDescPool {
+    if key.is_null() {
+        return null_mut();
+    }
+    let k = key as usize as u64;
+    let mut tbl = NVN_TABLES.lock();
+    tbl.tex_pools
+        .iter_mut()
+        .find(|p| p.in_use && p.key_obj == k)
+        .map(|p| &mut **p as *mut OunceDescPool)
+        .unwrap_or(null_mut())
+}
+
+pub(crate) unsafe fn ovk_find_samp_pool(key: *const c_void) -> *mut OunceDescPool {
+    if key.is_null() {
+        return null_mut();
+    }
+    let k = key as usize as u64;
+    let mut tbl = NVN_TABLES.lock();
+    tbl.samp_pools
+        .iter_mut()
+        .find(|p| p.in_use && p.key_obj == k)
+        .map(|p| &mut **p as *mut OunceDescPool)
+        .unwrap_or(null_mut())
+}
+
+pub(crate) unsafe fn ovk_find_program(key: *const c_void) -> *mut OunceProgram {
+    if key.is_null() {
+        return null_mut();
+    }
+    let k = key as usize as u64;
+    let mut tbl = NVN_TABLES.lock();
+    crate::ovk_vk::progress::programs(tbl.programs.len());
+    match PROGRAM_INDEX.find(&tbl.programs, k, |p| p.in_use && p.key_obj == k) {
+        Some(at) => &mut *tbl.programs[at] as *mut OunceProgram,
+        None => null_mut(),
+    }
+}
+
+pub(crate) unsafe fn ovk_find_cb(key: *const c_void) -> *mut OunceCmdBuf {
+    if key.is_null() {
+        return null_mut();
+    }
+    let k = key as usize as u64;
+    let mut tbl = NVN_TABLES.lock();
+    tbl.cmdbufs
+        .iter_mut()
+        .find(|c| c.in_use && c.key_obj == k)
+        .map(|c| &mut **c as *mut OunceCmdBuf)
+        .unwrap_or(null_mut())
+}
+
+/// Resolve a simulated NVN GPU VA into a host CPU pointer + remaining byte span,
+/// checking physical memory pools first and then `kanso_nvn::vspace::with_global_vspace`.
+pub(crate) unsafe fn ovk_cpu_ptr_range(gpu_addr: u64, out_avail: *mut usize) -> *const u8 {
+    if gpu_addr == 0 {
+        if !out_avail.is_null() {
+            *out_avail = 0;
+        }
+        return core::ptr::null();
+    }
+    {
+        let tbl = NVN_TABLES.lock();
+        for p in tbl.pools.iter() {
+            if !p.in_use || p.is_virtual || p.cpu.is_null() || p.gpu_base == 0 || p.size == 0 {
+                continue;
+            }
+            let end = p.gpu_base.saturating_add(p.size as u64);
+            if gpu_addr >= p.gpu_base && gpu_addr < end {
+                let off = (gpu_addr - p.gpu_base) as usize;
+                if !out_avail.is_null() {
+                    *out_avail = p.size - off;
+                }
+                return p.cpu.add(off);
+            }
+        }
+    }
+    if let Some((ptr, avail)) = with_global_vspace(|vs| vs.resolve_cpu_ptr(gpu_addr)) {
+        if !out_avail.is_null() {
+            *out_avail = avail;
+        }
+        return ptr;
+    }
+    if !out_avail.is_null() {
+        *out_avail = 0;
+    }
+    core::ptr::null()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core::ffi::CStr;
+
+    #[test]
+    fn nvn_proc_table_contains_octopath_and_compute_procs() {
+        let must_have = [
+            "nvnDeviceGetProcAddress",
+            "nvnDeviceRegisterFastClearColor",
+            "nvnDeviceRegisterFastClearColori",
+            "nvnDeviceRegisterFastClearColorui",
+            "nvnDeviceRegisterFastClearDepth",
+            "nvnTextureBuilderGetRawStorageClass",
+            "nvnTextureGetRawStorageClass",
+            "nvnTextureBuilderGetZCullStorageSize",
+            "nvnTextureGetZCullStorageSize",
+            "nvnTextureBuilderSetPackagedTextureLayout",
+            "nvnBufferInitialize",
+            "nvnBufferGetAddress",
+            "nvnCommandBufferSetViewportSwizzles",
+            "nvnCommandBufferBindImage",
+            "nvnCommandBufferBindImages",
+            "nvnCommandBufferDispatchCompute",
+            "nvnCommandBufferAddCommandMemory",
+            "nvnCommandBufferReportCounter",
+            "nvnCommandBufferReportValue",
+            "nvnBlendStateSetDefaults",
+            "nvnDepthStencilStateSetDefaults",
+        ];
+        for name in must_have {
+            let mut z = alloc::vec::Vec::from(name.as_bytes());
+            z.push(0);
+            let p = unsafe {
+                kanso_ouncevk_get_proc_address(
+                    null_mut(),
+                    CStr::from_bytes_with_nul(&z).unwrap().as_ptr(),
+                )
+            };
+            assert!(!p.is_null(), "missing proc {}", name);
+            assert_ne!(
+                p as usize, shim_nvn_unimpl_zero as *const () as usize,
+                "stubbed proc {}",
+                name
+            );
+            assert_ne!(
+                p as usize, shim_nvn_unimpl_true as *const () as usize,
+                "stubbed proc {}",
+                name
+            );
+            assert_ne!(
+                Some(p as usize),
+                coverage::stub_address(name),
+                "proc {} gets a coverage stub",
+                name
+            );
+        }
+    }
+}

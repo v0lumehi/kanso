@@ -6,10 +6,15 @@ use alloc::vec::Vec;
 
 use crate::draw::{DrawCmd, DrawList, Rect, TextAlign, TextureId};
 use crate::font::{FontAtlas, FontWeight};
-use crate::layeredfs::LaunchMode;
+use crate::layeredfs::{
+    GameDisplayMode, GameFpsCaps, GameFpsMode, GameGraphicsPreset, GameUpscaler, LaunchMode,
+};
 use crate::library::{GameEntry, GameStatus};
 use crate::tokens::{color, console, radius, space, Color};
-use crate::views::common::{draw_grouped_row, draw_hint_bar, draw_stats_card, draw_tag_pill, HintItem};
+use crate::views::common::{
+    draw_grouped_row, draw_grouped_row_with_tone, draw_hint_bar, draw_stats_card, draw_tag_pill,
+    HintItem, RowTone,
+};
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum GameTab {
@@ -46,9 +51,39 @@ impl GameTab {
     }
 }
 
+pub fn launch_tab_shows_fps(game: &GameEntry) -> bool {
+    game.kind == crate::library::GameKind::Switch1
+        && game.format != crate::library::GameFormat::Rom
+        && game.format != crate::library::GameFormat::Nro
+}
+
+pub fn launch_tab_row_count(game: &GameEntry) -> usize {
+    let fps_rows = if launch_tab_shows_fps(game) { 4 } else { 0 };
+    1 + fps_rows + 2 + usize::from(!game.redundant_packages.is_empty())
+}
+
 pub struct GamePageHits {
     pub tabs: [Rect; 3],
     pub rows: Vec<(usize, Rect)>,
+}
+
+fn upscaler_row_display(
+    preset: GameGraphicsPreset,
+    upscaler: GameUpscaler,
+) -> (&'static str, &'static str, RowTone) {
+    if preset.bypasses_upscaler() {
+        (
+            "Bypassed in Quality (Native 4K) · renders at 2× resolution",
+            "Bypassed (2× Native)",
+            RowTone::Inactive,
+        )
+    } else {
+        (
+            "Choose Tensor AI (3D / 2D), AMD FSR 1, Pixel-Sharp, or Off",
+            upscaler.label(),
+            RowTone::Normal,
+        )
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -60,6 +95,11 @@ pub fn draw_game_page(
     tab: GameTab,
     focused_row: usize,
     launch_mode: LaunchMode,
+    game_fps_mode: GameFpsMode,
+    game_fps_caps: GameFpsCaps,
+    game_display_mode: GameDisplayMode,
+    game_graphics_preset: GameGraphicsPreset,
+    game_upscaler: GameUpscaler,
     donor_tid: &str,
 ) -> GamePageHits {
     let w = dl.width;
@@ -102,11 +142,28 @@ pub fn draw_game_page(
 
     // Pills under artwork
     let tags_y = art_rect.bottom() + 24.0;
-    let tag1_w = fonts.measure_line(game.kind.label(), 14.0, 0.0, FontWeight::SemiBold) + 22.0;
-    draw_tag_pill(dl, fonts, gutter + tag1_w, tags_y, game.kind.label(), false);
-    let tx = gutter + tag1_w + 10.0;
-    let fmt_w = fonts.measure_line(game.format.label(), 14.0, 0.0, FontWeight::SemiBold) + 22.0;
-    draw_tag_pill(dl, fonts, tx + fmt_w, tags_y, game.format.label(), true);
+    // The console of the game: its logo, without a box.
+    let kind_mark = game.kind.mark();
+    let mark_size = 22.0;
+    let mark_w = fonts.measure_line(&kind_mark, mark_size, 0.0, FontWeight::SemiBold);
+    let mark_y = fonts.center_y_in(tags_y, 28.0, mark_size, FontWeight::SemiBold);
+    dl.text_weighted(
+        kind_mark,
+        gutter,
+        mark_y,
+        mark_size,
+        0.0,
+        FontWeight::SemiBold,
+        color::TEXT_PRIMARY,
+        art_w,
+        1,
+        TextAlign::Left,
+    );
+    if let Some(format) = game.format.badge() {
+        let tx = gutter + mark_w + 16.0;
+        let fmt_w = fonts.measure_line(format, 14.0, 0.0, FontWeight::SemiBold) + 22.0;
+        draw_tag_pill(dl, fonts, tx + fmt_w, tags_y, format, true);
+    }
 
     // 52px Game Title
     let mut ly = tags_y + 42.0;
@@ -130,16 +187,16 @@ pub fn draw_game_page(
     if game.title_id != 0 {
         tid_parts.push(format!("Title ID {}", game.title_id_hex()));
     }
-    if !game.version.is_empty() {
-        tid_parts.push(game.version.clone());
-    }
     if game.update_path.is_some() {
         tid_parts.push(String::from("+ Update"));
     }
     if game.dlc_count > 0 {
         tid_parts.push(format!("+ {} DLC", game.dlc_count));
     }
-    tid_parts.push(String::from(game.status.label()));
+    // A game that is ready needs no status text: only a state that asks for an action is shown.
+    if game.status != GameStatus::Ready {
+        tid_parts.push(String::from(game.status.label()));
+    }
     let tid_line = tid_parts.join("  ·  ");
     dl.text_box(
         tid_line,
@@ -364,70 +421,101 @@ pub fn draw_game_page(
         }
         GameTab::Launch => {
             let is_rom = game.format == crate::library::GameFormat::Rom;
-            row_hits.push((
-                0,
-                draw_grouped_row(
-                    dl,
-                    fonts,
-                    Rect::new(right_x, cy, right_w, console::ROW_HEIGHT),
-                    if is_rom { "Emulator Preference" } else { "Launch Mode" },
-                    if is_rom {
-                        "Cycle Auto / Standalone Emulator / RetroArch Core"
-                    } else {
-                        "Cycle Auto / Direct NUP Loader / kaiHEN LayeredFS"
-                    },
-                    Some(if is_rom { launch_mode.rom_label() } else { launch_mode.label() }),
-                    focused_row == 0,
-                    false,
-                ),
-            ));
-            cy += console::ROW_HEIGHT + space::S;
-            row_hits.push((
-                1,
-                draw_grouped_row(
-                    dl,
-                    fonts,
-                    Rect::new(right_x, cy, right_w, console::ROW_HEIGHT),
-                    "Donor Title ID",
-                    "Target installed title replaced via kaiHEN LayeredFS",
-                    Some(donor_tid),
-                    focused_row == 1,
-                    false,
-                ),
-            ));
-            cy += console::ROW_HEIGHT + space::S;
-            row_hits.push((
-                2,
-                draw_grouped_row(
-                    dl,
-                    fonts,
-                    Rect::new(right_x, cy, right_w, console::ROW_HEIGHT),
-                    "Restore Previous LayeredFS State",
-                    "Moves staged files back from /kaihen/contents/ safely",
-                    Some("Run"),
-                    focused_row == 2,
-                    false,
-                ),
-            ));
+            let show_fps = launch_tab_shows_fps(game);
+            struct LaunchRow<'a> {
+                title: &'a str,
+                sub: String,
+                val: String,
+                tone: RowTone,
+            }
+            let mut rows: Vec<LaunchRow<'_>> = Vec::new();
+            rows.push(LaunchRow {
+                title: if is_rom { "Emulator Preference" } else { "Launch Mode" },
+                sub: String::from(if is_rom {
+                    "Cycle Auto / Standalone Emulator / RetroArch Core"
+                } else {
+                    "Cycle Auto / Direct NUP Loader / kaiHEN LayeredFS"
+                }),
+                val: String::from(if is_rom { launch_mode.rom_label() } else { launch_mode.label() }),
+                tone: RowTone::Normal,
+            });
+            if show_fps {
+                rows.push(LaunchRow {
+                    title: "Frame Rate Target",
+                    sub: String::from(game_fps_caps.subtitle()),
+                    val: String::from(game_fps_caps.label_for(game_fps_mode)),
+                    tone: RowTone::Normal,
+                });
+                rows.push(LaunchRow {
+                    title: "Graphics",
+                    sub: String::from("Auto: Tensor AI · Quality: 4K · Performance · Pixel-Art · Off"),
+                    val: String::from(game_graphics_preset.label()),
+                    tone: RowTone::Normal,
+                });
+                let (upscaler_sub, upscaler_val, upscaler_tone) =
+                    upscaler_row_display(game_graphics_preset, game_upscaler);
+                rows.push(LaunchRow {
+                    title: "Upscaler",
+                    sub: String::from(upscaler_sub),
+                    val: String::from(upscaler_val),
+                    tone: upscaler_tone,
+                });
+                rows.push(LaunchRow {
+                    title: "Display Profile",
+                    sub: String::from("Simulate Docked for native 1080p · Switch to Handheld if Touch is needed"),
+                    val: String::from(game_display_mode.label()),
+                    tone: RowTone::Normal,
+                });
+            }
+            rows.push(LaunchRow {
+                title: "Donor Title ID",
+                sub: String::from("Target installed title replaced via kaiHEN LayeredFS"),
+                val: String::from(donor_tid),
+                tone: RowTone::Normal,
+            });
+            rows.push(LaunchRow {
+                title: "Restore Previous LayeredFS State",
+                sub: String::from("Moves staged files back from /kaihen/contents/ safely"),
+                val: String::from("Run"),
+                tone: RowTone::Normal,
+            });
             if !game.redundant_packages.is_empty() {
-                cy += console::ROW_HEIGHT + space::S;
-                let sub = format!(
-                    "{} redundant archive(s) — game is already unpacked",
-                    game.redundant_packages.len()
-                );
+                rows.push(LaunchRow {
+                    title: "Delete Source Packages",
+                    sub: format!("{} redundant archive(s) — game is already unpacked", game.redundant_packages.len()),
+                    val: String::from("Free Space"),
+                    tone: RowTone::Destructive,
+                });
+            }
+
+            let step = console::ROW_HEIGHT + space::S;
+            let max_list_h = (hint_y - 20.0 - cy).max(console::ROW_HEIGHT);
+            let max_vis = (((max_list_h + space::S) / step) as usize).max(1);
+            let total_rows = rows.len();
+            let start = if total_rows <= max_vis {
+                0
+            } else {
+                focused_row
+                    .saturating_sub(max_vis / 2)
+                    .min(total_rows - max_vis)
+            };
+            let end = (start + max_vis).min(total_rows);
+            for (row_idx, row) in rows.iter().enumerate().take(end).skip(start) {
+                let r = Rect::new(right_x, cy, right_w, console::ROW_HEIGHT);
                 row_hits.push((
-                    3,
-                    draw_grouped_row(
+                    row_idx,
+                    draw_grouped_row_with_tone(
                         dl,
                         fonts,
-                        Rect::new(right_x, cy, right_w, console::ROW_HEIGHT),
-                        "Delete Source Packages",
-                        sub.as_str(),
-                        Some("Free Space"),
-                        focused_row == 3,
-                        true,
+                        r,
+                        row.title,
+                        row.sub.as_str(),
+                        Some(row.val.as_str()),
+                        focused_row == row_idx,
+                        row.tone,
                     ),
                 ));
+                cy += step;
             }
         }
     }
@@ -465,5 +553,77 @@ pub fn draw_game_page(
     GamePageHits {
         tabs: tab_rects,
         rows: row_hits,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::library::preview_sample_library;
+
+    fn render_launch_tab(
+        preset: GameGraphicsPreset,
+        upscaler: GameUpscaler,
+    ) -> DrawList {
+        let games = preview_sample_library();
+        let game = games
+            .iter()
+            .find(|g| launch_tab_shows_fps(g))
+            .expect("sample library has Switch 1 title");
+        let mut dl = DrawList::default();
+        dl.clear(1920.0, 1080.0);
+        let mut fonts = FontAtlas::new();
+        draw_game_page(
+            &mut dl,
+            &mut fonts,
+            game,
+            None,
+            GameTab::Launch,
+            3,
+            LaunchMode::Auto,
+            GameFpsMode::Fps60,
+            GameFpsCaps::default(),
+            GameDisplayMode::Docked,
+            preset,
+            upscaler,
+            "0100000000001000",
+        );
+        dl
+    }
+
+    fn find_text_color(dl: &DrawList, needle: &str) -> Option<Color> {
+        dl.cmds.iter().find_map(|cmd| match cmd {
+            DrawCmd::Text { text, color, .. } if text == needle => Some(*color),
+            _ => None,
+        })
+    }
+
+    #[test]
+    fn quality_preset_displays_bypassed_dimmed_upscaler_row() {
+        let dl = render_launch_tab(GameGraphicsPreset::Quality, GameUpscaler::Fsr1);
+        assert_eq!(
+            find_text_color(&dl, "Bypassed (2× Native)"),
+            Some(color::TEXT_TERTIARY)
+        );
+        assert_eq!(find_text_color(&dl, GameUpscaler::Fsr1.label()), None);
+        assert_eq!(find_text_color(&dl, "Upscaler"), Some(color::TEXT_SECONDARY));
+    }
+
+    #[test]
+    fn non_quality_presets_display_active_upscaler_row() {
+        for preset in [
+            GameGraphicsPreset::Auto,
+            GameGraphicsPreset::Performance,
+            GameGraphicsPreset::PixelArt,
+            GameGraphicsPreset::Off,
+        ] {
+            let dl = render_launch_tab(preset, GameUpscaler::Fsr1);
+            assert_eq!(find_text_color(&dl, "Bypassed (2× Native)"), None);
+            assert_eq!(
+                find_text_color(&dl, GameUpscaler::Fsr1.label()),
+                Some(color::ACCENT)
+            );
+            assert_eq!(find_text_color(&dl, "Upscaler"), Some(color::TEXT_PRIMARY));
+        }
     }
 }

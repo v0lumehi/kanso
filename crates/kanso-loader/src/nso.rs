@@ -11,6 +11,10 @@ use kanso_core::nso_patch::{lz4_decompress_block, patch_nso_bytes, read_nso_buil
 pub const PAGE_SIZE: usize = 0x1000;
 const NSO_HEADER_SIZE: usize = 0x100;
 
+/// Callback for decompressing a transcoded Zstd frame into `dst` (returns decompressed bytes, or 0 on error).
+pub type ZstdDecompressFn =
+    unsafe extern "C" fn(dst: *mut u8, dst_cap: usize, src: *const u8, src_len: usize) -> usize;
+
 /// Converted NRO0 executable ready to map via `ldrRoLoadNro`.
 #[derive(Clone, Debug)]
 pub struct Nro0Image {
@@ -18,6 +22,7 @@ pub struct Nro0Image {
     pub bss_size: usize,
     pub build_id: [u8; 32],
     pub game_base_offset: usize,
+    pub text_size_raw: usize,
     pub ro_start: usize,
     pub data_start: usize,
     pub mod0_offset: usize,
@@ -151,6 +156,16 @@ fn inspect_flat_relro(flat: &[u8], ro_start: usize, data_start: usize) -> (Optio
 /// Converts a raw NSO0 binary (with optional `.ips`/`.ips32` patch blobs) into a page-aligned
 /// `NRO0` image suitable for `ldrRoLoadNro`.
 pub fn nso_to_nro0(nso_bytes: &[u8], patches: &[&[u8]]) -> Result<Nro0Image, String> {
+    nso_to_nro0_with_zstd(nso_bytes, patches, None)
+}
+
+/// Converts a raw NSO0 binary (LZ4 or Switch 2 SDK 22+ ZBIC compressed) into a page-aligned
+/// `NRO0` image suitable for `ldrRoLoadNro`.
+pub fn nso_to_nro0_with_zstd(
+    nso_bytes: &[u8],
+    patches: &[&[u8]],
+    zstd_fn: Option<ZstdDecompressFn>,
+) -> Result<Nro0Image, String> {
     let patched_owned;
     let nso: &[u8] = if !patches.is_empty() {
         patched_owned = patch_nso_bytes(nso_bytes.to_vec(), patches)?;
@@ -163,9 +178,7 @@ pub fn nso_to_nro0(nso_bytes: &[u8], patches: &[&[u8]]) -> Result<Nro0Image, Str
         return Err(String::from("Invalid NSO0 header"));
     }
     let flags = rd32(nso, 0x0C);
-    if (flags & 0x80) != 0 && (flags & 0x07) != 0 {
-        return Err(String::from("ZBIC-compressed NSO is not supported"));
-    }
+    let is_zbic = (flags & 0x80) != 0;
 
     let build_id = read_nso_build_id(nso).unwrap_or([0u8; 32]);
     let nso_bss_size = rd32(nso, 0x3C) as usize;
@@ -193,14 +206,30 @@ pub fn nso_to_nro0(nso_bytes: &[u8], patches: &[&[u8]]) -> Result<Nro0Image, Str
         let raw = &nso[file_off..file_off + packed_sz];
         seg_mem[i] = mem_off;
         seg_data[i] = if compressed && decomp_sz > 0 {
-            lz4_decompress_block(raw, decomp_sz)
-                .ok_or_else(|| format!("LZ4 decompression failed for NSO segment {i}"))?
+            if is_zbic && raw.len() >= 4 && &raw[0..4] == b"ZBIC" {
+                let zstd_cb =
+                    zstd_fn.ok_or_else(|| String::from("ZBIC NSO requires zstd decompressor"))?;
+                let frames = crate::zbic::zbic_to_zstd(raw)?;
+                let mut out = vec![0u8; decomp_sz];
+                let got =
+                    unsafe { zstd_cb(out.as_mut_ptr(), out.len(), frames.as_ptr(), frames.len()) };
+                if got != decomp_sz {
+                    return Err(format!(
+                        "ZBIC Zstd decompression failed for NSO segment {i} (got {got}, expected {decomp_sz})"
+                    ));
+                }
+                out
+            } else {
+                lz4_decompress_block(raw, decomp_sz)
+                    .ok_or_else(|| format!("LZ4 decompression failed for NSO segment {i}"))?
+            }
         } else {
             raw.to_vec()
         };
     }
 
-    let text_end = align_up(seg_mem[0].saturating_add(seg_data[0].len()), PAGE_SIZE);
+    let text_size_raw = seg_mem[0].saturating_add(seg_data[0].len());
+    let text_end = align_up(text_size_raw, PAGE_SIZE);
     let ro_start = if seg_data[1].is_empty() && seg_mem[1] == 0 {
         text_end
     } else {
@@ -228,15 +257,35 @@ pub fn nso_to_nro0(nso_bytes: &[u8], patches: &[&[u8]]) -> Result<Nro0Image, Str
         data_start = align_down(min_off, PAGE_SIZE).max(ro_start);
     }
 
-    let orig_mod0 = if flat.len() >= 8 { rd32(&flat, 4) as usize } else { 0 };
+    let orig_w0 = if flat.len() >= 4 { rd32(&flat, 0) } else { 0 };
+    let orig_mod0 = if flat.len() >= 8 {
+        rd32(&flat, 4) as usize
+    } else {
+        0
+    };
+    let orig_w2 = if flat.len() >= 12 {
+        rd32(&flat, 8) as usize
+    } else {
+        0
+    };
     let extra_bss = mod0_bss_end.saturating_sub(flat_len);
     let bss_size = align_up(nso_bss_size.max(extra_bss), PAGE_SIZE);
 
     let total_size = PAGE_SIZE + flat_len;
     let mut nro = vec![0u8; total_size];
 
-    // NroStart at 0x00
+    // NroStart at 0x00..0x0C (carry Switch 2 SDK module-table second word when present)
+    wr32(&mut nro, 0x00, orig_w0);
     wr32(&mut nro, 0x04, (PAGE_SIZE + orig_mod0) as u32);
+    wr32(
+        &mut nro,
+        0x08,
+        if orig_w2 != 0 {
+            (PAGE_SIZE + orig_w2) as u32
+        } else {
+            0
+        },
+    );
     // NroHeader at 0x10
     nro[0x10..0x14].copy_from_slice(b"NRO0");
     wr32(&mut nro, 0x18, total_size as u32);
@@ -260,6 +309,7 @@ pub fn nso_to_nro0(nso_bytes: &[u8], patches: &[&[u8]]) -> Result<Nro0Image, Str
         bss_size,
         build_id,
         game_base_offset: PAGE_SIZE,
+        text_size_raw,
         ro_start,
         data_start,
         mod0_offset: orig_mod0,

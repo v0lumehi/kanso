@@ -1,0 +1,11 @@
+[package]
+name = "kanso-svc"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[package.metadata.kanso]
+layer = "domain"
+
+[dependencies]
+kanso-abi = { path = "../kanso-abi" }

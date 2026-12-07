@@ -13,7 +13,7 @@ use crate::worker::{DeviceTarget, WorkerCmd, send_cmd};
 
 pub const TITLEBAR_HEIGHT: f32 = 72.0;
 pub const TITLEBAR: Titlebar = Titlebar::new(TITLEBAR_HEIGHT).traffic_lights(18.0, 29.0);
-const NAV_WIDTH: f32 = 208.0;
+const NAV_WIDTH: f32 = 276.0;
 const RIGHT_ACTION_WIDTH: f32 = 160.0;
 
 pub fn top_bar(s: &CompanionState, k: &Kit, insets: ChromeInsets, width: f32) -> El {
@@ -73,6 +73,7 @@ pub fn top_bar(s: &CompanionState, k: &Kit, insets: ChromeInsets, width: f32) ->
             .border(1.0, c.border_weak);
         for (tab, key) in [
             (NavTab::Transfer, "nav-transfer"),
+            (NavTab::Build, "nav-build"),
             (NavTab::Apps, "nav-apps"),
         ] {
             let active = s.tab == tab;
@@ -242,6 +243,30 @@ pub fn connection_bar(s: &CompanionState, k: &Kit) -> El {
                     ),
             )
             .child(
+                Button::new("Report Issue")
+                    .variant(ButtonVariant::Ghost)
+                    .control_size(ControlSize::Regular)
+                    .state(if s.busy || !connected {
+                        State::Disabled
+                    } else {
+                        State::Rest
+                    })
+                    .on_press(|st: &mut CompanionState| {
+                        st.busy = true;
+                        st.progress_frac = 0.08;
+                        st.progress_label = String::from("Collecting logs…");
+                        st.status_banner = None;
+                        send_cmd(
+                            &st.cmd_tx,
+                            WorkerCmd::ReportIssue {
+                                target: st.target.clone(),
+                            },
+                        );
+                    })
+                    .build(k)
+                    .key("report-issue"),
+            )
+            .child(
                 Button::new("Scan")
                     .variant(ButtonVariant::Ghost)
                     .control_size(ControlSize::Regular)
@@ -262,9 +287,13 @@ pub fn connection_bar(s: &CompanionState, k: &Kit) -> El {
                             title: String::from("Select Switch 2 microSD root folder"),
                             ..Default::default()
                         };
-                        tx.open_folder(opts, |st: &mut CompanionState, res, _| {
-                            if let Ok(Some(path)) = res {
+                        tx.open_folder(opts, |st: &mut CompanionState, res, _| match res {
+                            Ok(Some(path)) => {
                                 send_cmd(&st.cmd_tx, WorkerCmd::Scan(Some(path)));
+                            }
+                            Ok(None) => {}
+                            Err(err) => {
+                                crate::views::report_dialog_error(st, err);
                             }
                         });
                     })

@@ -1,0 +1,561 @@
+use kanso_vk::mem::{
+    align_up_u64, MemReq, SlabAllocPlan, SlabAllocator, MAX_MEM_SLABS, MAX_SPANS_PER_SLAB,
+    MEM_SLAB_SIZE, MIN_IMAGE_ALIGN,
+};
+use kanso_vk::spv::{
+    desc_type_for_kind, detect_spv_execution_model, detect_spv_stage, find_texel_buffer_bindings,
+    patch_fragment_spv_descriptor_set, patch_spv_descriptor_set, vk_shader_stage_bit,
+    ShaderBindingRecord, SPV_DIM_BUFFER, SPV_EXEC_FRAGMENT, SPV_EXEC_GEOMETRY, SPV_EXEC_GL_COMPUTE,
+    SPV_EXEC_VERTEX, SPV_MAGIC, SPV_OP_DECORATE, SPV_OP_TYPE_ARRAY, SPV_OP_TYPE_IMAGE,
+    SPV_OP_TYPE_POINTER, SPV_OP_VARIABLE, SPV_SC_UNIFORM_CONSTANT,
+    VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE,
+    VK_DESCRIPTOR_TYPE_SAMPLER, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+    VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
+    VK_SHADER_STAGE_COMPUTE_BIT, VK_SHADER_STAGE_FRAGMENT_BIT, VK_SHADER_STAGE_VERTEX_BIT,
+};
+
+#[test]
+fn slab_allocator_alignment_carve_coalesce_and_hysteresis() {
+    assert_eq!(align_up_u64(1, 256), 256);
+    assert_eq!(align_up_u64(256, 256), 256);
+    assert_eq!(align_up_u64(257, 0), 257);
+
+    let mut alloc = SlabAllocator::<u32>::new();
+    let p0 = alloc.plan_alloc(MemReq {
+        size: 0,
+        alignment: 64,
+        mem_type: 1,
+    });
+    let SlabAllocPlan::NeedNewSlab {
+        slab_idx,
+        size,
+        cap,
+        dedicated,
+        ..
+    } = p0
+    else {
+        panic!("expected NeedNewSlab");
+    };
+    assert_eq!(size, MIN_IMAGE_ALIGN);
+    assert_eq!(cap, MEM_SLAB_SIZE);
+    assert!(!dedicated);
+    assert!(alloc.commit_new_slab(slab_idx, 1, 100, size, cap, dedicated));
+
+    let p1 = alloc.plan_alloc(MemReq {
+        size: 1024,
+        alignment: 512,
+        mem_type: 1,
+    });
+    let SlabAllocPlan::Suballocated {
+        mem,
+        off: off1,
+        slab_idx: s1,
+        size: sz1,
+    } = p1
+    else {
+        panic!("expected Suballocated");
+    };
+    assert_eq!(mem, 100);
+    assert_eq!(off1, 512);
+    assert_eq!(s1, slab_idx);
+    assert_eq!(sz1, 1024);
+
+    // Next aligned allocation at 256 carves the leading [256..512) hole.
+    let p2 = alloc.plan_alloc(MemReq {
+        size: 256,
+        alignment: 256,
+        mem_type: 1,
+    });
+    assert_eq!(
+        p2,
+        SlabAllocPlan::Suballocated {
+            mem: 100,
+            off: 256,
+            slab_idx,
+            size: 256
+        }
+    );
+
+    // Freeing [0..256) and [512..1536) leaves [256..512) occupied, then freeing [256..512)
+    // coalesces both sides. Wait until slab drops to 0 allocs -> kept under <= 2 empty hysteresis.
+    assert_eq!(alloc.free(slab_idx as i16, 0, 256), None);
+    assert_eq!(alloc.free(slab_idx as i16, 512, 1024), None);
+    assert_eq!(alloc.slab(slab_idx as usize).expect("slab").spans.len(), 2);
+    assert_eq!(alloc.free(slab_idx as i16, 256, 256), None);
+    assert_eq!(alloc.stats(), (1, MEM_SLAB_SIZE));
+}
+
+#[test]
+fn slab_allocator_empty_hysteresis_and_dedicated_release() {
+    let mut alloc = SlabAllocator::<u32>::new();
+
+    // Dedicated allocation > 8 MiB releases immediately on free.
+    let big = alloc.plan_alloc(MemReq {
+        size: MEM_SLAB_SIZE + 4096,
+        alignment: 4096,
+        mem_type: 0,
+    });
+    let SlabAllocPlan::NeedNewSlab {
+        slab_idx: big_idx,
+        size,
+        cap,
+        dedicated,
+        ..
+    } = big
+    else {
+        panic!("expected NeedNewSlab");
+    };
+    assert!(dedicated);
+    assert!(alloc.commit_new_slab(big_idx, 0, 999, size, cap, dedicated));
+    assert_eq!(alloc.free(big_idx as i16, 0, size), Some(999));
+    assert_eq!(alloc.stats(), (0, 0));
+
+    // Three pooled slabs of 5 MiB each -> cannot share one 8 MiB slab.
+    let mut indices = [0u16; 3];
+    for (i, slot) in indices.iter_mut().enumerate() {
+        let plan = alloc.plan_alloc(MemReq {
+            size: 5 * 1024 * 1024,
+            alignment: 256,
+            mem_type: 2,
+        });
+        let SlabAllocPlan::NeedNewSlab {
+            slab_idx,
+            size,
+            cap,
+            dedicated,
+            ..
+        } = plan
+        else {
+            panic!("expected new slab");
+        };
+        assert!(alloc.commit_new_slab(slab_idx, 2, 10 + i as u32, size, cap, dedicated));
+        *slot = slab_idx;
+    }
+    assert_eq!(alloc.free(indices[0] as i16, 0, 5 * 1024 * 1024), None);
+    assert_eq!(alloc.free(indices[1] as i16, 0, 5 * 1024 * 1024), None);
+    // 3rd empty slab of same mem_type exceeds hysteresis (2) -> released!
+    assert_eq!(alloc.free(indices[2] as i16, 0, 5 * 1024 * 1024), Some(12));
+    assert_eq!(alloc.stats(), (2, 2 * MEM_SLAB_SIZE));
+
+    let drained = alloc.destroy_all();
+    assert_eq!(drained.len(), 2);
+    assert_eq!(alloc.stats(), (0, 0));
+}
+
+#[test]
+fn slab_allocator_span_limit_and_out_of_slabs() {
+    let mut alloc = SlabAllocator::<u32>::new();
+    for i in 0..MAX_MEM_SLABS {
+        let p = alloc.plan_alloc(MemReq {
+            size: MEM_SLAB_SIZE + 256,
+            alignment: 256,
+            mem_type: 0,
+        });
+        let SlabAllocPlan::NeedNewSlab {
+            slab_idx,
+            size,
+            cap,
+            dedicated,
+            ..
+        } = p
+        else {
+            panic!("expected NeedNewSlab");
+        };
+        assert!(alloc.commit_new_slab(slab_idx, 0, i as u32 + 1, size, cap, dedicated));
+    }
+    assert_eq!(
+        alloc.plan_alloc(MemReq {
+            size: 1024,
+            alignment: 256,
+            mem_type: 0
+        }),
+        SlabAllocPlan::OutOfSlabs
+    );
+
+    let mut alloc2 = SlabAllocator::<u32>::new();
+    let p = alloc2.plan_alloc(MemReq {
+        size: 256,
+        alignment: 256,
+        mem_type: 0,
+    });
+    let SlabAllocPlan::NeedNewSlab {
+        slab_idx,
+        size,
+        cap,
+        dedicated,
+        ..
+    } = p
+    else {
+        panic!("expected slab");
+    };
+    assert!(alloc2.commit_new_slab(slab_idx, 0, 1, size, cap, dedicated));
+    // Carve alternating holes until MAX_SPANS_PER_SLAB is reached.
+    for k in 1..(MAX_SPANS_PER_SLAB * 2) {
+        let _ = alloc2.plan_alloc(MemReq {
+            size: 256,
+            alignment: 256,
+            mem_type: 0,
+        });
+        if k % 2 == 1 {
+            alloc2.free(slab_idx as i16, (k as u64) * 256, 256);
+        }
+    }
+    assert!(alloc2.slab(slab_idx as usize).expect("slab").spans.len() <= MAX_SPANS_PER_SLAB);
+}
+
+#[test]
+fn spv_descriptor_patching_stage_detection_and_bindings() {
+    assert_eq!(desc_type_for_kind(0), VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER);
+    assert_eq!(desc_type_for_kind(1), VK_DESCRIPTOR_TYPE_STORAGE_BUFFER);
+    assert_eq!(desc_type_for_kind(2), VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE);
+    assert_eq!(desc_type_for_kind(3), VK_DESCRIPTOR_TYPE_SAMPLER);
+    assert_eq!(
+        desc_type_for_kind(4),
+        VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER
+    );
+    assert_eq!(desc_type_for_kind(5), VK_DESCRIPTOR_TYPE_STORAGE_IMAGE);
+    assert_eq!(desc_type_for_kind(255), VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER);
+
+    assert_eq!(vk_shader_stage_bit(0), VK_SHADER_STAGE_VERTEX_BIT);
+    assert_eq!(vk_shader_stage_bit(1), VK_SHADER_STAGE_FRAGMENT_BIT);
+    assert_eq!(vk_shader_stage_bit(2), VK_SHADER_STAGE_COMPUTE_BIT);
+    assert_eq!(vk_shader_stage_bit(3), kanso_vk::spv::VK_SHADER_STAGE_GEOMETRY_BIT);
+
+    // SPIR-V: header (5), OpEntryPoint Vertex (3), OpDecorate %10 DescriptorSet 0 (4),
+    // OpDecorate %11 DescriptorSet 2 (4), OpDecorate %12 Binding 0 (4).
+    let mut words = [
+        SPV_MAGIC,
+        0x0001_0600,
+        0,
+        20,
+        0,
+        (3u32 << 16) | 15,
+        SPV_EXEC_VERTEX,
+        1,
+        (4u32 << 16) | 71,
+        10,
+        34,
+        0,
+        (4u32 << 16) | 71,
+        11,
+        34,
+        2,
+        (4u32 << 16) | 71,
+        12,
+        33,
+        0,
+    ];
+    assert_eq!(detect_spv_stage(&words), 1);
+    assert_eq!(detect_spv_execution_model(&words), Some(SPV_EXEC_VERTEX));
+    assert_eq!(patch_fragment_spv_descriptor_set(&mut words), 1);
+    assert_eq!(words[11], 1);
+    assert_eq!(words[15], 2);
+    assert_eq!(words[19], 0);
+
+    // Geometry / Fragment / Compute / Invalid
+    let gs = [SPV_MAGIC, 0x10500, 0, 10, 0, (3 << 16) | 15, SPV_EXEC_GEOMETRY, 1];
+    assert_eq!(detect_spv_stage(&gs), 2);
+    let fs = [SPV_MAGIC, 0x10500, 0, 10, 0, (3 << 16) | 15, SPV_EXEC_FRAGMENT, 1];
+    assert_eq!(detect_spv_stage(&fs), 0);
+    let cs = [SPV_MAGIC, 0x10500, 0, 10, 0, (3 << 16) | 15, SPV_EXEC_GL_COMPUTE, 1];
+    assert_eq!(detect_spv_execution_model(&cs), Some(SPV_EXEC_GL_COMPUTE));
+    assert_eq!(detect_spv_stage(&[0, 1, 2, 3, 4]), 0);
+
+    // Zero-word-count safety
+    let mut malformed = [SPV_MAGIC, 0, 0, 1, 0, 0];
+    assert_eq!(patch_fragment_spv_descriptor_set(&mut malformed), 0);
+
+    let mut rec = [0u8; 24];
+    rec[0..4].copy_from_slice(&0u32.to_le_bytes());
+    rec[4..8].copy_from_slice(&3u32.to_le_bytes());
+    rec[8] = 5; // STORAGE_IMAGE
+    rec[9] = 1; // writable
+    rec[16..20].copy_from_slice(&2i32.to_le_bytes());
+    rec[20..24].copy_from_slice(&64u32.to_le_bytes());
+    let fs_b = ShaderBindingRecord::parse_24b(&rec, 1).expect("fs binding");
+    assert_eq!(fs_b.set, 1);
+    assert_eq!(fs_b.kind, 5);
+    assert_eq!(fs_b.writable, 1);
+    let cs_b = ShaderBindingRecord::parse_24b(&rec, 2).expect("cs binding");
+    assert_eq!(cs_b.set, 0);
+}
+
+#[test]
+fn a_binding_record_names_the_table_of_its_texture_and_its_separate_sampler() {
+    use kanso_vk::spv::{TexSlot, SEP_TEX_SLOT0};
+
+    let record = |slot: i32, sampler_plus_one: u16| {
+        let mut rec = [0u8; 24];
+        rec[8] = 4; // COMBINED_IMAGE_SAMPLER
+        rec[10..12].copy_from_slice(&sampler_plus_one.to_le_bytes());
+        rec[16..20].copy_from_slice(&slot.to_le_bytes());
+        ShaderBindingRecord::parse_24b(&rec, 1).expect("binding")
+    };
+
+    // A slot below the separate textures is a texture bound with its sampler.
+    let combined = record(5, 0);
+    assert_eq!(combined.tex_slot(), TexSlot::Combined(5));
+    assert_eq!(combined.sampler_slot, -1);
+    assert_eq!(combined.sep_sampler_index(), None);
+
+    // The first separate texture, sampled with separate sampler 3.
+    let separate = record(SEP_TEX_SLOT0 as i32, 4);
+    assert_eq!(separate.tex_slot(), TexSlot::Separate(0));
+    assert_eq!(separate.sep_sampler_index(), Some(3));
+    assert_eq!(record(128 + 127, 128).tex_slot(), TexSlot::Separate(127));
+    assert_eq!(record(128 + 127, 128).sep_sampler_index(), Some(127));
+
+    // No slot, a slot between the tables and a slot or sampler past the tables.
+    assert_eq!(record(-1, 0).tex_slot(), TexSlot::None);
+    assert_eq!(record(64, 0).tex_slot(), TexSlot::None);
+    assert_eq!(record(127, 0).tex_slot(), TexSlot::None);
+    assert_eq!(record(256, 0).tex_slot(), TexSlot::None);
+    assert_eq!(record(128, 129).sep_sampler_index(), None);
+}
+
+#[test]
+fn regression_slab_free_u64_max_and_spv_wc1_entry_point() {
+    let mut alloc = SlabAllocator::<u32>::new();
+    let SlabAllocPlan::NeedNewSlab {
+        slab_idx,
+        size,
+        cap,
+        dedicated,
+        ..
+    } = alloc.plan_alloc(MemReq {
+        size: 1024,
+        alignment: 256,
+        mem_type: 0,
+    })
+    else {
+        panic!("expected NeedNewSlab");
+    };
+    assert!(alloc.commit_new_slab(slab_idx, 0, 1, size, cap, dedicated));
+    assert!(matches!(
+        alloc.plan_alloc(MemReq {
+            size: 1024,
+            alignment: 256,
+            mem_type: 0,
+        }),
+        SlabAllocPlan::Suballocated { .. }
+    ));
+    // alloc_count >= 2: freeing (off=1, size=u64::MAX) must not panic on off + size overflow.
+    assert_eq!(alloc.free(slab_idx as i16, 1, u64::MAX), None);
+
+    // Malformed wc=1 OpEntryPoint must NOT read the next instruction's header as ExecutionModel.
+    // Next instruction has header word 0 (== SPV_EXEC_VERTEX) or (1<<16)|3 (== 0x10003).
+    let wc1_spv = [SPV_MAGIC, 0x10500, 0, 10, 0, (1u32 << 16) | 15, SPV_EXEC_VERTEX];
+    assert_eq!(detect_spv_stage(&wc1_spv), 0);
+    assert_eq!(detect_spv_execution_model(&wc1_spv), None);
+}
+
+#[test]
+fn slab_allocator_rejects_double_free_and_preserves_live_bytes_on_max_release() {
+    let mut alloc = SlabAllocator::<u32>::new();
+    let SlabAllocPlan::NeedNewSlab {
+        slab_idx,
+        size,
+        cap,
+        dedicated,
+        ..
+    } = alloc.plan_alloc(MemReq {
+        size: 0x1000,
+        alignment: 256,
+        mem_type: 0,
+    })
+    else {
+        panic!("expected NeedNewSlab");
+    };
+    assert!(alloc.commit_new_slab(slab_idx, 0, 10, size, cap, dedicated));
+
+    let SlabAllocPlan::Suballocated { off: live_off, .. } = alloc.plan_alloc(MemReq {
+        size: 0x1000,
+        alignment: 256,
+        mem_type: 0,
+    }) else {
+        panic!("expected Suballocated");
+    };
+    assert_eq!(live_off, 0x1000);
+
+    // Free [0..0x1000), then double-free [0..0x1000) and invalid overlapping [0x800..0x1000):
+    // alloc_count must remain 1 and live allocation [0x1000..0x2000) must not be wiped.
+    assert_eq!(alloc.free(slab_idx as i16, 0, 0x1000), None);
+    assert_eq!(alloc.slab(slab_idx as usize).expect("slab").alloc_count, 1);
+    assert_eq!(alloc.free(slab_idx as i16, 0, 0x1000), None);
+    assert_eq!(alloc.free(slab_idx as i16, 0x800, 0x800), None);
+    assert_eq!(alloc.slab(slab_idx as usize).expect("slab").alloc_count, 1);
+
+    let SlabAllocPlan::Suballocated { off: next_off, .. } = alloc.plan_alloc(MemReq {
+        size: 0x2000,
+        alignment: 256,
+        mem_type: 0,
+    }) else {
+        panic!("expected Suballocated");
+    };
+    assert_eq!(next_off, 0x2000, "must not alias live [0x1000..0x2000)");
+
+    // Dedicated u64::MAX slab release must recompute slab_bytes from remaining live slabs.
+    let SlabAllocPlan::NeedNewSlab {
+        slab_idx: max_idx,
+        size: max_sz,
+        cap: max_cap,
+        dedicated: max_ded,
+        ..
+    } = alloc.plan_alloc(MemReq {
+        size: u64::MAX,
+        alignment: 256,
+        mem_type: 0,
+    })
+    else {
+        panic!("expected NeedNewSlab for u64::MAX");
+    };
+    assert!(max_ded);
+    assert!(alloc.commit_new_slab(max_idx, 0, 20, max_sz, max_cap, max_ded));
+    assert_eq!(alloc.free(max_idx as i16, 0, u64::MAX), Some(20));
+    assert_eq!(alloc.stats(), (1, MEM_SLAB_SIZE));
+}
+
+#[test]
+fn spv_gs_descriptor_set_patch_and_texel_buffer_detection() {
+    // Minimal SPIR-V containing:
+    // - %10 (storage buffer texel image: Dim=Buffer(5), Sampled=2) at set 0, binding 4
+    // - %11 (uniform texel buffer: OpTypeArray of Dim=Buffer(5), Sampled=1) at set 1, binding 7
+    // - %12 (2D sampled image: Dim=2D(1), Sampled=1) at set 0, binding 2 (must NOT match)
+    let mut spv = vec![
+        SPV_MAGIC,
+        0x10500,
+        0,
+        32,
+        0,
+        // OpDecorate %10 DescriptorSet 0
+        (4 << 16) | (SPV_OP_DECORATE as u32),
+        10,
+        34,
+        0,
+        // OpDecorate %10 Binding 4
+        (4 << 16) | (SPV_OP_DECORATE as u32),
+        10,
+        33,
+        4,
+        // OpDecorate %11 DescriptorSet 1
+        (4 << 16) | (SPV_OP_DECORATE as u32),
+        11,
+        34,
+        1,
+        // OpDecorate %11 Binding 7
+        (4 << 16) | (SPV_OP_DECORATE as u32),
+        11,
+        33,
+        7,
+        // OpDecorate %12 DescriptorSet 0
+        (4 << 16) | (SPV_OP_DECORATE as u32),
+        12,
+        34,
+        0,
+        // OpDecorate %12 Binding 2
+        (4 << 16) | (SPV_OP_DECORATE as u32),
+        12,
+        33,
+        2,
+        // %20 = OpTypeImage %uint Dim=Buffer(5) Depth=0 Arrayed=0 MS=0 Sampled=2 Format=R32ui
+        (9 << 16) | (SPV_OP_TYPE_IMAGE as u32),
+        20,
+        1,
+        SPV_DIM_BUFFER,
+        0,
+        0,
+        0,
+        2,
+        33,
+        // %21 = OpTypePointer UniformConstant %20
+        (4 << 16) | (SPV_OP_TYPE_POINTER as u32),
+        21,
+        SPV_SC_UNIFORM_CONSTANT,
+        20,
+        // %22 = OpTypeImage %float Dim=Buffer(5) Depth=0 Arrayed=0 MS=0 Sampled=1 Format=Unknown
+        (9 << 16) | (SPV_OP_TYPE_IMAGE as u32),
+        22,
+        2,
+        SPV_DIM_BUFFER,
+        0,
+        0,
+        0,
+        1,
+        0,
+        // %23 = OpTypeArray %22 %len
+        (4 << 16) | (SPV_OP_TYPE_ARRAY as u32),
+        23,
+        22,
+        3,
+        // %24 = OpTypePointer UniformConstant %23
+        (4 << 16) | (SPV_OP_TYPE_POINTER as u32),
+        24,
+        SPV_SC_UNIFORM_CONSTANT,
+        23,
+        // %25 = OpTypeImage %float Dim=2D(1) ... Sampled=1
+        (9 << 16) | (SPV_OP_TYPE_IMAGE as u32),
+        25,
+        2,
+        1,
+        0,
+        0,
+        0,
+        1,
+        0,
+        // %26 = OpTypePointer UniformConstant %25
+        (4 << 16) | (SPV_OP_TYPE_POINTER as u32),
+        26,
+        SPV_SC_UNIFORM_CONSTANT,
+        25,
+        // Variables: %10 -> %21, %11 -> %24, %12 -> %26
+        (4 << 16) | (SPV_OP_VARIABLE as u32),
+        21,
+        10,
+        SPV_SC_UNIFORM_CONSTANT,
+        (4 << 16) | (SPV_OP_VARIABLE as u32),
+        24,
+        11,
+        SPV_SC_UNIFORM_CONSTANT,
+        (4 << 16) | (SPV_OP_VARIABLE as u32),
+        26,
+        12,
+        SPV_SC_UNIFORM_CONSTANT,
+    ];
+
+    let tb = find_texel_buffer_bindings(&spv);
+    assert_eq!(tb, vec![(0, 4, true), (1, 7, false)]);
+
+    // Geometry stage patches set 0 -> 2 without altering set 1
+    assert_eq!(patch_spv_descriptor_set(&mut spv, 2), 2);
+    let tb_after = find_texel_buffer_bindings(&spv);
+    assert_eq!(tb_after, vec![(2, 4, true), (1, 7, false)]);
+}
+
+/// A `samplerBuffer`: the variable points to an `OpTypeSampledImage` of the buffer image, not to the image.
+#[test]
+fn find_texel_buffer_bindings_sees_a_sampled_buffer_image() {
+    use kanso_vk::spv::{SPV_DECORATION_BINDING, SPV_DECORATION_DESCRIPTOR_SET, SPV_OP_TYPE_SAMPLED_IMAGE};
+    let decorate = |id: u32, dec: u32, val: u32| [(4 << 16) | (SPV_OP_DECORATE as u32), id, dec, val];
+    let image = |id: u32, dim: u32| [(9 << 16) | (SPV_OP_TYPE_IMAGE as u32), id, 2, dim, 0, 0, 0, 1, 0];
+    let mut spv: Vec<u32> = vec![SPV_MAGIC, 0x0001_0500, 0, 64, 0];
+    // %10: samplerBuffer at set 0, binding 8. %11: sampler2D at binding 9. %12: an array of 2 samplerBuffer at 3.
+    spv.extend(decorate(10, SPV_DECORATION_DESCRIPTOR_SET, 0));
+    spv.extend(decorate(10, SPV_DECORATION_BINDING, 8));
+    spv.extend(decorate(11, SPV_DECORATION_DESCRIPTOR_SET, 0));
+    spv.extend(decorate(11, SPV_DECORATION_BINDING, 9));
+    spv.extend(decorate(12, SPV_DECORATION_DESCRIPTOR_SET, 0));
+    spv.extend(decorate(12, SPV_DECORATION_BINDING, 3));
+    spv.extend(image(35, SPV_DIM_BUFFER));
+    spv.extend([(3 << 16) | (SPV_OP_TYPE_SAMPLED_IMAGE as u32), 36, 35]);
+    spv.extend([(4 << 16) | (SPV_OP_TYPE_POINTER as u32), 37, SPV_SC_UNIFORM_CONSTANT, 36]);
+    spv.extend(image(25, 1));
+    spv.extend([(3 << 16) | (SPV_OP_TYPE_SAMPLED_IMAGE as u32), 26, 25]);
+    spv.extend([(4 << 16) | (SPV_OP_TYPE_POINTER as u32), 27, SPV_SC_UNIFORM_CONSTANT, 26]);
+    spv.extend([(4 << 16) | (SPV_OP_TYPE_ARRAY as u32), 38, 36, 3]);
+    spv.extend([(4 << 16) | (SPV_OP_TYPE_POINTER as u32), 39, SPV_SC_UNIFORM_CONSTANT, 38]);
+    spv.extend([(4 << 16) | (SPV_OP_VARIABLE as u32), 37, 10, SPV_SC_UNIFORM_CONSTANT]);
+    spv.extend([(4 << 16) | (SPV_OP_VARIABLE as u32), 27, 11, SPV_SC_UNIFORM_CONSTANT]);
+    spv.extend([(4 << 16) | (SPV_OP_VARIABLE as u32), 39, 12, SPV_SC_UNIFORM_CONSTANT]);
+
+    assert_eq!(find_texel_buffer_bindings(&spv), vec![(0, 8, false), (0, 3, false)]);
+}

@@ -34,7 +34,7 @@
 - **Instant Startup & Background Cover Decode:** Shows the splash immediately on Frame 0 while a dedicated worker thread decodes covers off the render loop.
 - **On-Console Unpacker (`kanso_unpack`):** Streams `.nsp`, `.nsz` (`NCZBLOCK` + Solid Zstd), and Base + Update BKTR merges on Switch 2 using `/switch/prod.keys` with live progress, safe cancel rollback, and optional source cleanup.
 - **kaiHEN LayeredFS & Mod Manager:** Auto-selects compatible donors (`01...` / `04...`), stages `romfs`, `exefs/subsdk*`, and direct `.ips`/`.ips32` NSO patches with per-mod ON/OFF toggles, friendly `mods.ini` names, and automatic restore on startup.
-- **Unified Library & Touch UI:** Scans `.nup`, `.nsp`, `.nsz`, extracted folders, `.gba`/`.gbc`/`.gb`/`.nds`/`.psp` ROMs, and `/switch/*.nro` tools (`mGBA`, `melonDS`, `PPSSPP`, `RetroArch`, `hbmenu`). Full gamepad + native swipe/drag touch gestures, SDF + RCAS up-to-4K rendering, built-in **USB 3.0 SuperSpeed MTP**, and optional `/hbmenu.nro` default-launcher sync.
+- **Unified Library & Touch UI:** Scans `.nup`, `.nsp`, `.nsz`, extracted folders, `.gba`/`.gbc`/`.gb`/`.nds`/`.psp` ROMs, GameCube images (`.iso`/`.gcm`/`.rvz`/`.gcz`), and `/switch/*.nro` tools (`mGBA`, `melonDS`, `PPSSPP`, `Dolphin`, `RetroArch`, `hbmenu`). Full gamepad + native swipe/drag touch gestures, SDF + RCAS up-to-4K rendering, built-in **USB 3.0 SuperSpeed MTP**, and optional `/hbmenu.nro` default-launcher sync.
 - **Kanso Companion (macOS, Windows & Linux):** Native Rust desktop companion with a guided **Setup New Switch** wizard, live USB 3.0 MTP transfers with HD cover syncing, NACP version & GitHub update detection, and arbitrary `.nro` homebrew installation.
 
 ---
@@ -63,7 +63,7 @@ Download `kanso.nro` and **Kanso Companion** for macOS (Apple Silicon), Windows 
 sdmc:/
 ├── switch/kanso/kanso.nro      # Kanso launcher (+ /switch/prod.keys for NSP/NSZ unpack)
 ├── games/                      # Extracted folders, .nup, .nsp, .nsz
-├── roms/{gba,gbc,nds,psp}/     # Retro ROMs for standalone emulators / RetroArch
+├── roms/{gba,gbc,nds,psp,gc}/  # Retro ROMs for standalone emulators / RetroArch
 └── kanso/
     ├── covers/                 # Game artwork (<tid>.jpg / <slug>.jpg) & settings.ini
     └── <title_id>/             # Per-game mods (mods/romfs, exefs, exefs_patches, mods.ini)
@@ -75,11 +75,14 @@ sdmc:/
 
 ```sh
 # Sync 1920x1080 covers & kanso.nro via USB MTP (NS2xUSBDirect) or mounted SD
-python3 scripts/sync-covers.py --usb --deploy-nro
-python3 scripts/sync-covers.py --sd /Volumes/SWITCHSD --deploy-nro
+cargo run --manifest-path companion/Cargo.toml --release --bin kanso-sync-covers -- --usb --deploy-nro
+cargo run --manifest-path companion/Cargo.toml --release --bin kanso-sync-covers -- --sd /Volumes/SWITCHSD --deploy-nro
 
-# Build Switch 2 .nro (requires rustup aarch64-unknown-none + emerald-nx-switch2-builder Docker)
+# Build Switch 2 .nro files (auto-builds docker/switch2-builder.Dockerfile on first run;
+# uses host Rust aarch64-unknown-none when available, or --docker-only with Docker alone;
+# override image tag via KANSO_DOCKER_IMAGE=...)
 ./scripts/build-switch2.sh
+./scripts/build-switch2.sh --docker-only
 
 # Run Rust tests, C unpacker tests (ASan+UBSan), or macOS preview
 cargo test -p kanso-core

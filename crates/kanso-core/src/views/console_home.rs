@@ -2,7 +2,6 @@
 //! Full-bleed cross-fading backdrop + obsidian scrim, live clock top-left, glass top bar pills,
 //! 52px Manrope largeTitle, and a flat PS5-style 1.8:1 row with fixed leading focused slot.
 
-use alloc::format;
 use alloc::vec::Vec;
 
 use crate::draw::{DrawList, GradientDir, Rect, TextAlign, TextureId};
@@ -11,7 +10,7 @@ use crate::library::GameEntry;
 use crate::platform::{FrameInput, UsbMtpStatus};
 use crate::tokens::{color, console, radius, space, Color};
 use crate::views::common::{
-    draw_hint_bar, draw_status_chip, draw_tag_pill, draw_top_bar, HintItem, HomeMode, TopBarHits,
+    draw_console_mark, draw_hint_bar, draw_status_chip, draw_top_bar, HintItem, HomeMode, TopBarHits,
 };
 
 pub struct ConsoleHomeHits {
@@ -150,47 +149,44 @@ pub fn draw_console_home(
     let tile_h = tile_w / console::TILE_ASPECT; // 233.33px
     let hint_y = h - 76.0;
     let row_y = hint_y - tile_h - 68.0;
-    let title_bottom_y = row_y - 28.0;
+    // The title row ends this far above the game row, so that the title and the logo have air below them.
+    let title_bottom_y = row_y - 40.0;
 
     if let Some(game) = games.get(selected) {
-        let subtitle = if game.version.is_empty() {
-            format!("{}  ·  {}", game.kind.label(), game.format.label())
-        } else {
-            format!(
-                "{}  ·  {}  ·  {}",
-                game.version,
-                game.kind.label(),
-                game.format.label()
-            )
-        };
-        let meta_y = title_bottom_y - 26.0;
-        dl.text_box(
-            subtitle,
-            inset,
-            meta_y,
-            console::CALLOUT_SIZE,
-            0.0,
-            color::TEXT_SECONDARY,
-            w * 0.65,
-            1,
-            TextAlign::Left,
-        );
-
+        // The title keeps clear of the console logo, which stands at the right edge on its last line.
         let lines = fonts.layout_lines(
             &game.title,
             console::LARGE_TITLE_SIZE,
             -1.2,
             FontWeight::ExtraBold,
-            w - inset * 2.0 - 120.0,
+            w - inset * 2.0 - 360.0,
             2,
         );
         let line_h = 58.0;
-        let start_y = meta_y - 14.0 - (lines.len() as f32) * line_h;
+        let start_y = title_bottom_y - (lines.len() as f32) * line_h;
+        draw_console_mark(
+            dl,
+            fonts,
+            &game.kind.mark(),
+            w - inset,
+            title_bottom_y - line_h,
+            line_h,
+            console::MARK_TITLE_SIZE,
+            color::TEXT_PRIMARY,
+        );
+        // Each line stands with the middle of its small letters at the middle of its row, where the middle of
+        // the logo is in the last row: to the eye the title and the logo are then at one height.
         for (idx, line) in lines.iter().enumerate() {
+            let line_y = fonts.center_x_height_y_in(
+                start_y + idx as f32 * line_h,
+                line_h,
+                console::LARGE_TITLE_SIZE,
+                FontWeight::ExtraBold,
+            );
             dl.text_box(
                 line.as_str(),
                 inset,
-                start_y + idx as f32 * line_h,
+                line_y,
                 console::LARGE_TITLE_SIZE,
                 -1.2,
                 color::TEXT_PRIMARY,
@@ -257,7 +253,7 @@ pub fn draw_console_home(
             );
         }
 
-        // Top-left status chip & top-right platform tag
+        // Top-left status chip. The console of the game stands under the large title, not on each card.
         draw_status_chip(
             dl,
             fonts,
@@ -265,14 +261,6 @@ pub fn draw_console_home(
             card_rect.y + 12.0,
             game,
             idx != selected,
-        );
-        draw_tag_pill(
-            dl,
-            fonts,
-            card_rect.right() - 12.0,
-            card_rect.y + 12.0,
-            game.kind.label(),
-            game.has_active_mods(),
         );
 
         // 4px Cream focus ring on focused card, 1px hairline on unfocused

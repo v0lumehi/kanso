@@ -9,6 +9,7 @@ use crate::nso::{rd32, rd64};
 
 const ROMFS_EMPTY: u32 = 0xFFFF_FFFF;
 
+#[allow(clippy::result_unit_err)]
 pub trait RomFsRead {
     fn read_at(&self, offset: u64, buf: &mut [u8]) -> Result<usize, ()>;
 }
@@ -106,7 +107,11 @@ impl RomFsIndex {
         })
     }
 
-    fn read_exact_table(reader: &dyn RomFsRead, offset: u64, size: usize) -> Result<Vec<u8>, String> {
+    fn read_exact_table(
+        reader: &dyn RomFsRead,
+        offset: u64,
+        size: usize,
+    ) -> Result<Vec<u8>, String> {
         let mut out = vec![0u8; size];
         let mut done = 0usize;
         while done < size {
@@ -172,10 +177,21 @@ impl RomFsIndex {
         if rel.is_empty() {
             return Some(0);
         }
+        let max_dirs = (self.dir_meta.len() / 0x18).saturating_add(1);
+        let mut depth_steps = 0usize;
         for comp in rel.split('/').filter(|p| !p.is_empty()) {
+            depth_steps += 1;
+            if depth_steps > max_dirs {
+                return None;
+            }
             let (_, mut child_dir, _, _) = self.read_dir_node(cur_dir)?;
             let mut matched = None;
+            let mut sib_steps = 0usize;
             while child_dir != ROMFS_EMPTY {
+                if sib_steps >= max_dirs {
+                    return None;
+                }
+                sib_steps += 1;
                 let (sib, _, _, name) = self.read_dir_node(child_dir)?;
                 if name == comp {
                     matched = Some(child_dir);
@@ -199,7 +215,13 @@ impl RomFsIndex {
         };
         let parent_dir = self.find_dir_offset(parent_path)?;
         let (_, _, mut child_file, _) = self.read_dir_node(parent_dir)?;
+        let max_files = (self.file_meta.len() / 0x20).saturating_add(1);
+        let mut steps = 0usize;
         while child_file != ROMFS_EMPTY {
+            if steps >= max_files {
+                return None;
+            }
+            steps += 1;
             let (sib, data_offset, size, name) = self.read_file_node(child_file)?;
             if name == fname {
                 return Some(RomFsFileEntry { data_offset, size });
@@ -218,8 +240,15 @@ impl RomFsIndex {
         let rel = Self::normalize_rel_path(path);
         let dir_off = self.find_dir_offset(rel)?;
         let (_, mut child_dir, mut child_file, _) = self.read_dir_node(dir_off)?;
+        let max_dirs = (self.dir_meta.len() / 0x18).saturating_add(1);
+        let max_files = (self.file_meta.len() / 0x20).saturating_add(1);
         let mut out = Vec::new();
+        let mut d_steps = 0usize;
         while child_dir != ROMFS_EMPTY {
+            if d_steps >= max_dirs {
+                return None;
+            }
+            d_steps += 1;
             let (sib, _, _, name) = self.read_dir_node(child_dir)?;
             out.push(RomFsDirChild {
                 name: String::from(name),
@@ -228,7 +257,12 @@ impl RomFsIndex {
             });
             child_dir = sib;
         }
+        let mut f_steps = 0usize;
         while child_file != ROMFS_EMPTY {
+            if f_steps >= max_files {
+                return None;
+            }
+            f_steps += 1;
             let (sib, _, size, name) = self.read_file_node(child_file)?;
             out.push(RomFsDirChild {
                 name: String::from(name),
@@ -251,7 +285,12 @@ mod tests {
         let mut dir_meta = Vec::new();
         let mut file_meta = Vec::new();
 
-        let push_dir = |buf: &mut Vec<u8>, parent: u32, sib: u32, child_dir: u32, child_file: u32, name: &str| {
+        let push_dir = |buf: &mut Vec<u8>,
+                        parent: u32,
+                        sib: u32,
+                        child_dir: u32,
+                        child_file: u32,
+                        name: &str| {
             let start = buf.len();
             let total = align_up(0x18 + name.len(), 4);
             buf.resize(start + total, 0);
@@ -263,18 +302,19 @@ mod tests {
             buf[start + 20..start + 24].copy_from_slice(&(name.len() as u32).to_le_bytes());
             buf[start + 24..start + 24 + name.len()].copy_from_slice(name.as_bytes());
         };
-        let push_file = |buf: &mut Vec<u8>, parent: u32, sib: u32, off: u64, sz: u64, name: &str| {
-            let start = buf.len();
-            let total = align_up(0x20 + name.len(), 4);
-            buf.resize(start + total, 0);
-            buf[start..start + 4].copy_from_slice(&parent.to_le_bytes());
-            buf[start + 4..start + 8].copy_from_slice(&sib.to_le_bytes());
-            buf[start + 8..start + 16].copy_from_slice(&off.to_le_bytes());
-            buf[start + 16..start + 24].copy_from_slice(&sz.to_le_bytes());
-            buf[start + 24..start + 28].copy_from_slice(&ROMFS_EMPTY.to_le_bytes());
-            buf[start + 28..start + 32].copy_from_slice(&(name.len() as u32).to_le_bytes());
-            buf[start + 32..start + 32 + name.len()].copy_from_slice(name.as_bytes());
-        };
+        let push_file =
+            |buf: &mut Vec<u8>, parent: u32, sib: u32, off: u64, sz: u64, name: &str| {
+                let start = buf.len();
+                let total = align_up(0x20 + name.len(), 4);
+                buf.resize(start + total, 0);
+                buf[start..start + 4].copy_from_slice(&parent.to_le_bytes());
+                buf[start + 4..start + 8].copy_from_slice(&sib.to_le_bytes());
+                buf[start + 8..start + 16].copy_from_slice(&off.to_le_bytes());
+                buf[start + 16..start + 24].copy_from_slice(&sz.to_le_bytes());
+                buf[start + 24..start + 28].copy_from_slice(&ROMFS_EMPTY.to_le_bytes());
+                buf[start + 28..start + 32].copy_from_slice(&(name.len() as u32).to_le_bytes());
+                buf[start + 32..start + 32 + name.len()].copy_from_slice(name.as_bytes());
+            };
 
         push_dir(&mut dir_meta, 0, ROMFS_EMPTY, 0x18, ROMFS_EMPTY, "");
         push_dir(&mut dir_meta, 0, ROMFS_EMPTY, ROMFS_EMPTY, 0, "data");
@@ -291,8 +331,10 @@ mod tests {
         img[0x38..0x40].copy_from_slice(&file_meta_off.to_le_bytes());
         img[0x40..0x48].copy_from_slice(&(file_meta.len() as u64).to_le_bytes());
         img[0x48..0x50].copy_from_slice(&data_off.to_le_bytes());
-        img[dir_meta_off as usize..dir_meta_off as usize + dir_meta.len()].copy_from_slice(&dir_meta);
-        img[file_meta_off as usize..file_meta_off as usize + file_meta.len()].copy_from_slice(&file_meta);
+        img[dir_meta_off as usize..dir_meta_off as usize + dir_meta.len()]
+            .copy_from_slice(&dir_meta);
+        img[file_meta_off as usize..file_meta_off as usize + file_meta.len()]
+            .copy_from_slice(&file_meta);
         img[data_off as usize..].copy_from_slice(b"KANSO");
         img
     }
@@ -326,5 +368,24 @@ mod tests {
                 file_size: 5
             }]
         );
+    }
+
+    #[test]
+    fn cyclic_dir_and_file_siblings_terminate_cleanly() {
+        let mut raw = build_synthetic_romfs();
+        // Corrupt subdir "data" (dir_meta + 0x18) sibling field (offset +4) to point to itself (0x18)
+        let dir_meta_off = 0x60usize;
+        raw[dir_meta_off + 0x18 + 4..dir_meta_off + 0x18 + 8]
+            .copy_from_slice(&0x18u32.to_le_bytes());
+        // Also corrupt file "level.bin" (file_meta + 0) sibling field (offset +4) to point to itself (0)
+        let file_meta_off = 0x60 + 0x18 + align_up(0x18 + 4, 4);
+        raw[file_meta_off + 4..file_meta_off + 8].copy_from_slice(&0u32.to_le_bytes());
+
+        let slice: &[u8] = &raw;
+        let idx = RomFsIndex::parse(&slice).unwrap();
+        assert!(idx.lookup_file("rom:/missing/level.bin").is_none());
+        assert!(idx.lookup_file("rom:/data/missing.bin").is_none());
+        assert!(idx.list_dir("rom:/").is_none());
+        assert!(idx.list_dir("rom:/data").is_none());
     }
 }

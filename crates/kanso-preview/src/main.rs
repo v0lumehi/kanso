@@ -178,6 +178,24 @@ fn render_snapshot(out_path: &str, view: &str, select: usize, is_handheld: bool)
     let texs = renderer.sync_textures(&app.cover_images);
     app.apply_synced_textures(texs);
     app.select_game(select, true);
+    // `KANSO_PREVIEW_KIND=gba` shows the selected game as a game of that console.
+    if let Ok(kind) = std::env::var("KANSO_PREVIEW_KIND") {
+        use kanso_core::library::GameKind;
+        let kind = match kind.as_str() {
+            "switch1" => GameKind::Switch1,
+            "switch2" => GameKind::Switch2,
+            "enhanced" => GameKind::EnhancedEdition,
+            "gba" => GameKind::Gba,
+            "gbc" => GameKind::Gbc,
+            "nds" => GameKind::Nds,
+            "psp" => GameKind::Psp,
+            "gamecube" => GameKind::GameCube,
+            _ => GameKind::Homebrew,
+        };
+        if let Some(game) = app.games.get_mut(select) {
+            game.kind = kind;
+        }
+    }
     let mut events = Vec::new();
     match view {
         "home" => {
@@ -217,6 +235,11 @@ fn render_snapshot(out_path: &str, view: &str, select: usize, is_handheld: bool)
                 cancelling: false,
             });
         }
+        "launch" => {
+            app.screen = Screen::Home;
+            app.home_mode = HomeMode::ConsoleHome;
+            events.push(InputAction::Activate);
+        }
         "gamepage" => {
             app.screen = Screen::GamePage;
         }
@@ -245,6 +268,13 @@ fn render_snapshot(out_path: &str, view: &str, select: usize, is_handheld: bool)
         touch: None,
     };
     app.update(&input, &fs, &sys);
+    if view == "launch" {
+        // The launch screen fades in from black: show it near the end of the fade, before the game starts.
+        let later = FrameInput { events: Vec::new(), ..input };
+        for _ in 0..6 {
+            app.update(&later, &fs, &sys);
+        }
+    }
     renderer.render(&app.draw_list, &mut app.fonts, w, h, fbo);
 
     let mut pixels = vec![0u8; (w * h * 4) as usize];

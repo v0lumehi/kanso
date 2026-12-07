@@ -1,17 +1,35 @@
 [workspace]
 resolver = "2"
 members = [
+    "crates/kanso-abi",
     "crates/kanso-core",
     "crates/kanso-gl",
     "crates/kanso-loader",
+    "crates/kanso-mtp",
+    "crates/kanso-nvn",
+    "crates/kanso-svc",
     "crates/kanso-switch",
     "crates/kanso-preview",
+    "crates/kanso-titles",
+    "crates/kanso-unpack",
+    "crates/kanso-usbmtp",
+    "crates/kanso-vk",
+    "crates/xtask",
 ]
 default-members = [
+    "crates/kanso-abi",
     "crates/kanso-core",
     "crates/kanso-gl",
     "crates/kanso-loader",
+    "crates/kanso-mtp",
+    "crates/kanso-nvn",
+    "crates/kanso-svc",
     "crates/kanso-preview",
+    "crates/kanso-titles",
+    "crates/kanso-unpack",
+    "crates/kanso-usbmtp",
+    "crates/kanso-vk",
+    "crates/xtask",
 ]
 
 [workspace.package]

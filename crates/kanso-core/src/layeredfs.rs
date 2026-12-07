@@ -51,8 +51,10 @@ pub struct KansoSettings {
     pub home_mode: HomeMode,
     pub sort_order: GameSortOrder,
     pub show_fps: bool,
+    pub show_log: bool,
     pub delete_after_unpack: bool,
     pub usb_mtp_enabled: bool,
+    pub launch_mode: LaunchMode,
 }
 
 impl Default for KansoSettings {
@@ -62,8 +64,10 @@ impl Default for KansoSettings {
             home_mode: HomeMode::ConsoleHome,
             sort_order: GameSortOrder::RecentlyPlayed,
             show_fps: false,
+            show_log: false,
             delete_after_unpack: true,
             usb_mtp_enabled: true,
+            launch_mode: LaunchMode::Auto,
         }
     }
 }
@@ -96,8 +100,16 @@ pub fn load_settings(fs: &dyn PlatformFs) -> KansoSettings {
                     };
                 }
                 "show_fps" => cfg.show_fps = val == "1" || val == "true",
+                "show_log" => cfg.show_log = val == "1" || val == "true",
                 "delete_after_unpack" => cfg.delete_after_unpack = val != "0" && val != "false",
                 "usb_mtp_enabled" => cfg.usb_mtp_enabled = val != "0" && val != "false",
+                "launch_mode" => {
+                    cfg.launch_mode = match val {
+                        "direct" => LaunchMode::DirectNupLoader,
+                        "layeredfs" => LaunchMode::LayeredFs,
+                        _ => LaunchMode::Auto,
+                    };
+                }
                 _ => {}
             }
         }
@@ -115,10 +127,16 @@ pub fn save_settings(fs: &dyn PlatformFs, cfg: &KansoSettings) -> bool {
         GameSortOrder::RecentlyPlayed => "recent",
         GameSortOrder::Alphabetical => "alpha",
     };
+    let launch_mode = match cfg.launch_mode {
+        LaunchMode::Auto => "auto",
+        LaunchMode::DirectNupLoader => "direct",
+        LaunchMode::LayeredFs => "layeredfs",
+    };
     let text = format!(
-        "default_prompted={}\nhome_mode={home}\nsort_order={sort}\nshow_fps={}\ndelete_after_unpack={}\nusb_mtp_enabled={}\n",
+        "default_prompted={}\nhome_mode={home}\nsort_order={sort}\nshow_fps={}\nshow_log={}\ndelete_after_unpack={}\nusb_mtp_enabled={}\nlaunch_mode={launch_mode}\n",
         if cfg.default_prompted { 1 } else { 0 },
         if cfg.show_fps { 1 } else { 0 },
+        if cfg.show_log { 1 } else { 0 },
         if cfg.delete_after_unpack { 1 } else { 0 },
         if cfg.usb_mtp_enabled { 1 } else { 0 },
     );
@@ -507,6 +525,465 @@ impl LaunchMode {
     }
 }
 
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub enum GameFpsMode {
+    Stock,
+    #[default]
+    Fps60,
+    Fps120,
+}
+
+impl GameFpsMode {
+    pub fn label(self) -> &'static str {
+        match self {
+            GameFpsMode::Stock => "30 FPS (Stock)",
+            GameFpsMode::Fps60 => "60 FPS",
+            GameFpsMode::Fps120 => "120 FPS (VRR)",
+        }
+    }
+
+    pub fn next(self) -> Self {
+        match self {
+            GameFpsMode::Fps60 => GameFpsMode::Fps120,
+            GameFpsMode::Fps120 => GameFpsMode::Stock,
+            GameFpsMode::Stock => GameFpsMode::Fps60,
+        }
+    }
+
+    pub fn prev(self) -> Self {
+        match self {
+            GameFpsMode::Fps60 => GameFpsMode::Stock,
+            GameFpsMode::Stock => GameFpsMode::Fps120,
+            GameFpsMode::Fps120 => GameFpsMode::Fps60,
+        }
+    }
+
+    pub fn as_ini_value(self) -> &'static str {
+        match self {
+            GameFpsMode::Stock => "stock",
+            GameFpsMode::Fps60 => "60",
+            GameFpsMode::Fps120 => "120",
+        }
+    }
+
+    pub fn from_ini_value(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "stock" | "30" => GameFpsMode::Stock,
+            "120" | "uncapped" => GameFpsMode::Fps120,
+            _ => GameFpsMode::Fps60,
+        }
+    }
+}
+
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub struct GameFpsCaps {
+    pub stock_fps: u32,
+    pub max_fps: u32,
+    pub tested_120: bool,
+    pub hw_120: Option<bool>,
+}
+
+impl GameFpsCaps {
+    pub fn allows(self, mode: GameFpsMode) -> bool {
+        match mode {
+            GameFpsMode::Stock => self.stock_fps == 0 || self.stock_fps <= 30,
+            GameFpsMode::Fps60 => true,
+            GameFpsMode::Fps120 => self.hw_120 != Some(false) && (self.max_fps == 0 || self.max_fps >= 120),
+        }
+    }
+
+    pub fn clamp_mode(self, mode: GameFpsMode) -> GameFpsMode {
+        if self.allows(mode) { mode } else { GameFpsMode::Fps60 }
+    }
+
+    pub fn next_mode(self, cur: GameFpsMode) -> GameFpsMode {
+        let mut cand = cur;
+        for _ in 0..3 {
+            cand = cand.next();
+            if self.allows(cand) {
+                return cand;
+            }
+        }
+        self.clamp_mode(cur)
+    }
+
+    pub fn label_for(self, mode: GameFpsMode) -> &'static str {
+        match mode {
+            GameFpsMode::Stock => "30 FPS (Stock)",
+            GameFpsMode::Fps60 => {
+                if self.stock_fps >= 60 { "60 FPS (Stock)" } else { "60 FPS" }
+            }
+            GameFpsMode::Fps120 => {
+                if self.max_fps >= 120 { "120 FPS (VRR)" } else { "120 FPS (Test)" }
+            }
+        }
+    }
+
+    pub fn subtitle(self) -> &'static str {
+        if !self.allows(GameFpsMode::Stock) && !self.allows(GameFpsMode::Fps120) {
+            if self.hw_120 == Some(false) {
+                "Verified: 60 FPS native; active display/NVK is 60 Hz only"
+            } else {
+                "Verified: game runs natively capped at 60 FPS"
+            }
+        } else if !self.allows(GameFpsMode::Stock) {
+            if self.max_fps >= 120 {
+                "Verified: 60 FPS (Stock) · 120 FPS (VRR)"
+            } else {
+                "60 FPS (Stock) · 120 FPS (Test) — probes unlock automatically"
+            }
+        } else if self.hw_120 == Some(false) {
+            "30 FPS (Stock) · 60 FPS — display/NVK is 60 Hz only"
+        } else if self.max_fps >= 120 {
+            "Verified: 30 FPS (Stock) · 60 FPS · 120 FPS (VRR)"
+        } else if self.tested_120 {
+            "Verified: 30 FPS (Stock) · 60 FPS (game capped at 60)"
+        } else {
+            "60 FPS · 120 FPS (Test) · 30 FPS (Stock) — no rebuild needed"
+        }
+    }
+}
+
+fn caps_ini_path(tid_hex: &str) -> Option<String> {
+    let tid = tid_hex.trim().trim_start_matches("0x").trim_start_matches("0X").to_ascii_lowercase();
+    if tid.is_empty() {
+        None
+    } else {
+        Some(format!("/kanso/{tid}/switch2/caps.ini"))
+    }
+}
+
+pub fn load_game_fps_caps(fs: &dyn PlatformFs, tid_hex: &str) -> GameFpsCaps {
+    let mut caps = GameFpsCaps::default();
+    let Some(path) = caps_ini_path(tid_hex) else {
+        return caps;
+    };
+    let Some(bytes) = fs.read_file(&path) else {
+        return caps;
+    };
+    let Ok(text) = core::str::from_utf8(&bytes) else {
+        return caps;
+    };
+    for line in text.lines() {
+        if let Some((key, val)) = line.trim().split_once('=') {
+            let v = val.trim();
+            match key.trim() {
+                "stock_fps" => caps.stock_fps = v.parse().unwrap_or(0),
+                "max_fps" => caps.max_fps = v.parse().unwrap_or(0),
+                "tested_120" => caps.tested_120 = v == "1" || v == "true",
+                "hw_120" => {
+                    caps.hw_120 = match v {
+                        "1" | "true" => Some(true),
+                        "0" | "false" => Some(false),
+                        _ => None,
+                    };
+                }
+                _ => {}
+            }
+        }
+    }
+    caps
+}
+
+fn runtime_ini_path(tid_hex: &str) -> Option<String> {
+    let tid = tid_hex.trim().trim_start_matches("0x").trim_start_matches("0X").to_ascii_lowercase();
+    if tid.is_empty() {
+        None
+    } else {
+        Some(format!("/kanso/{tid}/switch2/runtime.ini"))
+    }
+}
+
+pub fn load_game_fps_mode(fs: &dyn PlatformFs, tid_hex: &str) -> GameFpsMode {
+    let Some(path) = runtime_ini_path(tid_hex) else {
+        return GameFpsMode::Fps60;
+    };
+    let Some(bytes) = fs.read_file(&path) else {
+        return GameFpsMode::Fps60;
+    };
+    let Ok(text) = core::str::from_utf8(&bytes) else {
+        return GameFpsMode::Fps60;
+    };
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if let Some((key, val)) = trimmed.split_once('=') {
+            if key.trim() == "fps_mode" {
+                return GameFpsMode::from_ini_value(val);
+            }
+        }
+    }
+    GameFpsMode::Fps60
+}
+
+pub fn save_game_fps_mode(fs: &dyn PlatformFs, tid_hex: &str, mode: GameFpsMode) -> bool {
+    let display = load_game_display_mode(fs, tid_hex);
+    let preset = load_game_graphics_preset(fs, tid_hex);
+    let upscaler = load_game_upscaler(fs, tid_hex);
+    save_game_runtime_config(fs, tid_hex, mode, display, preset, upscaler)
+}
+
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub enum GameUpscaler {
+    #[default]
+    Auto,
+    Tensor3D,
+    Tensor2D,
+    Fsr1,
+    PixelSharp,
+    Off,
+}
+
+impl GameUpscaler {
+    pub fn label(self) -> &'static str {
+        match self {
+            GameUpscaler::Auto => "Auto",
+            GameUpscaler::Tensor3D => "Tensor AI (3D)",
+            GameUpscaler::Tensor2D => "Tensor AI (2D)",
+            GameUpscaler::Fsr1 => "AMD FSR 1 (Fast)",
+            GameUpscaler::PixelSharp => "Pixel-Sharp",
+            GameUpscaler::Off => "Off (Bilinear)",
+        }
+    }
+
+    pub fn next(self) -> Self {
+        match self {
+            GameUpscaler::Auto => GameUpscaler::Tensor3D,
+            GameUpscaler::Tensor3D => GameUpscaler::Tensor2D,
+            GameUpscaler::Tensor2D => GameUpscaler::Fsr1,
+            GameUpscaler::Fsr1 => GameUpscaler::PixelSharp,
+            GameUpscaler::PixelSharp => GameUpscaler::Off,
+            GameUpscaler::Off => GameUpscaler::Auto,
+        }
+    }
+
+    pub fn as_ini_value(self) -> &'static str {
+        match self {
+            GameUpscaler::Auto => "auto",
+            GameUpscaler::Tensor3D => "tensor_3d",
+            GameUpscaler::Tensor2D => "tensor_2d",
+            GameUpscaler::Fsr1 => "fsr1",
+            GameUpscaler::PixelSharp => "pixel_sharp",
+            GameUpscaler::Off => "off",
+        }
+    }
+
+    pub fn from_ini_value(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "tensor_3d" | "tensor3d" | "tensor" => GameUpscaler::Tensor3D,
+            "tensor_2d" | "tensor2d" => GameUpscaler::Tensor2D,
+            "fsr1" | "fsr" => GameUpscaler::Fsr1,
+            "pixel_sharp" | "sharp" => GameUpscaler::PixelSharp,
+            "off" | "bilinear" | "none" => GameUpscaler::Off,
+            _ => GameUpscaler::Auto,
+        }
+    }
+}
+
+pub fn load_game_upscaler(fs: &dyn PlatformFs, tid_hex: &str) -> GameUpscaler {
+    let Some(path) = runtime_ini_path(tid_hex) else {
+        return GameUpscaler::Auto;
+    };
+    let Some(bytes) = fs.read_file(&path) else {
+        return GameUpscaler::Auto;
+    };
+    let Ok(text) = core::str::from_utf8(&bytes) else {
+        return GameUpscaler::Auto;
+    };
+    for line in text.lines() {
+        if let Some((key, val)) = line.trim().split_once('=') {
+            if key.trim() == "upscaler" {
+                return GameUpscaler::from_ini_value(val);
+            }
+        }
+    }
+    GameUpscaler::Auto
+}
+
+pub fn save_game_upscaler(fs: &dyn PlatformFs, tid_hex: &str, upscaler: GameUpscaler) -> bool {
+    let fps = load_game_fps_mode(fs, tid_hex);
+    let display = load_game_display_mode(fs, tid_hex);
+    let preset = load_game_graphics_preset(fs, tid_hex);
+    save_game_runtime_config(fs, tid_hex, fps, display, preset, upscaler)
+}
+
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub enum GameGraphicsPreset {
+    #[default]
+    Auto,
+    Quality,
+    Performance,
+    PixelArt,
+    Off,
+}
+
+impl GameGraphicsPreset {
+    pub fn label(self) -> &'static str {
+        match self {
+            GameGraphicsPreset::Auto => "Auto (Tensor AI)",
+            GameGraphicsPreset::Quality => "Quality (Native 4K)",
+            GameGraphicsPreset::Performance => "Performance (Fast)",
+            GameGraphicsPreset::PixelArt => "Pixel-Art (Crisp)",
+            GameGraphicsPreset::Off => "Off (Native)",
+        }
+    }
+
+    pub fn next(self) -> Self {
+        match self {
+            GameGraphicsPreset::Auto => GameGraphicsPreset::Quality,
+            GameGraphicsPreset::Quality => GameGraphicsPreset::Performance,
+            GameGraphicsPreset::Performance => GameGraphicsPreset::PixelArt,
+            GameGraphicsPreset::PixelArt => GameGraphicsPreset::Off,
+            GameGraphicsPreset::Off => GameGraphicsPreset::Auto,
+        }
+    }
+
+    /// `Quality (Native 4K)` renders at 2× internal resolution (>= 1080p), so
+    /// OunceVK bypasses post-process upscaling regardless of `upscaler=`.
+    pub const fn bypasses_upscaler(self) -> bool {
+        matches!(self, GameGraphicsPreset::Quality)
+    }
+
+    pub fn as_ini_value(self) -> &'static str {
+        match self {
+            GameGraphicsPreset::Auto => "auto",
+            GameGraphicsPreset::Quality => "quality",
+            GameGraphicsPreset::Performance => "performance",
+            GameGraphicsPreset::PixelArt => "pixel_art",
+            GameGraphicsPreset::Off => "off",
+        }
+    }
+
+    pub fn from_ini_value(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "quality" | "4k" | "2x" => GameGraphicsPreset::Quality,
+            "performance" | "1x" => GameGraphicsPreset::Performance,
+            "pixel_art" | "pixel" | "sharp" => GameGraphicsPreset::PixelArt,
+            "off" | "native" | "none" | "bilinear" => GameGraphicsPreset::Off,
+            _ => GameGraphicsPreset::Auto,
+        }
+    }
+}
+
+pub fn load_game_graphics_preset(fs: &dyn PlatformFs, tid_hex: &str) -> GameGraphicsPreset {
+    let Some(path) = runtime_ini_path(tid_hex) else {
+        return GameGraphicsPreset::Auto;
+    };
+    let Some(bytes) = fs.read_file(&path) else {
+        return GameGraphicsPreset::Auto;
+    };
+    let Ok(text) = core::str::from_utf8(&bytes) else {
+        return GameGraphicsPreset::Auto;
+    };
+    for line in text.lines() {
+        if let Some((key, val)) = line.trim().split_once('=') {
+            if key.trim() == "graphics_preset" {
+                return GameGraphicsPreset::from_ini_value(val);
+            }
+        }
+    }
+    GameGraphicsPreset::Auto
+}
+
+pub fn save_game_graphics_preset(fs: &dyn PlatformFs, tid_hex: &str, preset: GameGraphicsPreset) -> bool {
+    let fps = load_game_fps_mode(fs, tid_hex);
+    let display = load_game_display_mode(fs, tid_hex);
+    let upscaler = load_game_upscaler(fs, tid_hex);
+    save_game_runtime_config(fs, tid_hex, fps, display, preset, upscaler)
+}
+
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub enum GameDisplayMode {
+    #[default]
+    Docked,
+    Handheld,
+}
+
+impl GameDisplayMode {
+    pub fn label(self) -> &'static str {
+        match self {
+            GameDisplayMode::Docked => "Docked (1080p)",
+            GameDisplayMode::Handheld => "Handheld (720p · Touch)",
+        }
+    }
+
+    pub fn toggle(self) -> Self {
+        match self {
+            GameDisplayMode::Docked => GameDisplayMode::Handheld,
+            GameDisplayMode::Handheld => GameDisplayMode::Docked,
+        }
+    }
+
+    pub fn as_ini_value(self) -> &'static str {
+        match self {
+            GameDisplayMode::Docked => "docked",
+            GameDisplayMode::Handheld => "handheld",
+        }
+    }
+
+    pub fn from_ini_value(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "handheld" | "720" => GameDisplayMode::Handheld,
+            _ => GameDisplayMode::Docked,
+        }
+    }
+}
+
+pub fn load_game_display_mode(fs: &dyn PlatformFs, tid_hex: &str) -> GameDisplayMode {
+    let Some(path) = runtime_ini_path(tid_hex) else {
+        return GameDisplayMode::Docked;
+    };
+    let Some(bytes) = fs.read_file(&path) else {
+        return GameDisplayMode::Docked;
+    };
+    let Ok(text) = core::str::from_utf8(&bytes) else {
+        return GameDisplayMode::Docked;
+    };
+    for line in text.lines() {
+        if let Some((key, val)) = line.trim().split_once('=') {
+            if key.trim() == "display_mode" {
+                return GameDisplayMode::from_ini_value(val);
+            }
+        }
+    }
+    GameDisplayMode::Docked
+}
+
+pub fn save_game_runtime_config(
+    fs: &dyn PlatformFs,
+    tid_hex: &str,
+    fps: GameFpsMode,
+    display: GameDisplayMode,
+    preset: GameGraphicsPreset,
+    upscaler: GameUpscaler,
+) -> bool {
+    let tid = tid_hex.trim().trim_start_matches("0x").trim_start_matches("0X").to_ascii_lowercase();
+    if tid.is_empty() {
+        return false;
+    }
+    fs.create_dir_all("/kanso");
+    fs.create_dir_all(&format!("/kanso/{tid}"));
+    fs.create_dir_all(&format!("/kanso/{tid}/switch2"));
+    let path = format!("/kanso/{tid}/switch2/runtime.ini");
+    let mut text = format!("fps_mode={}\n", fps.as_ini_value());
+    if display == GameDisplayMode::Handheld {
+        text.push_str("display_mode=handheld\n");
+    }
+    if preset != GameGraphicsPreset::Auto {
+        text.push_str(&format!("graphics_preset={}\n", preset.as_ini_value()));
+    }
+    if upscaler != GameUpscaler::Auto {
+        text.push_str(&format!("upscaler={}\n", upscaler.as_ini_value()));
+    }
+    fs.write_file(&path, text.as_bytes())
+}
+
+pub fn save_game_display_mode(fs: &dyn PlatformFs, tid_hex: &str, display: GameDisplayMode) -> bool {
+    let fps = load_game_fps_mode(fs, tid_hex);
+    let preset = load_game_graphics_preset(fs, tid_hex);
+    let upscaler = load_game_upscaler(fs, tid_hex);
+    save_game_runtime_config(fs, tid_hex, fps, display, preset, upscaler)
+}
+
 pub fn find_kanso_loader(fs: &dyn PlatformFs) -> Option<&'static str> {
     if fs.exists("/switch/kanso/kanso-loader.nro") {
         Some("/switch/kanso/kanso-loader.nro")
@@ -576,6 +1053,10 @@ pub fn find_emulator_for_rom(
         (GameKind::Psp, _) => &[
             ("/switch/ppsspp-nx/PPSSPP-switch2.nro", "PPSSPP"),
             ("/switch/ppsspp/PPSSPP-switch2.nro", "PPSSPP"),
+        ],
+        (GameKind::GameCube, _) => &[
+            ("/switch/dolphin/dolphin-nx2.nro", "Dolphin"),
+            ("/switch/dolphin-nx2.nro", "Dolphin"),
         ],
         _ => return None,
     };
@@ -1228,11 +1709,166 @@ mod tests {
             home_mode: HomeMode::CoverFlow,
             sort_order: GameSortOrder::Alphabetical,
             show_fps: true,
+            show_log: true,
             delete_after_unpack: false,
             usb_mtp_enabled: false,
+            launch_mode: LaunchMode::DirectNupLoader,
         };
         assert!(save_settings(&fs, &cfg));
         assert_eq!(load_settings(&fs), cfg);
+
+        let cfg_layered = KansoSettings {
+            launch_mode: LaunchMode::LayeredFs,
+            ..cfg
+        };
+        assert!(save_settings(&fs, &cfg_layered));
+        assert_eq!(load_settings(&fs), cfg_layered);
+    }
+
+    #[test]
+    fn game_fps_mode_round_trip() {
+        use core::cell::RefCell;
+
+        struct MemFs {
+            files: RefCell<Vec<(String, Vec<u8>)>>,
+        }
+        impl PlatformFs for MemFs {
+            fn exists(&self, path: &str) -> bool {
+                self.files.borrow().iter().any(|(p, _)| p == path)
+            }
+            fn is_dir(&self, _path: &str) -> bool { true }
+            fn read_dir(&self, _path: &str) -> Vec<crate::platform::DirEntry> { Vec::new() }
+            fn read_file(&self, path: &str) -> Option<Vec<u8>> {
+                self.files.borrow().iter().find(|(p, _)| p == path).map(|(_, d)| d.clone())
+            }
+            fn write_file(&self, path: &str, data: &[u8]) -> bool {
+                let mut f = self.files.borrow_mut();
+                if let Some(pos) = f.iter().position(|(p, _)| p == path) {
+                    f[pos].1 = data.to_vec();
+                } else {
+                    f.push((String::from(path), data.to_vec()));
+                }
+                true
+            }
+            fn create_dir_all(&self, _path: &str) -> bool { true }
+            fn remove_file(&self, _path: &str) -> bool { true }
+            fn remove_dir_all(&self, _path: &str) -> bool { true }
+            fn rename(&self, _from: &str, _to: &str) -> bool { false }
+        }
+
+        let fs = MemFs {
+            files: RefCell::new(Vec::new()),
+        };
+        assert_eq!(load_game_fps_mode(&fs, "01002B30028F6000"), GameFpsMode::Fps60);
+        assert!(save_game_fps_mode(&fs, "01002B30028F6000", GameFpsMode::Fps120));
+        assert_eq!(
+            fs.files
+                .borrow()
+                .iter()
+                .find(|(p, _)| p == "/kanso/01002b30028f6000/switch2/runtime.ini")
+                .map(|(_, v)| String::from_utf8_lossy(v).into_owned()),
+            Some(String::from("fps_mode=120\n"))
+        );
+        assert_eq!(load_game_fps_mode(&fs, "01002B30028F6000"), GameFpsMode::Fps120);
+
+        assert!(save_game_fps_mode(&fs, "01002B30028F6000", GameFpsMode::Stock));
+        assert_eq!(load_game_fps_mode(&fs, "01002B30028F6000"), GameFpsMode::Stock);
+        assert_eq!(load_game_fps_mode(&fs, ""), GameFpsMode::Fps60);
+    }
+
+    #[test]
+    fn game_fps_caps_filters_supported_modes() {
+        use core::cell::RefCell;
+
+        struct CapsFs(RefCell<Vec<(String, Vec<u8>)>>);
+        impl PlatformFs for CapsFs {
+            fn exists(&self, path: &str) -> bool { self.0.borrow().iter().any(|(p, _)| p == path) }
+            fn is_dir(&self, _path: &str) -> bool { false }
+            fn read_dir(&self, _path: &str) -> Vec<crate::platform::DirEntry> { Vec::new() }
+            fn read_file(&self, path: &str) -> Option<Vec<u8>> {
+                self.0.borrow().iter().find(|(p, _)| p == path).map(|(_, d)| d.clone())
+            }
+            fn write_file(&self, path: &str, data: &[u8]) -> bool {
+                let mut f = self.0.borrow_mut();
+                if let Some(pos) = f.iter().position(|(p, _)| p == path) {
+                    f[pos].1 = data.to_vec();
+                } else {
+                    f.push((String::from(path), data.to_vec()));
+                }
+                true
+            }
+            fn create_dir_all(&self, _path: &str) -> bool { true }
+            fn remove_file(&self, _path: &str) -> bool { true }
+            fn remove_dir_all(&self, _path: &str) -> bool { true }
+            fn rename(&self, _from: &str, _to: &str) -> bool { false }
+        }
+
+        let fs = CapsFs(RefCell::new(alloc::vec![(
+            String::from("/kanso/01002b30028f6000/switch2/caps.ini"),
+            b"stock_fps=60\nmax_fps=60\ntested_120=1\nhw_120=0\n".to_vec(),
+        )]));
+        let caps = load_game_fps_caps(&fs, "01002B30028F6000");
+        assert!(!caps.allows(GameFpsMode::Stock));
+        assert!(caps.allows(GameFpsMode::Fps60));
+        assert!(!caps.allows(GameFpsMode::Fps120));
+        assert_eq!(caps.clamp_mode(GameFpsMode::Fps120), GameFpsMode::Fps60);
+        assert_eq!(caps.next_mode(GameFpsMode::Fps60), GameFpsMode::Fps60);
+        assert_eq!(caps.label_for(GameFpsMode::Fps60), "60 FPS (Stock)");
+
+        let unlocked = GameFpsCaps { stock_fps: 60, max_fps: 120, tested_120: true, hw_120: Some(true) };
+        assert!(!unlocked.allows(GameFpsMode::Stock));
+        assert!(unlocked.allows(GameFpsMode::Fps120));
+        assert_eq!(unlocked.next_mode(GameFpsMode::Fps60), GameFpsMode::Fps120);
+        assert_eq!(unlocked.next_mode(GameFpsMode::Fps120), GameFpsMode::Fps60);
+        assert_eq!(unlocked.label_for(GameFpsMode::Fps120), "120 FPS (VRR)");
+
+        assert_eq!(load_game_display_mode(&fs, "01002B30028F6000"), GameDisplayMode::Docked);
+        assert!(save_game_display_mode(&fs, "01002B30028F6000", GameDisplayMode::Handheld));
+        assert!(save_game_graphics_preset(&fs, "01002B30028F6000", GameGraphicsPreset::Quality));
+        assert!(save_game_fps_mode(&fs, "01002B30028F6000", GameFpsMode::Stock));
+        assert_eq!(load_game_display_mode(&fs, "01002B30028F6000"), GameDisplayMode::Handheld);
+        assert_eq!(load_game_graphics_preset(&fs, "01002B30028F6000"), GameGraphicsPreset::Quality);
+        assert_eq!(load_game_fps_mode(&fs, "01002B30028F6000"), GameFpsMode::Stock);
+        assert!(save_game_graphics_preset(&fs, "01002B30028F6000", GameGraphicsPreset::PixelArt));
+        assert_eq!(load_game_graphics_preset(&fs, "01002B30028F6000"), GameGraphicsPreset::PixelArt);
+        assert_eq!(load_game_display_mode(&fs, "01002B30028F6000"), GameDisplayMode::Handheld);
+        assert_eq!(load_game_fps_mode(&fs, "01002B30028F6000"), GameFpsMode::Stock);
+
+        assert!(save_game_graphics_preset(&fs, "01002B30028F6000", GameGraphicsPreset::Off));
+        assert_eq!(load_game_graphics_preset(&fs, "01002B30028F6000"), GameGraphicsPreset::Off);
+        assert_eq!(GameGraphicsPreset::from_ini_value("custom"), GameGraphicsPreset::Auto);
+        assert_eq!(GameGraphicsPreset::Auto.next(), GameGraphicsPreset::Quality);
+        assert_eq!(GameGraphicsPreset::Quality.next(), GameGraphicsPreset::Performance);
+        assert_eq!(GameGraphicsPreset::Performance.next(), GameGraphicsPreset::PixelArt);
+        assert_eq!(GameGraphicsPreset::PixelArt.next(), GameGraphicsPreset::Off);
+        assert_eq!(GameGraphicsPreset::Off.next(), GameGraphicsPreset::Auto);
+        assert!(!GameGraphicsPreset::Auto.bypasses_upscaler());
+        assert!(GameGraphicsPreset::Quality.bypasses_upscaler());
+        assert!(!GameGraphicsPreset::Performance.bypasses_upscaler());
+        assert!(!GameGraphicsPreset::PixelArt.bypasses_upscaler());
+        assert!(!GameGraphicsPreset::Off.bypasses_upscaler());
+
+        assert_eq!(load_game_upscaler(&fs, "01002B30028F6000"), GameUpscaler::Auto);
+        for up in [
+            GameUpscaler::Tensor3D,
+            GameUpscaler::Tensor2D,
+            GameUpscaler::Fsr1,
+            GameUpscaler::PixelSharp,
+            GameUpscaler::Off,
+            GameUpscaler::Auto,
+        ] {
+            assert!(save_game_upscaler(&fs, "01002B30028F6000", up));
+            assert_eq!(load_game_upscaler(&fs, "01002B30028F6000"), up);
+            assert_eq!(load_game_display_mode(&fs, "01002B30028F6000"), GameDisplayMode::Handheld);
+            assert_eq!(load_game_graphics_preset(&fs, "01002B30028F6000"), GameGraphicsPreset::Off);
+            assert_eq!(load_game_fps_mode(&fs, "01002B30028F6000"), GameFpsMode::Stock);
+        }
+
+        // Switching to Quality preserves the saved explicit upscaler in runtime.ini.
+        assert!(save_game_upscaler(&fs, "01002B30028F6000", GameUpscaler::Fsr1));
+        assert!(save_game_graphics_preset(&fs, "01002B30028F6000", GameGraphicsPreset::Quality));
+        assert_eq!(load_game_graphics_preset(&fs, "01002B30028F6000"), GameGraphicsPreset::Quality);
+        assert_eq!(load_game_upscaler(&fs, "01002B30028F6000"), GameUpscaler::Fsr1);
     }
 
     #[test]
