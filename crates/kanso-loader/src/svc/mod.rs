@@ -5,7 +5,7 @@ use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
 use kanso_svc::{
     clamp_core_mask, clamp_create_thread_core, clamp_get_info_core_mask, is_stood_handle,
-    mask_addr_39, should_pin_default_core0, svc_id, ModuleRegistry, SvcWatchdogCounters,
+    mask_addr_39, should_pin_default_core0, svc_id, svc_table, ModuleRegistry, SvcWatchdogCounters,
     ThreadCorePolicy, VerboseBudget, DEFAULT_VERBOSE_BUDGET,
 };
 
@@ -43,6 +43,8 @@ static GAME_PHYS_MAPPED: AtomicU64 = AtomicU64::new(0);
 pub(crate) static SVC_DISPLAY_VER: SpinLock<[u8; 16]> =
     SpinLock::new_ranked(*b"1.0.0\0\0\0\0\0\0\0\0\0\0\0", "SVC_DISPLAY_VER", 38);
 static SVC_COUNTS: SvcWatchdogCounters = SvcWatchdogCounters::new();
+/// SVCs whose refusal was logged (one line per SVC, see [`refuse_unlisted`]).
+static SVC_REFUSED: svc_table::SvcOnce = svc_table::SvcOnce::new();
 pub(crate) static SVC_VERBOSE: VerboseBudget = VerboseBudget::new(DEFAULT_VERBOSE_BUDGET);
 static SVC_MODS: SpinLock<ModuleRegistry> =
     SpinLock::new_ranked(ModuleRegistry::new(), "SVC_MODS", 38);
@@ -83,36 +85,9 @@ fn svc_trace_skips(n: u32) -> bool {
     )
 }
 
+/// Horizon name of SVC `n` for log lines, from the SVC table of `kanso-svc`.
 const fn svc_name_cstr(n: u32) -> &'static CStr {
-    match n {
-        svc_id::SET_HEAP_SIZE => c"SetHeapSize",
-        svc_id::SET_MEMORY_PERMISSION => c"SetMemoryPermission",
-        svc_id::SET_MEMORY_ATTRIBUTE => c"SetMemoryAttribute",
-        svc_id::MAP_MEMORY => c"MapMemory",
-        svc_id::QUERY_MEMORY => c"QueryMemory",
-        svc_id::EXIT_PROCESS => c"ExitProcess",
-        svc_id::EXIT_THREAD => c"ExitThread",
-        svc_id::GET_THREAD_ID => c"GetThreadId",
-        svc_id::CREATE_THREAD => c"CreateThread",
-        svc_id::START_THREAD => c"StartThread",
-        svc_id::SET_THREAD_CORE_MASK => c"SetThreadCoreMask",
-        svc_id::MAP_SHARED_MEMORY => c"MapSharedMemory",
-        svc_id::CREATE_TRANSFER_MEMORY => c"CreateTransferMemory",
-        svc_id::CLOSE_HANDLE => c"CloseHandle",
-        svc_id::WAIT_SYNCHRONIZATION => c"WaitSynchronization",
-        svc_id::CONNECT_TO_NAMED_PORT => c"ConnectToNamedPort",
-        svc_id::SEND_SYNC_REQUEST => c"SendSyncRequest",
-        svc_id::BREAK => c"Break",
-        svc_id::OUTPUT_DEBUG_STRING => c"OutputDebugString",
-        svc_id::GET_INFO => c"GetInfo",
-        svc_id::MAP_PHYSICAL_MEMORY => c"MapPhysicalMemory",
-        svc_id::UNMAP_PHYSICAL_MEMORY => c"UnmapPhysicalMemory",
-        svc_id::SET_THREAD_ACTIVITY => c"SetThreadActivity",
-        svc_id::GET_THREAD_CONTEXT3 => c"GetThreadContext3",
-        svc_id::CREATE_EVENT => c"CreateEvent",
-        svc_id::SIGNAL_EVENT => c"SignalEvent",
-        _ => c"svc",
-    }
+    svc_table::svc_full_name(n)
 }
 
 fn svc_find_module_copy(addr: u64, out_name: &mut [u8; 32]) -> Option<(usize, u64)> {
@@ -260,6 +235,7 @@ pub unsafe extern "C" fn kanso_svc_init(
     GAME_HEAP_NOW.store(0, Ordering::Release);
     GAME_PHYS_MAPPED.store(0, Ordering::Release);
     SVC_COUNTS.reset();
+    SVC_REFUSED.reset();
     GI_LOGS.store(0, Ordering::Relaxed);
     MAP_LOGS.store(0, Ordering::Relaxed);
     RW_LOGS.store(0, Ordering::Relaxed);
@@ -412,7 +388,60 @@ pub unsafe extern "C" fn kanso_svc_dispatch(r: *mut u64, n: u32) -> c_int {
     }
 
     let is_switch2 = SVC_IS_SWITCH2.load(Ordering::Acquire);
+    let answered = dispatch_arms(r, n, is_switch2, verbose_on);
+    // On Switch 1 the kernel is the game's own kernel: every call goes there as before.
+    if answered != 0 || !is_switch2 {
+        return answered;
+    }
+    refuse_unlisted(r, n)
+}
 
+/// A call that no arm answered. The SVC table of `kanso-svc` says whether it may go to the Switch 2 kernel.
+/// A call the kernel may not get is not given to it: the kernel would end the process at once, with no crash
+/// report (`svcCreateEvent`, run 2026-12-08-mario18). Instead, one log line per SVC (name, number, registers,
+/// caller) and an error result for the game. Returns 0 to give the call to the kernel, 1 when it is refused.
+///
+/// # Safety
+/// `r` must point to the saved register frame of [`kanso_svc_dispatch`].
+unsafe fn refuse_unlisted(r: *mut u64, n: u32) -> c_int {
+    let rc = match svc_table::fallthrough(n) {
+        svc_table::Fallthrough::Kernel => return 0,
+        svc_table::Fallthrough::Refuse(rc) => rc,
+    };
+    if SVC_REFUSED.first(n) {
+        let entry = svc_table::svc_entry(n);
+        let lr = mask_addr_39(*r.add(19));
+        let mut mod_name = [0u8; 32];
+        let (module, off) = match svc_find_module_copy(lr, &mut mod_name) {
+            Some((len, off)) => (core::str::from_utf8(&mod_name[..len]).unwrap_or("?"), off),
+            None => ("", lr),
+        };
+        crate::shims::core::log_rust(format_args!(
+            "[svc] refused {} (0x{:02x}, {}): not given to the kernel -> rc=0x{:x} \
+             x0=0x{:x} x1=0x{:x} x2=0x{:x} x3=0x{:x} x4=0x{:x} x5=0x{:x} lr={}+0x{:x}",
+            entry.name_str(),
+            n,
+            svc_table::action_word(entry.action),
+            rc,
+            *r,
+            *r.add(1),
+            *r.add(2),
+            *r.add(3),
+            *r.add(4),
+            *r.add(5),
+            module,
+            off
+        ));
+    }
+    *r = u64::from(rc);
+    1
+}
+
+/// The arms of [`kanso_svc_dispatch`]: 1 when the loader answered the call, 0 to leave it for the kernel.
+///
+/// # Safety
+/// `r` must point to the saved register frame of [`kanso_svc_dispatch`].
+unsafe fn dispatch_arms(r: *mut u64, n: u32, is_switch2: bool, verbose_on: bool) -> c_int {
     match n {
         svc_id::SEND_SYNC_REQUEST => ipc::handle_sync_request(r, verbose_on),
 
@@ -1093,6 +1122,31 @@ mod tests {
             );
             assert_eq!(SVC_COUNTS.count(svc_id::SET_THREAD_ACTIVITY), 1);
             assert_eq!(SVC_COUNTS.count(svc_id::GET_THREAD_CONTEXT3), 1);
+
+            // An unknown SVC (GetResourceLimitLimitValue) is not given to the kernel on Switch 2: the game
+            // gets NotImplemented, and the refusal is logged once.
+            regs = [0u64; 20];
+            regs[0] = 0x1234;
+            assert_eq!(kanso_svc_dispatch(regs.as_mut_ptr(), 0x30), 1);
+            assert_eq!(regs[0], u64::from(svc_table::RESULT_NOT_IMPLEMENTED));
+            assert!(!SVC_REFUSED.first(0x30));
+            assert_eq!(kanso_svc_dispatch(regs.as_mut_ptr(), 0x30), 1);
+            assert_eq!(regs[0], u64::from(svc_table::RESULT_NOT_IMPLEMENTED));
+
+            // SignalEvent on a handle the loader did not make: InvalidHandle, never the kernel.
+            regs = [0u64; 20];
+            regs[0] = 0x1234;
+            assert_eq!(kanso_svc_dispatch(regs.as_mut_ptr(), svc_id::SIGNAL_EVENT), 1);
+            assert_eq!(regs[0], u64::from(svc_table::RESULT_INVALID_HANDLE));
+
+            // A call that games made in runs still goes to the kernel (CancelSynchronization has no arm).
+            regs = [0u64; 20];
+            assert_eq!(kanso_svc_dispatch(regs.as_mut_ptr(), svc_id::CANCEL_SYNCHRONIZATION), 0);
+            // ResetSignal on a kernel handle still goes to the kernel; ClearEvent on one is refused.
+            regs[0] = 0x1234;
+            assert_eq!(kanso_svc_dispatch(regs.as_mut_ptr(), svc_id::RESET_SIGNAL), 0);
+            assert_eq!(kanso_svc_dispatch(regs.as_mut_ptr(), svc_id::CLEAR_EVENT), 1);
+            assert_eq!(regs[0], u64::from(svc_table::RESULT_INVALID_HANDLE));
         }
     }
 

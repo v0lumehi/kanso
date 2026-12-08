@@ -15,6 +15,7 @@ pub mod presel;
 pub mod sessions;
 pub mod shim_lock;
 pub mod stood;
+pub mod svc_table;
 pub mod thread_tags;
 
 pub use fixed_sessions::{FixedSessionEntry, FixedSessionTable};
@@ -34,6 +35,10 @@ pub use policy::{
     clamp_core_mask, clamp_create_thread_core, clamp_get_info_core_mask, classify_svc,
     is_quiet_svc, should_pin_default_core0, svc_id, svc_name, SvcClass, SvcWatchdogCounters,
     ThreadCorePolicy, VerboseBudget, DEFAULT_VERBOSE_BUDGET, SVC_TABLE_LEN, WATCHDOG_SVC_IDS,
+};
+pub use svc_table::{
+    fallthrough, svc_entry, svc_full_name, Fallthrough, Proof, SvcAction, SvcEntry, SvcOnce,
+    RESULT_INVALID_HANDLE, RESULT_NOT_IMPLEMENTED,
 };
 pub use sessions::{
     DomainObjectTable, ServiceKind, SessionError, SessionMeta, SessionRegistry, APPLET_ROOT_OBJ,
