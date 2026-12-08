@@ -161,7 +161,7 @@ pub(crate) fn decode(state: &mut Vp9State, cx: &mut Cx<'_>) {
     // frame tells the decoder so (see `header::hidden_marker_frame`).
     let inter = !info.key_frame && !info.intra_only;
     if inter && !info.error_resilient && !info.last_show_frame && !state.last_hidden {
-        let marker = header::hidden_marker_frame();
+        let marker = header::hidden_marker_frame(width, height);
         cx.dump("vp9_pre", &marker);
         // A hidden frame gives no picture; if submitting it harvests an earlier completed frame, keep it.
         if cx.submit_hidden(Codec::Vp9, &marker).is_err() {

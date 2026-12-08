@@ -130,7 +130,7 @@ fn a_marker_frame_follows_a_frame_that_was_not_shown() {
     let after_hidden = Vp9PicInfo { last_show_frame: false, ..info(false) };
     submit(&mut rig, &after_hidden, [SURFACE[3], SURFACE[3], SURFACE[3], SURFACE[0]]);
     assert_eq!(rig.host.decoded.len(), 3);
-    assert_eq!(rig.host.decoded[1].1, hidden_marker_frame());
+    assert_eq!(rig.host.decoded[1].1, hidden_marker_frame(64, 64));
     assert_eq!(rig.host.decoded[2].1[0], 0x86);
     assert!(rig.host.logs.iter().all(|l| !l.contains("refused")), "{:?}", rig.host.logs);
 

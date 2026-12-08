@@ -21,7 +21,7 @@
 //! The idea to write the headers again for a bitstream decoder is known from other emulators; this code is written
 //! from the specification.
 
-use alloc::vec::Vec;
+use alloc::{vec, vec::Vec};
 
 use super::super::bitwriter::BitWriter;
 use super::boolcoder::{put_diff_update, put_mv_update, BoolEncoder};
@@ -68,15 +68,87 @@ pub fn show_existing_frame(slot: u8) -> [u8; 1] {
     [0x88 | (slot & 7)]
 }
 
-/// A small frame that the decoder does not show and does not keep: an intra-only frame of 8x8 pixels that
-/// refreshes no slot. Its only effect is that the decoder has seen a frame that was not shown.
+/// Key / intra-only frame partition probabilities (VP9 specification section 10.4.2).
+const KF_PARTITION_PROBS: [[u8; 3]; 16] = [
+    [158, 97, 94], [93, 24, 99], [85, 119, 44], [62, 59, 67],
+    [149, 53, 53], [94, 20, 48], [83, 53, 24], [52, 18, 18],
+    [150, 40, 39], [78, 12, 26], [67, 33, 11], [24, 7, 5],
+    [174, 35, 49], [68, 11, 27], [57, 15, 9], [12, 3, 3],
+];
+
+struct MarkerTileCtx<'a> {
+    tile: &'a mut BoolEncoder,
+    mi_cols: usize,
+    mi_rows: usize,
+    above_w: &'a mut [u8],
+    above_skip: &'a mut [u8],
+    left_w: [u8; 8],
+    left_skip: [u8; 8],
+}
+
+impl MarkerTileCtx<'_> {
+    fn encode_block(&mut self, r: usize, c: usize, bw: usize, bh: usize) {
+        let a_sk = if r > 0 { usize::from(self.above_skip[c]) } else { 0 };
+        let l_sk = if c > 0 { usize::from(self.left_skip[r & 7]) } else { 0 };
+        self.tile.put(DEFAULT_PROBS.skip[a_sk + l_sk], true);
+        self.tile.put(137, false); // luma mode DC (above DC, left DC)
+        self.tile.put(144, false); // chroma mode DC (luma DC)
+        let x_end = (c + bw).min(self.mi_cols);
+        for x in c..x_end {
+            self.above_w[x] = bw as u8;
+            self.above_skip[x] = 1;
+        }
+        let y_end = (r + bh).min(self.mi_rows);
+        for y in r..y_end {
+            self.left_w[y & 7] = bh as u8;
+            self.left_skip[y & 7] = 1;
+        }
+    }
+
+    fn encode_part(&mut self, r: usize, c: usize, bsl: usize) {
+        if r >= self.mi_rows || c >= self.mi_cols {
+            return;
+        }
+        let size = 1usize << bsl;
+        let a_ctx = usize::from(r > 0 && self.above_w[c] < size as u8);
+        let l_ctx = usize::from(c > 0 && self.left_w[r & 7] < size as u8);
+        let probs = KF_PARTITION_PROBS[bsl * 4 + l_ctx * 2 + a_ctx];
+        if bsl == 0 {
+            self.tile.put(probs[0], false);
+            self.encode_block(r, c, 1, 1);
+            return;
+        }
+        let half = size >> 1;
+        let has_rows = r + half < self.mi_rows;
+        let has_cols = c + half < self.mi_cols;
+        if has_rows && has_cols {
+            self.tile.put(probs[0], false); // PARTITION_NONE
+            self.encode_block(r, c, size, size);
+        } else if has_cols {
+            self.tile.put(probs[1], false); // PARTITION_HORZ
+            self.encode_block(r, c, size, half);
+        } else if has_rows {
+            self.tile.put(probs[2], false); // PARTITION_VERT
+            self.encode_block(r, c, half, size);
+        } else {
+            self.encode_part(r, c, bsl - 1);
+        }
+    }
+}
+
+/// A small frame that the decoder does not show and does not keep: an intra-only frame at `width`x`height`
+/// that refreshes no slot. Its only effect is that the decoder has seen a frame that was not shown.
 ///
+/// Using the stream's own dimensions avoids mid-stream resolution changes that stall hardware decoders.
 /// A VP9 decoder predicts the motion vectors of a frame from those of the frame before, but not when the
 /// frame before was not shown. The engine shows every frame (it does not know which ones the stream
 /// hides until the next frame comes: the picture info of that one says `prevShowFrame` 0). This frame,
 /// sent between the two, puts the decoder into the same state. (`error_resilient_mode` would also turn the
 /// prediction off, but decoders then ignore the sign biases, which breaks compound prediction.)
-pub fn hidden_marker_frame() -> Vec<u8> {
+pub fn hidden_marker_frame(width: u16, height: u16) -> Vec<u8> {
+    let width = width.clamp(8, 4096);
+    let height = height.clamp(8, 4096);
+
     // Compressed header: only 4x4 transforms, no change of a probability.
     let mut compressed = BoolEncoder::new();
     compressed.put_literal(0, 2); // tx_mode
@@ -86,14 +158,31 @@ pub fn hidden_marker_frame() -> Vec<u8> {
     }
     let compressed = compressed.finish();
 
-    // The one tile: one 8x8 block that is not split (the larger block sizes reach over the edge of the
-    // frame and split without a symbol), is skipped, and has the modes DC and DC. The probabilities are the
-    // fixed ones of intra frames (specification section 10.4) and the default skip probability.
+    let mi_cols = (usize::from(width) + 7) / 8;
+    let mi_rows = (usize::from(height) + 7) / 8;
+    let sb_cols = (usize::from(width) + 63) / 64;
+    let sb_rows = (usize::from(height) + 63) / 64;
+
+    // Single tile of all-skip DC blocks covering `width`x`height`.
     let mut tile = BoolEncoder::new();
-    tile.put(158, false); // partition: none (key frame partition probabilities, 8x8, context 0)
-    tile.put(DEFAULT_PROBS.skip[0], true); // skip
-    tile.put(137, false); // luma mode DC (above DC, left DC)
-    tile.put(144, false); // chroma mode DC (luma DC)
+    let mut above_w = vec![8u8; sb_cols * 8];
+    let mut above_skip = vec![0u8; sb_cols * 8];
+    let mut ctx = MarkerTileCtx {
+        tile: &mut tile,
+        mi_cols,
+        mi_rows,
+        above_w: &mut above_w,
+        above_skip: &mut above_skip,
+        left_w: [8; 8],
+        left_skip: [0; 8],
+    };
+    for sbr in 0..sb_rows {
+        ctx.left_w = [8; 8];
+        ctx.left_skip = [0; 8];
+        for sbc in 0..sb_cols {
+            ctx.encode_part(sbr * 8, sbc * 8, 3);
+        }
+    }
     let tile = tile.finish();
 
     let mut w = BitWriter::new();
@@ -106,8 +195,8 @@ pub fn hidden_marker_frame() -> Vec<u8> {
     w.put_bits(0, 2); // reset_frame_context
     w.put_bits(SYNC_CODE, 24);
     w.put_bits(0, 8); // refresh_frame_flags: no slot
-    w.put_bits(7, 16); // width - 1
-    w.put_bits(7, 16); // height - 1
+    w.put_bits(u32::from(width) - 1, 16);
+    w.put_bits(u32::from(height) - 1, 16);
     w.put_bit(false); // render_and_frame_size_different
     w.put_bit(false); // refresh_frame_context
     w.put_bit(true); // frame_parallel_decoding_mode
@@ -116,7 +205,11 @@ pub fn hidden_marker_frame() -> Vec<u8> {
     w.put_bits(64, 8); // base_q_idx
     w.put_bits(0, 3); // no quantizer deltas
     w.put_bit(false); // segmentation
-    w.put_bit(false); // tile_rows_log2 (a frame this narrow has one tile column, without a symbol)
+    let (min_tc, max_tc) = tile_cols_log2_range(width);
+    if min_tc < max_tc {
+        w.put_bit(false); // tile_cols_log2 = min_tc (= 0 for width <= 4096)
+    }
+    w.put_bit(false); // tile_rows_log2 = 0
     w.put_bits(compressed.len() as u32, 16);
     let mut frame = w.finish_aligned();
     frame.extend_from_slice(&compressed);
