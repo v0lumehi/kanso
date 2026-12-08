@@ -12,6 +12,7 @@ pub mod ffi_nvn;
 pub mod ffi_switch;
 pub mod ffi_titles;
 pub mod heap_plan;
+pub mod movie_trace;
 pub mod host_args;
 pub mod nso;
 pub mod nso_loader;

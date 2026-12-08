@@ -436,6 +436,7 @@ pub fn log_all_threads(tag: &str, sink: &mut dyn FnMut(core::fmt::Arguments<'_>)
                 ctx.sp,
                 core::str::from_utf8(&bt[..len]).unwrap_or("?")
             ));
+            crate::svc::wait_trace::describe(h, ctx.fp, sink);
         }
     }
 }
@@ -470,14 +471,26 @@ unsafe extern "C" fn heartbeat(_arg: *mut c_void) {
         svcSleepThread(250_000_000);
         // Test mode: the first-frame and end lines, and the result write when the test ends.
         crate::autotest::on_heartbeat();
+        crate::movie_trace::flush();
         // Flag file `sdmc:/kanso/thread_dump` (a measurement): every 30 s the place of each game thread, to see
         // what a thread that stopped waits for. Read at the first heartbeat.
         if tick == 0 {
             THREAD_DUMP.store(crate::nso_loader::file_exists_non_dir("sdmc:/kanso/thread_dump"), Ordering::Relaxed);
+            if THREAD_DUMP.load(Ordering::Relaxed) {
+                crate::svc::wait_trace::enable();
+            }
         }
         if tick % 120 == 119 && THREAD_DUMP.load(Ordering::Relaxed) {
-            crate::shims::core::log_raw(format_args!("[hb] thread dump at {}s (sdmc:/kanso/thread_dump)", (tick + 1) / 4));
+            let mut svc = [0u32; 8];
+            kanso_svc_get_watchdog_counts(svc.as_mut_ptr());
+            crate::shims::core::log_raw(format_args!(
+                "[hb] thread dump at {}s (sdmc:/kanso/thread_dump) vsync_signals={} svc slp={} pri={} ws={} cs={} al={} au={} ipc={} wk={}",
+                (tick + 1) / 4,
+                crate::ovk_nvn::dispatch::vsync_signals(),
+                svc[0], svc[1], svc[2], svc[3], svc[4], svc[5], svc[6], svc[7]
+            ));
             log_all_threads("dump", &mut |a| crate::shims::core::log_raw(a));
+            crate::movie_trace::summary(&mut |a| crate::shims::core::log_raw(a));
         }
         // Every 5 s: the title's record files. Never waits for the shim lock (`Busy` = next time).
         if tick % 20 == 19 {

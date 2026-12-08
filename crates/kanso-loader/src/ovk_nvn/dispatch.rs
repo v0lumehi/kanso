@@ -2,7 +2,7 @@
 
 use core::ffi::{c_char, c_void};
 use core::ptr::null_mut;
-use core::sync::atomic::{AtomicBool, AtomicI32, AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicUsize, Ordering};
 
 use crate::elf_link::Linker;
 use crate::ffi_switch::{arm_get_system_tick_freq, nwindowGetDefault, svcSleepThread};
@@ -266,6 +266,7 @@ unsafe extern "C" fn vi_vsync_pacer_thread(_arg: *mut c_void) {
         if ev != 0 && sig != 0 {
             let sig_fn: unsafe extern "C" fn(*mut c_void) = core::mem::transmute(sig);
             sig_fn(ev as *mut c_void);
+            VSYNC_SIGNALS.fetch_add(1, Ordering::Relaxed);
         }
 
         let cur_pres = crate::ovk_vk::pass_present::pass_present_count();
@@ -342,6 +343,13 @@ unsafe extern "C" fn vi_vsync_pacer_thread(_arg: *mut c_void) {
         }
     }
     let _ = AtomicI32::new(0);
+}
+
+/// How often the pacer signalled the vsync event of the game (a measurement for the thread dump).
+static VSYNC_SIGNALS: AtomicU32 = AtomicU32::new(0);
+
+pub fn vsync_signals() -> u32 {
+    VSYNC_SIGNALS.load(Ordering::Relaxed)
 }
 
 pub fn vi_vsync_stop() {

@@ -727,6 +727,7 @@ unsafe fn run_main(argc: c_int, argv: *const *const c_char) -> c_int {
     kanso_shims_init(&cfg);
     set_addr_formatter(Some(format_addr_c));
     register_all(&mut linker, is_switch2);
+    crate::movie_trace::register(&mut linker);
 
     let mut total_mem_bytes = 0u64;
     let _ = svcGetInfo(
@@ -945,6 +946,8 @@ unsafe fn run_main(argc: c_int, argv: *const *const c_char) -> c_int {
         report.unresolved_count,
         unresolved
     ));
+
+    crate::movie_trace::resolve_all(&linker);
 
     splash::update("Flushing caches...", 84);
     flush_caches();

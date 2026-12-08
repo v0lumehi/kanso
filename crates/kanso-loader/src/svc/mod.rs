@@ -24,6 +24,7 @@ pub(crate) mod events;
 pub mod ipc;
 pub(crate) mod last_svc;
 pub mod stood;
+pub(crate) mod wait_trace;
 
 pub use entry_asm::{
     kanso_call_on_big_stack, kanso_nvk_stack, kanso_own_stacks, kanso_own_used, kanso_svc_entry,
@@ -389,6 +390,7 @@ pub unsafe extern "C" fn kanso_svc_dispatch(r: *mut u64, n: u32) -> c_int {
     }
 
     last_svc::on_svc(r, n);
+    wait_trace::on_svc(r, n);
 
     let is_switch2 = SVC_IS_SWITCH2.load(Ordering::Acquire);
     let answered = dispatch_arms(r, n, is_switch2, verbose_on);
