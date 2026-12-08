@@ -387,6 +387,7 @@ unsafe fn copy_buf_to_tex_locked(
     };
     cmd_transition_tex(sc.cmd, dt, dst_lay);
     (*dt).content_dirty = false;
+    crate::ovk_vk::cmd_capture::watch_write(dt, "CopyBufferToTexture");
     let _ = tex_level_geom_layer;
 }
 
@@ -705,6 +706,7 @@ unsafe fn downsample_locked(sc: &mut OvkSubmitCtx, src_u64: u64, dst_u64: u64) {
     cmd_transition_tex(sc.cmd, stex, src_back);
     cmd_transition_tex(sc.cmd, dtex, dst_back);
     (*dtex).content_dirty = false;
+    crate::ovk_vk::cmd_capture::watch_write(dtex, "Downsample");
 }
 
 unsafe fn replay_one_cmd_locked(sc: &mut OvkSubmitCtx, st: &mut OvkReplayState, cmd: &OvkCmd) {
@@ -1228,6 +1230,7 @@ unsafe fn replay_one_cmd_locked(sc: &mut OvkSubmitCtx, st: &mut OvkReplayState, 
                 };
                 cmd_transition_tex(sc.cmd, ct, back);
                 (*ct).content_dirty = false;
+                crate::ovk_vk::cmd_capture::watch_write(ct, "a clear outside a pass");
             }
         }
         OvkCmd::DrawTex { .. } => {
@@ -1479,6 +1482,9 @@ pub(crate) unsafe fn execute_cmdbufs(handles: &[u64]) {
         crate::ovk_vk::cmd_capture::pass_dump_end_locked(&mut sc, &replay_state);
         // After the batch: the textures it sampled, as the GPU has them now.
         crate::ovk_vk::cmd_capture::readback_asked_locked(&mut sc);
+    }
+    if crate::ovk_vk::cmd_capture::watch_active() {
+        crate::ovk_vk::cmd_capture::watch_locked(&mut sc);
     }
     let _ = submit_work_slot_async_locked(&mut sc);
     let batch_ms = progress::batch_end();

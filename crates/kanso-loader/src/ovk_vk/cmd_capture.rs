@@ -7,7 +7,18 @@
 //! hold `frame=<n>` (arm only from that frame on) and `batches=<k>` (also save the `k - 1` batches after the
 //! first, with or without draws, as `cmds_1.ovkcap`, `cmds_2.ovkcap`, ...). With `every=<s>` and `count=<n>` the
 //! file asks for `n` captures, one each `s` seconds (the first after `s` seconds), each in its own folder: for a
-//! fault in a scene that the user must walk to. The file format is in
+//! fault in a scene that the user must walk to. With `when=layers` (without `every=`) the capture waits for
+//! the first batch that has a pass with all layers of a cube map or an array texture, for example the batch
+//! that draws the shadow map of a point light; each layer of such a target is written as a picture
+//! (`pass_..._l<layer>.raw`). `skip=<n>` lets the first `n` such batches go by, for a target that the game
+//! draws again each frame. `watch` or `watch=<n>` (with `when=layers`) keeps a watch on the depth textures
+//! of that batch: after each batch that follows (each `n`th with `watch=<n>`, which keeps the game fast), a
+//! line in the log says when the contents of one of them changed, and at the first depth outside 0..1 the
+//! next batches are captured too. Each pass, copy, upload or clear that writes into one of these textures
+//! gets a line as well ([`watch_write`], [`watch_pass`]), also when it writes through a different texture
+//! that has the same Vulkan image. With `quiet` the batch that starts the watch is not captured (a capture
+//! waits for the GPU after each pass, and a fault that comes from the order of the work on the GPU is not
+//! there then); `probe=<1|2|3|4>` are tests for such a fault ([`watch_probe`]). The file format is in
 //! `kanso_vk::cap_format` and `kanso_vk::cap_tables`; `kanso_vk::cap_read::CapBatch` reads it back.
 //!
 //! The capture runs before the batch is replayed, on the replay thread, so it sees the guest memory, the live
@@ -45,6 +56,7 @@ use kanso_vk::cap_tables::{
 };
 use kanso_vk::cmd_codec::ByteSink;
 use kanso_vk::cmd_ir::{OvkCmd, OvkReplayState};
+use kanso_vk::target_layers::bound_layers;
 
 use crate::ffi_switch::{
     arm_get_system_tick, arm_get_system_tick_freq, close, fsync, mkdir, open, read, rename, unlink,
@@ -55,13 +67,19 @@ use crate::ovk_nvn::{ovk_cpu_ptr_range, ovk_find_program, ovk_find_texture, NVN_
 use crate::ovk_types::{OunceTexture, OvkSubmitCtx};
 use crate::ovk_vk::core::find_pool_range_for_gpu;
 use crate::ovk_vk::tex::vk_tex_dims;
+use crate::prof::SpinLock;
 use crate::shims::core::{
     ensure_dir_tree, kanso_shims_tls_enter, kanso_shims_tls_exit, log_rust_locked,
 };
 use crate::vk_ffi::{
-    vkCmdCopyImageToBuffer, VkBufferImageCopy, VkExtent3D, VkImageSubresourceLayers, VkOffset3D,
-    VK_FORMAT_D16_UNORM, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_ASPECT_DEPTH_BIT,
-    VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_UNDEFINED, VK_NULL_HANDLE,
+    vkAllocateCommandBuffers, vkBeginCommandBuffer, vkCmdCopyImageToBuffer, vkEndCommandBuffer,
+    vkGetDeviceProcAddr, vkQueueSubmit, VkBufferImageCopy, VkCommandBuffer,
+    VkCommandBufferAllocateInfo, VkCommandBufferBeginInfo, VkExtent3D, VkImageSubresourceLayers,
+    VkOffset3D, VkSubmitInfo, VK_COMMAND_BUFFER_LEVEL_PRIMARY,
+    VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT, VK_FORMAT_D16_UNORM, VK_IMAGE_ASPECT_COLOR_BIT,
+    VK_IMAGE_ASPECT_DEPTH_BIT, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_UNDEFINED,
+    VK_NULL_HANDLE, VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO,
+    VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, VK_STRUCTURE_TYPE_SUBMIT_INFO, VK_SUCCESS,
 };
 
 /// Most bytes of texture storage in one capture. Textures past it keep their record and lose their contents.
@@ -92,6 +110,53 @@ const BLOCK_MASK: u32 = ARMED - 1;
 /// Armed bit and last polled frame block in one word, so that a batch reads one atomic. Written only on the replay
 /// thread (under the work lock), and by [`arm`].
 static CTL: AtomicU32 = AtomicU32::new(0);
+
+/// `when=layers` in the flag file: the capture waits for a batch with a pass that has all layers of a cube
+/// map or an array (the shadow map of a point light, for example), and not for the next batch with a draw.
+static WAIT_FOR_LAYERS: AtomicU32 = AtomicU32::new(0);
+/// `skip=<n>` with `when=layers`: the batches with such a pass that the capture still lets go by.
+static LAYER_BATCHES_TO_SKIP: AtomicU32 = AtomicU32::new(0);
+
+/// `watch` in the flag file, with `when=layers`: after the capture, the depth textures that its batch bound
+/// with all layers are read back after each batch (see [`watch_locked`]). 0: off, 1: asked for, 2: runs.
+static WATCH: AtomicU32 = AtomicU32::new(0);
+/// The textures that the watch reads, and how many of them.
+static WATCH_KEYS: [AtomicU64; MAX_WATCHED] = [const { AtomicU64::new(0) }; MAX_WATCHED];
+static WATCH_N: AtomicU32 = AtomicU32::new(0);
+/// The sum of the bytes of each watched texture at the last look, to see a change.
+static WATCH_SUMS: [AtomicU64; MAX_WATCHED] = [const { AtomicU64::new(0) }; MAX_WATCHED];
+/// How many batches the watch has looked at, how many lines it wrote, and whether the capture of the batches
+/// after a find is still to arm (1) or armed (2).
+static WATCH_BATCHES: AtomicU32 = AtomicU32::new(0);
+static WATCH_LINES: AtomicU32 = AtomicU32::new(0);
+static WATCH_FOLLOW_UP: AtomicU32 = AtomicU32::new(0);
+/// `watch=<n>`: the watch reads the textures after each `n`th batch (1: after each batch). A read costs a
+/// wait for the GPU, so `n` sets how much slower the game runs while the watch is on.
+static WATCH_EVERY: AtomicU32 = AtomicU32::new(1);
+/// The Vulkan image of each watched texture at the last look (0: not known yet).
+static WATCH_IMGS: [AtomicU64; MAX_WATCHED] = [const { AtomicU64::new(0) }; MAX_WATCHED];
+/// The frame and the batch that the replay is in, for the lines of [`watch_write`].
+static WATCH_FRAME: AtomicU64 = AtomicU64::new(0);
+static WATCH_SEQ: AtomicU64 = AtomicU64::new(0);
+/// How many lines [`watch_write`] and [`watch_pass`] wrote.
+static WATCH_WRITE_LINES: AtomicU32 = AtomicU32::new(0);
+/// `quiet` with `watch`: the batch that starts the watch is not captured and its passes are not read back,
+/// so it goes to the GPU in one piece as each other batch does. The watch reads the textures first after
+/// the batch that follows, and writes them as pictures then (`texgpu_<key>[_l<layer>].raw`).
+static WATCH_QUIET: AtomicU32 = AtomicU32::new(0);
+/// 1 until the watch has written the pictures of its first read.
+static WATCH_PICTURES: AtomicU32 = AtomicU32::new(0);
+/// `probe=<n>` with `watch`: a test on the passes of the batch that starts the watch (see [`watch_probe`]).
+static WATCH_PROBE: AtomicU32 = AtomicU32::new(0);
+/// How far the probe is (see [`watch_probe`]).
+static WATCH_PROBE_AFTER: AtomicU32 = AtomicU32::new(0);
+const MAX_WATCHED: usize = 8;
+/// The watch ends after this number of batches.
+const WATCH_MAX_BATCHES: u32 = 24000;
+/// The lines about writes to a watched texture are no more than this.
+const WATCH_MAX_WRITE_LINES: u32 = 240;
+/// The watch writes no more lines than this.
+const WATCH_MAX_LINES: u32 = 96;
 
 /// Batches still to save in the capture that runs now (0: none runs).
 static BATCHES_LEFT: AtomicU32 = AtomicU32::new(0);
@@ -264,8 +329,25 @@ unsafe fn poll_flag_file(block: u32) {
                     .clamp(1, MAX_BATCHES);
                 BATCHES_WANTED.store(batches, Ordering::Relaxed);
                 next |= ARMED;
+                let layers = text.windows(11).any(|w| w == b"when=layers");
+                WAIT_FOR_LAYERS.store(u32::from(layers), Ordering::Relaxed);
+                let watch = layers && text.windows(5).any(|w| w == b"watch");
+                WATCH.store(u32::from(watch), Ordering::Relaxed);
+                WATCH_EVERY.store(
+                    flag_number(text, b"watch=").unwrap_or(1).max(1),
+                    Ordering::Relaxed,
+                );
+                let quiet = watch && text.windows(5).any(|w| w == b"quiet");
+                WATCH_QUIET.store(u32::from(quiet), Ordering::Relaxed);
+                WATCH_PROBE.store(flag_number(text, b"probe=").unwrap_or(0), Ordering::Relaxed);
+                LAYER_BATCHES_TO_SKIP
+                    .store(flag_number(text, b"skip=").unwrap_or(0), Ordering::Relaxed);
+                // The request is taken: a wait for a batch with layers can be long, and the file is looked
+                // for again each block of frames.
+                let _ = unlink(FLAG_PATH.as_ptr());
                 log_rust_locked(format_args!(
-                    "[capture] armed: the next batch with a draw goes to cmds.ovkcap ({batches} batches in all)"
+                    "[capture] armed: the next batch with {} goes to cmds.ovkcap ({batches} batches in all)",
+                    if layers { "a pass that has all layers of a texture" } else { "a draw" }
                 ));
             }
         }
@@ -392,10 +474,40 @@ unsafe fn capture_if_draws(handles: &[u64], st: &OvkReplayState) {
     }
     let mut left = BATCHES_LEFT.load(Ordering::Relaxed);
     let first = left == 0;
-    // The first batch of a request must have a draw. The batches after it are saved as they come: a batch
-    // that only copies or uploads is part of the picture too.
-    if !first || bufs.iter().any(|(_, cmds)| cmds.iter().any(is_draw)) {
+    // The first batch of a request must have a draw (or, with `when=layers`, a pass with all layers of a
+    // texture). The batches after it are saved as they come: a batch that only copies or uploads is part of
+    // the picture too.
+    let wanted = if first && WAIT_FOR_LAYERS.load(Ordering::Relaxed) != 0 {
+        let has_layers = bufs
+            .iter()
+            .any(|(_, cmds)| cmds.iter().any(|c| binds_all_layers(c)));
+        let to_skip = LAYER_BATCHES_TO_SKIP.load(Ordering::Relaxed);
+        if has_layers && to_skip > 0 {
+            LAYER_BATCHES_TO_SKIP.store(to_skip - 1, Ordering::Relaxed);
+        }
+        has_layers && to_skip == 0
+    } else {
+        bufs.iter().any(|(_, cmds)| cmds.iter().any(is_draw))
+    };
+    if !first || wanted {
         if first {
+            if WAIT_FOR_LAYERS.load(Ordering::Relaxed) != 0 && WATCH.load(Ordering::Relaxed) == 1 {
+                watch_begin(&bufs);
+                if WATCH_QUIET.load(Ordering::Relaxed) != 0 {
+                    // The batch is not captured: it must go to the GPU as a batch without a capture does.
+                    WAIT_FOR_LAYERS.store(0, Ordering::Relaxed);
+                    CTL.fetch_and(!ARMED, Ordering::Relaxed);
+                    let _ = unlink(FLAG_PATH.as_ptr());
+                    begin_request_dir();
+                    log_rust_locked(format_args!(
+                        "[capture] watch: quiet, the batch is not captured (probe {})",
+                        WATCH_PROBE.load(Ordering::Relaxed)
+                    ));
+                    kanso_shims_tls_exit(guard);
+                    return;
+                }
+            }
+            WAIT_FOR_LAYERS.store(0, Ordering::Relaxed);
             left = BATCHES_WANTED.load(Ordering::Relaxed).clamp(1, MAX_BATCHES);
             BATCH_INDEX.store(0, Ordering::Relaxed);
             // One try per request: delete the flag first, so a failure cannot repeat every batch.
@@ -418,6 +530,844 @@ unsafe fn capture_if_draws(handles: &[u64], st: &OvkReplayState) {
         PASS_DUMP.store(index + 1, Ordering::Relaxed);
     }
     kanso_shims_tls_exit(guard);
+}
+
+/// `true` for a `SetRenderTargets` with a target that has all layers of a texture with more than one layer.
+unsafe fn binds_all_layers(cmd: &OvkCmd) -> bool {
+    let OvkCmd::SetRenderTargets {
+        colors,
+        color_layers,
+        depth,
+        depth_layer,
+        num_colors,
+        ..
+    } = cmd
+    else {
+        return false;
+    };
+    let layered = |key: u64, recorded: u16| {
+        let t = ovk_find_texture(key as usize as *const c_void);
+        !t.is_null() && bound_layers(recorded, crate::ovk_vk::tex::tex_layer_count(&*t)).count > 1
+    };
+    layered(*depth, *depth_layer)
+        || colors
+            .iter()
+            .zip(color_layers)
+            .take(*num_colors)
+            .any(|(&key, &l)| layered(key, l))
+}
+
+/// Starts the watch: takes the depth textures that the batch binds with all their layers.
+unsafe fn watch_begin(bufs: &[(u64, Vec<OvkCmd>)]) {
+    let mut n = 0usize;
+    for cmd in bufs.iter().flat_map(|(_, cmds)| cmds.iter()) {
+        let OvkCmd::SetRenderTargets { depth, .. } = cmd else {
+            continue;
+        };
+        if !binds_all_layers(cmd)
+            || n >= MAX_WATCHED
+            || WATCH_KEYS[..n]
+                .iter()
+                .any(|k| k.load(Ordering::Relaxed) == *depth)
+        {
+            continue;
+        }
+        let t = ovk_find_texture(*depth as usize as *const c_void);
+        if t.is_null() || !(*t).is_depth || crate::ovk_vk::tex::tex_layer_count(&*t) < 2 {
+            continue;
+        }
+        WATCH_KEYS[n].store(*depth, Ordering::Relaxed);
+        WATCH_SUMS[n].store(0, Ordering::Relaxed);
+        WATCH_IMGS[n].store((*t).vk_img, Ordering::Relaxed);
+        n += 1;
+    }
+    WATCH_N.store(n as u32, Ordering::Relaxed);
+    WATCH_BATCHES.store(0, Ordering::Relaxed);
+    WATCH_LINES.store(0, Ordering::Relaxed);
+    WATCH_FOLLOW_UP.store(0, Ordering::Relaxed);
+    WATCH_WRITE_LINES.store(0, Ordering::Relaxed);
+    WATCH_PICTURES.store(1, Ordering::Relaxed);
+    WATCH_PROBE_AFTER.store(0, Ordering::Relaxed);
+    {
+        let vk = OVK_VK.lock();
+        WATCH_FRAME.store(u64::from(vk.frame_count), Ordering::Relaxed);
+        WATCH_SEQ.store(vk.submit_seq, Ordering::Relaxed);
+    }
+    WATCH.store(if n > 0 { 2 } else { 0 }, Ordering::Relaxed);
+    log_rust_locked(format_args!(
+        "[capture] watch: {n} depth textures with layers, read after each {} batches; each write to one of them gets a line",
+        WATCH_EVERY.load(Ordering::Relaxed)
+    ));
+}
+
+/// The index of the watched texture that `tex` is, or whose Vulkan image `tex` has. The second value is
+/// `true` when only the image is the same: a different texture then writes into the image of a watched one.
+unsafe fn watched_index(tex: *const OunceTexture) -> Option<(usize, bool)> {
+    if tex.is_null() {
+        return None;
+    }
+    let (key, img) = ((*tex).key_obj, (*tex).vk_img);
+    let n = (WATCH_N.load(Ordering::Relaxed) as usize).min(MAX_WATCHED);
+    for i in 0..n {
+        if WATCH_KEYS[i].load(Ordering::Relaxed) == key {
+            return Some((i, false));
+        }
+        if img != VK_NULL_HANDLE && WATCH_IMGS[i].load(Ordering::Relaxed) == img {
+            return Some((i, true));
+        }
+    }
+    None
+}
+
+/// Tells the watch that the code `what` writes into the Vulkan image of `tex` now (a copy, an upload, a
+/// clear, a pass that is not a pass of the game). When `tex` is a watched texture, or has the image of one,
+/// the log gets a line.
+///
+/// # Safety
+/// The shim lock is held; `tex` is null or a live texture.
+#[inline(always)]
+pub(crate) unsafe fn watch_write(tex: *const OunceTexture, what: &str) {
+    if watch_active() {
+        watch_write_cold(tex, what, None);
+    }
+}
+
+/// Tells the watch that a pass of the game begins with `tex` as a target: `layers` layers from layer
+/// `first_layer`, `w` x `h` texels.
+///
+/// # Safety
+/// As [`watch_write`].
+#[inline(always)]
+pub(crate) unsafe fn watch_pass(
+    sc: &OvkSubmitCtx,
+    tex: *const OunceTexture,
+    first_layer: u32,
+    layers: u32,
+    w: u32,
+    h: u32,
+    gs: bool,
+) {
+    if watch_active() {
+        let pass = [
+            first_layer,
+            layers,
+            w,
+            h,
+            u32::from(gs),
+            sc.flush_count,
+            sc.draw_count,
+        ];
+        watch_write_cold(tex, "a pass", Some(pass));
+    }
+}
+
+/// The probe of the watch (`probe=<n>`), a test that says where the contents of a watched texture go wrong
+/// when the batch is not captured. Call it where a pass of the game begins, before the pass is begun, with
+/// the depth target of the pass. In the batch that starts the watch it gives the commands recorded so far
+/// to the GPU and waits for them
+///
+/// - with `probe=1`: before the pass on the second watched texture. The first texture is then drawn at once
+///   and in the command buffer of the passes before it; the others are drawn in a new command buffer and
+///   only when the batch ends. A fault in the first one only comes from what was recorded before its pass;
+///   a fault in the others only comes from what is recorded (or done) after their passes.
+/// - with `probe=2`: after the pass on the fourth watched texture (at the pass that follows it). All watched
+///   textures are then drawn before the rest of the batch is recorded.
+///
+/// `probe=3` does not give the commands to the GPU and does not wait. It does one different thing before the
+/// pass on each watched texture after the first, so one run says which of them makes a pass right (the first
+/// texture has nothing done and shows the fault as it is):
+///
+/// - second texture: the cache of uploaded buffer ranges of the loader is emptied;
+/// - third texture: an empty secondary command buffer is run, after which the driver forgets all the state
+///   that it tracks for the command buffer (it records no reset of the caches of the GPU);
+/// - fourth texture: the command buffer is ended and queued, and the batch goes on in a new command buffer
+///   (the driver starts it with its reset of the caches of the GPU and with no tracked state).
+///
+/// `probe=4` leaves draws out instead ([`watch_skip_draw`]).
+///
+/// # Safety
+/// The shim lock and the work lock are held; `sc` has an open work command buffer and no render pass.
+#[inline(always)]
+pub(crate) unsafe fn watch_probe(sc: &mut OvkSubmitCtx, depth: *const OunceTexture) {
+    if watch_active() && WATCH_PROBE.load(Ordering::Relaxed) != 0 {
+        watch_probe_cold(sc, depth);
+    }
+}
+
+#[cold]
+#[inline(never)]
+unsafe fn watch_probe_cold(sc: &mut OvkSubmitCtx, depth: *const OunceTexture) {
+    if WATCH_BATCHES.load(Ordering::Relaxed) != 0 {
+        return;
+    }
+    let probe = WATCH_PROBE.load(Ordering::Relaxed);
+    let index = watched_index(depth).map(|(i, _)| i);
+    if probe == 3 {
+        watch_probe_one_thing(sc, index);
+        return;
+    }
+    // 0: nothing done yet. 1: the pass on the fourth texture began. 2: done.
+    let state = WATCH_PROBE_AFTER.load(Ordering::Relaxed);
+    let what = match (probe, index, state) {
+        (1, Some(1), 0) => "before the pass on the second watched texture",
+        (2, Some(3), 0) => {
+            WATCH_PROBE_AFTER.store(1, Ordering::Relaxed);
+            return;
+        }
+        (2, Some(3), 1) => return,
+        (2, _, 1) => "after the pass on the fourth watched texture",
+        _ => return,
+    };
+    WATCH_PROBE_AFTER.store(2, Ordering::Relaxed);
+    let (flushes, draws) = (sc.flush_count, sc.draw_count);
+    crate::ovk_vk::core::flush_work_cmd_locked(sc, false);
+    log_rust_locked(format_args!(
+        "[capture] watch: probe {probe}: gave the commands to the GPU {what} (flushes before {flushes}, draws {draws})"
+    ));
+}
+
+/// One input of a draw in a pass on a watched texture: the bytes that the game gave (`guest`) and the bytes
+/// that the GPU reads when it runs the draw (`gpu`, in the upload buffer or in the Vulkan buffer of a memory
+/// pool). The pointers are numbers so that the list can be a static.
+#[derive(Clone, Copy)]
+struct WatchInput {
+    kind: &'static str,
+    texture: u8,
+    stage: u8,
+    slot: u8,
+    draw: u32,
+    addr: u64,
+    len: u32,
+    guest: usize,
+    gpu: usize,
+    hash: u32,
+}
+
+/// The inputs of the draws in the passes on the watched textures, in the batch that starts the watch.
+static WATCH_INPUTS: SpinLock<Vec<WatchInput>> = SpinLock::new_ranked(Vec::new(), "WATCH_INPUTS", 37);
+/// The list of inputs has no more entries than this.
+const WATCH_MAX_INPUTS: usize = 600;
+/// The hash of an input is over no more bytes than this.
+const WATCH_INPUT_HASH_BYTES: usize = 256 * 1024;
+
+/// FNV-1a over `len` bytes at `p`.
+unsafe fn watch_hash(p: *const u8, len: usize) -> u32 {
+    let mut h = 0x811c_9dc5u32;
+    for &b in core::slice::from_raw_parts(p, len) {
+        h = (h ^ u32::from(b)).wrapping_mul(0x0100_0193);
+    }
+    h
+}
+
+/// Tells the watch about one input of the draw that is recorded now: `len` bytes that the game has at `guest`
+/// (guest address `addr`) and that the GPU reads at `gpu`. In the batch that starts the watch, when the depth
+/// target of the pass is a watched texture, the log gets a line with a hash of the bytes, and the input is
+/// kept for [`watch_inputs_check`]. `kind` is `"ubo"`, `"vertex"`, `"index"` or `"texel"`.
+///
+/// The lines answer one question about a fault that is there only when the batch is not captured: does the
+/// loader give the GPU the bytes of the game, and do they stay as they are until the GPU has run the draw?
+///
+/// # Safety
+/// The shim lock is held; `guest` and `gpu` are null or valid for `len` bytes.
+#[inline(always)]
+#[allow(clippy::too_many_arguments)]
+pub(crate) unsafe fn watch_input(
+    sc: &OvkSubmitCtx,
+    kind: &'static str,
+    stage: u8,
+    slot: u8,
+    addr: u64,
+    len: usize,
+    guest: *const u8,
+    gpu: *const u8,
+) {
+    if watch_active() && WATCH_BATCHES.load(Ordering::Relaxed) == 0 {
+        watch_input_cold(sc, kind, stage, slot, addr, len, guest, gpu);
+    }
+}
+
+#[cold]
+#[inline(never)]
+#[allow(clippy::too_many_arguments)]
+unsafe fn watch_input_cold(
+    sc: &OvkSubmitCtx,
+    kind: &'static str,
+    stage: u8,
+    slot: u8,
+    addr: u64,
+    len: usize,
+    guest: *const u8,
+    gpu: *const u8,
+) {
+    let Some((texture, _)) = watched_index(sc.cur_rt_depth) else {
+        return;
+    };
+    if guest.is_null() || gpu.is_null() || len == 0 {
+        return;
+    }
+    let hashed = len.min(WATCH_INPUT_HASH_BYTES);
+    let (hash, guest_hash) = (watch_hash(gpu, hashed), watch_hash(guest, hashed));
+    let input = WatchInput {
+        kind,
+        texture: texture as u8,
+        stage,
+        slot,
+        draw: sc.draw_count,
+        addr,
+        len: hashed as u32,
+        guest: guest as usize,
+        gpu: gpu as usize,
+        hash,
+    };
+    {
+        let mut list = WATCH_INPUTS.lock();
+        if list.len() >= WATCH_MAX_INPUTS {
+            return;
+        }
+        list.push(input);
+    }
+    // The first 16 numbers of a uniform block: a block of a mesh starts with its matrix.
+    let mut numbers = String::new();
+    if kind == "ubo" && len >= 64 {
+        use core::fmt::Write;
+        for k in 0..16 {
+            let v = core::ptr::read_unaligned(gpu.add(k * 4) as *const f32);
+            let _ = write!(numbers, " {v:.3}");
+        }
+    }
+    log_rust_locked(format_args!(
+        "[capture] watch: input: texture {} draw {} {kind} stage {stage} slot {slot} guest {addr:#x} len {len} gpu {:#x} hash {hash:08x}{}{numbers}",
+        texture + 1,
+        sc.draw_count,
+        gpu as usize,
+        if hash == guest_hash { "" } else { " THE GPU BYTES ARE NOT THE BYTES OF THE GAME" }
+    ));
+}
+
+/// The input of a draw that is a buffer texture (see [`watch_input`]): the bytes of the texture in the
+/// memory pool of the game, and the same range in the Vulkan buffer of the pool, which the GPU reads.
+///
+/// # Safety
+/// The shim lock is held; `tex` is null or a live texture.
+#[inline(always)]
+pub(crate) unsafe fn watch_input_texel(sc: &OvkSubmitCtx, stage: u8, slot: u8, tex: *const OunceTexture) {
+    if watch_active() && WATCH_BATCHES.load(Ordering::Relaxed) == 0 && !tex.is_null() {
+        let t = &*tex;
+        let pool = t.pool;
+        if pool.is_null() || (*pool).cpu.is_null() || (*pool).mapped.is_null() || t.pool_offset < 0 {
+            return;
+        }
+        let offset = t.pool_offset as usize;
+        let len = (t.width.max(1) as usize)
+            .saturating_mul(t.bpp.max(1) as usize)
+            .min((*pool).size.saturating_sub(offset));
+        log_rust_locked(format_args!(
+            "[capture] watch: input: buffer texture of draw {} slot {slot}: record {:p} of object {:#x}, view {:#x}, format {}, pool offset {offset}, {len} bytes",
+            sc.draw_count,
+            tex,
+            t.key_obj,
+            t.vk_buf_view,
+            t.vk_format
+        ));
+        watch_input_cold(
+            sc,
+            "texel",
+            stage,
+            slot,
+            t.pool_offset as u64,
+            len,
+            (*pool).cpu.add(offset) as *const u8,
+            ((*pool).mapped as *const u8).add(offset),
+        );
+    }
+}
+
+/// Tells the watch that the commands recorded so far go to the GPU now, in the middle of a batch (the
+/// loader then waits for the GPU and uses the upload buffer from its start again). In the batch that starts
+/// the watch, the inputs that [`watch_input`] kept are read again first: they must be as they were when their
+/// draws were recorded. They are forgotten after it, because the GPU has run their draws when the upload
+/// buffer is used again.
+///
+/// # Safety
+/// The shim lock is held.
+#[inline(always)]
+pub(crate) unsafe fn watch_flush(sc: &OvkSubmitCtx) {
+    if watch_active() && WATCH_BATCHES.load(Ordering::Relaxed) == 0 {
+        watch_flush_cold(sc);
+    }
+}
+
+#[cold]
+#[inline(never)]
+unsafe fn watch_flush_cold(sc: &OvkSubmitCtx) {
+    log_rust_locked(format_args!(
+        "[capture] watch: the commands recorded so far go to the GPU in the middle of the batch (flush {} of the batch, after {} draws)",
+        sc.flush_count + 1,
+        sc.draw_count
+    ));
+    watch_inputs_check("before these commands go to the GPU", true);
+}
+
+/// `probe=4` of the watch: says which kind of draw puts the wrong triangles into a watched texture. In the
+/// batch that starts the watch, the pass on the second watched texture loses its draws that have a fragment
+/// shader, and the pass on the third one loses its draws that have none. Returns `true` when the draw that
+/// is about to be recorded is to be left out.
+///
+/// # Safety
+/// The shim lock is held.
+#[inline(always)]
+pub(crate) unsafe fn watch_skip_draw(sc: &OvkSubmitCtx, has_fragment_shader: bool) -> bool {
+    watch_active()
+        && WATCH_PROBE.load(Ordering::Relaxed) == 4
+        && WATCH_BATCHES.load(Ordering::Relaxed) == 0
+        && watch_skip_draw_cold(sc, has_fragment_shader)
+}
+
+#[cold]
+#[inline(never)]
+unsafe fn watch_skip_draw_cold(sc: &OvkSubmitCtx, has_fragment_shader: bool) -> bool {
+    let skip = match watched_index(sc.cur_rt_depth) {
+        Some((1, _)) => has_fragment_shader,
+        Some((2, _)) => !has_fragment_shader,
+        _ => false,
+    };
+    if skip {
+        log_rust_locked(format_args!(
+            "[capture] watch: probe 4: left out a draw {} a fragment shader (after {} draws of the batch)",
+            if has_fragment_shader { "with" } else { "without" },
+            sc.draw_count
+        ));
+    }
+    skip
+}
+
+/// Reads the inputs that [`watch_input`] kept again, and writes a line for each one that is not as it was
+/// when its draw was recorded: on the side of the GPU, or in the memory of the game. `when` says where in
+/// the run this is. With `forget` the list is emptied after it.
+///
+/// # Safety
+/// The shim lock is held, and the memory pools and the upload buffer of the kept inputs are still there.
+unsafe fn watch_inputs_check(when: &str, forget: bool) {
+    let inputs: Vec<WatchInput> = {
+        let mut list = WATCH_INPUTS.lock();
+        if forget {
+            core::mem::take(&mut *list)
+        } else {
+            list.clone()
+        }
+    };
+    if inputs.is_empty() {
+        return;
+    }
+    let (mut gpu_changed, mut guest_changed) = (0u32, 0u32);
+    for i in &inputs {
+        let len = i.len as usize;
+        let gpu_now = watch_hash(i.gpu as *const u8, len);
+        let guest_now = watch_hash(i.guest as *const u8, len);
+        if gpu_now == i.hash && guest_now == i.hash {
+            continue;
+        }
+        gpu_changed += u32::from(gpu_now != i.hash);
+        guest_changed += u32::from(guest_now != i.hash);
+        log_rust_locked(format_args!(
+            "[capture] watch: input changed ({when}): texture {} draw {} {} stage {} slot {} guest {:#x} len {}: recorded {:08x}, the GPU side has {gpu_now:08x}, the game has {guest_now:08x}",
+            i.texture + 1,
+            i.draw,
+            i.kind,
+            i.stage,
+            i.slot,
+            i.addr,
+            i.len,
+            i.hash
+        ));
+    }
+    log_rust_locked(format_args!(
+        "[capture] watch: {} inputs of the draws on the watched textures read again ({when}): {gpu_changed} changed on the side of the GPU, {guest_changed} changed in the memory of the game",
+        inputs.len()
+    ));
+}
+
+/// `probe=3` (see [`watch_probe`]): the one thing before the pass on watched texture `index`.
+unsafe fn watch_probe_one_thing(sc: &mut OvkSubmitCtx, index: Option<usize>) {
+    let Some(i) = index.filter(|i| (1..=3).contains(i)) else {
+        return;
+    };
+    // In `WATCH_PROBE_AFTER`, bit `i` says that the thing for texture `i` is done.
+    let bit = 1u32 << i;
+    if WATCH_PROBE_AFTER.fetch_or(bit, Ordering::Relaxed) & bit != 0 {
+        return;
+    }
+    let (flushes, draws) = (sc.flush_count, sc.draw_count);
+    let (done, what) = match i {
+        1 => {
+            crate::ovk_vk::core::invalidate_slice_cache();
+            (true, "emptied the cache of uploaded buffer ranges")
+        }
+        2 => (
+            probe_run_empty_secondary(sc),
+            "ran an empty secondary command buffer",
+        ),
+        _ => (
+            probe_new_command_buffer(sc),
+            "went on in a new command buffer without a wait for the GPU",
+        ),
+    };
+    log_rust_locked(format_args!(
+        "[capture] watch: probe 3, before the pass on watched texture {}: {}{what} (flushes before {flushes}, draws {draws})",
+        i + 1,
+        if done { "" } else { "FAILED, did not do this: " }
+    ));
+}
+
+/// `VkCommandBufferInheritanceInfo`, which a secondary command buffer needs when it begins.
+#[repr(C)]
+struct ProbeInheritanceInfo {
+    s_type: u32,
+    p_next: *const c_void,
+    render_pass: u64,
+    subpass: u32,
+    framebuffer: u64,
+    occlusion_query_enable: u32,
+    query_flags: u32,
+    pipeline_statistics: u32,
+}
+
+const VK_STRUCTURE_TYPE_COMMAND_BUFFER_INHERITANCE_INFO: u32 = 41;
+const VK_COMMAND_BUFFER_LEVEL_SECONDARY: u32 = 1;
+
+/// One command buffer of the work pool for the probe. It is not freed: the probe runs once in a session.
+unsafe fn probe_alloc_command_buffer(level: u32) -> Option<VkCommandBuffer> {
+    let dev = OVK_VK.lock().dev;
+    let pool = crate::ovk_vk::core::get_cmd_pool();
+    if dev.is_null() || pool == VK_NULL_HANDLE {
+        return None;
+    }
+    let info = VkCommandBufferAllocateInfo {
+        sType: VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO,
+        pNext: core::ptr::null(),
+        commandPool: pool,
+        level,
+        commandBufferCount: 1,
+    };
+    let mut cmd: VkCommandBuffer = core::ptr::null_mut();
+    (vkAllocateCommandBuffers(dev, &info, &mut cmd) == VK_SUCCESS && !cmd.is_null()).then_some(cmd)
+}
+
+/// Records an empty secondary command buffer into the work command buffer. Vulkan says that all state of
+/// the primary command buffer is undefined after it, so the driver forgets the state that it tracks.
+unsafe fn probe_run_empty_secondary(sc: &OvkSubmitCtx) -> bool {
+    let dev = OVK_VK.lock().dev;
+    let Some(execute) = vkGetDeviceProcAddr(dev, c"vkCmdExecuteCommands".as_ptr()) else {
+        return false;
+    };
+    let execute: unsafe extern "C" fn(VkCommandBuffer, u32, *const VkCommandBuffer) =
+        core::mem::transmute(execute);
+    let Some(secondary) = probe_alloc_command_buffer(VK_COMMAND_BUFFER_LEVEL_SECONDARY) else {
+        return false;
+    };
+    let inherit = ProbeInheritanceInfo {
+        s_type: VK_STRUCTURE_TYPE_COMMAND_BUFFER_INHERITANCE_INFO,
+        p_next: core::ptr::null(),
+        render_pass: 0,
+        subpass: 0,
+        framebuffer: 0,
+        occlusion_query_enable: 0,
+        query_flags: 0,
+        pipeline_statistics: 0,
+    };
+    let begin = VkCommandBufferBeginInfo {
+        sType: VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
+        pNext: core::ptr::null(),
+        flags: 0,
+        pInheritanceInfo: &inherit as *const ProbeInheritanceInfo as *const c_void,
+    };
+    if vkBeginCommandBuffer(secondary, &begin) != VK_SUCCESS
+        || vkEndCommandBuffer(secondary) != VK_SUCCESS
+    {
+        return false;
+    }
+    execute(sc.cmd, 1, &secondary);
+    // The loader records the depth bounds only when they change: record them again.
+    crate::ovk_vk::depth_bounds::reapply_after_begin(sc);
+    true
+}
+
+/// Ends the work command buffer and queues it with no fence and no wait, and makes a new command buffer the
+/// work command buffer of the slot. The upload buffer, its cache and the descriptor pool stay as they are.
+/// The fence of the slot comes with the rest of the batch, which the queue runs after this part.
+unsafe fn probe_new_command_buffer(sc: &mut OvkSubmitCtx) -> bool {
+    let Some(fresh) = probe_alloc_command_buffer(VK_COMMAND_BUFFER_LEVEL_PRIMARY) else {
+        return false;
+    };
+    let queue = OVK_VK.lock().q;
+    let old = sc.cmd;
+    vkEndCommandBuffer(old);
+    let submit = VkSubmitInfo {
+        sType: VK_STRUCTURE_TYPE_SUBMIT_INFO,
+        pNext: core::ptr::null(),
+        waitSemaphoreCount: 0,
+        pWaitSemaphores: core::ptr::null(),
+        pWaitDstStageMask: core::ptr::null(),
+        commandBufferCount: 1,
+        pCommandBuffers: &old,
+        signalSemaphoreCount: 0,
+        pSignalSemaphores: core::ptr::null(),
+    };
+    let queued = vkQueueSubmit(queue, 1, &submit, VK_NULL_HANDLE);
+    let begin = VkCommandBufferBeginInfo {
+        sType: VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
+        pNext: core::ptr::null(),
+        flags: VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT,
+        pInheritanceInfo: core::ptr::null(),
+    };
+    vkBeginCommandBuffer(fresh, &begin);
+    OVK_VK.lock().slots[sc.slot].cmd = fresh;
+    sc.cmd = fresh;
+    crate::ovk_vk::depth_bounds::reapply_after_begin(sc);
+    queued == VK_SUCCESS
+}
+
+#[cold]
+#[inline(never)]
+unsafe fn watch_write_cold(tex: *const OunceTexture, what: &str, pass: Option<[u32; 7]>) {
+    let Some((i, image_only)) = watched_index(tex) else {
+        return;
+    };
+    if WATCH_WRITE_LINES.fetch_add(1, Ordering::Relaxed) >= WATCH_MAX_WRITE_LINES {
+        return;
+    }
+    let watched = WATCH_KEYS[i].load(Ordering::Relaxed);
+    let (frame, seq) = (
+        WATCH_FRAME.load(Ordering::Relaxed),
+        WATCH_SEQ.load(Ordering::Relaxed),
+    );
+    let other = if image_only {
+        " THROUGH A DIFFERENT TEXTURE"
+    } else {
+        ""
+    };
+    match pass {
+        Some([first, layers, w, h, gs, flushes, draws]) => log_rust_locked(format_args!(
+            "[capture] watch: {what} writes texture {watched:#x}{other} (bound texture {:#x}): layers {first}..{} {w}x{h} geometry shader={gs}, flushes {flushes} and draws {draws} of the batch before it, after frame {frame} batch {seq}",
+            (*tex).key_obj,
+            first + layers
+        )),
+        None => log_rust_locked(format_args!(
+            "[capture] watch: {what} writes texture {watched:#x}{other} (bound texture {:#x}), after frame {frame} batch {seq}",
+            (*tex).key_obj
+        )),
+    }
+}
+
+/// Writes a line for each texture that has a part of the image memory of the watched texture `t`: two
+/// images in one piece of memory change each other's contents.
+unsafe fn watch_note_shared_memory(t: *const OunceTexture) {
+    let (key, mem, off, size) = (
+        (*t).key_obj,
+        (*t).vk_mem,
+        (*t).vk_slab_off,
+        (*t).vk_slab_size,
+    );
+    let mut found = [(0u64, 0u64, 0u64); 4];
+    let mut n = 0usize;
+    {
+        let tbl = NVN_TABLES.lock();
+        for o in tbl.textures.iter() {
+            if !o.in_use
+                || !o.vk_created
+                || o.key_obj == key
+                || o.vk_mem != mem
+                || mem == VK_NULL_HANDLE
+            {
+                continue;
+            }
+            if o.vk_slab_off < off.saturating_add(size)
+                && off < o.vk_slab_off.saturating_add(o.vk_slab_size)
+                && n < 4
+            {
+                found[n] = (o.key_obj, o.vk_slab_off, o.vk_slab_size);
+                n += 1;
+            }
+        }
+    }
+    log_rust_locked(format_args!(
+        "[capture] watch: texture {key:#x} has image {:#x} in memory {mem:#x} bytes {off}..{} (slab {}); {n} other textures have a part of these bytes",
+        (*t).vk_img,
+        off.saturating_add(size),
+        (*t).vk_slab_idx
+    ));
+    for &(okey, ooff, osize) in found.iter().take(n) {
+        log_rust_locked(format_args!(
+            "[capture] watch: texture {okey:#x} has bytes {ooff}..{} of the same memory as texture {key:#x}",
+            ooff.saturating_add(osize)
+        ));
+    }
+}
+
+/// `true` while the watch runs. One relaxed load.
+#[inline(always)]
+pub(crate) fn watch_active() -> bool {
+    WATCH.load(Ordering::Relaxed) == 2
+}
+
+/// The watch, after the replay of a batch: reads each watched depth texture back (all its layers) and
+/// writes a line when its contents changed since the last batch, with the number of depths below 0 and
+/// above 1 in each layer. A depth outside 0..1 is not a depth that a draw of a game can write. At the first
+/// such find it arms a capture of the next batches (4, or `batches=` of the request), so that the pass that
+/// writes the texture is in a capture if it comes each frame.
+///
+/// # Safety
+/// The caller holds the shim lock and the work lock; `sc` has an open work command buffer and no render pass.
+#[cold]
+#[inline(never)]
+pub(crate) unsafe fn watch_locked(sc: &mut OvkSubmitCtx) {
+    let batch = WATCH_BATCHES.fetch_add(1, Ordering::Relaxed);
+    if WATCH_FOLLOW_UP.load(Ordering::Relaxed) == 1 && BATCHES_LEFT.load(Ordering::Relaxed) == 0 {
+        WATCH_FOLLOW_UP.store(2, Ordering::Relaxed);
+        WAIT_FOR_LAYERS.store(0, Ordering::Relaxed);
+        CTL.fetch_or(ARMED, Ordering::Relaxed);
+        log_rust_locked(format_args!(
+            "[capture] watch: armed a capture of the next batches"
+        ));
+    }
+    if batch >= WATCH_MAX_BATCHES || WATCH_LINES.load(Ordering::Relaxed) >= WATCH_MAX_LINES {
+        WATCH.store(0, Ordering::Relaxed);
+        log_rust_locked(format_args!("[capture] watch: ends after {batch} batches"));
+        return;
+    }
+    let (frame, seq) = {
+        let vk = OVK_VK.lock();
+        (vk.frame_count, vk.submit_seq)
+    };
+    WATCH_FRAME.store(u64::from(frame), Ordering::Relaxed);
+    WATCH_SEQ.store(seq, Ordering::Relaxed);
+    let quiet = WATCH_QUIET.load(Ordering::Relaxed) != 0;
+    match batch {
+        0 => watch_inputs_check("at the end of the batch, before it goes to the GPU", false),
+        1 => watch_inputs_check("after the replay of the batch that follows", true),
+        _ => {}
+    }
+    if (quiet && batch == 0)
+        || (batch % WATCH_EVERY.load(Ordering::Relaxed).max(1) != 0 && !(quiet && batch == 1))
+    {
+        return;
+    }
+    let pictures = WATCH_PICTURES.swap(0, Ordering::Relaxed) != 0 && quiet;
+    let n = (WATCH_N.load(Ordering::Relaxed) as usize).min(MAX_WATCHED);
+    for i in 0..n {
+        let key = WATCH_KEYS[i].load(Ordering::Relaxed);
+        let t = ovk_find_texture(key as usize as *const c_void);
+        if t.is_null() {
+            continue;
+        }
+        let img = (*t).vk_img;
+        let img_before = WATCH_IMGS[i].swap(img, Ordering::Relaxed);
+        if img_before != img && img_before != VK_NULL_HANDLE {
+            log_rust_locked(format_args!(
+                "[capture] watch: texture {key:#x} has a new image {img:#x} (was {img_before:#x}), frame {frame} batch {seq}"
+            ));
+        }
+        if batch <= 1 && img != VK_NULL_HANDLE && (batch == 0 || quiet) {
+            watch_note_shared_memory(t);
+        }
+        if pictures {
+            let dir = request_dir();
+            let layers = crate::ovk_vk::tex::tex_layer_count(&*t).min(MAX_PASS_LAYERS);
+            for l in 0..layers {
+                let path = if l == 0 {
+                    format!("{dir}/texgpu_{key:x}.raw\0")
+                } else {
+                    format!("{dir}/texgpu_{key:x}_l{l}.raw\0")
+                };
+                let _ = readback_tex_locked(sc, t, 0, l, &path, READBACK_MAX_BYTES);
+            }
+        }
+        let (w, h, layers) = {
+            let tex = &*t;
+            if !tex.vk_created
+                || tex.vk_img == VK_NULL_HANDLE
+                || tex.vk_layout == VK_IMAGE_LAYOUT_UNDEFINED
+                || !tex.is_depth
+                || tex.vk_format == VK_FORMAT_D16_UNORM
+            {
+                continue;
+            }
+            let (w, h, _, _, _) = vk_tex_dims(tex);
+            (
+                w,
+                h,
+                crate::ovk_vk::tex::tex_layer_count(tex).min(MAX_PASS_LAYERS),
+            )
+        };
+        let layer_texels = (w as usize) * (h as usize);
+        let total = layer_texels * 4 * layers as usize;
+        if total == 0 || total > READBACK_MAX_BYTES {
+            continue;
+        }
+        let Some((ptr, buf)) = crate::ovk_vk::core::ensure_cap_buffer_locked(total) else {
+            continue;
+        };
+        let prev = (*t).vk_layout;
+        crate::ovk_vk::tex::cmd_transition_tex(sc.cmd, t, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+        let bic = VkBufferImageCopy {
+            bufferOffset: 0,
+            bufferRowLength: 0,
+            bufferImageHeight: 0,
+            imageSubresource: VkImageSubresourceLayers {
+                aspectMask: VK_IMAGE_ASPECT_DEPTH_BIT,
+                mipLevel: 0,
+                baseArrayLayer: 0,
+                layerCount: layers,
+            },
+            imageOffset: VkOffset3D { x: 0, y: 0, z: 0 },
+            imageExtent: VkExtent3D {
+                width: w,
+                height: h,
+                depth: 1,
+            },
+        };
+        vkCmdCopyImageToBuffer(
+            sc.cmd,
+            (*t).vk_img,
+            VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+            buf,
+            1,
+            &bic,
+        );
+        crate::ovk_vk::tex::cmd_transition_tex(sc.cmd, t, prev);
+        crate::ovk_vk::core::flush_work_cmd_locked(sc, false);
+
+        let bytes = core::slice::from_raw_parts(ptr, total);
+        let mut sum = 0u64;
+        let mut outside = [0u32; MAX_PASS_LAYERS as usize];
+        let mut drawn = [0u32; MAX_PASS_LAYERS as usize];
+        let mut min = f32::INFINITY;
+        for (ti, b) in bytes.chunks_exact(4).enumerate() {
+            let word = u32::from_le_bytes([b[0], b[1], b[2], b[3]]);
+            sum = sum.wrapping_mul(31).wrapping_add(u64::from(word));
+            let depth = f32::from_bits(word);
+            let layer = (ti / layer_texels).min(MAX_PASS_LAYERS as usize - 1);
+            // `!(..)` so that a value that is not a number counts as outside too.
+            if !(0.0..=1.0).contains(&depth) {
+                outside[layer] += 1;
+            } else if depth < 1.0 {
+                drawn[layer] += 1;
+            }
+            if depth < min {
+                min = depth;
+            }
+        }
+        if WATCH_SUMS[i].swap(sum, Ordering::Relaxed) == sum {
+            continue;
+        }
+        WATCH_LINES.fetch_add(1, Ordering::Relaxed);
+        log_rust_locked(format_args!(
+            "[capture] watch: texture {key:#x} changed in batch {batch} of the watch (frame {frame}, batch {seq}): texels below 1 per layer {drawn:?}, outside 0..1 per layer {outside:?}, min {min}"
+        ));
+        if outside.iter().any(|&c| c > 0) && WATCH_FOLLOW_UP.load(Ordering::Relaxed) == 0 {
+            WATCH_FOLLOW_UP.store(1, Ordering::Relaxed);
+        }
+    }
 }
 
 fn parse_hex_u64(s: &[u8]) -> u64 {
@@ -513,6 +1463,8 @@ unsafe fn capture_to_file(bufs: &[(u64, Vec<OvkCmd>)], st: &OvkReplayState, inde
 const MAX_READBACKS: usize = 256;
 /// Most bytes of one texture level that is read back.
 const READBACK_MAX_BYTES: usize = 16 * 1024 * 1024;
+/// The most layers of one target that a pass writes as pictures.
+const MAX_PASS_LAYERS: u32 = 6;
 /// Most bytes that the passes of one capture request write (`pass_*.raw`).
 const PASS_DUMP_BUDGET: u64 = 512 * 1024 * 1024;
 /// The keys of the textures to read back, and how many of them. Only the replay thread uses them.
@@ -650,8 +1602,8 @@ fn title_dir() -> ([u8; 24], usize) {
 }
 
 /// Reads back from the GPU the textures the last capture asked for, and writes each to
-/// `sdmc:/kanso/<title>/texgpu_<key>.raw` (see [`readback_tex_locked`] for the file). This is what the GPU
-/// samples; the capture file itself has only the guest storage of such a texture.
+/// `sdmc:/kanso/<title>/texgpu_<key>.raw` (see [`readback_tex_locked`] for the file), level 0 of each layer.
+/// This is what the GPU samples; the capture file itself has only the guest storage of such a texture.
 ///
 /// # Safety
 /// The caller holds the shim lock and the work lock, `sc` has an open work command buffer and no render pass.
@@ -665,11 +1617,22 @@ pub(crate) unsafe fn readback_asked_locked(sc: &mut OvkSubmitCtx) {
     for slot in READBACK_KEYS.iter().take(n) {
         let key = slot.load(Ordering::Relaxed);
         let t = ovk_find_texture(key as usize as *const c_void);
-        if t.is_null() || (*t).is_depth {
+        if t.is_null() {
             continue;
         }
-        let path = format!("{dir}/texgpu_{key:x}.raw\0");
-        if readback_tex_locked(sc, t, 0, 0, &path, READBACK_MAX_BYTES) != 0 {
+        // A cube map or an array gives one file for each layer: `texgpu_<key>_l<layer>.raw` for the layers
+        // after the first one. A depth texture gives its depth (the shadow map that a light samples).
+        let layers = crate::ovk_vk::tex::tex_layer_count(&*t).min(MAX_PASS_LAYERS);
+        let mut wrote = false;
+        for l in 0..layers {
+            let path = if l == 0 {
+                format!("{dir}/texgpu_{key:x}.raw\0")
+            } else {
+                format!("{dir}/texgpu_{key:x}_l{l}.raw\0")
+            };
+            wrote |= readback_tex_locked(sc, t, 0, l, &path, READBACK_MAX_BYTES) != 0;
+        }
+        if wrote {
             READBACK_DONE.fetch_add(1, Ordering::Relaxed);
         }
     }
@@ -752,13 +1715,22 @@ unsafe fn pass_dump_write_locked(sc: &mut OvkSubmitCtx, st: &OvkReplayState) {
         if t.is_null() {
             continue;
         }
-        let left = PASS_BYTES_LEFT.load(Ordering::Relaxed);
-        let max = (READBACK_MAX_BYTES as u64).min(left) as usize;
-        let path = format!("{dir}/pass_{batch}_{pass:03}_{tag}_{key:x}.raw\0");
-        let wrote = readback_tex_locked(sc, t, u32::from(mip), u32::from(layer), &path, max);
-        if wrote != 0 {
-            PASS_BYTES_LEFT.store(left.saturating_sub(wrote as u64), Ordering::Relaxed);
-            PASS_FILES.fetch_add(1, Ordering::Relaxed);
+        // A target with all layers of its texture gives one file for each layer: `..._l<layer>.raw` for
+        // the layers after the first one.
+        let bound = bound_layers(layer, crate::ovk_vk::tex::tex_layer_count(&*t));
+        for l in bound.base..bound.base + bound.count.min(MAX_PASS_LAYERS) {
+            let left = PASS_BYTES_LEFT.load(Ordering::Relaxed);
+            let max = (READBACK_MAX_BYTES as u64).min(left) as usize;
+            let path = if l == bound.base {
+                format!("{dir}/pass_{batch}_{pass:03}_{tag}_{key:x}.raw\0")
+            } else {
+                format!("{dir}/pass_{batch}_{pass:03}_{tag}_{key:x}_l{l}.raw\0")
+            };
+            let wrote = readback_tex_locked(sc, t, u32::from(mip), l, &path, max);
+            if wrote != 0 {
+                PASS_BYTES_LEFT.store(left.saturating_sub(wrote as u64), Ordering::Relaxed);
+                PASS_FILES.fetch_add(1, Ordering::Relaxed);
+            }
         }
     }
 }

@@ -649,6 +649,7 @@ pub(crate) unsafe fn texel_buffer_view_locked(
             );
         }
         tex.content_dirty = false;
+        crate::ovk_vk::cmd_capture::watch_write(t, "the view of a buffer texture");
     }
     if tex.vk_buf_view != VK_NULL_HANDLE && tex.vk_buf_view_fmt == tex.vk_format {
         return Ok(tex.vk_buf_view);
@@ -781,6 +782,10 @@ pub(crate) unsafe fn sync_buffer_tex_aliases_locked(
         };
         cmd_transition_tex(sc.cmd, dst_ptr, back);
         dst.content_dirty = false;
+        crate::ovk_vk::cmd_capture::watch_write(
+            dst_ptr,
+            "the copy between textures that share a buffer",
+        );
         static FIRST_ALIAS: AtomicBool = AtomicBool::new(false);
         if !FIRST_ALIAS.swap(true, Ordering::Relaxed) {
             log_rust_locked(format_args!(
@@ -843,6 +848,73 @@ pub(crate) unsafe fn get_or_create_3d_slice_view_locked(
         view
     } else {
         tex.vk_rt_view
+    }
+}
+
+/// The view of all layers of one level of a cube map or an array texture, for a render target that has all
+/// layers (see `kanso_vk::target_layers`). `VK_NULL_HANDLE` when the texture has one layer, is a 3D texture,
+/// or when the view cannot be made; the caller then binds one layer.
+pub(crate) unsafe fn get_or_create_layered_rt_view_locked(
+    t: *mut OunceTexture,
+    mip: u32,
+) -> VkImageView {
+    if t.is_null() {
+        return VK_NULL_HANDLE;
+    }
+    let tex = &mut *t;
+    let (_, _, _, layers, vk_mips) = vk_tex_dims(tex);
+    if !tex.vk_created || tex.target == 2 || layers <= 1 || tex.is_compressed || tex.samples > 1 {
+        return VK_NULL_HANDLE;
+    }
+    let m = mip.min(vk_mips.saturating_sub(1));
+    // The list of views of one layer holds this view too, with a layer number that no texture has.
+    let all_layers = u32::MAX;
+    for &(cmip, clay, v) in tex.slice_views.iter() {
+        if cmip == m && clay == all_layers && v != VK_NULL_HANDLE {
+            return v;
+        }
+    }
+    let dev = OVK_VK.lock().dev;
+    if dev.is_null() {
+        return VK_NULL_HANDLE;
+    }
+    let attachment = if tex.is_depth || tex.has_stencil {
+        VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT
+    } else {
+        VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT
+    };
+    let vuci = VkImageViewUsageCreateInfo {
+        sType: VK_STRUCTURE_TYPE_IMAGE_VIEW_USAGE_CREATE_INFO,
+        pNext: null(),
+        usage: attachment | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
+    };
+    let (img_type, _) = nvn_target_to_vk_image_type(tex.target);
+    let ivci = VkImageViewCreateInfo {
+        sType: VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
+        pNext: &vuci as *const _ as *const c_void,
+        flags: 0,
+        image: tex.vk_img,
+        viewType: if img_type == VK_IMAGE_TYPE_1D {
+            VK_IMAGE_VIEW_TYPE_1D_ARRAY
+        } else {
+            VK_IMAGE_VIEW_TYPE_2D_ARRAY
+        },
+        format: tex.vk_format,
+        components: VkComponentMapping::default(),
+        subresourceRange: VkImageSubresourceRange {
+            aspectMask: image_aspect_for_tex(tex),
+            baseMipLevel: m,
+            levelCount: 1,
+            baseArrayLayer: 0,
+            layerCount: layers,
+        },
+    };
+    let mut view = VK_NULL_HANDLE;
+    if vkCreateImageView(dev, &ivci, null(), &mut view) == VK_SUCCESS && view != VK_NULL_HANDLE {
+        tex.slice_views.push((m, all_layers, view));
+        view
+    } else {
+        VK_NULL_HANDLE
     }
 }
 
@@ -1510,6 +1582,7 @@ pub(crate) unsafe fn upload_from_pool_locked(sc: &mut OvkSubmitCtx, t: *mut Ounc
     tex.vk_layout = target_layout;
     if copied_any {
         tex.content_dirty = false;
+        crate::ovk_vk::cmd_capture::watch_write(t, "the upload from the memory pool");
     } else {
         // The texture stays empty and is tried again at its next use: say why, for the first cases.
         static LINES: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
@@ -1605,6 +1678,7 @@ pub(crate) unsafe fn upload_packaged_locked(t: *mut OunceTexture) {
                     );
                     tex.vk_layout = dst_lay;
                     tex.content_dirty = false;
+                    crate::ovk_vk::cmd_capture::watch_write(t, "the upload of packaged data");
                 }
             }
         }
@@ -1722,6 +1796,7 @@ pub(crate) unsafe fn upload_immediate_locked(
                 );
                 tex.vk_layout = dst_lay;
                 tex.content_dirty = false;
+                crate::ovk_vk::cmd_capture::watch_write(t, "WriteTexels");
                 submit_work_cmd_sync_locked(slot);
             }
         }
@@ -1941,6 +2016,7 @@ unsafe fn copy_tex_to_tex_record_ops(
         );
         t.vk_layout = back;
         t.content_dirty = false;
+        crate::ovk_vk::cmd_capture::watch_write(src, "the upload before a copy between textures");
         return;
     }
 
@@ -2045,6 +2121,7 @@ unsafe fn copy_tex_to_tex_record_ops(
     st.vk_layout = st_back;
     dt.vk_layout = dt_back;
     dt.content_dirty = false;
+    crate::ovk_vk::cmd_capture::watch_write(dst, "CopyTextureToTexture");
 }
 
 pub(crate) unsafe fn cmd_copy_tex_to_tex_locked(

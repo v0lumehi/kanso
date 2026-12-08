@@ -47,8 +47,8 @@ use crate::ovk_vk::pipe::{
 use crate::ovk_vk::tex::{
     cmd_transition_tex, ensure_texel_buffer_view_locked, ensure_texture_locked,
     get_or_create_3d_layered_rt_view_locked, get_or_create_3d_slice_view_locked,
-    get_or_create_rt_view_locked, get_slot_view_locked, sync_buffer_tex_aliases_locked,
-    upload_from_pool_locked,
+    get_or_create_layered_rt_view_locked, get_or_create_rt_view_locked, get_slot_view_locked,
+    sync_buffer_tex_aliases_locked, tex_layer_count, upload_from_pool_locked,
 };
 use crate::shims::core::log_rust_locked;
 use kanso_vk::trace_chan::Channel;
@@ -75,6 +75,7 @@ use crate::vk_ffi::{
     VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO, VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
     VK_SUBPASS_CONTENTS_INLINE, VK_SUCCESS,
 };
+use kanso_vk::target_layers::{bound_layers, pass_layers, single_layer};
 
 static TEXEL_BUF_DRAWS: AtomicU32 = AtomicU32::new(0);
 static RO_DEPTH_SAMPLE_DRAWS: AtomicU32 = AtomicU32::new(0);
@@ -308,6 +309,77 @@ unsafe fn is_depth_sampled_by_shaders(
     false
 }
 
+/// Writes a log line for the first passes that have more than one layer. The shim lock is held.
+unsafe fn note_layered_pass_locked(
+    st: &OvkReplayState,
+    bound: bool,
+    layers: u32,
+    n_cols: usize,
+    w: u32,
+    h: u32,
+    gs_active: bool,
+) {
+    use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+    static LINES: AtomicU32 = AtomicU32::new(0);
+    static LAST_TARGETS: AtomicU64 = AtomicU64::new(0);
+    // One line for a run of passes with the same targets.
+    let targets = st.colors[0].rotate_left(17) ^ st.depth;
+    if LAST_TARGETS.swap(targets, Ordering::Relaxed) == targets
+        || LINES.fetch_add(1, Ordering::Relaxed) >= 24
+    {
+        return;
+    }
+    log_rust_locked(format_args!(
+        "[ouncevk] pass with layers: all layers bound={} layers={layers} colours={n_cols} colour0={:#x} depth={:#x} {w}x{h} geometry shader={}",
+        bound as u8, st.colors[0], st.depth, gs_active as u8
+    ));
+}
+
+/// Writes a log line for the first passes that bind one layer of a texture with more layers. The shim lock
+/// is held.
+unsafe fn note_one_layer_pass_locked(
+    st: &OvkReplayState,
+    depth_tex_layers: u32,
+    colour_tex_layers: u32,
+    w: u32,
+    h: u32,
+    gs_active: bool,
+) {
+    use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+    // The passes on one layer of a depth texture have their own lines: a game that draws the faces of a
+    // colour cube map one after the other (with each mip level) must not use them up.
+    static LINES: AtomicU32 = AtomicU32::new(0);
+    static COLOUR_LINES: AtomicU32 = AtomicU32::new(0);
+    static PASSES: AtomicU32 = AtomicU32::new(0);
+    static LAST: AtomicU64 = AtomicU64::new(0);
+    let n = PASSES.fetch_add(1, Ordering::Relaxed);
+    // One line for a run of passes with the same targets and layers, and a count each 4096 passes.
+    let what = st.colors[0].rotate_left(17)
+        ^ st.depth
+        ^ (u64::from(st.depth_layer) << 48)
+        ^ (u64::from(st.color_layers[0]) << 32);
+    let same = LAST.swap(what, Ordering::Relaxed) == what;
+    if n % 4096 == 4095 {
+        log_rust_locked(format_args!(
+            "[ouncevk] passes on one layer of a texture with layers: {}",
+            n + 1
+        ));
+    }
+    let (lines, most) = if depth_tex_layers > 1 {
+        (&LINES, 48)
+    } else {
+        (&COLOUR_LINES, 8)
+    };
+    if same || lines.fetch_add(1, Ordering::Relaxed) >= most {
+        return;
+    }
+    log_rust_locked(format_args!(
+        "[ouncevk] pass on one layer: colours={} colour0={:#x} layer={} of {colour_tex_layers} depth={:#x} layer={} of {depth_tex_layers} {w}x{h} geometry shader={} depth clamp={}",
+        st.num_colors, st.colors[0], st.color_layers[0], st.depth, st.depth_layer, gs_active as u8,
+        st.depth_clamp as u8
+    ));
+}
+
 pub(crate) unsafe fn ensure_rp_active_locked(
     sc: &mut OvkSubmitCtx,
     st: &OvkReplayState,
@@ -325,6 +397,10 @@ pub(crate) unsafe fn ensure_rp_active_locked(
     }
 
     let gs_active = find_prog_stage(st.prog_gs, 2).is_some();
+    crate::ovk_vk::cmd_capture::watch_probe(
+        sc,
+        ovk_find_texture(st.depth as usize as *const c_void),
+    );
 
     let mut n_cols = 0usize;
     let mut cols: [*mut OunceTexture; OVK_MAX_COLOR_TARGETS] = [null_mut(); OVK_MAX_COLOR_TARGETS];
@@ -332,7 +408,9 @@ pub(crate) unsafe fn ensure_rp_active_locked(
     let mut col_views = [VK_NULL_HANDLE; OVK_MAX_COLOR_TARGETS];
     let mut min_w = u32::MAX;
     let mut min_h = u32::MAX;
-    let mut rt_layers = 1u32;
+    // The mip level and the number of layers that each target binds (see `kanso_vk::target_layers`).
+    let mut col_mips = [0u32; OVK_MAX_COLOR_TARGETS];
+    let mut col_layer_counts = [1u32; OVK_MAX_COLOR_TARGETS];
 
     let want_cols = st.num_colors.min(OVK_MAX_COLOR_TARGETS);
     for (c, &col_handle) in st.colors.iter().take(want_cols).enumerate() {
@@ -348,17 +426,20 @@ pub(crate) unsafe fn ensure_rp_active_locked(
         col_fmts[n_cols] = ctex.vk_format;
 
         let mip = st.color_mips[c] as u32;
-        let layer = st.color_layers[c] as u32;
+        let layer = single_layer(st.color_layers[c]);
+        col_mips[n_cols] = mip;
         if c == 0 && ctex.target == 2 && ctex.depth > 1 && mip == 0 && layer == 0 && gs_active {
             let (vt, layers) = select_3d_rt_view_type(gs_active, ctex.depth as u32);
             if vt == ViewType3D::D2Array && layers > 1 {
                 col_views[n_cols] = get_or_create_3d_layered_rt_view_locked(ct, 0);
-                rt_layers = layers;
+                col_layer_counts[n_cols] = layers;
             } else {
                 col_views[n_cols] = get_or_create_rt_view_locked(ct, mip, layer);
             }
         } else {
             col_views[n_cols] = get_or_create_rt_view_locked(ct, mip, layer);
+            col_layer_counts[n_cols] =
+                bound_layers(st.color_layers[c], tex_layer_count(ctex)).count;
         }
 
         let tw = ((ctex.width.max(1) as u32) >> mip).max(1);
@@ -377,11 +458,13 @@ pub(crate) unsafe fn ensure_rp_active_locked(
     let mut depth_view = VK_NULL_HANDLE;
     let mut has_depth = false;
     let mut has_stencil = false;
+    let mut depth_layer_count = None;
     if !dt.is_null() && ensure_texture_locked(dt) && ((*dt).is_depth || (*dt).has_stencil) {
         let dmip = st.depth_mip as u32;
-        let dlay = st.depth_layer as u32;
+        let dlay = single_layer(st.depth_layer);
         depth_view = get_or_create_rt_view_locked(dt, dmip, dlay);
         let dtex = &*dt;
+        depth_layer_count = Some(bound_layers(st.depth_layer, tex_layer_count(dtex)).count);
         depth_fmt = dtex.vk_format;
         has_depth = dtex.is_depth;
         has_stencil = dtex.has_stencil;
@@ -407,9 +490,65 @@ pub(crate) unsafe fn ensure_rp_active_locked(
         min_h = 720;
     }
 
+    // A pass whose targets all have more than one layer draws to all these layers: each target then gets
+    // the view of all its layers. When one such view cannot be made, the pass binds one layer of each target.
+    let mut rt_layers = pass_layers(
+        col_layer_counts
+            .iter()
+            .take(n_cols)
+            .copied()
+            .chain(depth_layer_count),
+    );
+    if rt_layers > 1 {
+        let mut all_views = col_views;
+        let mut all_depth = depth_view;
+        let mut ok = true;
+        for (i, &col) in cols.iter().take(n_cols).enumerate() {
+            if (*col).target != 2 {
+                all_views[i] = get_or_create_layered_rt_view_locked(col, col_mips[i]);
+                ok &= all_views[i] != VK_NULL_HANDLE;
+            }
+        }
+        if !dt.is_null() {
+            all_depth = get_or_create_layered_rt_view_locked(dt, st.depth_mip as u32);
+            ok &= all_depth != VK_NULL_HANDLE;
+        }
+        if ok {
+            col_views = all_views;
+            depth_view = all_depth;
+        } else {
+            rt_layers = 1;
+        }
+        note_layered_pass_locked(st, ok, rt_layers, n_cols, min_w, min_h, gs_active);
+    } else {
+        // A pass that binds one layer of a texture with more layers (one face of a cube map through a view).
+        let depth_tex_layers = if dt.is_null() {
+            1
+        } else {
+            tex_layer_count(&*dt)
+        };
+        let colour_tex_layers = cols
+            .iter()
+            .take(n_cols)
+            .map(|&c| tex_layer_count(&*c))
+            .max()
+            .unwrap_or(1);
+        if depth_tex_layers > 1 || colour_tex_layers > 1 {
+            note_one_layer_pass_locked(
+                st,
+                depth_tex_layers,
+                colour_tex_layers,
+                min_w,
+                min_h,
+                gs_active,
+            );
+        }
+    }
+
     for &col in cols.iter().take(n_cols) {
         cmd_transition_tex(sc.cmd, col, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
         (*col).content_dirty = false;
+        crate::ovk_vk::cmd_capture::watch_write(col, "a pass, as a colour target,");
     }
     let dlay = if !dt.is_null() {
         let target_dlay = if depth_sampled {
@@ -419,6 +558,20 @@ pub(crate) unsafe fn ensure_rp_active_locked(
         };
         cmd_transition_tex(sc.cmd, dt, target_dlay);
         (*dt).content_dirty = false;
+        let first_layer = if rt_layers > 1 {
+            0
+        } else {
+            single_layer(st.depth_layer)
+        };
+        crate::ovk_vk::cmd_capture::watch_pass(
+            sc,
+            dt,
+            first_layer,
+            rt_layers,
+            min_w,
+            min_h,
+            gs_active,
+        );
         target_dlay
     } else {
         VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL
@@ -793,6 +946,18 @@ unsafe fn bind_shader_descriptor_set_locked(
                             binfos[n_writes].buffer = up_buf;
                             binfos[n_writes].offset = off as u64;
                             binfos[n_writes].range = align_u32(usz.max(min_sz) as u32, 256) as u64;
+                            let mut avail = 0usize;
+                            let guest = ovk_cpu_ptr_range(addr, &mut avail);
+                            crate::ovk_vk::cmd_capture::watch_input(
+                                sc,
+                                if b.kind == 1 { "ssbo" } else { "ubo" },
+                                cs_ref.stage as u8,
+                                b.nvn_slot as u8,
+                                addr,
+                                usz.min(avail),
+                                guest,
+                                upload_ptr_base().add(off),
+                            );
                         }
                     }
                 }
@@ -818,6 +983,12 @@ unsafe fn bind_shader_descriptor_set_locked(
                         Ok(real_bv) if real_bv != VK_NULL_HANDLE => {
                             bv = real_bv;
                             TEXEL_BUF_DRAWS.fetch_add(1, Ordering::Relaxed);
+                            crate::ovk_vk::cmd_capture::watch_input_texel(
+                                sc,
+                                cs_ref.stage as u8,
+                                b.nvn_slot as u8,
+                                stex,
+                            );
                             why = if was_dirty {
                                 "its own view, content copied from the pool now"
                             } else {
@@ -1250,6 +1421,22 @@ unsafe fn bind_and_draw_one_locked(
             if let Some(off) = uoff {
                 vbuf = up_buf;
                 voff = off as u64;
+                let mut avail = 0usize;
+                let guest = ovk_cpu_ptr_range(st.vb_addr[s], &mut avail);
+                let len = match st.vb_size[s] as usize {
+                    0 => avail,
+                    n => n.min(avail),
+                };
+                crate::ovk_vk::cmd_capture::watch_input(
+                    sc,
+                    "vertex",
+                    0,
+                    s as u8,
+                    st.vb_addr[s],
+                    len,
+                    guest,
+                    upload_ptr_base().add(off),
+                );
             }
         }
         vkCmdBindVertexBuffers(sc.cmd, s as u32, 1, &vbuf, &voff);
@@ -1366,6 +1553,16 @@ unsafe fn bind_and_draw_one_locked(
             if !sc.rp_active {
                 return false;
             }
+            crate::ovk_vk::cmd_capture::watch_input(
+                sc,
+                "index",
+                0,
+                0,
+                index_addr,
+                (count as usize) * elem_sz,
+                src,
+                upload_ptr_base().add(out_off),
+            );
             vkCmdBindIndexBuffer(
                 sc.cmd,
                 up_buf,
@@ -1433,6 +1630,9 @@ pub(crate) unsafe fn draw_arrays_or_elements_locked(
         Some((p, i, s)) => (p as *const OunceProgram, i, s),
         None => (null(), 0, null()),
     };
+    if crate::ovk_vk::cmd_capture::watch_skip_draw(sc, !fs.is_null()) {
+        return;
+    }
 
     if current_upload_remaining() < 8 * 1024 * 1024 {
         flush_work_cmd_locked(sc, false);
@@ -1573,6 +1773,10 @@ pub(crate) unsafe fn draw_arrays_or_elements_locked(
                             end_rp_locked(sc);
                         }
                         (*ct0).content_dirty = false;
+                        crate::ovk_vk::cmd_capture::watch_write(
+                            ct0,
+                            "a draw that binds its colour target late",
+                        );
                     }
                 }
                 return;
@@ -1676,6 +1880,7 @@ pub(crate) unsafe fn dispatch_compute_locked(
         cmd_transition_tex(sc.cmd, t, target_lay);
         if b.kind == 5 && b.writable != 0 {
             (*t).content_dirty = false;
+            crate::ovk_vk::cmd_capture::watch_write(t, "a compute dispatch with an image to write");
         }
     }
 
@@ -1843,6 +2048,7 @@ pub(crate) unsafe fn draw_texture_locked(sc: &mut OvkSubmitCtx, st: &OvkReplaySt
     clear_ovk_abort_ctx();
     cmd_transition_tex(sc.cmd, dtex, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
     (*dtex).content_dirty = false;
+    crate::ovk_vk::cmd_capture::watch_write(dtex, "DrawTexture");
 }
 
 #[cfg(test)]

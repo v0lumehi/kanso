@@ -826,6 +826,7 @@ pub(crate) unsafe fn submit_work_slot_async_locked(sc: &mut OvkSubmitCtx) -> i32
 
 pub(crate) unsafe fn flush_work_cmd_locked(sc: &mut OvkSubmitCtx, reset_desc_pool: bool) {
     let _phase = crate::ovk_vk::progress::enter(crate::ovk_vk::progress::Phase::SyncWait);
+    crate::ovk_vk::cmd_capture::watch_flush(sc);
     crate::ovk_vk::draw::end_rp_locked(sc);
     submit_work_cmd_sync_locked(sc.slot);
     if reset_desc_pool {
@@ -1387,6 +1388,8 @@ pub(crate) unsafe fn init_resources() -> bool {
 
     crate::ovk_vk::upscale::upscale_init_locked();
     DEVICE_LOST.store(false, Ordering::Release);
+    // What the driver does at the near plane: one measurement for each start, in the log.
+    crate::ovk_vk::clip_probe::run_locked();
     RES_READY.store(true, Ordering::Release);
     kanso_shims_tls_exit(guard);
     let _ = OVK_MAX_SW_IMAGES;

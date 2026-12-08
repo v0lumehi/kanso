@@ -15,6 +15,7 @@ use kanso_vk::nvn_shadow::{
     NvnCopyRegion, NvnTexViewShadow, OVK_VIEW_HAS_LAYERS, OVK_VIEW_HAS_LEVELS,
 };
 use kanso_vk::origin::align_cmd_block_4_to_8;
+use kanso_vk::target_layers::recorded_target_layer;
 
 use crate::ovk_nvn::{ovk_find_cb, ovk_find_samp_pool, ovk_find_tex_pool, NVN_TABLES};
 use crate::ovk_types::{OunceCmdBuf, RecordedCmdBatch};
@@ -219,6 +220,8 @@ unsafe extern "C" fn ovk_nvnCbSetRenderTargets(
             .enumerate()
         {
             cols[c] = src as usize as u64;
+            // A target without a view, or with a view that selects no layers, has all layers of its texture.
+            color_layers[c] = recorded_target_layer(None);
             if !views.is_null() {
                 let vp = *views.add(c);
                 if !vp.is_null() {
@@ -227,7 +230,7 @@ unsafe extern "C" fn ovk_nvnCbSetRenderTargets(
                         color_mips[c] = v.min_level;
                     }
                     if (v.flags & OVK_VIEW_HAS_LAYERS) != 0 {
-                        color_layers[c] = v.min_layer;
+                        color_layers[c] = recorded_target_layer(Some((v.min_layer, v.num_layers)));
                     }
                 }
             }
@@ -242,13 +245,15 @@ unsafe extern "C" fn ovk_nvnCbSetRenderTargets(
                 0
             },
             if (dv.flags & OVK_VIEW_HAS_LAYERS) != 0 {
-                dv.min_layer
+                recorded_target_layer(Some((dv.min_layer, dv.num_layers)))
             } else {
-                0
+                recorded_target_layer(None)
             },
         )
-    } else {
+    } else if depth.is_null() {
         (0, 0)
+    } else {
+        (0, recorded_target_layer(None))
     };
     cb_push_cmd(
         cb,
@@ -2110,7 +2115,9 @@ mod tests {
                     assert_eq!(color_mips[0], 3);
                     assert_eq!(color_layers[0], 2);
                     assert_eq!(color_mips[1], 0);
-                    assert_eq!(color_layers[1], 0);
+                    // The second colour target has no view: all layers of its texture.
+                    assert_eq!(color_layers[1], kanso_vk::target_layers::ALL_LAYERS);
+                    assert_eq!(color_layers[2], 0);
                     assert_eq!(depth, 0x3000);
                     assert_eq!(depth_mip, 1);
                     assert_eq!(depth_layer, 4);

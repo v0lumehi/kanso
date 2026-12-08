@@ -234,6 +234,28 @@ pub(crate) unsafe fn init(tid_hex: &str) -> bool {
     true
 }
 
+/// Whether the device has the extension `name`.
+unsafe fn query_device_extension_locked(phys: VkPhysicalDevice, name: &[u8]) -> bool {
+    let mut cnt = 0u32;
+    if vkEnumerateDeviceExtensionProperties(phys, null(), &mut cnt, null_mut()) != VK_SUCCESS
+        || cnt == 0
+    {
+        return false;
+    }
+    let mut exts = alloc::vec![VkExtensionProperties::default(); cnt as usize];
+    if vkEnumerateDeviceExtensionProperties(phys, null(), &mut cnt, exts.as_mut_ptr()) != VK_SUCCESS
+    {
+        return false;
+    }
+    exts.iter().any(|e| {
+        let len = e.extensionName.iter().position(|&b| b == 0).unwrap_or(0);
+        e.extensionName[..len]
+            .iter()
+            .map(|&c| c as u8)
+            .eq(name.iter().copied())
+    })
+}
+
 unsafe fn query_depth_clip_control_locked(phys: VkPhysicalDevice) -> bool {
     let mut cnt = 0u32;
     if vkEnumerateDeviceExtensionProperties(phys, null(), &mut cnt, null_mut()) != VK_SUCCESS
@@ -915,10 +937,29 @@ pub(crate) unsafe fn ensure_nvn_device() -> bool {
         pNext: sdp_next,
         shaderDrawParameters: VK_TRUE,
     };
+    // MEASUREMENT (near clip probe): with the flag file `sdmc:/kanso/depth_clamp_zero_one` the device gets
+    // the feature of VK_EXT_depth_clamp_zero_one, so that one build shows the probe with and without it.
+    let dczo_ok = {
+        let mut st = crate::ffi_switch::CStat::default();
+        crate::ffi_switch::stat(c"sdmc:/kanso/depth_clamp_zero_one".as_ptr(), &mut st) == 0
+            && query_device_extension_locked(pdev, b"VK_EXT_depth_clamp_zero_one")
+    };
+    let mut dczo_f = crate::vk_ffi::VkPhysicalDeviceDepthClampZeroOneFeaturesEXT {
+        sType: crate::vk_ffi::VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DEPTH_CLAMP_ZERO_ONE_FEATURES_EXT,
+        pNext: &mut sdp_f as *mut _ as *mut c_void,
+        depthClampZeroOne: VK_TRUE,
+    };
+    log_rust_locked(format_args!(
+        "[ouncevk] depth clamp to 0..1 (VK_EXT_depth_clamp_zero_one): {}",
+        dczo_ok as u8
+    ));
     let mut dev_exts: Vec<*const c_char> = Vec::new();
     dev_exts.push(c"VK_KHR_swapchain".as_ptr());
     if dcc_ok {
         dev_exts.push(c"VK_EXT_depth_clip_control".as_ptr());
+    }
+    if dczo_ok {
+        dev_exts.push(c"VK_EXT_depth_clamp_zero_one".as_ptr());
     }
     if eds_ok {
         dev_exts.push(c"VK_EXT_extended_dynamic_state".as_ptr());
@@ -926,7 +967,11 @@ pub(crate) unsafe fn ensure_nvn_device() -> bool {
 
     let dci = VkDeviceCreateInfo {
         sType: VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,
-        pNext: &mut sdp_f as *mut _ as *const c_void,
+        pNext: if dczo_ok {
+            &mut dczo_f as *mut _ as *const c_void
+        } else {
+            &mut sdp_f as *mut _ as *const c_void
+        },
         flags: 0,
         queueCreateInfoCount: 1,
         pQueueCreateInfos: &dqci,

@@ -1,5 +1,6 @@
 #![allow(dead_code)]
 
+pub mod clip_probe;
 pub mod cmd_capture;
 pub mod core;
 pub mod depth_bounds;

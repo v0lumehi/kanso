@@ -235,6 +235,8 @@ pub const VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_DEPTH_CLIP_CONTROL_CREATE_INFO_EXT
     1000355001;
 pub const VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTENDED_DYNAMIC_STATE_FEATURES_EXT: VkStructureType =
     1000267000;
+pub const VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DEPTH_CLAMP_ZERO_ONE_FEATURES_EXT: VkStructureType =
+    1000421000;
 pub const VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COOPERATIVE_MATRIX_FEATURES_KHR: VkStructureType =
     1000506000;
 pub const VK_STRUCTURE_TYPE_COOPERATIVE_MATRIX_PROPERTIES_KHR: VkStructureType = 1000506001;
@@ -944,6 +946,16 @@ pub struct VkPhysicalDeviceExtendedDynamicStateFeaturesEXT {
     pub sType: VkStructureType,
     pub pNext: *mut c_void,
     pub extendedDynamicState: VkBool32,
+}
+
+/// The feature of `VK_EXT_depth_clamp_zero_one`: each depth is clamped to 0..1 before it is written, for a
+/// target of float depth too (as OpenGL and NVN do).
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct VkPhysicalDeviceDepthClampZeroOneFeaturesEXT {
+    pub sType: VkStructureType,
+    pub pNext: *mut c_void,
+    pub depthClampZeroOne: VkBool32,
 }
 
 #[repr(C)]
@@ -1864,6 +1876,13 @@ const _: () = {
         ) == 16
     );
     assert!(size_of::<VkPipelineViewportDepthClipControlCreateInfoEXT>() == 24);
+    assert!(size_of::<VkPhysicalDeviceDepthClampZeroOneFeaturesEXT>() == 24);
+    assert!(
+        offset_of!(
+            VkPhysicalDeviceDepthClampZeroOneFeaturesEXT,
+            depthClampZeroOne
+        ) == 16
+    );
     assert!(size_of::<VkPhysicalDeviceCooperativeMatrixFeaturesKHR>() == 24);
     assert!(size_of::<VkCooperativeMatrixPropertiesKHR>() == 56);
     assert!(offset_of!(VkCooperativeMatrixPropertiesKHR, scope) == 48);
