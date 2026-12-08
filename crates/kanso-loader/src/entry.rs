@@ -486,14 +486,13 @@ unsafe extern "C" fn call_finalizator() {
     }
 }
 
+/// Writes `msg` to the loader log without the shim layer: `sdmc:/kanso/loader.log` before `run_logs::select` (no
+/// title id yet, so an early crash stays visible there), the log in the title's run folder after it.
 unsafe fn write_early_breadcrumb(msg: &str, truncate: bool) {
     let _ = mkdir(c"sdmc:/kanso".as_ptr().cast::<c_char>(), 0o777);
     let flags = O_WRONLY | O_CREAT | if truncate { O_TRUNC } else { O_APPEND };
-    let fd = open(
-        c"sdmc:/kanso/loader.log".as_ptr().cast::<c_char>(),
-        flags,
-        0o666u32,
-    );
+    let path = crate::shims::run_logs::path(crate::shims::run_logs::LOADER_LOG);
+    let fd = open(path.as_ptr(), flags, 0o666u32);
     if fd >= 0 {
         let _ = write(fd, msg.as_ptr() as *const c_void, msg.len());
         let _ = fsync(fd);
