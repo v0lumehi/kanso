@@ -829,6 +829,7 @@ pub(crate) unsafe fn flush_work_cmd_locked(sc: &mut OvkSubmitCtx, reset_desc_poo
     crate::ovk_vk::cmd_capture::watch_flush(sc);
     crate::ovk_vk::draw::end_rp_locked(sc);
     submit_work_cmd_sync_locked(sc.slot);
+    crate::ovk_vk::cmd_capture::watch_flushed();
     if reset_desc_pool {
         let (dev, dp) = {
             let vk = OVK_VK.lock();

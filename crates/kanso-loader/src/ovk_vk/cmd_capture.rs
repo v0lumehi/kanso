@@ -905,7 +905,21 @@ unsafe fn watch_flush_cold(sc: &OvkSubmitCtx) {
         sc.flush_count + 1,
         sc.draw_count
     ));
-    watch_inputs_check("before these commands go to the GPU", true);
+    watch_inputs_check("before these commands go to the GPU", false);
+}
+
+/// Tells the watch that the GPU has run the commands of a flush in the middle of a batch ([`watch_flush`])
+/// and that the loader has waited for it. The upload buffer is not used again yet, so the inputs that
+/// [`watch_input`] kept must still be as they were: only the GPU can have changed them (a write of the GPU
+/// into the memory of a uniform buffer, for example). They are forgotten after this check.
+///
+/// # Safety
+/// The shim lock is held.
+#[inline(always)]
+pub(crate) unsafe fn watch_flushed() {
+    if watch_active() && WATCH_BATCHES.load(Ordering::Relaxed) == 0 {
+        watch_inputs_check("after the GPU ran these commands", true);
+    }
 }
 
 /// `probe=4` of the watch: says which kind of draw puts the wrong triangles into a watched texture. In the
@@ -980,6 +994,23 @@ unsafe fn watch_inputs_check(when: &str, forget: bool) {
             i.len,
             i.hash
         ));
+        // Where the two sides differ, when the game still has the recorded bytes: the first byte, the
+        // number of bytes, and the bytes of both sides there.
+        if gpu_now != i.hash && guest_now == i.hash {
+            let gpu = core::slice::from_raw_parts(i.gpu as *const u8, len);
+            let guest = core::slice::from_raw_parts(i.guest as *const u8, len);
+            let d = kanso_vk::byte_diff::byte_difference(guest, gpu);
+            let end = (d.first + 16).min(len);
+            log_rust_locked(format_args!(
+                "[capture] watch: input changed: {} bytes differ, from byte {} to byte {}; at byte {} the game has {:02x?} and the GPU side has {:02x?}",
+                d.count,
+                d.first,
+                d.last,
+                d.first,
+                &guest[d.first..end],
+                &gpu[d.first..end]
+            ));
+        }
     }
     log_rust_locked(format_args!(
         "[capture] watch: {} inputs of the draws on the watched textures read again ({when}): {gpu_changed} changed on the side of the GPU, {guest_changed} changed in the memory of the game",

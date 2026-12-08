@@ -5,6 +5,7 @@
 extern crate alloc;
 
 pub mod bitpack;
+pub mod byte_diff;
 pub mod cap_format;
 pub mod cap_plan;
 pub mod cap_read;
