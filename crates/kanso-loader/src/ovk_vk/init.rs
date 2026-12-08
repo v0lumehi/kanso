@@ -839,6 +839,7 @@ pub(crate) unsafe fn probe_nv_devices_locked() {
         return;
     }
     probe_svcs_locked();
+    crate::nvdrv::viddec_probe::run_locked();
     if !file_exists_non_dir("sdmc:/kanso/nv_probe") {
         return;
     }

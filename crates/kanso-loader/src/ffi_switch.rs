@@ -288,6 +288,84 @@ impl Default for NroHeader {
 }
 
 #[repr(C)]
+#[derive(Clone, Copy)]
+pub struct VideoDecoderConfig {
+    pub codec: u32,
+    pub width: u32,
+    pub height: u32,
+    pub image_count: u32,
+    pub frame_rate: u32,
+    pub tiling: u32,
+    pub color_policy: u32,
+    pub _pad: u32,
+    pub max_sample_size: u64,
+    pub codec_config: *const c_void,
+    pub codec_config_size: usize,
+}
+
+impl Default for VideoDecoderConfig {
+    fn default() -> Self {
+        Self {
+            codec: 0,
+            width: 0,
+            height: 0,
+            image_count: 0,
+            frame_rate: 0,
+            tiling: 0,
+            color_policy: 0,
+            _pad: 0,
+            max_sample_size: 0,
+            codec_config: core::ptr::null(),
+            codec_config_size: 0,
+        }
+    }
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct VideoFrame {
+    pub width: u32,
+    pub height: u32,
+    pub timestamp_ns: i64,
+    pub end_of_stream: bool,
+    pub _pad0: [u8; 3],
+    pub tiling: u32,
+    pub planes: [*const u8; 2],
+    pub pitches: [u32; 2],
+    pub slot: u32,
+    pub _pad1: u32,
+}
+
+impl Default for VideoFrame {
+    fn default() -> Self {
+        Self {
+            width: 0,
+            height: 0,
+            timestamp_ns: 0,
+            end_of_stream: false,
+            _pad0: [0; 3],
+            tiling: 0,
+            planes: [core::ptr::null(); 2],
+            pitches: [0; 2],
+            slot: 0,
+            _pad1: 0,
+        }
+    }
+}
+
+/// Opaque libounce `VideoDecoder` (2272 bytes, 8-byte aligned on aarch64).
+#[repr(C)]
+pub struct VideoDecoder {
+    pub _opaque: [u64; 284],
+}
+
+impl Default for VideoDecoder {
+    fn default() -> Self {
+        Self { _opaque: [0; 284] }
+    }
+}
+
+#[repr(C)]
 #[derive(Clone, Copy, Default)]
 pub struct CStat {
     pub st_dev: i16,
@@ -604,6 +682,29 @@ unsafe extern "C" {
     pub fn nvOpen(fd: *mut u32, devicepath: *const c_char) -> ResultCode;
     /// libounce: closes a device that [`nvOpen`] opened.
     pub fn nvClose(fd: u32) -> ResultCode;
+    /// libounce: initializes GSV1 root service.
+    pub fn gsvInitialize() -> ResultCode;
+    /// libounce: closes GSV1 root service reference.
+    pub fn gsvExit();
+    /// libounce: checks whether the GSV1 root permits video decoding.
+    pub fn gsvCheckVideoDecoderAccess() -> ResultCode;
+    /// libounce: creates a native Switch 2 hardware video decoder.
+    pub fn videoDecoderCreate(d: *mut VideoDecoder, config: *const VideoDecoderConfig) -> ResultCode;
+    /// libounce: submits an encoded video sample to the hardware decoder.
+    pub fn videoDecoderSubmit(
+        d: *mut VideoDecoder,
+        sample: *const c_void,
+        size: usize,
+        timestamp_ns: i64,
+        end_of_stream: bool,
+        timeout_ns: u64,
+    ) -> ResultCode;
+    /// libounce: gets the next decoded frame from the hardware decoder.
+    pub fn videoDecoderGetFrame(d: *mut VideoDecoder, out: *mut VideoFrame, timeout_ns: u64) -> ResultCode;
+    /// libounce: releases a decoded frame back to the hardware decoder.
+    pub fn videoDecoderReleaseFrame(d: *mut VideoDecoder, frame: *mut VideoFrame);
+    /// libounce: stops and closes the hardware decoder.
+    pub fn videoDecoderClose(d: *mut VideoDecoder);
     /// The raw `svcExitProcess`. Call [`svcExitProcess`] instead: it lets test mode end the run first.
     #[link_name = "svcExitProcess"]
     pub fn svc_exit_process_raw() -> !;
@@ -1009,6 +1110,31 @@ mod host_stubs {
     pub unsafe fn nvClose(_fd: u32) -> ResultCode {
         0
     }
+    pub unsafe fn gsvInitialize() -> ResultCode {
+        1
+    }
+    pub unsafe fn gsvExit() {}
+    pub unsafe fn gsvCheckVideoDecoderAccess() -> ResultCode {
+        1
+    }
+    pub unsafe fn videoDecoderCreate(_d: *mut VideoDecoder, _config: *const VideoDecoderConfig) -> ResultCode {
+        1
+    }
+    pub unsafe fn videoDecoderSubmit(
+        _d: *mut VideoDecoder,
+        _sample: *const c_void,
+        _size: usize,
+        _timestamp_ns: i64,
+        _end_of_stream: bool,
+        _timeout_ns: u64,
+    ) -> ResultCode {
+        1
+    }
+    pub unsafe fn videoDecoderGetFrame(_d: *mut VideoDecoder, _out: *mut VideoFrame, _timeout_ns: u64) -> ResultCode {
+        1
+    }
+    pub unsafe fn videoDecoderReleaseFrame(_d: *mut VideoDecoder, _frame: *mut VideoFrame) {}
+    pub unsafe fn videoDecoderClose(_d: *mut VideoDecoder) {}
     pub unsafe fn svc_exit_process_raw() -> ! {
         loop {
             core::hint::spin_loop();
@@ -1341,3 +1467,36 @@ mod host_stubs {
 
 #[cfg(not(target_os = "none"))]
 pub use host_stubs::*;
+
+#[cfg(test)]
+mod viddec_layout_tests {
+    use super::*;
+
+    #[test]
+    fn libounce_video_decoder_layouts_match_aarch64() {
+        assert_eq!(size_of::<VideoDecoderConfig>(), 56);
+        assert_eq!(offset_of!(VideoDecoderConfig, codec), 0);
+        assert_eq!(offset_of!(VideoDecoderConfig, width), 4);
+        assert_eq!(offset_of!(VideoDecoderConfig, height), 8);
+        assert_eq!(offset_of!(VideoDecoderConfig, image_count), 12);
+        assert_eq!(offset_of!(VideoDecoderConfig, frame_rate), 16);
+        assert_eq!(offset_of!(VideoDecoderConfig, tiling), 20);
+        assert_eq!(offset_of!(VideoDecoderConfig, color_policy), 24);
+        assert_eq!(offset_of!(VideoDecoderConfig, max_sample_size), 32);
+        assert_eq!(offset_of!(VideoDecoderConfig, codec_config), 40);
+        assert_eq!(offset_of!(VideoDecoderConfig, codec_config_size), 48);
+
+        assert_eq!(size_of::<VideoFrame>(), 56);
+        assert_eq!(offset_of!(VideoFrame, width), 0);
+        assert_eq!(offset_of!(VideoFrame, height), 4);
+        assert_eq!(offset_of!(VideoFrame, timestamp_ns), 8);
+        assert_eq!(offset_of!(VideoFrame, end_of_stream), 16);
+        assert_eq!(offset_of!(VideoFrame, tiling), 20);
+        assert_eq!(offset_of!(VideoFrame, planes), 24);
+        assert_eq!(offset_of!(VideoFrame, pitches), 40);
+        assert_eq!(offset_of!(VideoFrame, slot), 48);
+
+        assert_eq!(size_of::<VideoDecoder>(), 2272);
+        assert_eq!(align_of::<VideoDecoder>(), 8);
+    }
+}

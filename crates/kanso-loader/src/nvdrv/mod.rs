@@ -21,6 +21,7 @@
 
 pub(crate) mod ffmpeg;
 pub(crate) mod platform;
+pub(crate) mod viddec_probe;
 pub(crate) mod wire;
 
 use core::ffi::c_void;
