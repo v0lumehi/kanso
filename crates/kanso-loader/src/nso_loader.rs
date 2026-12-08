@@ -17,7 +17,7 @@ use crate::ffi_switch::{
     HID_NPAD_BUTTON_B, HID_NPAD_BUTTON_PLUS, HID_NPAD_STYLE_SET_STANDARD, O_RDONLY, SEEK_END,
     SEEK_SET,
 };
-use crate::nso::{nso_to_nro0_with_zstd, rd32};
+use crate::nso::{nro0_size, nso_to_nro0_into, rd32};
 use crate::prof::{SpinLock, StackBuf};
 use crate::shims::core::log_rust;
 use crate::shims::diag::kanso_shims_generic_abort_addr;
@@ -285,21 +285,31 @@ pub(crate) unsafe fn load_single_nso(
     let patch_count = patch_vecs.len();
     let patch_refs: Vec<&[u8]> = patch_vecs.iter().map(|v| v.as_slice()).collect();
 
-    let mut nro = nso_to_nro0_with_zstd(&nso_raw, &patch_refs, Some(zstd_decompress))?;
-    drop(nso_raw);
+    // The image is written straight into the NSO arena: no whole copy of the module on the heap.
+    let nso = if patch_refs.is_empty() {
+        nso_raw
+    } else {
+        kanso_core::nso_patch::patch_nso_bytes(nso_raw, &patch_refs)?
+    };
+    drop(patch_refs);
     drop(patch_vecs);
+    let nro_len = nro0_size(&nso)?;
+    let nro_buf = alloc_nso_mem(nro_len);
+    if nro_buf.is_null() {
+        return Err(format!("Out of memory mapping {} (nro={} bytes)", mod_name, nro_len));
+    }
+    let nro_slice = core::slice::from_raw_parts_mut(nro_buf, nro_len);
+    let nro = nso_to_nro0_into(&nso, Some(zstd_decompress), nro_slice)?;
+    drop(nso);
 
     let bss_alloc = if nro.bss_size > 0 {
         nro.bss_size
     } else {
         0x1000
     };
-    let nro_len = nro.nro_bytes.len();
-    let nro_buf = alloc_nso_mem(nro_len);
     let bss_buf = alloc_nso_mem(bss_alloc);
-    if nro_buf.is_null() || bss_buf.is_null() {
+    if bss_buf.is_null() {
         free_nso_mem(nro_buf, nro_len);
-        free_nso_mem(bss_buf, bss_alloc);
         return Err(format!(
             "Out of memory mapping {} (nro={} bss={} total={} bytes)",
             mod_name,
@@ -308,15 +318,11 @@ pub(crate) unsafe fn load_single_nso(
             nro_len + bss_alloc
         ));
     }
-
-    let nro_slice = core::slice::from_raw_parts_mut(nro_buf, nro_len);
-    nro_slice.copy_from_slice(&nro.nro_bytes);
     core::ptr::write_bytes(bss_buf, 0, bss_alloc);
     let bss_size = nro.bss_size;
     let text_size_raw = nro.text_size_raw;
     let ro_start = nro.ro_start;
     let data_start = nro.data_start;
-    nro.nro_bytes.clear();
 
     let svc_rep = patch_nro_svc_thunks(
         nro_slice,
