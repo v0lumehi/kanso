@@ -102,3 +102,65 @@ impl FrameStore {
         self.frames.is_empty()
     }
 }
+
+/// Times of a kind of work, summed over a window of [`Timing::WINDOW`] runs (a measurement for the log).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Timing {
+    runs: u32,
+    total_ns: u64,
+    max_ns: u64,
+}
+
+/// What [`Timing::add`] gives at the end of a window.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Window {
+    pub runs: u32,
+    pub avg_us: u64,
+    pub max_us: u64,
+}
+
+impl Timing {
+    /// Runs per window.
+    pub const WINDOW: u32 = 64;
+
+    /// No runs yet.
+    pub const fn new() -> Self {
+        Self { runs: 0, total_ns: 0, max_ns: 0 }
+    }
+
+    /// Adds one run of `ns` nanoseconds. At the end of a window gives its average and its maximum and starts a
+    /// new window.
+    pub fn add(&mut self, ns: u64) -> Option<Window> {
+        self.runs += 1;
+        self.total_ns = self.total_ns.saturating_add(ns);
+        self.max_ns = self.max_ns.max(ns);
+        if self.runs < Self::WINDOW {
+            return None;
+        }
+        let w = Window {
+            runs: self.runs,
+            avg_us: self.total_ns / u64::from(self.runs) / 1000,
+            max_us: self.max_ns / 1000,
+        };
+        *self = Self::default();
+        Some(w)
+    }
+}
+
+#[cfg(test)]
+mod timing_tests {
+    use super::*;
+
+    #[test]
+    fn a_window_gives_average_and_maximum_and_starts_again() {
+        let mut t = Timing::default();
+        for i in 0..Timing::WINDOW - 1 {
+            assert_eq!(t.add(if i == 5 { 9_000_000 } else { 1_000_000 }), None);
+        }
+        let w = t.add(1_000_000).unwrap();
+        assert_eq!(w.runs, Timing::WINDOW);
+        assert_eq!(w.max_us, 9000);
+        assert_eq!(w.avg_us, (63 * 1000 + 9000) / 64);
+        assert_eq!(t, Timing::default());
+    }
+}

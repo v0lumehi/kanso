@@ -150,11 +150,13 @@ impl fmt::Write for Line {
 /// The platform of the service in the loader.
 pub(crate) struct LoaderPlatform {
     pub(crate) ffmpeg: Ffmpeg,
+    /// Time of the FFmpeg calls (a measurement for the log).
+    decode_time: kanso_nvdrv::engine::Timing,
 }
 
 impl LoaderPlatform {
     pub(crate) const fn new() -> Self {
-        Self { ffmpeg: Ffmpeg::new() }
+        Self { ffmpeg: Ffmpeg::new(), decode_time: kanso_nvdrv::engine::Timing::new() }
     }
 }
 
@@ -253,6 +255,12 @@ impl NvPlatform for LoaderPlatform {
         let t0 = self.now_ns();
         let dropped0 = self.ffmpeg.dropped;
         let r = unsafe { self.ffmpeg.decode(codec, data) };
+        if let Some(w) = self.decode_time.add(self.now_ns().saturating_sub(t0)) {
+            crate::shims::core::log_rust_locked(format_args!(
+                "[nvdrv] time of the last {} FFmpeg calls: average {} us, longest {} us",
+                w.runs, w.avg_us, w.max_us
+            ));
+        }
         if self.trace() {
             let us = self.now_ns().saturating_sub(t0) / 1000;
             match &r {

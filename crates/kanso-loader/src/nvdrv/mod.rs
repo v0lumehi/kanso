@@ -26,6 +26,7 @@ pub(crate) mod wire;
 use core::ffi::c_void;
 use core::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
 
+use kanso_nvdrv::engine::Timing;
 use kanso_nvdrv::request::Request;
 use kanso_nvdrv::service::NvDrv;
 use kanso_svc::hipc::{
@@ -33,6 +34,7 @@ use kanso_svc::hipc::{
 };
 use kanso_svc::{is_stood_handle, StoodTable, RESULT_SESSION_CLOSED};
 
+use crate::ffi_switch::{arm_get_system_tick, arm_get_system_tick_freq};
 use crate::prof::SpinLock;
 use crate::shims::core::{kanso_shims_tls_enter, kanso_shims_tls_exit, log_rust, log_rust_locked};
 
@@ -73,13 +75,28 @@ static SESSIONS: SpinLock<[u32; MAX_SESSIONS]> =
 struct Service {
     drv: NvDrv,
     plat: LoaderPlatform,
+    /// A measurement for the log: per message, the wait for the shim lock, the wait for the lock of the
+    /// service, and the work.
+    wait_shim: Timing,
+    wait_service: Timing,
+    work: Timing,
 }
 
 // SAFETY: the service is only reached through the lock, by one thread at a time.
 unsafe impl Send for Service {}
 
 static SERVICE: SpinLock<Service> =
-    SpinLock::new_ranked(Service { drv: NvDrv::new(), plat: LoaderPlatform::new() }, "NVDRV", 30);
+    SpinLock::new_ranked(
+    Service {
+        drv: NvDrv::new(),
+        plat: LoaderPlatform::new(),
+        wait_shim: Timing::new(),
+        wait_service: Timing::new(),
+        work: Timing::new(),
+    },
+    "NVDRV",
+    30,
+);
 
 /// `true` when the emulation is on (the flag file [`OFF_FLAG`] does not exist). Reads the flag once; takes
 /// the shim lock for that, so the caller must not hold it.
@@ -197,7 +214,9 @@ pub(crate) unsafe fn answer(msg: *mut u8, len: usize, h: u32, user_buffer: bool)
     core::ptr::copy_nonoverlapping(msg, job.req.as_mut_ptr(), n);
 
     // The shim lock saves the TLS message on enter and puts it back on exit: the answer is written after.
+    let t0 = arm_get_system_tick();
     let g = kanso_shims_tls_enter();
+    let t1 = arm_get_system_tick();
     if user_buffer && !USER_BUFFER_SEEN.swap(true, Ordering::Relaxed) {
         log_rust_locked(format_args!(
             "[nvdrv] the client uses svcSendSyncRequestWithUserBuffer (buffer 0x{:x}, 0x{len:x} bytes)",
@@ -206,8 +225,11 @@ pub(crate) unsafe fn answer(msg: *mut u8, len: usize, h: u32, user_buffer: bool)
     }
     {
         let mut svc = SERVICE.lock();
+        let t2 = arm_get_system_tick();
         job.svc = &mut *svc as *mut Service;
         on_service_stack(&mut job);
+        let t3 = arm_get_system_tick();
+        note_times(&mut svc, t1 - t0, t2 - t1, t3 - t2);
     }
     if platform::trace_on() {
         log_stack_depth();
@@ -218,6 +240,26 @@ pub(crate) unsafe fn answer(msg: *mut u8, len: usize, h: u32, user_buffer: bool)
         core::ptr::copy_nonoverlapping(job.out.as_ptr(), msg, n);
     }
     job.rc
+}
+
+fn ticks_to_ns(t: u64) -> u64 {
+    ((t as u128) * 1_000_000_000 / u128::from(arm_get_system_tick_freq().max(1))) as u64
+}
+
+/// Adds the times of one message; logs one line at the end of each window of [`Timing::WINDOW`] messages.
+///
+/// # Safety
+/// Shim lock held.
+unsafe fn note_times(svc: &mut Service, shim: u64, service: u64, work: u64) {
+    let a = svc.wait_shim.add(ticks_to_ns(shim));
+    let b = svc.wait_service.add(ticks_to_ns(service));
+    let c = svc.work.add(ticks_to_ns(work));
+    if let (Some(a), Some(b), Some(c)) = (a, b, c) {
+        log_rust_locked(format_args!(
+            "[nvdrv] time of the last {} messages (average / longest, us): wait for the shim lock {} / {}, wait for the service {} / {}, work {} / {}",
+            a.runs, a.avg_us, a.max_us, b.avg_us, b.max_us, c.avg_us, c.max_us
+        ));
+    }
 }
 
 unsafe extern "C" fn job_entry(ctx: *mut c_void) {
@@ -283,7 +325,7 @@ unsafe fn process(req: &[u8], h: u32, out: &mut [u8], svc: &mut Service) -> (u32
                 copy_handles: &c.copy_handles,
                 pid: c.pid,
             };
-            let Service { drv, plat } = svc;
+            let Service { drv, plat, .. } = svc;
             let mut reply = drv.handle(&r, plat);
             // A handle in an answer is a new handle for the receiver: the game gets a copy of an event of the
             // loader, so its close does not close the handle that the service keeps.

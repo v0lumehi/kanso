@@ -27,7 +27,7 @@ use alloc::format;
 use alloc::vec::Vec;
 
 use crate::ctrl::{reached, Outcome, Syncpoints};
-use crate::engine::{Engine, FrameStore, CLASS_HOST1X, CLASS_NVDEC, CLASS_VIC};
+use crate::engine::{Engine, FrameStore, Timing, CLASS_HOST1X, CLASS_NVDEC, CLASS_VIC};
 use crate::host1x::{self, Parser, StreamSink, Unknown};
 use crate::ioctl::{get_u32, once, put_u32, IoctlCode, LogOnce, TYPE_NVHOST, TYPE_NVHOST_CUSTOM};
 use crate::iova::{IovaHost, IovaSpace};
@@ -118,6 +118,8 @@ pub struct Engines {
     pub thi_method0: [u32; 2],
     /// Submits so far (numbers the dump files).
     pub submits: u32,
+    /// Time of the submits, by [`ChannelKind::index`] (logged at the end of each window).
+    pub submit_time: [Timing; 3],
 }
 
 /// What a channel ioctl reaches of the service.
@@ -260,6 +262,22 @@ fn layout(args: &[u8]) -> Option<SubmitLayout> {
 }
 
 fn submit(ch: &ChannelState, args: &mut [u8], cx: &mut ChannelCtx<'_>) -> Outcome {
+    let t0 = cx.plat.now_ns();
+    let out = submit_inner(ch, args, cx);
+    let ns = cx.plat.now_ns().saturating_sub(t0);
+    if let Some(w) = cx.engines.submit_time.get_mut(ch.kind.index()).and_then(|t| t.add(ns)) {
+        cx.plat.log(format_args!(
+            "nvdrv: time of the last {} {} submits: average {} us, longest {} us",
+            w.runs,
+            ch.kind.name(),
+            w.avg_us,
+            w.max_us
+        ));
+    }
+    out
+}
+
+fn submit_inner(ch: &ChannelState, args: &mut [u8], cx: &mut ChannelCtx<'_>) -> Outcome {
     let Some(lay) = layout(args) else {
         return done(result::INVALID_SIZE);
     };
