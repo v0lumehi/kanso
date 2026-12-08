@@ -114,7 +114,7 @@ unsafe fn fire_system_event_at(out: *mut c_void) {
 /// directory, so it is mounted exactly when the save data is.
 fn is_mounted_in(m: &MountState, name: &[u8]) -> bool {
     let is = |s: &[u8]| name.eq_ignore_ascii_case(s);
-    if is(b"rom") || is(b"romfs") {
+    if m.is_rom_name(name) {
         m.rom_mounted
     } else if is(b"save") {
         m.save_mounted
@@ -877,6 +877,8 @@ mod tests {
             temp_dir_len: 0,
             temp_mount_name,
             temp_mount_name_len: 7,
+            rom_names: [[0; crate::shims::fs::ROM_NAME_CAP]; crate::shims::fs::ROM_NAME_SLOTS],
+            rom_name_lens: [0; crate::shims::fs::ROM_NAME_SLOTS],
         };
         for n in [&b"rom"[..], b"save", b"cache", b"scratch", b"data"] {
             assert!(!is_mounted_in(&m, n), "{n:?}");
@@ -897,6 +899,11 @@ mod tests {
         ] {
             assert!(is_mounted_in(&m, n), "{n:?}");
         }
+        // A name the game mounted the RomFS under is mounted like `rom`.
+        assert!(m.add_rom_name(b"Content"));
+        m.save_mounted = false;
+        assert!(is_mounted_in(&m, b"Content"));
+        assert!(!is_mounted_in(&m, b"data"), "an unknown name follows the save data");
         assert!(!unsafe { shim_fs_IsMounted(core::ptr::null()) });
     }
 

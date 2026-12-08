@@ -87,6 +87,20 @@ pub struct MountState {
     pub temp_dir_len: usize,
     pub temp_mount_name: [u8; 64],
     pub temp_mount_name_len: usize,
+    /// The names the game gave to `nn::fs::MountRom` (for example `Content`). A path with one of these names
+    /// is a path into the RomFS, like `rom:`.
+    pub rom_names: [[u8; ROM_NAME_CAP]; ROM_NAME_SLOTS],
+    pub rom_name_lens: [u8; ROM_NAME_SLOTS],
+}
+
+/// How many RomFS mount names are kept, and the longest one (the SDK's limit for a mount name is 15 bytes).
+pub const ROM_NAME_SLOTS: usize = 4;
+pub const ROM_NAME_CAP: usize = 32;
+
+/// A mount name as the game gives it: without the colon and what follows.
+fn mount_name_only(name: &[u8]) -> &[u8] {
+    let end = name.iter().position(|&b| b == b':').unwrap_or(name.len());
+    &name[..end]
 }
 
 impl MountState {
@@ -104,8 +118,57 @@ impl MountState {
             temp_dir_len: 0,
             temp_mount_name: [0u8; 64],
             temp_mount_name_len: 0,
+            rom_names: [[0u8; ROM_NAME_CAP]; ROM_NAME_SLOTS],
+            rom_name_lens: [0u8; ROM_NAME_SLOTS],
         }
     }
+
+    /// True when `mount` names the RomFS: `rom`, `romfs`, or a name the game mounted it under.
+    pub fn is_rom_name(&self, mount: &[u8]) -> bool {
+        if mount.eq_ignore_ascii_case(b"rom") || mount.eq_ignore_ascii_case(b"romfs") {
+            return true;
+        }
+        self.rom_names
+            .iter()
+            .zip(self.rom_name_lens.iter())
+            .any(|(n, &len)| len > 0 && mount.eq_ignore_ascii_case(&n[..len as usize]))
+    }
+
+    /// Keeps `name` as a name of the RomFS. False when the name is empty, too long, or no slot is free.
+    pub fn add_rom_name(&mut self, name: &[u8]) -> bool {
+        let name = mount_name_only(name);
+        if name.is_empty() || name.len() > ROM_NAME_CAP {
+            return false;
+        }
+        if self.is_rom_name(name) {
+            return true;
+        }
+        let Some(slot) = self.rom_name_lens.iter().position(|&len| len == 0) else {
+            return false;
+        };
+        self.rom_names[slot][..name.len()].copy_from_slice(name);
+        self.rom_name_lens[slot] = name.len() as u8;
+        true
+    }
+
+    /// Forgets `name` as a name of the RomFS. True when it was one.
+    pub fn remove_rom_name(&mut self, name: &[u8]) -> bool {
+        let name = mount_name_only(name);
+        let mut found = false;
+        for (n, len) in self.rom_names.iter().zip(self.rom_name_lens.iter_mut()) {
+            if *len > 0 && name.eq_ignore_ascii_case(&n[..*len as usize]) {
+                *len = 0;
+                found = true;
+            }
+        }
+        found
+    }
+}
+
+/// True when `mount` names the RomFS (see [`MountState::is_rom_name`]). Takes the mount table's lock: do not
+/// call it with that lock held.
+pub fn is_rom_mount(mount: &[u8]) -> bool {
+    MOUNTS.lock().is_rom_name(mount)
 }
 
 static ROMFS_STATE: SpinLock<Option<RomFsState>> = SpinLock::new_ranked(None, "ROMFS_STATE", 35);
@@ -245,7 +308,7 @@ pub fn resolve_sd_path(
         return None;
     }
     if let Some((mount, rel)) = split_vfs_path(path) {
-        if mount.eq_ignore_ascii_case(b"rom") || mount.eq_ignore_ascii_case(b"romfs") {
+        if is_rom_mount(mount) {
             let mod_dir = fixed_cstr_bytes(&cfg.mod_romfs_dir);
             if mod_dir.is_empty() {
                 return None;
@@ -334,7 +397,7 @@ fn resolve_sd_path_for_runtime(
 
 pub fn map_writable_sd_path(path: &[u8], for_create: bool, out: &mut [u8]) -> Option<usize> {
     if let Some((mount, _)) = split_vfs_path(path) {
-        if mount.eq_ignore_ascii_case(b"rom") || mount.eq_ignore_ascii_case(b"romfs") {
+        if is_rom_mount(mount) {
             return None;
         }
     }
@@ -634,13 +697,24 @@ unsafe extern "C" fn shim_fs_QueryMountRomCacheSize_2(out_sz: *mut usize, _arg: 
 
 unsafe extern "C" fn shim_fs_SetAllocator(_alloc: *const c_void, _free: *const c_void) {}
 
+/// `nn::fs::MountRom(name, cache, size)`. The game chooses the name (`rom` is only the usual one): from here
+/// on a path with this name is a path into the RomFS.
 unsafe extern "C" fn shim_fs_MountRom(
-    _name: *const c_char,
+    name: *const c_char,
     _cache: *mut c_void,
     _sz: usize,
 ) -> u32 {
-    let mut m = MOUNTS.lock();
-    m.rom_mounted = true;
+    let name_b: &[u8] = if name.is_null() { b"" } else { cstr_bytes(name, ROM_NAME_CAP + 1) };
+    let kept = {
+        let mut m = MOUNTS.lock();
+        m.rom_mounted = true;
+        m.add_rom_name(name_b)
+    };
+    log_rust(format_args!(
+        "nn::fs::MountRom(\"{}\") -> ok{}",
+        core::str::from_utf8(name_b).unwrap_or("?"),
+        if kept { "" } else { " (name not kept: empty, too long or no free slot)" }
+    ));
     RES_OK
 }
 
@@ -685,7 +759,15 @@ unsafe extern "C" fn shim_fs_EnsureSaveData(_uid: *const AccountUid) -> u32 {
     RES_OK
 }
 
-unsafe extern "C" fn shim_fs_Unmount(_name: *const c_char) {}
+/// `nn::fs::Unmount(name)`. A name the RomFS was mounted under stops being one; `rom` itself stays, and the
+/// other mounts (save data, cache, temporary storage) keep their directories.
+unsafe extern "C" fn shim_fs_Unmount(name: *const c_char) {
+    if name.is_null() {
+        return;
+    }
+    let name_b = cstr_bytes(name, ROM_NAME_CAP + 1);
+    let _ = MOUNTS.lock().remove_rom_name(name_b);
+}
 unsafe extern "C" fn shim_fs_Commit(_name: *const c_char) -> u32 {
     RES_OK
 }
@@ -712,7 +794,7 @@ unsafe extern "C" fn shim_fs_OpenFile(
     set_last_open(path_b);
 
     if let Some((mount, rel)) = split_vfs_path(path_b) {
-        if mount.eq_ignore_ascii_case(b"rom") || mount.eq_ignore_ascii_case(b"romfs") {
+        if is_rom_mount(mount) {
             if (mode & 2) != 0 {
                 kanso_shims_tls_exit(guard);
                 return RES_FS_ACCESS_DENIED;
@@ -1648,5 +1730,50 @@ mod tests {
         ] {
             assert_eq!(linker.resolve_symbol(sym).1, true, "missing fs shim {sym}");
         }
+    }
+
+    #[test]
+    fn a_name_given_to_mount_rom_is_a_name_of_the_romfs() {
+        let mut m = MountState::new();
+        assert!(m.is_rom_name(b"rom") && m.is_rom_name(b"ROMFS"));
+        assert!(!m.is_rom_name(b"Content"));
+        // The game can give the name with or without the colon.
+        assert!(m.add_rom_name(b"Content"));
+        assert!(m.add_rom_name(b"data:"));
+        assert!(m.is_rom_name(b"Content") && m.is_rom_name(b"content") && m.is_rom_name(b"data"));
+        assert!(!m.is_rom_name(b"save"));
+        // The same name twice takes one slot; an empty or too long name is refused.
+        assert!(m.add_rom_name(b"Content"));
+        assert!(!m.add_rom_name(b""));
+        assert!(!m.add_rom_name(&[b'x'; ROM_NAME_CAP + 1]));
+        assert!(m.add_rom_name(b"c") && m.add_rom_name(b"d"));
+        assert!(!m.add_rom_name(b"e"), "all slots are in use");
+        assert!(m.remove_rom_name(b"Content:") && !m.is_rom_name(b"Content"));
+        assert!(!m.remove_rom_name(b"Content"));
+        assert!(m.add_rom_name(b"e"), "the freed slot is used again");
+        assert!(m.is_rom_name(b"rom"), "`rom` cannot be removed");
+    }
+
+    #[test]
+    fn a_path_under_the_mounted_name_goes_to_the_romfs_not_to_the_save_data() {
+        let mut cfg = KansoGameRuntimeConfig::default();
+        let sdir = b"sdmc:/kanso/0100/save";
+        cfg.save_dir[..sdir.len()].copy_from_slice(sdir);
+        let mdir = b"sdmc:/kanso/0100/romfs";
+        cfg.mod_romfs_dir[..mdir.len()].copy_from_slice(mdir);
+        let mut out = [0u8; 256];
+        let path = b"KansoTestRomName:/.nrr/game.nrr";
+
+        // Not mounted: an unknown name is routed to the save data, as before.
+        let n = resolve_sd_path(&cfg, b"", path, &mut out).unwrap();
+        assert_eq!(&out[..n], b"sdmc:/kanso/0100/save/.nrr/game.nrr");
+        assert!(!is_rom_mount(b"KansoTestRomName"));
+
+        assert!(MOUNTS.lock().add_rom_name(b"KansoTestRomName"));
+        let n = resolve_sd_path(&cfg, b"", path, &mut out).unwrap();
+        assert_eq!(&out[..n], b"sdmc:/kanso/0100/romfs/.nrr/game.nrr");
+        assert!(is_rom_mount(b"kansotestromname"));
+        assert!(map_writable_sd_path(path, false, &mut out).is_none(), "the RomFS is read-only");
+        assert!(MOUNTS.lock().remove_rom_name(b"KansoTestRomName"));
     }
 }

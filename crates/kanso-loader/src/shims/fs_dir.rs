@@ -198,7 +198,7 @@ unsafe extern "C" fn shim_fs_GetEntryType(out_type: *mut c_int, path: *const c_c
     let path_b = cstr_bytes(path, 512);
 
     if let Some((mount, rel)) = split_vfs_path(path_b) {
-        if mount.eq_ignore_ascii_case(b"rom") || mount.eq_ignore_ascii_case(b"romfs") {
+        if crate::shims::fs::is_rom_mount(mount) {
             // Check mod_romfs_dir first
             if let Some(mdir) = runtime_cfg_mod_romfs_dir() {
                 let mut sd = [0u8; 768];
@@ -295,7 +295,7 @@ unsafe extern "C" fn shim_fs_OpenDirectory(
     let mut ok = false;
 
     if let Some((mount, rel)) = split_vfs_path(path_b) {
-        if mount.eq_ignore_ascii_case(b"rom") || mount.eq_ignore_ascii_case(b"romfs") {
+        if crate::shims::fs::is_rom_mount(mount) {
             if let Some(mdir) = runtime_cfg_mod_romfs_dir() {
                 let mut sd = [0u8; 768];
                 if let Some(n) = join_path_to_buf(&mdir, rel, &mut sd) {
