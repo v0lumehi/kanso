@@ -688,6 +688,10 @@ unsafe extern "C" {
     pub fn gsvExit();
     /// libounce: checks whether the GSV1 root permits video decoding.
     pub fn gsvCheckVideoDecoderAccess() -> ResultCode;
+    /// libounce: initializes the native video decoder service (keeps creator open while referenced).
+    pub fn viddecInitialize() -> ResultCode;
+    /// libounce: releases a reference to the native video decoder service.
+    pub fn viddecExit();
     /// libounce: creates a native Switch 2 hardware video decoder.
     pub fn videoDecoderCreate(d: *mut VideoDecoder, config: *const VideoDecoderConfig) -> ResultCode;
     /// libounce: submits an encoded video sample to the hardware decoder.
@@ -703,6 +707,8 @@ unsafe extern "C" {
     pub fn videoDecoderGetFrame(d: *mut VideoDecoder, out: *mut VideoFrame, timeout_ns: u64) -> ResultCode;
     /// libounce: releases a decoded frame back to the hardware decoder.
     pub fn videoDecoderReleaseFrame(d: *mut VideoDecoder, frame: *mut VideoFrame);
+    /// libounce: flushes the hardware decoder.
+    pub fn videoDecoderFlush(d: *mut VideoDecoder) -> ResultCode;
     /// libounce: stops and closes the hardware decoder.
     pub fn videoDecoderClose(d: *mut VideoDecoder);
     /// The raw `svcExitProcess`. Call [`svcExitProcess`] instead: it lets test mode end the run first.
@@ -878,40 +884,6 @@ unsafe extern "C" {
     pub fn printf(fmt: *const c_char, ...) -> c_int;
 }
 
-// FFmpeg 7.1 (devkitPro `switch-ffmpeg`, libavcodec 61 / libavutil 59): the software video decoder under the
-// emulated NVDEC (`crate::nvdrv::ffmpeg`). All structs are opaque here; the few fields that the loader reads
-// have their offsets in `crate::nvdrv::ffmpeg`.
-#[cfg(target_os = "none")]
-unsafe extern "C" {
-    /// The decoders, referenced directly (not through `avcodec_find_decoder`, which would pull every codec of
-    /// the library into the binary). Each is an `FFCodec` whose first member is its `AVCodec`, so the address
-    /// of the symbol is the `const AVCodec *` of the API. Only the address is used.
-    pub static ff_h264_decoder: u8;
-    pub static ff_vp8_decoder: u8;
-    pub static ff_vp9_decoder: u8;
-
-    pub fn avcodec_alloc_context3(codec: *const c_void) -> *mut c_void;
-    pub fn avcodec_open2(ctx: *mut c_void, codec: *const c_void, options: *mut *mut c_void) -> c_int;
-    pub fn avcodec_free_context(ctx: *mut *mut c_void);
-    pub fn avcodec_send_packet(ctx: *mut c_void, pkt: *const c_void) -> c_int;
-    pub fn avcodec_receive_frame(ctx: *mut c_void, frame: *mut c_void) -> c_int;
-    pub fn av_packet_alloc() -> *mut c_void;
-    pub fn av_packet_free(pkt: *mut *mut c_void);
-    pub fn av_new_packet(pkt: *mut c_void, size: c_int) -> c_int;
-    pub fn av_packet_unref(pkt: *mut c_void);
-    pub fn av_frame_alloc() -> *mut c_void;
-    pub fn av_frame_free(frame: *mut *mut c_void);
-    pub fn av_frame_unref(frame: *mut c_void);
-    pub fn av_opt_set_int(obj: *mut c_void, name: *const c_char, val: i64, search_flags: c_int) -> c_int;
-    pub fn av_opt_set(
-        obj: *mut c_void,
-        name: *const c_char,
-        val: *const c_char,
-        search_flags: c_int,
-    ) -> c_int;
-    pub fn av_log_set_level(level: c_int);
-}
-
 // Host test stubs (never used on target_os = "none")
 #[cfg(not(target_os = "none"))]
 mod host_stubs {
@@ -989,58 +961,6 @@ mod host_stubs {
     pub unsafe fn svcClearEvent(_handle: Handle) -> ResultCode {
         1
     }
-
-    // FFmpeg: on the host there is no decoder; every call fails.
-    pub static ff_h264_decoder: u8 = 0;
-    pub static ff_vp8_decoder: u8 = 0;
-    pub static ff_vp9_decoder: u8 = 0;
-    pub unsafe fn avcodec_alloc_context3(_codec: *const c_void) -> *mut c_void {
-        core::ptr::null_mut()
-    }
-    pub unsafe fn avcodec_open2(
-        _ctx: *mut c_void,
-        _codec: *const c_void,
-        _options: *mut *mut c_void,
-    ) -> c_int {
-        -1
-    }
-    pub unsafe fn avcodec_free_context(_ctx: *mut *mut c_void) {}
-    pub unsafe fn avcodec_send_packet(_ctx: *mut c_void, _pkt: *const c_void) -> c_int {
-        -1
-    }
-    pub unsafe fn avcodec_receive_frame(_ctx: *mut c_void, _frame: *mut c_void) -> c_int {
-        -1
-    }
-    pub unsafe fn av_packet_alloc() -> *mut c_void {
-        core::ptr::null_mut()
-    }
-    pub unsafe fn av_packet_free(_pkt: *mut *mut c_void) {}
-    pub unsafe fn av_new_packet(_pkt: *mut c_void, _size: c_int) -> c_int {
-        -1
-    }
-    pub unsafe fn av_packet_unref(_pkt: *mut c_void) {}
-    pub unsafe fn av_frame_alloc() -> *mut c_void {
-        core::ptr::null_mut()
-    }
-    pub unsafe fn av_frame_free(_frame: *mut *mut c_void) {}
-    pub unsafe fn av_frame_unref(_frame: *mut c_void) {}
-    pub unsafe fn av_opt_set_int(
-        _obj: *mut c_void,
-        _name: *const c_char,
-        _val: i64,
-        _search_flags: c_int,
-    ) -> c_int {
-        -1
-    }
-    pub unsafe fn av_opt_set(
-        _obj: *mut c_void,
-        _name: *const c_char,
-        _val: *const c_char,
-        _search_flags: c_int,
-    ) -> c_int {
-        -1
-    }
-    pub unsafe fn av_log_set_level(_level: c_int) {}
     pub unsafe fn svcCreateThread(
         _out: *mut Handle,
         _entry: *mut c_void,
@@ -1117,6 +1037,10 @@ mod host_stubs {
     pub unsafe fn gsvCheckVideoDecoderAccess() -> ResultCode {
         1
     }
+    pub unsafe fn viddecInitialize() -> ResultCode {
+        1
+    }
+    pub unsafe fn viddecExit() {}
     pub unsafe fn videoDecoderCreate(_d: *mut VideoDecoder, _config: *const VideoDecoderConfig) -> ResultCode {
         1
     }
@@ -1134,6 +1058,9 @@ mod host_stubs {
         1
     }
     pub unsafe fn videoDecoderReleaseFrame(_d: *mut VideoDecoder, _frame: *mut VideoFrame) {}
+    pub unsafe fn videoDecoderFlush(_d: *mut VideoDecoder) -> ResultCode {
+        1
+    }
     pub unsafe fn videoDecoderClose(_d: *mut VideoDecoder) {}
     pub unsafe fn svc_exit_process_raw() -> ! {
         loop {

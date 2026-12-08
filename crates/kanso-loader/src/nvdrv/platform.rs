@@ -1,5 +1,5 @@
-//! [`NvPlatform`] of the loader: memory of the process, kernel events, the FFmpeg decoder, the log, the trace
-//! files. Called by `NvDrv::handle` with the shim lock and the lock of the service held.
+//! [`NvPlatform`] of the loader: memory of the process, kernel events, the hardware decoder, the log, the
+//! trace files. Called by `NvDrv::handle` with the shim lock and the lock of the service held.
 
 use core::ffi::{c_char, c_void};
 use core::fmt::{self, Write as _};
@@ -9,7 +9,7 @@ use kanso_nvdrv::platform::{EventPair, NvPlatform};
 use kanso_nvdrv::video::{Codec, DecodeError, DecodedFrame};
 use kanso_svc::is_stood_handle;
 
-use super::ffmpeg::{codec_name, Ffmpeg};
+use super::viddec::{codec_name, Viddec};
 use crate::ffi_switch::{
     aligned_alloc, arm_get_system_tick, arm_get_system_tick_freq, close, free, open, r_succeeded,
     svcCloseHandle, svcQueryMemory, write,
@@ -149,14 +149,14 @@ impl fmt::Write for Line {
 
 /// The platform of the service in the loader.
 pub(crate) struct LoaderPlatform {
-    pub(crate) ffmpeg: Ffmpeg,
-    /// Time of the FFmpeg calls (a measurement for the log).
+    pub(crate) viddec: Viddec,
+    /// Time of the hardware decode calls (a measurement for the log).
     decode_time: kanso_nvdrv::engine::Timing,
 }
 
 impl LoaderPlatform {
     pub(crate) const fn new() -> Self {
-        Self { ffmpeg: Ffmpeg::new(), decode_time: kanso_nvdrv::engine::Timing::new() }
+        Self { viddec: Viddec::new(), decode_time: kanso_nvdrv::engine::Timing::new() }
     }
 }
 
@@ -253,11 +253,11 @@ impl NvPlatform for LoaderPlatform {
             return Ok(None);
         }
         let t0 = self.now_ns();
-        let dropped0 = self.ffmpeg.dropped;
-        let r = unsafe { self.ffmpeg.decode(codec, data) };
+        let dropped0 = self.viddec.dropped;
+        let r = unsafe { self.viddec.decode(codec, data) };
         if let Some(w) = self.decode_time.add(self.now_ns().saturating_sub(t0)) {
             crate::shims::core::log_rust_locked(format_args!(
-                "[nvdrv] time of the last {} FFmpeg calls: average {} us, longest {} us",
+                "[nvdrv] time of the last {} viddec calls: average {} us, longest {} us",
                 w.runs, w.avg_us, w.max_us
             ));
         }
@@ -271,7 +271,7 @@ impl NvPlatform for LoaderPlatform {
                     f.width,
                     f.height,
                     us,
-                    if self.ffmpeg.dropped != dropped0 { " (an older picture was dropped)" } else { "" }
+                    if self.viddec.dropped != dropped0 { " (an older picture was dropped)" } else { "" }
                 )),
                 Ok(None) => crate::shims::core::log_rust_locked(format_args!(
                     "[nvdrv] decode {} {} bytes -> no picture yet, in {} us",
@@ -286,16 +286,6 @@ impl NvPlatform for LoaderPlatform {
                     e,
                     us
                 )),
-            }
-        }
-        if let Err(DecodeError::Failed(_)) = r {
-            if self.ffmpeg.last_bad_format >= 0 {
-                crate::shims::core::log_rust_locked(format_args!(
-                    "[nvdrv] decode {}: FFmpeg gave pixel format {}, which the loader does not convert",
-                    codec_name(codec),
-                    self.ffmpeg.last_bad_format
-                ));
-                self.ffmpeg.last_bad_format = -1;
             }
         }
         r

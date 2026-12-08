@@ -11,7 +11,7 @@
 //!   a session to [`answer`] too, and `svcCloseHandle` to [`on_handle_closed`].
 //! - [`wire`]: the HIPC/CMIF message (auto-select buffers, handles, pid) and the encoded answer.
 //! - [`platform`]: the `NvPlatform` of the loader (memory checks, events, log, trace files).
-//! - [`ffmpeg`]: the software decoder under NVDEC.
+//! - [`viddec`]: the Switch 2 hardware video decoder under NVDEC (`libounce` GSV1 `viddec`).
 //!
 //! Flag files: `sdmc:/kanso/nvdrv_off` turns the whole emulation off (then the SDK start does not run and
 //! `nvdrv` is refused, as before); `sdmc:/kanso/nvdrv_trace` logs each command and keeps engine inputs.
@@ -19,9 +19,8 @@
 //! A message is answered with the shim lock held (the service allocates) and with the lock of the service
 //! held, on a stack of the service (the decoder needs more than the 64 KiB stack of the SVC hook).
 
-pub(crate) mod ffmpeg;
 pub(crate) mod platform;
-pub(crate) mod viddec_probe;
+pub(crate) mod viddec;
 pub(crate) mod wire;
 
 use core::ffi::c_void;

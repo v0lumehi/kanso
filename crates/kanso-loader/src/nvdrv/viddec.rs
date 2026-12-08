@@ -1,0 +1,561 @@
+//! Native Switch 2 hardware video decoder under the emulated NVDEC (`libounce` `viddec` / `videoDecoder*`).
+//!
+//! Replaces the FFmpeg software decoder: submits complete compressed frames (H.264 Annex B, VP8, VP9)
+//! from `kanso-nvdrv::nvdec` to the Switch 2 NVDEC service through GSV1, retrieves pitch-linear NV12
+//! frames, and converts them to planar [`DecodedFrame`]s for `FrameStore` / VIC.
+//!
+//! `viddecInitialize()` is called once and kept open for the lifetime of [`Viddec`] so closing and
+//! recreating a decoder session (for example on resolution or codec changes) keeps libounce's internal
+//! creator refcount above zero and avoids re-opening `gsvOpenVideoDecoderCreator`.
+
+use alloc::boxed::Box;
+use alloc::vec;
+use alloc::vec::Vec;
+use core::ffi::c_void;
+
+use kanso_nvdrv::video::{Codec, DecodeError, DecodedFrame};
+
+use crate::ffi_switch::{
+    makeresult, viddecExit, viddecInitialize, videoDecoderClose, videoDecoderCreate,
+    videoDecoderGetFrame, videoDecoderReleaseFrame, videoDecoderSubmit, VideoDecoder,
+    VideoDecoderConfig, VideoFrame,
+};
+
+const VIDDEC_CODEC_H264: u32 = 0;
+const VIDDEC_CODEC_VP9: u32 = 1;
+const VIDDEC_CODEC_VP8: u32 = 4;
+const VIDDEC_TILING_PITCH_LINEAR: u32 = 1;
+
+const KERNEL_TIMED_OUT: u32 = 0xEA01;
+const VIDDEC_RESULT_SUBMIT_BUSY: u32 = makeresult(111, 3603);
+const VIDDEC_RESULT_NO_IMAGE: u32 = makeresult(111, 3604);
+
+const SUBMIT_TIMEOUT_NS: u64 = 200_000_000;
+const FRAME_TIMEOUT_NS: u64 = 100_000_000;
+
+struct ActiveDecoder {
+    codec: Codec,
+    width: u32,
+    height: u32,
+    dec: Box<VideoDecoder>,
+}
+
+/// Hardware video decoder state (one active `VideoDecoder` session, recreated on codec/size change).
+pub(crate) struct Viddec {
+    service_open: bool,
+    service_failed: bool,
+    active: Option<ActiveDecoder>,
+    next_ts_ns: i64,
+    /// Pictures ready at the same time as a newer one (dropped so the newest is kept).
+    pub(crate) dropped: u64,
+}
+
+// SAFETY: only accessed under the global `NVDRV` service lock, by one thread at a time.
+unsafe impl Send for Viddec {}
+
+pub(crate) fn codec_name(codec: Codec) -> &'static str {
+    match codec {
+        Codec::H264 => "h264",
+        Codec::Vp8 => "vp8",
+        Codec::Vp9 => "vp9",
+    }
+}
+
+fn viddec_codec_id(codec: Codec) -> u32 {
+    match codec {
+        Codec::H264 => VIDDEC_CODEC_H264,
+        Codec::Vp8 => VIDDEC_CODEC_VP8,
+        Codec::Vp9 => VIDDEC_CODEC_VP9,
+    }
+}
+
+struct H264Headers {
+    width: u32,
+    height: u32,
+    codec_config: Vec<u8>,
+}
+
+/// Minimal bit reader over an H.264 NAL payload (skips emulation prevention `0x03` bytes).
+struct RbspReader<'a> {
+    data: &'a [u8],
+    byte: usize,
+    bit: u32,
+    zeros: u32,
+}
+
+impl<'a> RbspReader<'a> {
+    fn new(data: &'a [u8]) -> Self {
+        Self { data, byte: 0, bit: 0, zeros: 0 }
+    }
+
+    fn bit(&mut self) -> Option<bool> {
+        if self.bit == 0 && self.zeros >= 2 && self.data.get(self.byte) == Some(&3) {
+            self.byte += 1;
+            self.zeros = 0;
+        }
+        let val = *self.data.get(self.byte)?;
+        let b = (val >> (7 - self.bit)) & 1 != 0;
+        self.bit += 1;
+        if self.bit == 8 {
+            self.bit = 0;
+            self.byte += 1;
+            self.zeros = if val == 0 { self.zeros + 1 } else { 0 };
+        }
+        Some(b)
+    }
+
+    fn bits(&mut self, n: u32) -> Option<u32> {
+        let mut v = 0u32;
+        for _ in 0..n {
+            v = (v << 1) | u32::from(self.bit()?);
+        }
+        Some(v)
+    }
+
+    fn ue(&mut self) -> Option<u32> {
+        let mut zeros = 0u32;
+        while !self.bit()? {
+            zeros += 1;
+            if zeros > 31 {
+                return None;
+            }
+        }
+        let mut v = 1u32;
+        for _ in 0..zeros {
+            v = (v << 1) | u32::from(self.bit()?);
+        }
+        Some(v - 1)
+    }
+
+    fn se(&mut self) -> Option<i32> {
+        let code = self.ue()?;
+        let mag = ((code + 1) / 2) as i32;
+        Some(if code & 1 != 0 { mag } else { -mag })
+    }
+}
+
+fn skip_scaling_list(r: &mut RbspReader<'_>, size: usize) -> Option<()> {
+    let mut last_scale = 8i32;
+    let mut next_scale = 8i32;
+    for _ in 0..size {
+        if next_scale != 0 {
+            let delta = r.se()?;
+            next_scale = (last_scale + delta + 256) & 255;
+        }
+        last_scale = if next_scale == 0 { last_scale } else { next_scale };
+    }
+    Some(())
+}
+
+/// Parses coded `(width, height)` in pixels from an H.264 SPS NAL payload (without the 1-byte NAL header).
+fn parse_sps_dims(payload: &[u8]) -> Option<(u32, u32)> {
+    let mut r = RbspReader::new(payload);
+    let profile_idc = r.bits(8)?;
+    let _constraints = r.bits(8)?;
+    let _level_idc = r.bits(8)?;
+    let _sps_id = r.ue()?;
+    if matches!(profile_idc, 100 | 110 | 122 | 244 | 44 | 83 | 86 | 118 | 128 | 138 | 139 | 134 | 135) {
+        let chroma_format_idc = r.ue()?;
+        if chroma_format_idc == 3 {
+            r.bit()?;
+        }
+        r.ue()?; // bit_depth_luma_minus8
+        r.ue()?; // bit_depth_chroma_minus8
+        r.bit()?; // qpprime_y_zero_transform_bypass_flag
+        if r.bit()? {
+            let count = if chroma_format_idc != 3 { 8 } else { 12 };
+            for i in 0..count {
+                if r.bit()? {
+                    skip_scaling_list(&mut r, if i < 6 { 16 } else { 64 })?;
+                }
+            }
+        }
+    }
+    r.ue()?; // log2_max_frame_num_minus4
+    let poc_type = r.ue()?;
+    if poc_type == 0 {
+        r.ue()?;
+    } else if poc_type == 1 {
+        r.bit()?;
+        r.se()?;
+        r.se()?;
+        let n = r.ue()?.min(256);
+        for _ in 0..n {
+            r.se()?;
+        }
+    }
+    r.ue()?; // max_num_ref_frames
+    r.bit()?; // gaps_in_frame_num_value_allowed_flag
+    let width_mbs = r.ue()?.checked_add(1)?;
+    let height_units = r.ue()?.checked_add(1)?;
+    let frame_mbs_only = r.bit()?;
+    let w = width_mbs.checked_mul(16)?;
+    let h = height_units.checked_mul(16)?.checked_mul(if frame_mbs_only { 1 } else { 2 })?;
+    ((16..=8192).contains(&w) && (16..=8192).contains(&h)).then_some((w, h))
+}
+
+/// Extracts SPS+PPS Annex B bytes and coded dimensions from an H.264 Annex B access unit.
+fn parse_h264_headers(data: &[u8]) -> Option<H264Headers> {
+    let mut codec_config = Vec::new();
+    let mut dims = None;
+    let mut pos = data.windows(3).position(|w| w == [0, 0, 1]).map(|p| p + 3);
+    while let Some(start) = pos {
+        let next = data
+            .get(start..)
+            .and_then(|t| t.windows(3).position(|w| w == [0, 0, 1]).map(|p| start + p + 3));
+        pos = next;
+        let mut end = next.map_or(data.len(), |n| n - 3);
+        if next.is_some() && end > start && data[end - 1] == 0 {
+            end -= 1;
+        }
+        let Some(nal) = data.get(start..end) else { continue };
+        let Some((&hdr, payload)) = nal.split_first() else { continue };
+        match hdr & 0x1F {
+            7 => {
+                if dims.is_none() {
+                    dims = parse_sps_dims(payload);
+                }
+                codec_config.extend_from_slice(&[0, 0, 0, 1]);
+                codec_config.extend_from_slice(nal);
+            }
+            8 => {
+                codec_config.extend_from_slice(&[0, 0, 0, 1]);
+                codec_config.extend_from_slice(nal);
+            }
+            _ => {}
+        }
+    }
+    let (width, height) = dims?;
+    Some(H264Headers { width, height, codec_config })
+}
+
+/// Parses `(width, height)` from a VP8 keyframe header.
+fn parse_vp8_dims(data: &[u8]) -> Option<(u32, u32)> {
+    if data.len() < 10 || (data[0] & 1) != 0 || data[3..6] != [0x9D, 0x01, 0x2A] {
+        return None;
+    }
+    let w = u32::from(u16::from_le_bytes([data[6], data[7]]) & 0x3FFF);
+    let h = u32::from(u16::from_le_bytes([data[8], data[9]]) & 0x3FFF);
+    (w > 0 && h > 0).then_some((w, h))
+}
+
+/// `true` when a VP9 frame is marked not-shown (`show_existing_frame == 0 && show_frame == 0`).
+fn vp9_is_hidden(data: &[u8]) -> bool {
+    data.first().is_some_and(|&b| (b & 0x08) == 0 && (b & 0x02) == 0)
+}
+
+/// Parses `(width, height)` from a VP9 uncompressed keyframe header (profile 0).
+fn parse_vp9_dims(data: &[u8]) -> Option<(u32, u32)> {
+    let first = *data.first()?;
+    if (first & 0xFC) != 0x80 || data.len() < 9 || data[1..4] != [0x49, 0x83, 0x42] {
+        return None;
+    }
+    // Sync code [1..4], color config + frame size in [4..9] (matching `nvdec::vp9::is_complete_frame`).
+    let bits = u64::from_be_bytes([0, 0, 0, data[4], data[5], data[6], data[7], data[8]]);
+    let w = (((bits >> 20) & 0xFFFF) + 1) as u32;
+    let h = (((bits >> 4) & 0xFFFF) + 1) as u32;
+    (w > 0 && h > 0).then_some((w, h))
+}
+
+/// Converts pitch-linear NV12 planes to a tight planar YUV 4:2:0 [`DecodedFrame`].
+unsafe fn nv12_to_decoded_frame(
+    width: u32,
+    height: u32,
+    y_ptr: *const u8,
+    uv_ptr: *const u8,
+    y_pitch: usize,
+    uv_pitch: usize,
+) -> Option<DecodedFrame> {
+    let (w, h) = (width as usize, height as usize);
+    if w == 0 || h == 0 || y_ptr.is_null() || uv_ptr.is_null() || y_pitch < w {
+        return None;
+    }
+    let (cw, ch) = (w.div_ceil(2), h.div_ceil(2));
+    if uv_pitch < cw * 2 {
+        return None;
+    }
+
+    let mut luma = vec![0u8; w * h];
+    for (y, dst) in luma.chunks_exact_mut(w).enumerate() {
+        let src = core::slice::from_raw_parts(y_ptr.add(y * y_pitch), w);
+        dst.copy_from_slice(src);
+    }
+
+    let mut cb = vec![0u8; cw * ch];
+    let mut cr = vec![0u8; cw * ch];
+    for (cy, (u_row, v_row)) in cb.chunks_exact_mut(cw).zip(cr.chunks_exact_mut(cw)).enumerate() {
+        let src = core::slice::from_raw_parts(uv_ptr.add(cy * uv_pitch), cw * 2);
+        for (pair, (du, dv)) in src.chunks_exact(2).zip(u_row.iter_mut().zip(v_row.iter_mut())) {
+            *du = pair[0];
+            *dv = pair[1];
+        }
+    }
+
+    Some(DecodedFrame {
+        width,
+        height,
+        luma,
+        luma_stride: w as u32,
+        cb,
+        cr,
+        chroma_stride: cw as u32,
+    })
+}
+
+unsafe fn receive_one(dec: &mut VideoDecoder, timeout_ns: u64) -> Result<Option<DecodedFrame>, u32> {
+    let mut frame = VideoFrame::default();
+    let rc = videoDecoderGetFrame(dec, &mut frame, timeout_ns);
+    if rc == KERNEL_TIMED_OUT || rc == VIDDEC_RESULT_NO_IMAGE {
+        return Ok(None);
+    }
+    if rc != 0 {
+        return Err(rc);
+    }
+    let pic = nv12_to_decoded_frame(
+        frame.width,
+        frame.height,
+        frame.planes[0],
+        frame.planes[1],
+        frame.pitches[0] as usize,
+        frame.pitches[1] as usize,
+    );
+    videoDecoderReleaseFrame(dec, &mut frame);
+    pic.map(Some).ok_or(1)
+}
+
+impl Viddec {
+    pub(crate) const fn new() -> Self {
+        Self {
+            service_open: false,
+            service_failed: false,
+            active: None,
+            next_ts_ns: 1_000_000,
+            dropped: 0,
+        }
+    }
+
+    /// Decodes one complete compressed frame in hardware. `Ok(None)` when no output picture is ready yet.
+    ///
+    /// # Safety
+    /// Shim lock and the lock of the service held.
+    pub(crate) unsafe fn decode(
+        &mut self,
+        codec: Codec,
+        data: &[u8],
+    ) -> Result<Option<DecodedFrame>, DecodeError> {
+        if data.is_empty() || data.len() > (i32::MAX as usize) {
+            return Err(DecodeError::Failed(-1));
+        }
+        if self.service_failed {
+            return Err(DecodeError::Unsupported);
+        }
+        if !self.service_open {
+            let rc = viddecInitialize();
+            if rc != 0 {
+                self.service_failed = true;
+                crate::shims::core::log_rust_locked(format_args!(
+                    "[nvdrv] viddec: viddecInitialize failed ({rc:#x}); hardware decoding unavailable"
+                ));
+                return Err(DecodeError::Unsupported);
+            }
+            self.service_open = true;
+        }
+
+        let mut h264_headers = None;
+        let parsed_dims = match codec {
+            Codec::H264 => {
+                h264_headers = parse_h264_headers(data);
+                h264_headers.as_ref().map(|h| (h.width, h.height))
+            }
+            Codec::Vp8 => parse_vp8_dims(data),
+            Codec::Vp9 => parse_vp9_dims(data),
+        };
+
+        let same_codec = self.active.as_ref().is_some_and(|a| a.codec == codec);
+        let (w, h) = match (parsed_dims, &self.active) {
+            (Some(d), _) => d,
+            (None, Some(a)) if same_codec => (a.width, a.height),
+            _ => return Err(DecodeError::Failed(-1)),
+        };
+
+        let need_create = match &self.active {
+            Some(a) => a.codec != codec || a.width != w || a.height != h,
+            None => true,
+        };
+        if need_create {
+            if let Some(mut old) = self.active.take() {
+                videoDecoderClose(&mut *old.dec);
+            }
+            let (cfg_ptr, cfg_size) = match &h264_headers {
+                Some(hdr) if !hdr.codec_config.is_empty() => {
+                    (hdr.codec_config.as_ptr().cast::<c_void>(), hdr.codec_config.len())
+                }
+                _ => (core::ptr::null(), 0),
+            };
+            let max_sample_size = (u64::from(w) * u64::from(h) * 3 / 2)
+                .max(1 << 20)
+                .max(data.len() as u64);
+            let cfg = VideoDecoderConfig {
+                codec: viddec_codec_id(codec),
+                width: w,
+                height: h,
+                image_count: 4,
+                frame_rate: 0,
+                tiling: VIDDEC_TILING_PITCH_LINEAR,
+                color_policy: 0,
+                _pad: 0,
+                max_sample_size,
+                codec_config: cfg_ptr,
+                codec_config_size: cfg_size,
+            };
+            let mut dec = Box::new(VideoDecoder::default());
+            let rc = videoDecoderCreate(&mut *dec, &cfg);
+            if rc != 0 {
+                crate::shims::core::log_rust_locked(format_args!(
+                    "[nvdrv] viddec {}: videoDecoderCreate({w}x{h}) failed ({rc:#x})",
+                    codec_name(codec)
+                ));
+                return Err(DecodeError::Failed(rc as i32));
+            }
+            crate::shims::core::log_rust_locked(format_args!(
+                "[nvdrv] viddec {}: hardware decoder made ({w}x{h}, images=4, pitch-linear)",
+                codec_name(codec)
+            ));
+            self.active = Some(ActiveDecoder { codec, width: w, height: h, dec });
+        }
+
+        let Some(act) = self.active.as_mut() else {
+            return Err(DecodeError::Failed(-1));
+        };
+        let ts = self.next_ts_ns;
+        self.next_ts_ns += 1_000_000;
+
+        let mut out: Option<DecodedFrame> = None;
+        let mut rc = videoDecoderSubmit(&mut *act.dec, data.as_ptr().cast(), data.len(), ts, false, SUBMIT_TIMEOUT_NS);
+        if rc == KERNEL_TIMED_OUT || rc == VIDDEC_RESULT_SUBMIT_BUSY {
+            while let Ok(Some(f)) = receive_one(&mut act.dec, 0) {
+                if out.is_some() {
+                    self.dropped += 1;
+                }
+                out = Some(f);
+            }
+            rc = videoDecoderSubmit(&mut *act.dec, data.as_ptr().cast(), data.len(), ts, false, SUBMIT_TIMEOUT_NS);
+        }
+        if rc != 0 {
+            return Err(DecodeError::Failed(rc as i32));
+        }
+
+        let wait_ns = if codec == Codec::Vp9 && vp9_is_hidden(data) { 0 } else { FRAME_TIMEOUT_NS };
+        match receive_one(&mut act.dec, wait_ns) {
+            Ok(Some(f)) => {
+                if out.is_some() {
+                    self.dropped += 1;
+                }
+                out = Some(f);
+                while let Ok(Some(newer)) = receive_one(&mut act.dec, 0) {
+                    self.dropped += 1;
+                    out = Some(newer);
+                }
+            }
+            Ok(None) => {}
+            Err(e) => return Err(DecodeError::Failed(e as i32)),
+        }
+        Ok(out)
+    }
+}
+
+impl Drop for Viddec {
+    fn drop(&mut self) {
+        unsafe {
+            if let Some(mut act) = self.active.take() {
+                videoDecoderClose(&mut *act.dec);
+            }
+            if self.service_open {
+                viddecExit();
+                self.service_open = false;
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kanso_nvdrv::nvdec::h264::write_sps;
+    use kanso_nvdrv::nvdec::picinfo::H264PicInfo;
+
+    #[test]
+    fn h264_sps_parser_reads_write_sps_and_baseline() {
+        // High-profile 1920x1088 SPS emitted by `kanso-nvdrv::nvdec::h264::write_sps`.
+        let mut info = H264PicInfo::default();
+        info.width_mbs = 120;
+        info.height_mbs = 68;
+        info.chroma_format_idc = 1;
+        info.frame_mbs_only = true;
+        let mut unit = Vec::new();
+        write_sps(&info, &mut unit).unwrap();
+        unit.extend_from_slice(&[0, 0, 0, 1, 0x68, 0xCE, 0x0F, 0x2C, 0x80]);
+        unit.extend_from_slice(&[0, 0, 0, 1, 0x65, 0x88, 0x84]);
+        let h = parse_h264_headers(&unit).expect("parse High-profile SPS");
+        assert_eq!((h.width, h.height), (1920, 1088));
+        assert!(h.codec_config.windows(4).any(|w| w == [0, 0, 0, 1]));
+        assert!(!h.codec_config.contains(&0x65));
+
+        // 64x64 Baseline SPS with emulation-prevention bytes.
+        let baseline = [
+            0x00, 0x00, 0x00, 0x01, 0x67, 0x42, 0xC0, 0x0A, 0xDA, 0x10, 0x9B, 0x01, 0x10, 0x00,
+            0x00, 0x03, 0x00, 0x10, 0x00, 0x00, 0x03, 0x03, 0x20, 0xF1, 0x22, 0x6A,
+            0x00, 0x00, 0x00, 0x01, 0x68, 0xCE, 0x0F, 0x2C, 0x80,
+        ];
+        let h2 = parse_h264_headers(&baseline).expect("parse Baseline SPS");
+        assert_eq!((h2.width, h2.height), (64, 64));
+        assert_eq!(h2.codec_config, baseline);
+    }
+
+    #[test]
+    fn vp8_and_vp9_header_parsers() {
+        let mut vp8 = [0u8; 12];
+        vp8[0] = 0x10; // keyframe, show_frame
+        vp8[3..6].copy_from_slice(&[0x9D, 0x01, 0x2A]);
+        vp8[6..8].copy_from_slice(&1280u16.to_le_bytes());
+        vp8[8..10].copy_from_slice(&720u16.to_le_bytes());
+        assert_eq!(parse_vp8_dims(&vp8), Some((1280, 720)));
+        vp8[0] |= 1; // inter frame
+        assert_eq!(parse_vp8_dims(&vp8), None);
+
+        // VP9 keyframe 1920x1080: width-1 = 1919, height-1 = 1079
+        let bits: u64 = (1919u64 << 20) | (1079u64 << 4);
+        let b = bits.to_be_bytes();
+        let vp9_key = [0x82, 0x49, 0x83, 0x42, b[3], b[4], b[5], b[6], b[7]];
+        assert_eq!(parse_vp9_dims(&vp9_key), Some((1920, 1080)));
+        assert!(!vp9_is_hidden(&vp9_key));
+        assert!(vp9_is_hidden(&[0x80]));
+        assert!(!vp9_is_hidden(&[0x8A])); // show_existing_frame
+    }
+
+    #[test]
+    fn nv12_planes_convert_to_decoded_frame() {
+        // 3x3 NV12 with y_pitch = 8, uv_pitch = 8.
+        let y = [
+            10, 11, 12, 99, 99, 99, 99, 99,
+            20, 21, 22, 99, 99, 99, 99, 99,
+            30, 31, 32, 99, 99, 99, 99, 99,
+        ];
+        let uv = [
+            100, 200, 101, 201, 99, 99, 99, 99,
+            110, 210, 111, 211, 99, 99, 99, 99,
+        ];
+        let f = unsafe { nv12_to_decoded_frame(3, 3, y.as_ptr(), uv.as_ptr(), 8, 8) }.unwrap();
+        assert_eq!((f.width, f.height, f.luma_stride, f.chroma_stride), (3, 3, 3, 2));
+        assert_eq!(f.luma, [10, 11, 12, 20, 21, 22, 30, 31, 32]);
+        assert_eq!(f.cb, [100, 101, 110, 111]);
+        assert_eq!(f.cr, [200, 201, 210, 211]);
+    }
+
+    #[test]
+    fn host_stubs_return_unsupported() {
+        let mut vd = Viddec::new();
+        assert_eq!(unsafe { vd.decode(Codec::Vp9, &[0x82, 0x49, 0x83, 0x42]) }, Err(DecodeError::Unsupported));
+        assert!(vd.service_failed);
+    }
+}
