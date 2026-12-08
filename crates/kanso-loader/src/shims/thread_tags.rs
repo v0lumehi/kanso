@@ -9,7 +9,7 @@
 use core::sync::atomic::{AtomicU32, AtomicU8, Ordering};
 
 use kanso_svc::thread_tags::{
-    tail_has_magic, Swap, ThreadTagStats, ThreadTags, Who, ANOMALY_CLOSED_ACTIVE,
+    tail_has_magic, tail_is_host_ready, Swap, ThreadTagStats, ThreadTags, Who, ANOMALY_CLOSED_ACTIVE,
     ANOMALY_REGISTRY_FULL, ANOMALY_TID_FAILED, ANOMALY_UNKNOWN, REGISTRY_SLOTS,
 };
 
@@ -165,9 +165,9 @@ fn same_words(a: &[u64; 4], b: &[u64; 4]) -> bool {
 /// Writes what the game had at `TLS + 0x1E0` on the main thread when it entered host code: one line the first
 /// time the words are not the host's, and one line at the first entry after the game created a thread.
 ///
-/// The allocator takes the shim lock only when the magic is not at `+0x1E0`. If the game's SDK leaves that word
-/// alone on the main thread, the allocator runs there without the lock and with the game's value at `+0x1F8`.
-/// These lines say whether that is so.
+/// The allocator runs without the shim lock only when host code can use the words (`tail_is_host_ready`). The
+/// game's SDK keeps the magic on the main thread but puts its own value at `+0x1F8`: the allocator takes the
+/// lock there. These lines show the words and say which of the two holds.
 #[cold]
 #[inline(never)]
 fn main_probe(saved: &[u64; 4], host_main: &[u64; 4]) {
@@ -188,8 +188,10 @@ fn main_probe(saved: &[u64; 4], host_main: &[u64; 4]) {
         PROBE_RUNNING => "first entry after the game created a thread",
         _ => "first entry with other words than the host's, and the game created a thread",
     };
-    let lock = if tail_has_magic(saved) {
-        "magic is there: the allocator runs WITHOUT the shim lock on the main thread outside host code"
+    let lock = if tail_is_host_ready(saved, host_main) {
+        "host code can use these words: the allocator runs without the shim lock on the main thread outside host code"
+    } else if tail_has_magic(saved) {
+        "magic is there but the words are the game's: the allocator takes the shim lock on the main thread outside host code"
     } else {
         "no magic: the allocator takes the shim lock on the main thread outside host code"
     };
