@@ -674,6 +674,9 @@ pub(crate) unsafe extern "C" fn pass_create_swapchain(
             ci_ref.imageExtent.width, ci_ref.imageExtent.height, real_ext.width, real_ext.height, virt as u8, up
         ));
     }
+    if rc == VK_SUCCESS {
+        crate::ovk_vk::init::probe_nv_devices_locked();
+    }
     kanso_shims_tls_exit(g);
     if rc == VK_SUCCESS {
         log_vi2_state("vk-swap");

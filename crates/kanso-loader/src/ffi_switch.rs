@@ -593,6 +593,10 @@ unsafe extern "C" {
     pub fn heapGetFreeSize() -> u64;
     pub fn heapGetTotalSize() -> u64;
     pub fn svcSleepThread(nano: i64);
+    /// libounce: opens a device of the NVIDIA driver service on the connection of this process.
+    pub fn nvOpen(fd: *mut u32, devicepath: *const c_char) -> ResultCode;
+    /// libounce: closes a device that [`nvOpen`] opened.
+    pub fn nvClose(fd: u32) -> ResultCode;
     /// The raw `svcExitProcess`. Call [`svcExitProcess`] instead: it lets test mode end the run first.
     #[link_name = "svcExitProcess"]
     pub fn svc_exit_process_raw() -> !;
@@ -894,6 +898,12 @@ mod host_stubs {
         0
     }
     pub unsafe fn svcSleepThread(_nano: i64) {}
+    pub unsafe fn nvOpen(_fd: *mut u32, _devicepath: *const c_char) -> ResultCode {
+        0
+    }
+    pub unsafe fn nvClose(_fd: u32) -> ResultCode {
+        0
+    }
     pub unsafe fn svc_exit_process_raw() -> ! {
         loop {
             core::hint::spin_loop();

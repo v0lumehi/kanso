@@ -814,6 +814,49 @@ unsafe fn apply_nvk_debug_flag_locked() {
     }
 }
 
+/// The devices that [`probe_nv_devices_locked`] opens: the video decoder, the video converter, the picture
+/// decoder and the memory device that the SDK of a Switch 1 game opens for a video, and the control device of
+/// the GPU as a device that is known to open (the driver opens and closes it more than one time itself).
+///
+/// Measured on a Switch 2 with Super Mario Galaxy (2026-12-08): the first four give the result 0x255c (libnx:
+/// the file operation failed), so this connection does not have them. In that run the known device was the GPU
+/// channel `/dev/nvhost-gpu`: it opened, and the run did not come back to the menu at its end. The GPU channel
+/// is not in the list for that reason; no run has shown that the open and close of it was the cause.
+const NV_PROBE_DEVICES: [&core::ffi::CStr; 5] = [
+    c"/dev/nvhost-nvdec",
+    c"/dev/nvhost-vic",
+    c"/dev/nvhost-nvjpg",
+    c"/dev/nvmap",
+    c"/dev/nvhost-ctrl-gpu",
+];
+
+/// Flag file `sdmc:/kanso/nv_probe` for a measurement: opens each device of [`NV_PROBE_DEVICES`] on the
+/// connection of the loader to the NVIDIA driver service, logs the result and closes it again. The answer
+/// says which hardware a game could reach through the loader. The file stays on the card.
+/// Must run after the Vulkan device is there: the driver starts the connection. Runs one time in a run, from
+/// the start of the NVN device or from the first swapchain of a game that uses Vulkan itself.
+/// Caller holds the SHIM lock.
+pub(crate) unsafe fn probe_nv_devices_locked() {
+    static DONE: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+    if DONE.swap(true, core::sync::atomic::Ordering::Relaxed) || !file_exists_non_dir("sdmc:/kanso/nv_probe") {
+        return;
+    }
+    for path in NV_PROBE_DEVICES {
+        let mut fd = 0u32;
+        let rc = crate::ffi_switch::nvOpen(&mut fd, path.as_ptr());
+        log_rust_locked(format_args!(
+            "[ouncevk] nv_probe: open {} -> result {rc:#x} fd {fd}",
+            path.to_str().unwrap_or("?")
+        ));
+        if rc == 0 {
+            let rc = crate::ffi_switch::nvClose(fd);
+            if rc != 0 {
+                log_rust_locked(format_args!("[ouncevk] nv_probe: close -> result {rc:#x}"));
+            }
+        }
+    }
+}
+
 pub(crate) unsafe fn ensure_nvn_device() -> bool {
     if OVK_VK.lock().active {
         return true;
@@ -1062,6 +1105,9 @@ pub(crate) unsafe fn ensure_nvn_device() -> bool {
     };
     let ok = create_swapchain_and_sync(sw_w, sw_h);
     OVK_VK.lock().active = ok;
+    if ok {
+        probe_nv_devices_locked();
+    }
     kanso_shims_tls_exit(guard);
 
     if ok {
