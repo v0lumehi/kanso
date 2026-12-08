@@ -61,8 +61,6 @@ mod switch_rt {
     use core::ffi::c_void;
     use core::panic::PanicInfo;
 
-    const THREADVARS_MAGIC: u32 = 0x2154_5624;
-
     #[repr(C)]
     struct KansoTlsGuard {
         saved_ipc: [u8; 0x100],
@@ -77,6 +75,16 @@ mod switch_rt {
         fn kanso_shims_tls_exit(guard: KansoTlsGuard);
     }
 
+    /// Runs `f` (a call of the host's allocator) with host thread variables in place.
+    ///
+    /// The words at `TLS + 0x1E0` decide: a thread that has usable host words calls `f` directly, any other
+    /// thread takes the shim lock, which puts the host words there. The magic alone is not enough for this:
+    /// the main thread keeps it while the game's SDK has its own values at `+0x1F0` and `+0x1F8`. The host
+    /// allocator finds its per-thread data through `+0x1F8`; with the game's value there it reads and writes
+    /// in the game's data. So words with the main thread's thread pointer must also have the host main
+    /// thread's last two words (`kanso_svc::thread_tags::tail_is_host_ready`). That is true for the main
+    /// thread in host code and for a game thread that owns the shim lock; a thread of the host runtime has
+    /// another thread pointer and its own words.
     #[inline]
     unsafe fn with_host_tls<R>(f: impl FnOnce() -> R) -> R {
         let tls: usize;
@@ -85,8 +93,13 @@ mod switch_rt {
             out(reg) tls,
             options(nostack, readonly, preserves_flags),
         );
-        let magic = core::ptr::read_volatile((tls + 0x1E0) as *const u32);
-        if magic == THREADVARS_MAGIC {
+        let tail = (tls + 0x1E0) as *const u64;
+        let mut current = [0u64; 4];
+        for (i, word) in current.iter_mut().enumerate() {
+            *word = core::ptr::read_volatile(tail.add(i));
+        }
+        let host_main = crate::shims::core::host_main_tail();
+        if kanso_svc::thread_tags::tail_is_host_ready(&current, &host_main) {
             f()
         } else {
             let guard = kanso_shims_tls_enter();

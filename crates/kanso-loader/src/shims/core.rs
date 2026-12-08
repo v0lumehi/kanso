@@ -168,7 +168,7 @@ pub(crate) unsafe fn init_libounce_tls_tail() {
 
 /// The host main thread's thread variables, as [`init_libounce_tls_tail`] took them.
 #[inline(always)]
-fn host_main_tail() -> [u64; 4] {
+pub(crate) fn host_main_tail() -> [u64; 4] {
     let mut words = [0u64; 4];
     for (word, slot) in words.iter_mut().zip(LIBOUNCE_TLS_TAIL.iter()) {
         *word = slot.load(Ordering::Acquire);

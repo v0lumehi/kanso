@@ -261,6 +261,11 @@ pub const fn tail_has_magic(tail: &[u64; 4]) -> bool {
     tail[0] as u32 == THREADVARS_MAGIC
 }
 
+/// `true` when host code can use the words `t`: on the main thread the SDK keeps the magic but not `+0x1F8`.
+pub const fn tail_is_host_ready(t: &[u64; 4], host: &[u64; 4]) -> bool {
+    tail_has_magic(t) && (t[1] != host[1] || (t[2] == host[2] && t[3] == host[3]))
+}
+
 /// The thread handle in the words (`TLS + 0x1E4`): the lock owner tag.
 pub const fn tail_handle(tail: &[u64; 4]) -> u32 {
     (tail[0] >> 32) as u32

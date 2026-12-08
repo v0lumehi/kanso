@@ -477,6 +477,18 @@ pub(crate) unsafe extern "C" fn pass_create_swapchain(
     }
     let ci_ref = &*ci;
     let mut lci = *ci_ref;
+    crate::ovk_vk::pass_cmds::surface_step(
+        false,
+        format_args!(
+            "[vk-pass] swapchain: call {}x{} fmt=0x{:x} cs=0x{:x} images={} pm={}",
+            ci_ref.imageExtent.width,
+            ci_ref.imageExtent.height,
+            ci_ref.imageFormat as u32,
+            ci_ref.imageColorSpace as u32,
+            ci_ref.minImageCount,
+            ci_ref.presentMode as u32
+        ),
+    );
     let g = kanso_shims_tls_enter();
     destroy_pass_swap_resources_locked(dev);
 
@@ -532,6 +544,10 @@ pub(crate) unsafe extern "C" fn pass_create_swapchain(
     lci.presentMode = VK_PRESENT_MODE_FIFO_KHR;
 
     let rc = vkCreateSwapchainKHR(dev, &lci, null(), out);
+    crate::ovk_vk::pass_cmds::surface_step(
+        true,
+        format_args!("[vk-pass] swapchain: driver rc={}", rc),
+    );
     if rc == VK_SUCCESS {
         let sc = *out;
         let mut imgs = [VK_NULL_HANDLE; OVK_MAX_SW_IMAGES];

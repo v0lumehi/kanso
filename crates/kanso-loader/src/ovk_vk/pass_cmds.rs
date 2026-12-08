@@ -13,9 +13,9 @@ use crate::ffi_switch::{arm_get_system_tick, heapGetFreeSize, heapGetTotalSize};
 use crate::ovk_vk::trace::{
     trace_alloc_mem, trace_bind_buf, trace_cmd_barrier, trace_cmd_bind_ds, trace_cmd_bind_ib,
     trace_cmd_bind_pipe, trace_cmd_bind_vb, trace_cmd_draw, trace_cmd_draw_indexed,
-    trace_cmd_push_const, trace_create_buf, trace_create_shader, trace_destroy_buf,
-    trace_create_tpl, trace_flush_mem, trace_free_mem, trace_map_mem, trace_unmap_mem,
-    trace_copy_ds, trace_update_ds, trace_update_ds_tpl,
+    trace_cmd_push_const, trace_copy_ds, trace_create_buf, trace_create_shader, trace_create_tpl,
+    trace_destroy_buf, trace_flush_mem, trace_free_mem, trace_map_mem, trace_unmap_mem,
+    trace_update_ds, trace_update_ds_tpl,
 };
 use crate::prof::{SpinLock, PROF_IN_VK, PROF_VK_SUB_TICKS};
 use crate::shims::core::{kanso_shims_tls_enter, kanso_shims_tls_exit, log_rust, log_rust_locked};
@@ -87,6 +87,22 @@ static ALLOC_BYTES: AtomicU64 = AtomicU64::new(0);
 static MEM_PROPS: SpinLock<Option<VkPhysicalDeviceMemoryProperties>> =
     SpinLock::new_ranked(None, "MEM_PROPS", 35);
 static LOGGED_MP: AtomicU32 = AtomicU32::new(0);
+/// Lines that [`surface_step`] wrote.
+static SURFACE_STEPS: AtomicU32 = AtomicU32::new(0);
+
+/// Writes one line for a step of the game's swapchain set-up (the surface queries and the swapchain call), for
+/// the first 32 steps. A game that ends in this part then leaves the last call that it made in the log.
+/// `locked` says that the caller holds the shim lock.
+pub(crate) fn surface_step(locked: bool, args: core::fmt::Arguments<'_>) {
+    if SURFACE_STEPS.fetch_add(1, Ordering::Relaxed) < 32 {
+        if locked {
+            log_rust_locked(args);
+        } else {
+            log_rust(args);
+        }
+    }
+}
+
 static LOGGED_CAPS: AtomicU32 = AtomicU32::new(0);
 static LOGGED_FMTS: AtomicU32 = AtomicU32::new(0);
 static LOGGED_PMS: AtomicU32 = AtomicU32::new(0);
@@ -313,9 +329,17 @@ unsafe extern "C" fn pass_vkGetPhysicalDeviceSurfaceSupportKHR(
     s: VkSurfaceKHR,
     sup: *mut VkBool32,
 ) -> VkResult {
+    surface_step(
+        false,
+        format_args!("[vk-pass] surfaceSupport: call qf={}", qf),
+    );
     let g = kanso_shims_tls_enter();
     let r = vkGetPhysicalDeviceSurfaceSupportKHR(p, qf, s, sup);
     kanso_shims_tls_exit(g);
+    surface_step(
+        false,
+        format_args!("[vk-pass] surfaceSupport: qf={} rc={}", qf, r),
+    );
     r
 }
 
@@ -387,6 +411,10 @@ unsafe extern "C" fn pass_vkGetPhysicalDeviceSurfaceFormatsKHR(
     if n.is_null() {
         return VK_ERROR_INITIALIZATION_FAILED;
     }
+    surface_step(
+        false,
+        format_args!("[vk-pass] surfaceFmts: call n={} list={:p}", *n, f),
+    );
     let g = kanso_shims_tls_enter();
     let mut real_n = 16u32;
     let mut real_fmts = [VkSurfaceFormatKHR::default(); 16];
@@ -408,6 +436,10 @@ unsafe extern "C" fn pass_vkGetPhysicalDeviceSurfaceFormatsKHR(
     let aug = augment_surface_formats(&raw);
     if f.is_null() {
         *n = aug.len() as u32;
+        surface_step(
+            false,
+            format_args!("[vk-pass] surfaceFmts: count={}", aug.len()),
+        );
         return VK_SUCCESS;
     }
     let copy_n = (*n as usize).min(aug.len());
@@ -423,6 +455,16 @@ unsafe extern "C" fn pass_vkGetPhysicalDeviceSurfaceFormatsKHR(
         VK_SUCCESS
     };
     *n = copy_n as u32;
+    surface_step(
+        false,
+        format_args!(
+            "[vk-pass] surfaceFmts: gave {} of {} (first=0x{:x}) rc={}",
+            copy_n,
+            aug.len(),
+            aug.first().map_or(0, |a| a.format as u32),
+            ret
+        ),
+    );
     ret
 }
 
@@ -432,8 +474,24 @@ unsafe extern "C" fn pass_vkGetPhysicalDeviceSurfacePresentModesKHR(
     n: *mut u32,
     pm: *mut VkPresentModeKHR,
 ) -> VkResult {
+    surface_step(
+        false,
+        format_args!(
+            "[vk-pass] surfacePMs: call n={} list={:p}",
+            if n.is_null() { 0 } else { *n },
+            pm
+        ),
+    );
     let g = kanso_shims_tls_enter();
     let r = vkGetPhysicalDeviceSurfacePresentModesKHR(p, s, n, pm);
+    surface_step(
+        true,
+        format_args!(
+            "[vk-pass] surfacePMs: n={} rc={}",
+            if n.is_null() { 0 } else { *n },
+            r
+        ),
+    );
     if (r == VK_SUCCESS || r == VK_INCOMPLETE)
         && !pm.is_null()
         && !n.is_null()

@@ -720,3 +720,27 @@ fn tags_plan_forced() {
     );
     assert!(!tags.has_anomalies());
 }
+
+#[test]
+fn host_ready_needs_more_than_the_magic_on_the_main_thread() {
+    use kanso_svc::thread_tags::{tail_is_host_ready, tail_with_handle};
+    // The main thread in host code, and a game thread that owns the shim lock.
+    assert!(tail_is_host_ready(&HOST, &HOST));
+    assert!(tail_is_host_ready(
+        &tail_with_handle(&HOST, 0x5801be),
+        &HOST
+    ));
+    // The main thread in game code: the SDK kept the magic and the thread pointer and put its own values
+    // in the last two words (measured with Hades).
+    let in_game = [HOST[0], HOST[1], 0x3_3edc_6420, 0xfbc_b088];
+    assert!(!tail_is_host_ready(&in_game, &HOST));
+    assert!(!tail_is_host_ready(
+        &[HOST[0], HOST[1], HOST[2], 0xfbc_b088],
+        &HOST
+    ));
+    // A game thread in game code has no magic; a thread of the host runtime has its own words.
+    assert!(!tail_is_host_ready(&GAME_WORDS, &HOST));
+    assert!(tail_is_host_ready(&NATIVE_WORDS, &HOST));
+    // Before the host main thread's words are taken, the main thread is in host code.
+    assert!(tail_is_host_ready(&HOST, &[0; 4]));
+}
