@@ -41,7 +41,7 @@ fn an_array_of_dynamic_buffers_gets_its_offsets_by_binding_then_element() {
     assert!(text.contains("DS[3].b0[3] ty=8 buf=a off=0 dyn=1792 rng=256 mod64=0"), "{text}");
     // 2100 is not a multiple of 64: the line says so.
     assert!(text.contains("DS[3].b1[0] ty=8 buf=a off=0 dyn=2100 rng=64 mod64=52"), "{text}");
-    assert!(text.contains("ds_writes=5 by_template=0 sets_replaced=0 no_slot=0"), "{text}");
+    assert!(text.contains("ds_writes=5 by_template=0 copies=0 sets_replaced=0 no_slot=0"), "{text}");
 }
 
 #[test]

@@ -270,3 +270,18 @@ fn the_arm_file_can_ask_for_a_trace_each_n_frames() {
     }
     assert_eq!(started, [900, 2100, 3600]);
 }
+
+#[test]
+fn a_series_of_frame_pictures_numbers_its_pictures_from_one() {
+    use kanso_vk::trace_schedule::series_index;
+    // No series: no picture, also not on the frames of the trace's default schedule.
+    assert_eq!(series_index(0, 0, 900), None);
+    assert_eq!(series_index(0, 5, 60), None);
+    // One picture each 600 presents, 3 times.
+    assert_eq!(series_index(600, 3, 0), None);
+    assert_eq!(series_index(600, 3, 599), None);
+    assert_eq!(series_index(600, 3, 600), Some(1));
+    assert_eq!(series_index(600, 3, 1200), Some(2));
+    assert_eq!(series_index(600, 3, 1800), Some(3));
+    assert_eq!(series_index(600, 3, 2400), None);
+}

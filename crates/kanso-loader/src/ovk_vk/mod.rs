@@ -8,6 +8,7 @@ pub mod draw;
 pub mod init;
 pub mod mem;
 pub mod pass;
+pub mod pass_capture;
 pub mod pass_cmds;
 pub mod pass_present;
 pub mod pipe;

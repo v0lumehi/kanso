@@ -34,3 +34,10 @@ pub fn is_trigger_frame(every: u32, count: u32, frame_num: u32) -> bool {
         frame_num > 0 && frame_num.is_multiple_of(every) && frame_num / every <= count
     }
 }
+
+/// The number of the picture that present number `frame_num` gives in a series with the schedule
+/// `(every, count)`: 1 for the first picture. `None` when the present gives no picture or when there is no
+/// series (`every` is 0).
+pub fn series_index(every: u32, count: u32, frame_num: u32) -> Option<u32> {
+    (every > 0 && is_trigger_frame(every, count, frame_num)).then(|| frame_num / every)
+}

@@ -149,7 +149,7 @@ unsafe fn ensure_present_sync() -> bool {
     true
 }
 
-unsafe fn write_bmp24_locked(
+pub(crate) unsafe fn write_bmp24_locked(
     tmp_path: &[u8],
     final_path: &[u8],
     rgba: *const u8,

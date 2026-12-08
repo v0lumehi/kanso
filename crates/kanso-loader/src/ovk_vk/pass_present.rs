@@ -71,6 +71,8 @@ struct PassPresState {
     swap: VkSwapchainKHR,
     game_w: u32,
     game_h: u32,
+    /// The format of the game's own images (`virt_imgs`).
+    game_fmt: VkFormat,
     virtual_mode: bool,
     virt_count: u32,
     virt_cursor: u32,
@@ -105,6 +107,7 @@ impl PassPresState {
             swap: VK_NULL_HANDLE,
             game_w: 0,
             game_h: 0,
+            game_fmt: 0,
             virtual_mode: false,
             virt_count: 0,
             virt_cursor: 0,
@@ -401,6 +404,7 @@ unsafe fn create_virtual_images_locked(
         | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
     let mut pp = PP.lock();
     pp.virt_slot = [-1; OVK_MAX_SW_IMAGES];
+    pp.game_fmt = fmt;
     for i in 0..(count as usize).min(OVK_MAX_SW_IMAGES) {
         let ici = VkImageCreateInfo {
             sType: VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
@@ -1026,8 +1030,19 @@ pub(crate) unsafe extern "C" fn pass_queue_present(
                 vkBeginCommandBuffer(pcmd, &bi);
                 let real_img = sw_imgs[real_idx as usize];
                 let mut cur_lay = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
+                let game_fmt = PP.lock().game_fmt;
+                let cap = crate::ovk_vk::pass_capture::begin_locked(
+                    cnt,
+                    is_virt && virt_idx < vcnt,
+                    gw,
+                    gh,
+                    game_fmt,
+                );
                 if is_virt && virt_idx < vcnt {
                     let virt_img = vimgs[virt_idx as usize];
+                    if let Some(c) = &cap {
+                        crate::ovk_vk::pass_capture::record(pcmd, virt_img, gw, gh, c);
+                    }
                     let mut up_ok = false;
                     if up_mode > 0 {
                         cmd_barrier_image(
@@ -1209,6 +1224,9 @@ pub(crate) unsafe extern "C" fn pass_queue_present(
                     };
                     rc = vkQueuePresentKHR(q, &rpi);
                     handled = true;
+                    if let Some(c) = &cap {
+                        crate::ovk_vk::pass_capture::finish_locked(dev, pfence, c, gw, gh, cnt);
+                    }
                 }
             }
             kanso_shims_tls_exit(g);
