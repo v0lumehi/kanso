@@ -144,6 +144,7 @@ dependencies = [
  "kanso-nvn",
  "kanso-svc",
  "kanso-titles",
+ "kanso-unpack",
  "kanso-usbmtp",
  "kanso-vk",
 ]

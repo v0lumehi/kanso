@@ -992,19 +992,9 @@ pub fn find_kanso_loader(fs: &dyn PlatformFs) -> Option<&'static str> {
     }
 }
 
-pub fn find_nup_loader(fs: &dyn PlatformFs) -> Option<&'static str> {
-    for candidate in ["/switch/kanso/nx2-game.nro", "/switch/nx2-flow/nx2-game.nro"] {
-        if fs.exists(candidate) {
-            return Some(candidate);
-        }
-    }
-    None
-}
-
 #[allow(dead_code)]
 pub fn find_unpacker_nro(fs: &dyn PlatformFs) -> Option<(&'static str, &'static str)> {
     for (path, label) in [
-        ("/switch/nx2-flow/nx2-flow.nro", "Open nx2-flow to Unpack"),
         ("/switch/sphaira/sphaira.nro", "Open Sphaira"),
         ("/switch/dbi/dbi.nro", "Open DBI"),
     ] {
@@ -1133,14 +1123,8 @@ pub fn launch_game(
         return sys.launch_homebrew(emu_path, &argv);
     }
 
-    if game.format == GameFormat::Nup && mode != LaunchMode::LayeredFs {
-        let Some(loader) = find_nup_loader(fs) else {
-            return Err(String::from(
-                "Place nx2-game.nro in /switch/kanso/ or /switch/nx2-flow/ to launch .nup without extracting",
-            ));
-        };
-        let argv = format!("\"sdmc:{loader}\" \"sdmc:{}\" menu=sdmc:/switch/kanso/kanso.nro", game.path);
-        return sys.launch_homebrew(loader, &argv);
+    if game.format == GameFormat::Nup {
+        return Err(String::from("Unpack this .nup first: Kanso starts unpacked game folders"));
     }
 
     if !fs.is_dir(&format!("{}/exefs", game.path)) {
@@ -3271,5 +3255,59 @@ mod tests {
             argv,
             "\"sdmc:/switch/kanso/kanso-loader.nro\" \"sdmc:/games/switch2/Pokopia\" menu=sdmc:/switch/kanso/kanso.nro"
         );
+    }
+
+    /// A .nup is unpacked first: it is never started through nx2-flow's nx2-game.nro, even when that is on the card.
+    #[test]
+    fn a_nup_is_not_launched_through_nx2_game() {
+        use core::cell::RefCell;
+        struct Nx2Fs;
+        impl PlatformFs for Nx2Fs {
+            fn exists(&self, p: &str) -> bool {
+                p == "/switch/nx2-flow/nx2-game.nro" || p == "/switch/kanso/nx2-game.nro"
+            }
+            fn is_dir(&self, _: &str) -> bool { false }
+            fn read_dir(&self, _: &str) -> Vec<crate::platform::DirEntry> { Vec::new() }
+            fn read_file(&self, _: &str) -> Option<Vec<u8>> { None }
+            fn write_file(&self, _: &str, _: &[u8]) -> bool { false }
+            fn create_dir_all(&self, _: &str) -> bool { false }
+            fn remove_file(&self, _: &str) -> bool { false }
+            fn remove_dir_all(&self, _: &str) -> bool { false }
+            fn rename(&self, _: &str, _: &str) -> bool { false }
+        }
+        struct NoLaunch(RefCell<bool>);
+        impl PlatformSys for NoLaunch {
+            fn log(&self, _: &str) {}
+            fn launch_application(&self, _: u64) -> Result<(), String> { Err(String::new()) }
+            fn launch_homebrew(&self, _: &str, _: &str) -> Result<(), String> {
+                *self.0.borrow_mut() = true;
+                Ok(())
+            }
+            fn request_exit(&self) {}
+        }
+        let entry = GameEntry {
+            id: String::from("pokopia"),
+            title_id: 0x0400a3a01ee4c000,
+            title: String::from("Pokopia"),
+            publisher: String::new(),
+            version: String::new(),
+            kind: GameKind::Switch2,
+            format: GameFormat::Nup,
+            status: GameStatus::NeedsExtract,
+            path: String::from("/games/switch2/Pokopia [NUP]/Pokopia.nup"),
+            update_path: None,
+            dlc_count: 0,
+            redundant_packages: Vec::new(),
+            cover_path: None,
+            embedded_icon: None,
+            mods: None,
+            last_played: String::new(),
+            play_time: String::new(),
+        };
+        for mode in [LaunchMode::Auto, LaunchMode::DirectNupLoader] {
+            let sys = NoLaunch(RefCell::new(false));
+            assert!(launch_game(&Nx2Fs, &sys, &entry, "", mode).is_err());
+            assert!(!*sys.0.borrow(), "nothing may be started for a .nup");
+        }
     }
 }

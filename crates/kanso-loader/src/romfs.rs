@@ -388,4 +388,39 @@ mod tests {
         assert!(idx.list_dir("rom:/").is_none());
         assert!(idx.list_dir("rom:/data").is_none());
     }
+
+    /// The RomFS image the `.nup` unpacker builds (kanso-unpack `romfs_build`) is read by this index.
+    #[test]
+    fn reads_the_image_the_nup_unpacker_builds() {
+        use kanso_unpack::romfs_build::{RomFsLayout, TreeDir, TreeFile};
+        let dirs = vec![
+            TreeDir { name: Vec::new(), dirs: vec![1], files: vec![0] },
+            TreeDir { name: b"Data".to_vec(), dirs: Vec::new(), files: vec![1, 2] },
+        ];
+        let files = vec![
+            TreeFile { name: b"top.txt".to_vec(), size: 3, source: 0 },
+            TreeFile { name: b"a.bin".to_vec(), size: 5, source: 1 },
+            TreeFile { name: b"b.bin".to_vec(), size: 0, source: 2 },
+        ];
+        let contents: [&[u8]; 3] = [b"top", b"KANSO", b""];
+        let l = RomFsLayout::build(&dirs, &files).unwrap();
+        let mut img = vec![0u8; l.total_size as usize];
+        img[..0x50].copy_from_slice(&l.header);
+        for p in &l.files {
+            img[p.offset as usize..(p.offset + p.size) as usize].copy_from_slice(contents[p.source]);
+        }
+        img[l.tables_offset as usize..].copy_from_slice(&l.tables);
+
+        let idx = RomFsIndex::parse(&img.as_slice()).unwrap();
+        let read = |path: &str| {
+            let e = idx.lookup_file(path).unwrap();
+            img[e.data_offset as usize..(e.data_offset + e.size) as usize].to_vec()
+        };
+        assert_eq!(read("rom:/top.txt"), b"top");
+        assert_eq!(read("rom:/Data/a.bin"), b"KANSO");
+        assert_eq!(read("rom:/Data/b.bin"), b"");
+        let names: Vec<String> = idx.list_dir("rom:/Data").unwrap().into_iter().map(|c| c.name).collect();
+        assert_eq!(names, vec![String::from("a.bin"), String::from("b.bin")]);
+        assert!(idx.is_dir("rom:/Data"));
+    }
 }

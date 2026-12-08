@@ -1,0 +1,377 @@
+//! A `.nup` container built in memory (base game and update, raw and zstd files) unpacked into a game folder:
+//! the update's code, the right RomFS as a Nintendo RomFS image that a path lookup (through the hash tables, as
+//! the console does, and through the folder tree, as the Kanso loader does) finds, the control data and info.txt.
+
+mod common;
+
+use common::mem_fs::MemFs;
+use common::zstd_codec::{zstd_compress_raw_rle, TestZstdCodec};
+use kanso_unpack::romfs_build::path_hash;
+use kanso_unpack::sha256::sha256;
+use kanso_unpack::{run_nup_unpack, CancelToken, UnpackProgress, UnpackState};
+
+enum Child {
+    D(usize),
+    F(usize),
+}
+
+struct Dir {
+    name: &'static str,
+    kids: Vec<Child>,
+}
+
+struct File {
+    name: &'static str,
+    data: Vec<u8>,
+    zstd: bool,
+    /// Store a wrong SHA-256 (a damaged container).
+    bad_sha: bool,
+}
+
+struct Pkg {
+    tid: u64,
+    root: u32,
+    exefs: u32,
+    romfs: u32,
+    version: u32,
+    kind: u8,
+    meta: Vec<(u16, Vec<u8>)>,
+}
+
+const NO_DIR: u32 = 0xFFFF_FFFF;
+const PROGRAM_ID: u64 = 0x0400_A3A0_1EE4_C000;
+
+fn w16(b: &mut [u8], o: usize, v: u16) {
+    b[o..o + 2].copy_from_slice(&v.to_le_bytes());
+}
+fn w32(b: &mut [u8], o: usize, v: u32) {
+    b[o..o + 4].copy_from_slice(&v.to_le_bytes());
+}
+fn w64(b: &mut [u8], o: usize, v: u64) {
+    b[o..o + 8].copy_from_slice(&v.to_le_bytes());
+}
+fn r32(b: &[u8], o: usize) -> u32 {
+    u32::from_le_bytes(b[o..o + 4].try_into().unwrap())
+}
+fn r64(b: &[u8], o: usize) -> u64 {
+    u64::from_le_bytes(b[o..o + 8].try_into().unwrap())
+}
+fn pad16(v: &mut Vec<u8>) {
+    while v.len() % 16 != 0 {
+        v.push(0);
+    }
+}
+
+fn npdm(program_id: u64) -> Vec<u8> {
+    let mut b = vec![0u8; 0xA0];
+    b[0..4].copy_from_slice(b"META");
+    w32(&mut b, 0x70, 0x80);
+    w32(&mut b, 0x74, 0x20);
+    b[0x80..0x84].copy_from_slice(b"ACI0");
+    w64(&mut b, 0x90, program_id);
+    b
+}
+
+fn build_nup(pkgs: &[Pkg], dirs: &[Dir], files: &[File]) -> Vec<u8> {
+    let nd = dirs.len();
+    let mut pool = Vec::new();
+    let mut name_at = |n: &str| {
+        let o = pool.len() as u32;
+        pool.extend_from_slice(n.as_bytes());
+        (o, n.len() as u32)
+    };
+    let mut slots = Vec::new();
+    let mut dir_recs = Vec::new();
+    for d in dirs {
+        let first = slots.len() as u32;
+        for k in &d.kids {
+            slots.push(match k {
+                Child::D(i) => *i as u32,
+                Child::F(i) => (nd + *i) as u32,
+            });
+        }
+        let (o, n) = name_at(d.name);
+        dir_recs.push((o, n, first, d.kids.len() as u32));
+    }
+    let file_names: Vec<(u32, u32)> = files.iter().map(|f| name_at(f.name)).collect();
+    let need = 0x30 + pkgs.len() * 0x40 + nd * 0x18 + files.len() * 0x50;
+    let pool_off = need + slots.len() * 4;
+    let toc_len = pool_off + pool.len();
+    let blob = (0x80 + toc_len).div_ceil(16) * 16;
+
+    // Data region: meta blocks, then file data.
+    let mut data = Vec::new();
+    let mut meta_at = Vec::new();
+    for p in pkgs {
+        pad16(&mut data);
+        let start = blob + data.len();
+        for (t, v) in &p.meta {
+            let mut rec = vec![0u8; 8];
+            w16(&mut rec, 0, *t);
+            w32(&mut rec, 4, v.len() as u32);
+            data.extend_from_slice(&rec);
+            data.extend_from_slice(v);
+        }
+        meta_at.push((start as u64, (blob + data.len() - start) as u32));
+    }
+    let mut file_at = Vec::new();
+    for f in files {
+        pad16(&mut data);
+        if f.data.is_empty() {
+            file_at.push((0u64, 0u64));
+            continue;
+        }
+        let stored = if f.zstd { zstd_compress_raw_rle(&f.data) } else { f.data.clone() };
+        file_at.push(((blob + data.len()) as u64, stored.len() as u64));
+        data.extend_from_slice(&stored);
+    }
+
+    let mut toc = vec![0u8; toc_len];
+    toc[0..4].copy_from_slice(b"TOC\x01");
+    w32(&mut toc, 4, pkgs.len() as u32);
+    w64(&mut toc, 8, nd as u64);
+    w64(&mut toc, 16, files.len() as u64);
+    w64(&mut toc, 24, pool_off as u64);
+    w64(&mut toc, 32, pool.len() as u64);
+    let mut p = 0x30;
+    for (i, k) in pkgs.iter().enumerate() {
+        w64(&mut toc, p, k.tid);
+        w32(&mut toc, p + 8, k.root);
+        w32(&mut toc, p + 12, k.exefs);
+        w32(&mut toc, p + 16, k.romfs);
+        w32(&mut toc, p + 20, k.version);
+        toc[p + 24] = k.kind;
+        w64(&mut toc, p + 32, if k.meta.is_empty() { 0 } else { meta_at[i].0 });
+        w32(&mut toc, p + 40, if k.meta.is_empty() { 0 } else { meta_at[i].1 });
+        p += 0x40;
+    }
+    for (o, n, first, count) in &dir_recs {
+        w32(&mut toc, p, *o);
+        w32(&mut toc, p + 4, *n);
+        w32(&mut toc, p + 8, *first);
+        w32(&mut toc, p + 12, *count);
+        p += 0x18;
+    }
+    for (i, f) in files.iter().enumerate() {
+        w32(&mut toc, p, file_names[i].0);
+        w32(&mut toc, p + 4, file_names[i].1);
+        w64(&mut toc, p + 8, f.data.len() as u64);
+        w64(&mut toc, p + 16, file_at[i].0);
+        w64(&mut toc, p + 24, file_at[i].1);
+        let mut sha = sha256(&f.data);
+        if f.bad_sha {
+            sha[0] ^= 1;
+        }
+        toc[p + 32..p + 64].copy_from_slice(&sha);
+        toc[p + 64] = u8::from(f.zstd && !f.data.is_empty());
+        p += 0x50;
+    }
+    for s in &slots {
+        w32(&mut toc, p, *s);
+        p += 4;
+    }
+    toc[pool_off..].copy_from_slice(&pool);
+
+    let mut out = vec![0u8; blob];
+    out.extend_from_slice(&data);
+    let total = out.len() as u64;
+    out[0..4].copy_from_slice(b"NUP\x01");
+    w16(&mut out, 4, 0x80);
+    w64(&mut out, 8, 0x80);
+    w64(&mut out, 16, toc_len as u64);
+    out[24..56].copy_from_slice(&sha256(&toc));
+    w64(&mut out, 56, blob as u64);
+    w64(&mut out, 64, total);
+    w32(&mut out, 72, pkgs.len() as u32);
+    out[0x80..0x80 + toc_len].copy_from_slice(&toc);
+    out
+}
+
+/// A path lookup in a RomFS image through its hash tables (as the console does).
+fn romfs_lookup_hashed(img: &[u8], path: &str) -> Option<Vec<u8>> {
+    let (dh, dhs, dm, fh, fhs, fm, data) = (
+        r64(img, 8) as usize,
+        r64(img, 16) as usize,
+        r64(img, 24) as usize,
+        r64(img, 40) as usize,
+        r64(img, 48) as usize,
+        r64(img, 56) as usize,
+        r64(img, 72) as usize,
+    );
+    let mut dir = 0u32;
+    let parts: Vec<&str> = path.split('/').collect();
+    let (dirs, file) = parts.split_at(parts.len() - 1);
+    for name in dirs {
+        let mut at = r32(img, dh + (path_hash(dir, name.as_bytes()) as usize % (dhs / 4)) * 4);
+        loop {
+            if at == NO_DIR {
+                return None;
+            }
+            let e = dm + at as usize;
+            let n = r32(img, e + 20) as usize;
+            if r32(img, e) == dir && &img[e + 0x18..e + 0x18 + n] == name.as_bytes() {
+                dir = at;
+                break;
+            }
+            at = r32(img, e + 16);
+        }
+    }
+    let name = file[0].as_bytes();
+    let mut at = r32(img, fh + (path_hash(dir, name) as usize % (fhs / 4)) * 4);
+    while at != NO_DIR {
+        let e = fm + at as usize;
+        let n = r32(img, e + 28) as usize;
+        if r32(img, e) == dir && &img[e + 0x20..e + 0x20 + n] == name {
+            let (off, size) = (r64(img, e + 8) as usize, r64(img, e + 16) as usize);
+            return Some(img[data + off..data + off + size].to_vec());
+        }
+        at = r32(img, e + 24);
+    }
+    None
+}
+
+/// The names in a RomFS folder through the tree links (as the Kanso loader lists it).
+fn romfs_list_root(img: &[u8]) -> (Vec<String>, Vec<String>) {
+    let (dm, fm) = (r64(img, 24) as usize, r64(img, 56) as usize);
+    let name_of = |base: usize, at: u32, fixed: usize, len_at: usize| {
+        let e = base + at as usize;
+        let n = r32(img, e + len_at) as usize;
+        String::from_utf8(img[e + fixed..e + fixed + n].to_vec()).unwrap()
+    };
+    let (mut ds, mut fs) = (Vec::new(), Vec::new());
+    let mut d = r32(img, dm + 8);
+    while d != NO_DIR {
+        ds.push(name_of(dm, d, 0x18, 20));
+        d = r32(img, dm + d as usize + 4);
+    }
+    let mut f = r32(img, dm + 12);
+    while f != NO_DIR {
+        fs.push(name_of(fm, f, 0x20, 28));
+        f = r32(img, fm + f as usize + 4);
+    }
+    (ds, fs)
+}
+
+fn file(name: &'static str, data: &[u8], zstd: bool) -> File {
+    File { name, data: data.to_vec(), zstd, bad_sha: false }
+}
+
+/// Base game (exefs, romfs with `Data/a.bin` and `top.txt`) and an update (version 65536, exefs and a romfs with
+/// `Data/a.bin` changed and `Data/Sub/new.bin` added). `update_romfs` false: the update has no romfs.
+fn sample(update_romfs: bool, damage_update_main: bool) -> Vec<u8> {
+    let big: Vec<u8> = (0..300_000u32).map(|i| (i / 1000) as u8).collect();
+    let dirs = vec![
+        Dir { name: "", kids: vec![Child::D(1), Child::D(2)] },                         // 0 base root
+        Dir { name: "exefs", kids: vec![Child::F(0), Child::F(1)] },                   // 1
+        Dir { name: "romfs", kids: vec![Child::D(3), Child::F(3)] },                   // 2
+        Dir { name: "Data", kids: vec![Child::F(2)] },                                  // 3
+        Dir { name: "", kids: vec![Child::D(5), Child::D(6)] },                         // 4 update root
+        Dir { name: "exefs", kids: vec![Child::F(4), Child::F(5), Child::F(6)] },      // 5
+        Dir { name: "romfs", kids: vec![Child::D(7)] },                                 // 6
+        Dir { name: "Data", kids: vec![Child::F(7), Child::D(8)] },                     // 7
+        Dir { name: "Sub", kids: vec![Child::F(8), Child::F(9)] },                      // 8
+    ];
+    let mut upd_main = file("main", b"update main code", true);
+    upd_main.bad_sha = damage_update_main;
+    let files = vec![
+        file("main", b"base main code", false),          // 0
+        file("main.npdm", &npdm(PROGRAM_ID), false),     // 1
+        file("a.bin", b"base a", false),                 // 2
+        file("top.txt", b"top", false),                  // 3
+        upd_main,                                        // 4
+        file("main.npdm", &npdm(PROGRAM_ID), false),     // 5
+        file(".hidden", b"x", false),                    // 6
+        file("a.bin", &big, true),                       // 7
+        file("new.bin", b"new", false),                  // 8
+        file("empty", b"", false),                       // 9
+    ];
+    let pkgs = vec![
+        Pkg { tid: PROGRAM_ID, root: 0, exefs: 1, romfs: 2, version: 0, kind: 0, meta: vec![(2, b"base nacp".to_vec())] },
+        Pkg {
+            tid: PROGRAM_ID | 0x800,
+            root: 4,
+            exefs: 5,
+            romfs: if update_romfs { 6 } else { NO_DIR },
+            version: 65536,
+            kind: 1,
+            meta: vec![(2, b"update nacp".to_vec()), (3, b"icon".to_vec())],
+        },
+    ];
+    build_nup(&pkgs, &dirs, &files)
+}
+
+fn unpack(nup: Vec<u8>) -> (MemFs, Result<(), kanso_unpack::UnpackError>, UnpackProgress) {
+    let fs = MemFs::new();
+    fs.write_file("/games/switch2/Poke/game.nup", &nup);
+    let mut prog = UnpackProgress::default();
+    let cancel = CancelToken::new();
+    let r = run_nup_unpack(
+        "/games/switch2/Poke/game.nup",
+        "/games/switch2/Pokopia",
+        "",
+        &fs,
+        &TestZstdCodec,
+        &mut prog,
+        &cancel,
+    );
+    (fs, r, prog)
+}
+
+#[test]
+fn unpacks_the_newest_update_with_its_own_romfs() {
+    let (fs, r, prog) = unpack(sample(true, false));
+    r.expect("NUP unpack must succeed");
+    assert_eq!(prog.state, UnpackState::Done);
+    assert_eq!(prog.bytes_done, prog.bytes_total);
+    let out = "/games/switch2/Pokopia";
+    assert_eq!(fs.read_file(&format!("{out}/exefs/main")).unwrap(), b"update main code");
+    assert_eq!(fs.read_file(&format!("{out}/exefs/main.npdm")).unwrap(), npdm(PROGRAM_ID));
+    assert!(fs.read_file(&format!("{out}/exefs/.hidden")).is_none());
+    assert_eq!(fs.read_file(&format!("{out}/control.nacp")).unwrap(), b"update nacp");
+    assert_eq!(fs.read_file(&format!("{out}/icon.jpg")).unwrap(), b"icon");
+    let info = String::from_utf8(fs.read_file(&format!("{out}/info.txt")).unwrap()).unwrap();
+    assert!(info.contains("title_id=0400a3a01ee4c000\n"), "{info}");
+    assert!(info.contains("kind=2\n"), "{info}");
+
+    let img = fs.read_file(&format!("{out}/romfs.bin")).unwrap();
+    let big: Vec<u8> = (0..300_000u32).map(|i| (i / 1000) as u8).collect();
+    assert_eq!(romfs_lookup_hashed(&img, "Data/a.bin").unwrap(), big);
+    assert_eq!(romfs_lookup_hashed(&img, "Data/Sub/new.bin").unwrap(), b"new");
+    assert_eq!(romfs_lookup_hashed(&img, "Data/Sub/empty").unwrap(), b"");
+    assert!(romfs_lookup_hashed(&img, "top.txt").is_none(), "the update's RomFS is whole: no base files");
+    assert_eq!(romfs_list_root(&img), (vec![String::from("Data")], Vec::new()));
+}
+
+#[test]
+fn an_update_without_romfs_takes_the_base_games() {
+    let (fs, r, _) = unpack(sample(false, false));
+    r.expect("NUP unpack must succeed");
+    let img = fs.read_file("/games/switch2/Pokopia/romfs.bin").unwrap();
+    assert_eq!(romfs_lookup_hashed(&img, "Data/a.bin").unwrap(), b"base a");
+    assert_eq!(romfs_lookup_hashed(&img, "top.txt").unwrap(), b"top");
+    assert_eq!(
+        romfs_list_root(&img),
+        (vec![String::from("Data")], vec![String::from("top.txt")])
+    );
+    assert_eq!(fs.read_file("/games/switch2/Pokopia/exefs/main").unwrap(), b"update main code");
+}
+
+#[test]
+fn a_damaged_file_fails_and_leaves_no_output_but_the_container() {
+    let (fs, r, prog) = unpack(sample(true, true));
+    assert!(r.is_err());
+    assert_eq!(prog.state, UnpackState::Failed);
+    assert!(prog.error.contains("SHA-256"), "{}", prog.error);
+    let paths = fs.all_paths();
+    assert!(paths.iter().all(|p| !p.starts_with("/games/switch2/Pokopia/")), "{paths:?}");
+    assert!(fs.read_file("/games/switch2/Poke/game.nup").is_some());
+}
+
+#[test]
+fn a_damaged_table_of_contents_is_refused() {
+    let mut nup = sample(true, false);
+    nup[0x80 + 0x31] ^= 0xFF;
+    let (_, r, prog) = unpack(nup);
+    assert!(r.is_err());
+    assert!(prog.error.contains("table of contents"), "{}", prog.error);
+}

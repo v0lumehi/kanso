@@ -19,3 +19,6 @@ kanso-svc = { path = "../kanso-svc" }
 kanso-titles = { path = "../kanso-titles" }
 kanso-usbmtp = { path = "../kanso-usbmtp" }
 kanso-vk = { path = "../kanso-vk" }
+
+[dev-dependencies]
+kanso-unpack = { path = "../kanso-unpack" }

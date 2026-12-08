@@ -1147,11 +1147,8 @@ fn entry_from_package(
         None
     };
 
-    let status = if format == GameFormat::Nup {
-        GameStatus::Ready
-    } else {
-        GameStatus::NeedsExtract
-    };
+    // Every package is unpacked once into a game folder (a .nup too: the Kanso loader starts folders only).
+    let status = GameStatus::NeedsExtract;
 
     GameEntry {
         id: full_path.to_string(),
@@ -2260,6 +2257,19 @@ mod tests {
             games[0].redundant_packages,
             vec![String::from("/games/switch2/Mario Kart World [NUP]/Mario Kart World [0400C3F00006E000].nup")]
         );
+    }
+
+    /// A .nup alone is unpacked first (Kanso starts game folders), not started through nx2-flow's nx2-game.nro.
+    #[test]
+    fn a_nup_alone_needs_unpacking_and_is_never_launched_through_nx2_game() {
+        let mut fs = MockFs::new();
+        fs.add_file("/games/switch2/Pokopia [NUP]/Pokemon Pokopia [0400A3A01EE4C000][v655360].nup", b"nup");
+        fs.add_file("/switch/nx2-flow/nx2-game.nro", b"helper");
+
+        let games = scan_library(&fs, "/games", false);
+        assert_eq!(games.len(), 1);
+        assert_eq!(games[0].format, GameFormat::Nup);
+        assert_eq!(games[0].status, GameStatus::NeedsExtract);
     }
 
     #[test]

@@ -269,15 +269,14 @@ pub fn draw_game_page(
             let (play_title, play_sub) = if game.status == GameStatus::NeedsExtract {
                 (
                     "Unpack Package",
-                    "Opens unpack options for encrypted .nsp/.nsz packages",
+                    if game.format == crate::library::GameFormat::Nup {
+                        "Unpacks the .nup once into a game folder"
+                    } else {
+                        "Opens unpack options for encrypted .nsp/.nsz packages"
+                    },
                 )
             } else if game.format == crate::library::GameFormat::Rom {
                 ("Play ROM", game.last_played.as_str())
-            } else if game.format == crate::library::GameFormat::Nup {
-                (
-                    "Play Game",
-                    "Launches directly without extracting (.nup loader)",
-                )
             } else if game.format == crate::library::GameFormat::GameFolder {
                 ("Play Game", "Stages exefs + romfs via kaiHEN LayeredFS")
             } else {

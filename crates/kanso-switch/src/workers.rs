@@ -79,7 +79,8 @@ mod imp {
     use kanso_core::image::RgbaImage;
     use kanso_core::platform::{UnpackState as CoreUnpackState, UnpackStatus};
     use kanso_unpack::{
-        run_unpack, CancelToken, ProgressSink, UnpackProgress, UnpackState as DomainUnpackState,
+        run_nup_unpack, run_unpack, CancelToken, ProgressSink, UnpackProgress,
+        UnpackState as DomainUnpackState,
     };
 
     use crate::ffi::{
@@ -164,6 +165,18 @@ mod imp {
         };
 
         let mut sink = LockedProgressSink;
+        if base.to_ascii_lowercase().ends_with(".nup") {
+            let _ = run_nup_unpack(
+                &base,
+                &out_dir,
+                "sdmc:",
+                &SwitchUnpackFs,
+                &SwitchZstdCodec,
+                &mut sink,
+                &UNPACK_CANCEL,
+            );
+            return;
+        }
         let _ = run_unpack(
             &base,
             update.as_deref(),
