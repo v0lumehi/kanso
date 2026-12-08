@@ -74,6 +74,7 @@ fn frame_store_input_and_block_linear_output() {
             luma_stride: 4,
             cb: vec![128, 90],
             cr: vec![128, 240],
+            uv: Vec::new(),
             chroma_stride: 2,
         },
     );
@@ -129,6 +130,7 @@ fn hd_pictures_use_bt709() {
             luma_stride: w as u32,
             cb: vec![102; w / 2 * h / 2],
             cr: vec![240; w / 2 * h / 2],
+            uv: Vec::new(),
             chroma_stride: (w / 2) as u32,
         },
     );
@@ -203,14 +205,17 @@ fn a_frame_stays_in_the_store_while_the_player_decodes_ahead() {
         luma_stride: 2,
         cb: vec![v],
         cr: vec![v],
+        uv: Vec::new(),
         chroma_stride: 1,
     };
     let mut store = FrameStore::new();
     // Surface addresses as in the run: 0x104180 first, then one new surface per frame.
-    store.insert(0x104180 << 8, frame(1));
+    assert!(store.insert(0x104180 << 8, frame(1)).is_none());
     for k in 0..12u64 {
         store.insert((0x107260 + k * 0x30e0) << 8, frame(2));
     }
     let f = store.get(0x104180 << 8).expect("the first frame is still in the store");
     assert_eq!(f.luma[0], 1);
+    let old = store.insert(0x104180 << 8, frame(9)).expect("replacing surface returns old frame");
+    assert_eq!(old.luma[0], 1);
 }

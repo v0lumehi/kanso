@@ -687,7 +687,7 @@ fn random_frame(rng: &mut Rng, w: u32, h: u32, pad_l: u32, pad_c: u32) -> Decode
     let luma = (0..ls * h).map(|_| rng.next_u8()).collect();
     let cb = (0..cs * ch).map(|_| rng.next_u8()).collect();
     let cr = (0..cs * ch).map(|_| rng.next_u8()).collect();
-    DecodedFrame { width: w, height: h, luma, luma_stride: ls, cb, cr, chroma_stride: cs }
+    DecodedFrame { width: w, height: h, luma, luma_stride: ls, cb, cr, uv: Vec::new(), chroma_stride: cs }
 }
 
 fn fill_random_matrix(cfg: &mut [u8], slot: usize, rng: &mut Rng) {
@@ -1027,5 +1027,117 @@ fn equiv_40_random_configs_reusing_one_vic() {
             [OUT_Y, OUT_UV, 0],
             Some(&mut vic),
         );
+    }
+}
+
+fn to_nv12_frame(planar: &DecodedFrame, pad_uv: u32) -> DecodedFrame {
+    let cw = planar.width.div_ceil(2);
+    let ch = planar.height.div_ceil(2);
+    let cs = planar.chroma_stride;
+    let uv_stride = cw * 2 + pad_uv;
+    let mut uv = vec![0x99u8; (uv_stride * ch) as usize];
+    for cy in 0..ch {
+        for cx in 0..cw {
+            let src_idx = (cy * cs + cx) as usize;
+            let dst_idx = (cy * uv_stride + cx * 2) as usize;
+            uv[dst_idx] = planar.cb[src_idx];
+            uv[dst_idx + 1] = planar.cr[src_idx];
+        }
+    }
+    DecodedFrame {
+        width: planar.width,
+        height: planar.height,
+        luma: planar.luma.clone(),
+        luma_stride: planar.luma_stride,
+        cb: Vec::new(),
+        cr: Vec::new(),
+        uv,
+        chroma_stride: uv_stride,
+    }
+}
+
+struct InPlaceMem {
+    inner: Mem,
+    in_place_writes: usize,
+}
+
+impl EngineHost for InPlaceMem {
+    fn read(&mut self, iova: u64, out: &mut [u8]) -> bool {
+        self.inner.read(iova, out)
+    }
+    fn write(&mut self, iova: u64, data: &[u8]) -> bool {
+        self.inner.write(iova, data)
+    }
+    fn write_in_place(&mut self, iova: u64, len: usize, fill: &mut dyn FnMut(&mut [u8])) -> Option<bool> {
+        let start = iova as usize;
+        let end = start.checked_add(len)?;
+        if end > self.inner.bytes.len() {
+            return Some(false);
+        }
+        fill(&mut self.inner.bytes[start..end]);
+        self.in_place_writes += 1;
+        Some(true)
+    }
+    fn decode(&mut self, codec: kanso_nvdrv::video::Codec, data: &[u8]) -> Result<Option<DecodedFrame>, kanso_nvdrv::video::DecodeError> {
+        self.inner.decode(codec, data)
+    }
+    fn log(&mut self, args: std::fmt::Arguments<'_>) {
+        self.inner.log(args);
+    }
+    fn trace(&self) -> bool {
+        self.inner.trace()
+    }
+    fn dump(&mut self, name: &str, data: &[u8]) {
+        self.inner.dump(name, data);
+    }
+}
+
+#[test]
+fn equiv_nv12_frame_and_in_place_write() {
+    let mut rng = Rng(0xA112_7788_1920_1088);
+    let mem_seed = vec![0xD3u8; 24 << 20];
+    let mut vic_new = Vic::default();
+    let mut ref_vic = ref_impl::RefVic::default();
+
+    for &(iw, ih, ow, oh, pad_uv, out_fmt, out_kind, out_bh) in &[
+        (1920u32, 1080u32, 1920u32, 1088u32, 0u32, fmt::Y8_V8U8_N420, 0u32, 0u32),
+        (1920, 1080, 1920, 1088, 16, fmt::Y8_U8V8_N420, 0, 0),
+        (1920, 1080, 1920, 1088, 0, fmt::Y8_V8U8_N420, 1, 1),
+        (1920, 1080, 1920, 1088, 0, fmt::A8B8G8R8, 1, 1),
+        (65, 35, 79, 43, 4, fmt::Y8_V8U8_N420, 0, 0),
+        (65, 35, 79, 43, 0, fmt::Y8_U8V8_N420, 1, 2),
+    ] {
+        let planar = random_frame(&mut rng, iw, ih, 8, 4);
+        let nv12 = to_nv12_frame(&planar, pad_uv);
+        let mut frames_ref = FrameStore::new();
+        frames_ref.insert(IN_Y, planar);
+        let mut frames_nv12 = FrameStore::new();
+        frames_nv12.insert(IN_Y, nv12);
+
+        let mut c = Cfg::new();
+        c.out(out_fmt, ow, oh, out_kind, out_bh);
+        c.slot(fmt::Y8_V8U8_N420, iw, ih, iw, 0, 0, ow, oh);
+
+        let mut mem_ref = Mem::new(mem_seed.len());
+        mem_ref.bytes.copy_from_slice(&mem_seed);
+        mem_ref.bytes[CFG_IOVA as usize..CFG_IOVA as usize + c.0.len()].copy_from_slice(&c.0);
+        run_ref(&mut ref_vic, &mut mem_ref, &mut frames_ref, CFG_IOVA, &[[IN_Y, IN_U, 0]], [OUT_Y, OUT_UV, 0]);
+
+        let mut mem_in_place = InPlaceMem { inner: Mem::new(mem_seed.len()), in_place_writes: 0 };
+        mem_in_place.inner.bytes.copy_from_slice(&mem_seed);
+        mem_in_place.inner.bytes[CFG_IOVA as usize..CFG_IOVA as usize + c.0.len()].copy_from_slice(&c.0);
+
+        vic_new.write_method(regs::SET_APPLICATION_ID, 1, &mut mem_in_place, &mut frames_nv12);
+        vic_new.write_method(regs::SET_CONFIG_STRUCT_OFFSET, (CFG_IOVA >> 8) as u32, &mut mem_in_place, &mut frames_nv12);
+        for (p, a) in [IN_Y, IN_U, 0].iter().enumerate() {
+            vic_new.write_method(regs::surface_reg(0, 0, p), (*a >> 8) as u32, &mut mem_in_place, &mut frames_nv12);
+        }
+        for (p, a) in [OUT_Y, OUT_UV, 0].iter().enumerate() {
+            vic_new.write_method(regs::SET_OUTPUT_SURFACE + p as u32, (*a >> 8) as u32, &mut mem_in_place, &mut frames_nv12);
+        }
+        vic_new.write_method(regs::EXECUTE, 0, &mut mem_in_place, &mut frames_nv12);
+
+        assert!(mem_in_place.in_place_writes > 0);
+        assert_eq!(mem_in_place.inner.bytes, mem_ref.bytes, "NV12 mismatch for {iw}x{ih}->{ow}x{oh} fmt={out_fmt}");
     }
 }

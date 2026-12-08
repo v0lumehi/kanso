@@ -135,8 +135,27 @@ impl EngineHost for IovaHost<'_> {
         }
     }
 
+    fn write_in_place(&mut self, iova: u64, len: usize, fill: &mut dyn FnMut(&mut [u8])) -> Option<bool> {
+        match self.space.translate(iova, len as u64) {
+            Some(cpu) => self.plat.write_in_place(cpu, len, fill),
+            None => Some(false),
+        }
+    }
+
     fn decode(&mut self, codec: Codec, data: &[u8]) -> Result<Option<DecodedFrame>, DecodeError> {
         self.plat.decode(codec, data)
+    }
+
+    fn submit_decode(&mut self, codec: Codec, data: &[u8], tag: u64) -> Result<Option<(u64, DecodedFrame)>, DecodeError> {
+        self.plat.submit_decode(codec, data, tag)
+    }
+
+    fn poll_decoded(&mut self, wait: bool) -> Result<Option<(u64, DecodedFrame)>, DecodeError> {
+        self.plat.poll_decoded(wait)
+    }
+
+    fn recycle_frame(&mut self, frame: DecodedFrame) {
+        self.plat.recycle_frame(frame);
     }
 
     fn log(&mut self, args: fmt::Arguments<'_>) {

@@ -144,9 +144,17 @@ impl Cx<'_> {
     /// Gives `data` to the decoder. A picture goes into the frame store as the content of the surface
     /// whose luma plane is at `luma` (`None`: the output picture has no register).
     pub fn decode(&mut self, codec: Codec, data: &[u8], luma: Option<u64>) -> Outcome {
-        match self.host.decode(codec, data) {
-            Ok(Some(frame)) => {
-                let Some(luma) = luma else {
+        while let Ok(Some((tag, frame))) = self.host.poll_decoded(false) {
+            if tag != 0 {
+                if let Some(old) = self.frames.insert(tag, frame) {
+                    self.host.recycle_frame(old);
+                }
+            }
+        }
+        match self.host.submit_decode(codec, data, luma.unwrap_or(0)) {
+            Ok(Some((tag, frame))) => {
+                let target = if tag != 0 { Some(tag) } else { luma };
+                let Some(luma) = target else {
                     self.fail(Fail::Surface, format_args!("the output picture has no surface register"));
                     return Outcome::Failed;
                 };
@@ -156,7 +164,9 @@ impl Cx<'_> {
                 // the pitches of the picture info). Nothing reads that memory but VIC, and VIC of this
                 // crate takes the picture from the frame store. If a game reads the surface itself, the
                 // write of the planes (`EngineHost::write`) belongs here.
-                self.frames.insert(luma, frame);
+                if let Some(old) = self.frames.insert(luma, frame) {
+                    self.host.recycle_frame(old);
+                }
                 outcome
             }
             Ok(None) => Outcome::NoPicture,

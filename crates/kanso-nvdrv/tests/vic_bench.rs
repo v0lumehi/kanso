@@ -47,6 +47,7 @@ fn make_frame_1080p() -> FrameStore {
             luma_stride: w as u32,
             cb,
             cr,
+            uv: Vec::new(),
             chroma_stride: cw as u32,
         },
     );

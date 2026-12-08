@@ -14,7 +14,7 @@ pub enum Codec {
     Vp9,
 }
 
-/// A decoded picture, planar YUV 4:2:0 with 8 bits per sample.
+/// A decoded picture, planar YUV 4:2:0 or semi-planar NV12 with 8 bits per sample.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct DecodedFrame {
     /// Width of the picture in pixels (the luma plane).
@@ -24,9 +24,12 @@ pub struct DecodedFrame {
     /// Luma, `luma_stride` bytes per row, `height` rows.
     pub luma: Vec<u8>,
     pub luma_stride: u32,
-    /// Cb and Cr, `chroma_stride` bytes per row, `(height + 1) / 2` rows each.
+    /// Cb and Cr, `chroma_stride` bytes per row, `(height + 1) / 2` rows each (empty when [`Self::uv`] is used).
     pub cb: Vec<u8>,
     pub cr: Vec<u8>,
+    /// Optional interleaved NV12 chroma plane (`U, V` pairs; `chroma_stride` bytes per row, `(height + 1) / 2`
+    /// rows). When non-empty, `cb` and `cr` are unused.
+    pub uv: Vec<u8>,
     pub chroma_stride: u32,
 }
 

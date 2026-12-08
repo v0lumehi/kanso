@@ -31,6 +31,16 @@ pub struct Yuv420<'a> {
     pub uv_stride: usize,
 }
 
+/// A semi-planar NV12 source picture borrowing a [`DecodedFrame`].
+pub struct Nv12<'a> {
+    pub width: usize,
+    pub height: usize,
+    pub y: &'a [u8],
+    pub y_stride: usize,
+    pub uv: &'a [u8],
+    pub uv_stride: usize,
+}
+
 /// An RGBA source picture borrowing [`InputScratch`] (4 bytes per pixel: R, G, B, A).
 pub struct Rgba<'a> {
     pub width: usize,
@@ -138,6 +148,29 @@ fn validate_frame(f: &DecodedFrame) -> Result<Yuv420<'_>, &'static str> {
     Ok(Yuv420 { width: w, height: h, y: &f.luma, y_stride: ls, u: &f.cb, v: &f.cr, uv_stride: cs })
 }
 
+/// Validates and borrows an NV12 [`DecodedFrame`] when `f.uv` is populated; returns `None` for planar frames.
+pub(crate) fn validate_nv12_frame(f: &DecodedFrame) -> Option<Result<Nv12<'_>, &'static str>> {
+    if f.uv.is_empty() {
+        return None;
+    }
+    let (w, h) = (f.width as usize, f.height as usize);
+    if w == 0 || h == 0 || w > MAX_SIDE || h > MAX_SIDE || w * h > MAX_PIXELS {
+        return Some(Err("decoded frame has a bad size"));
+    }
+    let (ls, cs) = (f.luma_stride as usize, f.chroma_stride as usize);
+    let luma_end = (h - 1).checked_mul(ls).and_then(|o| o.checked_add(w));
+    if luma_end.is_none_or(|end| end > f.luma.len()) {
+        return Some(Err("decoded frame luma is short"));
+    }
+    let ch = (h - 1) / 2;
+    let cw_bytes = w.div_ceil(2) * 2;
+    let uv_end = ch.checked_mul(cs).and_then(|o| o.checked_add(cw_bytes));
+    if uv_end.is_none_or(|end| end > f.uv.len()) {
+        return Some(Err("decoded frame chroma is short"));
+    }
+    Some(Ok(Nv12 { width: w, height: h, y: &f.luma, y_stride: ls, uv: &f.uv, uv_stride: cs }))
+}
+
 /// Gets the picture of an input slot: a frame that NVDEC decoded, or the surface in memory.
 pub fn read_source<'a>(
     host: &mut dyn EngineHost,
@@ -148,6 +181,31 @@ pub fn read_source<'a>(
 ) -> Result<Source<'a>, &'static str> {
     let luma_iova = (offsets[0] as u64) << 8;
     if let Some(f) = frames.get(luma_iova) {
+        if let Some(res) = validate_nv12_frame(f) {
+            let nv12 = res?;
+            let cw = nv12.width.div_ceil(2);
+            let ch = nv12.height.div_ceil(2);
+            input.u.resize(cw * ch, 0);
+            input.v.resize(cw * ch, 0);
+            for cy in 0..ch {
+                let row = &nv12.uv[cy * nv12.uv_stride..cy * nv12.uv_stride + cw * 2];
+                let dst_u = &mut input.u[cy * cw..(cy + 1) * cw];
+                let dst_v = &mut input.v[cy * cw..(cy + 1) * cw];
+                for ((du, dv), pair) in dst_u.iter_mut().zip(dst_v.iter_mut()).zip(row.chunks_exact(2)) {
+                    *du = pair[0];
+                    *dv = pair[1];
+                }
+            }
+            return Ok(Source::Yuv(Yuv420 {
+                width: nv12.width,
+                height: nv12.height,
+                y: &f.luma,
+                y_stride: nv12.y_stride,
+                u: &input.u,
+                v: &input.v,
+                uv_stride: cw,
+            }));
+        }
         return validate_frame(f).map(Source::Yuv);
     }
     if host.trace() {

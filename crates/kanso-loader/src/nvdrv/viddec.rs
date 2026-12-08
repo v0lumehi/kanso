@@ -1,8 +1,8 @@
 //! Native Switch 2 hardware video decoder under the emulated NVDEC (`libounce` `viddec` / `videoDecoder*`).
 //!
 //! Submits complete compressed frames (H.264 Annex B, VP8, VP9) from `kanso-nvdrv::nvdec` to the
-//! Switch 2 NVDEC service through GSV1, retrieves pitch-linear NV12 frames, and converts them to
-//! planar [`DecodedFrame`]s for `FrameStore` / VIC.
+//! Switch 2 NVDEC service through GSV1, retrieves pitch-linear NV12 frames, and forwards NV12
+//! [`DecodedFrame`]s (with buffer recycling) to `FrameStore` / VIC.
 //!
 //! `viddecInitialize()` is called once and kept open for the lifetime of [`Viddec`] so closing and
 //! recreating a decoder session (for example on resolution or codec changes) keeps libounce's internal
@@ -51,6 +51,12 @@ pub(crate) struct Viddec {
     service_failed: bool,
     active: Option<ActiveDecoder>,
     next_ts_ns: i64,
+    /// FIFO of in-flight `(timestamp_ns, surface_tag)` submitted to hardware NVDEC.
+    pending: Vec<(i64, u64)>,
+    /// Frames harvested while retrying a busy submit, awaiting pickup by `poll_decoded`.
+    ready: Vec<(u64, DecodedFrame)>,
+    /// Recycled `DecodedFrame` buffers to avoid 3 MiB allocations on every 1080p frame.
+    recycle: Vec<DecodedFrame>,
     /// Pictures ready at the same time as a newer one (dropped so the newest is kept).
     pub(crate) dropped: u64,
     timeout_logs: u8,
@@ -263,27 +269,7 @@ fn parse_vp9_dims(data: &[u8]) -> Option<(u32, u32)> {
     (w > 0 && h > 0).then_some((w, h))
 }
 
-#[inline]
-unsafe fn deinterleave_uv_row(src: *const u8, dst_u: *mut u8, dst_v: *mut u8, pairs: usize) {
-    let mut i = 0usize;
-    #[cfg(target_arch = "aarch64")]
-    {
-        use core::arch::aarch64::{vld2q_u8, vst1q_u8};
-        while i + 16 <= pairs {
-            let v = vld2q_u8(src.add(i * 2));
-            vst1q_u8(dst_u.add(i), v.0);
-            vst1q_u8(dst_v.add(i), v.1);
-            i += 16;
-        }
-    }
-    while i < pairs {
-        *dst_u.add(i) = *src.add(i * 2);
-        *dst_v.add(i) = *src.add(i * 2 + 1);
-        i += 1;
-    }
-}
-
-/// Converts pitch-linear NV12 planes to a tight planar YUV 4:2:0 [`DecodedFrame`].
+/// Copies pitch-linear NV12 planes into a semi-planar NV12 [`DecodedFrame`], reusing `reuse` buffers.
 unsafe fn nv12_to_decoded_frame(
     width: u32,
     height: u32,
@@ -291,17 +277,30 @@ unsafe fn nv12_to_decoded_frame(
     uv_ptr: *const u8,
     y_pitch: usize,
     uv_pitch: usize,
+    reuse: Option<DecodedFrame>,
 ) -> Option<DecodedFrame> {
     let (w, h) = (width as usize, height as usize);
     if w == 0 || h == 0 || y_ptr.is_null() || uv_ptr.is_null() || y_pitch < w {
         return None;
     }
     let (cw, ch) = (w.div_ceil(2), h.div_ceil(2));
-    if uv_pitch < cw * 2 {
+    let uv_bytes = cw * 2;
+    if uv_pitch < uv_bytes {
         return None;
     }
 
-    let mut luma = Vec::with_capacity(w * h);
+    let (mut luma, mut uv, cb, cr) = match reuse {
+        Some(mut f) => {
+            f.luma.clear();
+            f.uv.clear();
+            f.cb.clear();
+            f.cr.clear();
+            (f.luma, f.uv, f.cb, f.cr)
+        }
+        None => (Vec::new(), Vec::new(), Vec::new(), Vec::new()),
+    };
+
+    luma.reserve(w * h);
     let luma_dst = luma.as_mut_ptr();
     if y_pitch == w {
         core::ptr::copy_nonoverlapping(y_ptr, luma_dst, w * h);
@@ -312,19 +311,16 @@ unsafe fn nv12_to_decoded_frame(
     }
     luma.set_len(w * h);
 
-    let mut cb = Vec::with_capacity(cw * ch);
-    let mut cr = Vec::with_capacity(cw * ch);
-    let u_dst = cb.as_mut_ptr();
-    let v_dst = cr.as_mut_ptr();
-    if uv_pitch == cw * 2 {
-        deinterleave_uv_row(uv_ptr, u_dst, v_dst, cw * ch);
+    uv.reserve(uv_bytes * ch);
+    let uv_dst = uv.as_mut_ptr();
+    if uv_pitch == uv_bytes {
+        core::ptr::copy_nonoverlapping(uv_ptr, uv_dst, uv_bytes * ch);
     } else {
         for cy in 0..ch {
-            deinterleave_uv_row(uv_ptr.add(cy * uv_pitch), u_dst.add(cy * cw), v_dst.add(cy * cw), cw);
+            core::ptr::copy_nonoverlapping(uv_ptr.add(cy * uv_pitch), uv_dst.add(cy * uv_bytes), uv_bytes);
         }
     }
-    cb.set_len(cw * ch);
-    cr.set_len(cw * ch);
+    uv.set_len(uv_bytes * ch);
 
     Some(DecodedFrame {
         width,
@@ -333,48 +329,9 @@ unsafe fn nv12_to_decoded_frame(
         luma_stride: w as u32,
         cb,
         cr,
-        chroma_stride: cw as u32,
+        uv,
+        chroma_stride: uv_bytes as u32,
     })
-}
-
-unsafe fn receive_one(dec: &mut VideoDecoder) -> Result<Option<DecodedFrame>, u32> {
-    let mut frame = VideoFrame::default();
-    // Always pass timeout_ns = 0: libounce's eventWait path arms GSV sync without re-checking
-    // whether hardware already signaled, causing full-timeout stalls on fast decodes.
-    let rc = videoDecoderGetFrame(dec, &mut frame, 0);
-    if rc == KERNEL_TIMED_OUT || rc == VIDDEC_RESULT_NO_IMAGE {
-        return Ok(None);
-    }
-    if rc != 0 {
-        return Err(rc);
-    }
-    let pic = nv12_to_decoded_frame(
-        frame.width,
-        frame.height,
-        frame.planes[0],
-        frame.planes[1],
-        frame.pitches[0] as usize,
-        frame.pitches[1] as usize,
-    );
-    videoDecoderReleaseFrame(dec, &mut frame);
-    pic.map(Some).ok_or(1)
-}
-
-unsafe fn receive_poll(dec: &mut VideoDecoder, max_wait_ns: u64) -> Result<Option<DecodedFrame>, u32> {
-    let first = receive_one(dec)?;
-    if first.is_some() || max_wait_ns == 0 {
-        return Ok(first);
-    }
-    let start = now_ns();
-    loop {
-        svcSleepThread(POLL_SLEEP_NS);
-        if let Some(frame) = receive_one(dec)? {
-            return Ok(Some(frame));
-        }
-        if now_ns().saturating_sub(start) >= max_wait_ns {
-            return Ok(None);
-        }
-    }
 }
 
 impl Viddec {
@@ -384,20 +341,79 @@ impl Viddec {
             service_failed: false,
             active: None,
             next_ts_ns: 1_000_000,
+            pending: Vec::new(),
+            ready: Vec::new(),
+            recycle: Vec::new(),
             dropped: 0,
             timeout_logs: 0,
         }
     }
 
-    /// Decodes one complete compressed frame in hardware. `Ok(None)` when no output picture is ready yet.
+    pub(crate) fn recycle_frame(&mut self, mut frame: DecodedFrame) {
+        if self.recycle.len() < 4 && (frame.luma.capacity() > 0 || frame.uv.capacity() > 0) {
+            frame.luma.clear();
+            frame.uv.clear();
+            frame.cb.clear();
+            frame.cr.clear();
+            self.recycle.push(frame);
+        }
+    }
+
+    /// Tries to dequeue one ready NV12 frame without blocking (`timeout_ns = 0`).
+    ///
+    /// # Safety
+    /// Caller holds the shim lock and NVDRV service lock, and `self.active` is valid.
+    unsafe fn receive_one_nv12(&mut self) -> Result<Option<(u64, DecodedFrame)>, u32> {
+        loop {
+            let Some(act) = self.active.as_mut() else {
+                return Ok(None);
+            };
+            let mut frame = VideoFrame::default();
+            // Always pass timeout_ns = 0: libounce's eventWait path arms GSV sync without
+            // re-checking whether hardware already signaled, causing full-timeout stalls.
+            let rc = videoDecoderGetFrame(&mut *act.dec, &mut frame, 0);
+            if rc == KERNEL_TIMED_OUT || rc == VIDDEC_RESULT_NO_IMAGE {
+                return Ok(None);
+            }
+            if rc != 0 {
+                return Err(rc);
+            }
+            let tag = match self.pending.iter().position(|&(t, _)| t == frame.timestamp_ns) {
+                Some(idx) => {
+                    let (_, tag) = self.pending[idx];
+                    self.pending.drain(..=idx);
+                    tag
+                }
+                None => {
+                    videoDecoderReleaseFrame(&mut *act.dec, &mut frame);
+                    continue;
+                }
+            };
+            let reuse = self.recycle.pop();
+            let pic = nv12_to_decoded_frame(
+                frame.width,
+                frame.height,
+                frame.planes[0],
+                frame.planes[1],
+                frame.pitches[0] as usize,
+                frame.pitches[1] as usize,
+                reuse,
+            );
+            videoDecoderReleaseFrame(&mut *act.dec, &mut frame);
+            return pic.map(|p| Some((tag, p))).ok_or(1);
+        }
+    }
+
+    /// Submits one compressed frame for pipelined hardware decode without waiting for it to finish.
     ///
     /// # Safety
     /// Shim lock and the lock of the service held.
-    pub(crate) unsafe fn decode(
+    pub(crate) unsafe fn submit_decode(
         &mut self,
         codec: Codec,
         data: &[u8],
-    ) -> Result<Option<DecodedFrame>, DecodeError> {
+        tag: u64,
+    ) -> Result<Option<(u64, DecodedFrame)>, DecodeError> {
         if data.is_empty() || data.len() > (i32::MAX as usize) {
             return Err(DecodeError::Failed(-1));
         }
@@ -441,6 +457,8 @@ impl Viddec {
             if let Some(mut old) = self.active.take() {
                 videoDecoderClose(&mut *old.dec);
             }
+            self.pending.clear();
+            self.ready.clear();
             let (cfg_ptr, cfg_size) = match &h264_headers {
                 Some(hdr) if !hdr.codec_config.is_empty() => {
                     (hdr.codec_config.as_ptr().cast::<c_void>(), hdr.codec_config.len())
@@ -479,24 +497,23 @@ impl Viddec {
             self.active = Some(ActiveDecoder { codec, width: w, height: h, dec });
         }
 
-        let Some(act) = self.active.as_mut() else {
-            return Err(DecodeError::Failed(-1));
-        };
         let ts = self.next_ts_ns;
         self.next_ts_ns += 1_000_000;
 
-        let mut out: Option<DecodedFrame> = None;
-        let mut rc = videoDecoderSubmit(&mut *act.dec, data.as_ptr().cast(), data.len(), ts, false, 0);
+        let submit_once = |active: &mut Option<ActiveDecoder>| -> u32 {
+            let Some(act) = active.as_mut() else {
+                return 1;
+            };
+            videoDecoderSubmit(&mut *act.dec, data.as_ptr().cast(), data.len(), ts, false, 0)
+        };
+        let mut rc = submit_once(&mut self.active);
         if rc == KERNEL_TIMED_OUT || rc == VIDDEC_RESULT_SUBMIT_BUSY {
             let submit_start = now_ns();
             loop {
-                while let Ok(Some(f)) = receive_one(&mut act.dec) {
-                    if out.is_some() {
-                        self.dropped += 1;
-                    }
-                    out = Some(f);
+                while let Ok(Some(item)) = self.receive_one_nv12() {
+                    self.ready.push(item);
                 }
-                rc = videoDecoderSubmit(&mut *act.dec, data.as_ptr().cast(), data.len(), ts, false, 0);
+                rc = submit_once(&mut self.active);
                 if (rc != KERNEL_TIMED_OUT && rc != VIDDEC_RESULT_SUBMIT_BUSY)
                     || now_ns().saturating_sub(submit_start) >= SUBMIT_TIMEOUT_NS
                 {
@@ -510,31 +527,74 @@ impl Viddec {
         }
 
         let hidden = codec == Codec::Vp9 && vp9_is_hidden(data);
-        let wait_ns = if hidden { 0 } else { FRAME_TIMEOUT_NS };
-        match receive_poll(&mut act.dec, wait_ns) {
-            Ok(Some(f)) => {
-                if out.is_some() {
-                    self.dropped += 1;
-                }
-                out = Some(f);
-                while let Ok(Some(newer)) = receive_one(&mut act.dec) {
-                    self.dropped += 1;
-                    out = Some(newer);
-                }
-            }
-            Ok(None) => {
-                if !hidden && out.is_none() && self.timeout_logs < 8 {
-                    self.timeout_logs += 1;
-                    crate::shims::core::log_rust_locked(format_args!(
-                        "[nvdrv] viddec {}: timed out after {} us (len={}, b0={:#04x})",
-                        codec_name(codec),
-                        wait_ns / 1000,
-                        data.len(),
-                        data[0]
-                    ));
-                }
-            }
+        if tag != 0 && !hidden {
+            self.pending.push((ts, tag));
+        }
+        Ok(if self.ready.is_empty() { None } else { Some(self.ready.remove(0)) })
+    }
+
+    /// Polls one completed NV12 frame. When `wait` is `true`, polls up to [`FRAME_TIMEOUT_NS`].
+    ///
+    /// # Safety
+    /// Shim lock and the lock of the service held.
+    pub(crate) unsafe fn poll_decoded(&mut self, wait: bool) -> Result<Option<(u64, DecodedFrame)>, DecodeError> {
+        if !self.ready.is_empty() {
+            return Ok(Some(self.ready.remove(0)));
+        }
+        if self.pending.is_empty() || self.active.is_none() {
+            return Ok(None);
+        }
+        match self.receive_one_nv12() {
+            Ok(Some(item)) => return Ok(Some(item)),
+            Ok(None) if !wait => return Ok(None),
+            Ok(None) => {}
             Err(e) => return Err(DecodeError::Failed(e as i32)),
+        }
+        let start = now_ns();
+        loop {
+            svcSleepThread(POLL_SLEEP_NS);
+            match self.receive_one_nv12() {
+                Ok(Some(item)) => return Ok(Some(item)),
+                Ok(None) => {
+                    if now_ns().saturating_sub(start) >= FRAME_TIMEOUT_NS {
+                        if self.timeout_logs < 8 {
+                            self.timeout_logs += 1;
+                            crate::shims::core::log_rust_locked(format_args!(
+                                "[nvdrv] viddec: poll timed out after {} us (pending={})",
+                                FRAME_TIMEOUT_NS / 1000,
+                                self.pending.len()
+                            ));
+                        }
+                        return Ok(None);
+                    }
+                }
+                Err(e) => return Err(DecodeError::Failed(e as i32)),
+            }
+        }
+    }
+
+    /// Synchronous helper: submits one compressed frame and waits for one output picture if any.
+    ///
+    /// # Safety
+    /// Shim lock and the lock of the service held.
+    pub(crate) unsafe fn decode(
+        &mut self,
+        codec: Codec,
+        data: &[u8],
+    ) -> Result<Option<DecodedFrame>, DecodeError> {
+        let mut out = self.submit_decode(codec, data, 1)?.map(|(_, f)| f);
+        let hidden = codec == Codec::Vp9 && vp9_is_hidden(data);
+        if hidden {
+            return Ok(out);
+        }
+        if out.is_none() {
+            out = self.poll_decoded(true)?.map(|(_, f)| f);
+        }
+        while let Ok(Some((_, newer))) = self.poll_decoded(false) {
+            self.dropped += 1;
+            if let Some(old) = out.replace(newer) {
+                self.recycle_frame(old);
+            }
         }
         Ok(out)
     }
@@ -621,49 +681,28 @@ mod tests {
             100, 200, 101, 201, 99, 99, 99, 99,
             110, 210, 111, 211, 99, 99, 99, 99,
         ];
-        let f = unsafe { nv12_to_decoded_frame(3, 3, y.as_ptr(), uv.as_ptr(), 8, 8) }.unwrap();
-        assert_eq!((f.width, f.height, f.luma_stride, f.chroma_stride), (3, 3, 3, 2));
+        let f = unsafe { nv12_to_decoded_frame(3, 3, y.as_ptr(), uv.as_ptr(), 8, 8, None) }.unwrap();
+        assert_eq!((f.width, f.height, f.luma_stride, f.chroma_stride), (3, 3, 3, 4));
         assert_eq!(f.luma, [10, 11, 12, 20, 21, 22, 30, 31, 32]);
-        assert_eq!(f.cb, [100, 101, 110, 111]);
-        assert_eq!(f.cr, [200, 201, 210, 211]);
+        assert!(f.cb.is_empty());
+        assert!(f.cr.is_empty());
+        assert_eq!(f.uv, [100, 200, 101, 201, 110, 210, 111, 211]);
 
-        // Tight pitch and >= 34 width (exercises both the 16-pair NEON path on aarch64 and odd tail).
-        let (w, h) = (38usize, 4usize);
-        let cw = w / 2; // 19 pairs -> 16 SIMD + 3 scalar
-        let ch = h / 2;
-        let y_tight: Vec<u8> = (0..(w * h)).map(|i| (i & 0xFF) as u8).collect();
-        let mut uv_tight = Vec::with_capacity(cw * 2 * ch);
-        let mut expected_u = Vec::with_capacity(cw * ch);
-        let mut expected_v = Vec::with_capacity(cw * ch);
-        for i in 0..(cw * ch) {
-            let u = ((i * 3) & 0xFF) as u8;
-            let v = ((255 - i * 5) & 0xFF) as u8;
-            uv_tight.push(u);
-            uv_tight.push(v);
-            expected_u.push(u);
-            expected_v.push(v);
-        }
-        let f2 = unsafe { nv12_to_decoded_frame(w as u32, h as u32, y_tight.as_ptr(), uv_tight.as_ptr(), w, cw * 2) }
-            .unwrap();
-        assert_eq!(f2.luma, y_tight);
-        assert_eq!(f2.cb, expected_u);
-        assert_eq!(f2.cr, expected_v);
-
-        // Padded pitch at >= 34 width (35x2 -> cw=18, 16 SIMD + 2 scalar per row).
-        let (pw, ph) = (35usize, 2usize);
-        let pcw = pw.div_ceil(2);
-        let y_padded: Vec<u8> = (0..(64 * ph)).map(|i| (i & 0xFF) as u8).collect();
-        let uv_padded: Vec<u8> = (0..64).map(|i| ((i + 10) & 0xFF) as u8).collect();
-        let f3 = unsafe {
-            nv12_to_decoded_frame(pw as u32, ph as u32, y_padded.as_ptr(), uv_padded.as_ptr(), 64, 64)
-        }
-        .unwrap();
-        assert_eq!(&f3.luma[..pw], &y_padded[..pw]);
-        assert_eq!(&f3.luma[pw..], &y_padded[64..64 + pw]);
-        for i in 0..pcw {
-            assert_eq!(f3.cb[i], uv_padded[i * 2]);
-            assert_eq!(f3.cr[i], uv_padded[i * 2 + 1]);
-        }
+        // Tight pitch + buffer recycling.
+        let mut vd = Viddec::new();
+        let cap_y = f.luma.capacity();
+        let cap_uv = f.uv.capacity();
+        vd.recycle_frame(f);
+        assert_eq!(vd.recycle.len(), 1);
+        let reuse = vd.recycle.pop();
+        let (w, h) = (4usize, 2usize);
+        let y2: Vec<u8> = (0..(w * h)).map(|i| i as u8).collect();
+        let uv2 = [1u8, 2, 3, 4];
+        let f2 = unsafe { nv12_to_decoded_frame(w as u32, h as u32, y2.as_ptr(), uv2.as_ptr(), w, w, reuse) }.unwrap();
+        assert!(f2.luma.capacity() >= cap_y);
+        assert!(f2.uv.capacity() >= cap_uv);
+        assert_eq!(f2.luma, y2);
+        assert_eq!(f2.uv, uv2);
     }
 
     #[test]

@@ -54,6 +54,28 @@ fn log_once(logged: &mut Vec<&'static str>, host: &mut dyn EngineHost, msg: &'st
     }
 }
 
+fn ensure_frame_ready(host: &mut dyn EngineHost, frames: &mut FrameStore, luma_iova: u64) {
+    while let Ok(Some((tag, frame))) = host.poll_decoded(false) {
+        if tag != 0 {
+            if let Some(old) = frames.insert(tag, frame) {
+                host.recycle_frame(old);
+            }
+        }
+    }
+    while frames.get(luma_iova).is_none() {
+        match host.poll_decoded(true) {
+            Ok(Some((tag, frame))) => {
+                if tag != 0 {
+                    if let Some(old) = frames.insert(tag, frame) {
+                        host.recycle_frame(old);
+                    }
+                }
+            }
+            _ => break,
+        }
+    }
+}
+
 impl Vic {
     fn reg(&self, method: u32) -> u32 {
         self.regs.get(method as usize).copied().unwrap_or(0)
@@ -91,7 +113,7 @@ impl Vic {
         }
     }
 
-    fn run(&mut self, cfg: &Config, host: &mut dyn EngineHost, frames: &FrameStore) -> Result<(), &'static str> {
+    fn run(&mut self, cfg: &Config, host: &mut dyn EngineHost, frames: &mut FrameStore) -> Result<(), &'static str> {
         let o = &cfg.out;
         let (w, h) = (o.width as usize + 1, o.height as usize + 1);
         if w > io::MAX_SIDE || h > io::MAX_SIDE || w * h > io::MAX_PIXELS {
@@ -111,6 +133,16 @@ impl Vic {
             let idx = cfg.slots.iter().position(|s| s.enable).unwrap_or(0);
             let s = &cfg.slots[idx];
             let offsets = self.offsets(surface_reg(idx, 0, 0));
+            let luma_iova = (offsets[0] as u64) << 8;
+            ensure_frame_ready(host, frames, luma_iova);
+            if let Some(f) = frames.get(luma_iova) {
+                if let Some(nv12_res) = io::validate_nv12_frame(f) {
+                    let nv12 = nv12_res?;
+                    if let Some(res) = fast::try_run_nv12(host, cfg, idx, &nv12, out_offsets, &mut self.work) {
+                        return res;
+                    }
+                }
+            }
             match io::read_source(host, frames, s, offsets, &mut self.input) {
                 Ok(src) => {
                     if let Source::Yuv(ref yuv) = src {
@@ -161,6 +193,7 @@ impl Vic {
                 log_once(&mut self.logged, host, "more than one slot is enabled, drawn in order without blending");
             }
             let offsets = self.offsets(surface_reg(i, 0, 0));
+            ensure_frame_ready(host, frames, (offsets[0] as u64) << 8);
             let src = match io::read_source(host, frames, s, offsets, &mut self.input) {
                 Ok(p) => p,
                 Err(e) => {

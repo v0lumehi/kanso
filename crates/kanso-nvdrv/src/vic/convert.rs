@@ -119,13 +119,45 @@ pub(crate) fn lerp(a: u8, b: u8, f: u32) -> u32 {
     a as u32 * (256 - f) + b as u32 * f
 }
 
-/// Vertical or horizontal 1D linear interpolation across equal-length slices (`fy` in 0..256).
+/// Vertical or horizontal 1D linear interpolation across equal-length slices (`fy` in 0..=256).
 #[inline]
 pub(crate) fn lerp_row_u16(dst: &mut [u8], r0: &[u8], r1: &[u8], fy: u32) {
+    let n = dst.len().min(r0.len()).min(r1.len());
+    if fy == 0 {
+        dst[..n].copy_from_slice(&r0[..n]);
+        return;
+    }
+    if fy >= 256 {
+        dst[..n].copy_from_slice(&r1[..n]);
+        return;
+    }
+    let mut i = 0usize;
+    #[cfg(target_arch = "aarch64")]
+    // SAFETY: `i + 16 <= n` guarantees 16 readable/writable bytes in `r0`, `r1`, and `dst`.
+    unsafe {
+        use core::arch::aarch64::{
+            vcombine_u8, vdup_n_u8, vget_high_u8, vget_low_u8, vld1q_u8, vmlal_u8, vmull_u8,
+            vrshrn_n_u16, vst1q_u8,
+        };
+        let fy8 = vdup_n_u8(fy as u8);
+        let inv8 = vdup_n_u8((256 - fy) as u8);
+        let rp0 = r0.as_ptr();
+        let rp1 = r1.as_ptr();
+        let dp = dst.as_mut_ptr();
+        while i + 16 <= n {
+            let a = vld1q_u8(rp0.add(i));
+            let b = vld1q_u8(rp1.add(i));
+            let lo = vrshrn_n_u16::<8>(vmlal_u8(vmull_u8(vget_low_u8(a), inv8), vget_low_u8(b), fy8));
+            let hi = vrshrn_n_u16::<8>(vmlal_u8(vmull_u8(vget_high_u8(a), inv8), vget_high_u8(b), fy8));
+            vst1q_u8(dp.add(i), vcombine_u8(lo, hi));
+            i += 16;
+        }
+    }
     let fy16 = fy as u16;
     let inv = 256u16 - fy16;
-    for ((d, &a), &b) in dst.iter_mut().zip(r0).zip(r1) {
-        *d = ((a as u16 * inv + b as u16 * fy16 + 128) >> 8) as u8;
+    while i < n {
+        dst[i] = ((r0[i] as u16 * inv + r1[i] as u16 * fy16 + 128) >> 8) as u8;
+        i += 1;
     }
 }
 
@@ -293,4 +325,26 @@ fn copy_1to1(
         }
     }
     written
+}
+
+#[cfg(test)]
+mod tests {
+    use super::lerp_row_u16;
+
+    #[test]
+    fn lerp_row_matches_scalar_across_weights_and_lengths() {
+        let a: Vec<u8> = (0..65).map(|i| ((i * 37 + 13) & 0xFF) as u8).collect();
+        let b: Vec<u8> = (0..65).map(|i| ((255 - i * 29 + 7) & 0xFF) as u8).collect();
+        for len in [1usize, 15, 16, 17, 31, 32, 33, 64, 65] {
+            let mut dst = vec![0u8; len];
+            for fy in 0..=256u32 {
+                lerp_row_u16(&mut dst, &a[..len], &b[..len], fy);
+                let inv = 256 - fy;
+                for i in 0..len {
+                    let expected = ((a[i] as u32 * inv + b[i] as u32 * fy + 128) >> 8) as u8;
+                    assert_eq!(dst[i], expected, "len={len} fy={fy} i={i}");
+                }
+            }
+        }
+    }
 }

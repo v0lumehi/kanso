@@ -25,8 +25,22 @@ pub trait EngineHost {
     fn read(&mut self, iova: u64, out: &mut [u8]) -> bool;
     /// Writes `data` at the device address `iova`. `false` when it is not mapped.
     fn write(&mut self, iova: u64, data: &[u8]) -> bool;
+    /// Optional zero-copy write into mapped guest memory at `iova` for `len` bytes.
+    fn write_in_place(&mut self, _iova: u64, _len: usize, _fill: &mut dyn FnMut(&mut [u8])) -> Option<bool> {
+        None
+    }
     /// Decodes one frame (see [`crate::video`]).
     fn decode(&mut self, codec: Codec, data: &[u8]) -> Result<Option<DecodedFrame>, DecodeError>;
+    /// Submits one frame with an associated `tag` for optional pipelined decoding.
+    fn submit_decode(&mut self, codec: Codec, data: &[u8], tag: u64) -> Result<Option<(u64, DecodedFrame)>, DecodeError> {
+        self.decode(codec, data).map(|opt| opt.map(|f| (tag, f)))
+    }
+    /// Polls one completed `(tag, frame)` from pipelined decoding.
+    fn poll_decoded(&mut self, _wait: bool) -> Result<Option<(u64, DecodedFrame)>, DecodeError> {
+        Ok(None)
+    }
+    /// Returns an evicted or replaced [`DecodedFrame`] so its allocations can be reused.
+    fn recycle_frame(&mut self, _frame: DecodedFrame) {}
     /// Writes one line to the log.
     fn log(&mut self, args: fmt::Arguments<'_>);
     /// `true` when the trace of the service is on.
@@ -71,20 +85,20 @@ impl FrameStore {
         Self { frames: Vec::new(), clock: 0 }
     }
 
-    /// Keeps `frame` as the content of the surface whose luma plane is at `luma_iova` (replaces an older frame
-    /// of the same surface).
-    pub fn insert(&mut self, luma_iova: u64, frame: DecodedFrame) {
+    /// Keeps `frame` as the content of the surface whose luma plane is at `luma_iova`, returning any
+    /// replaced or evicted frame so its backing buffers can be recycled.
+    pub fn insert(&mut self, luma_iova: u64, frame: DecodedFrame) -> Option<DecodedFrame> {
         self.clock += 1;
         if let Some(slot) = self.frames.iter_mut().find(|f| f.0 == luma_iova) {
-            *slot = (luma_iova, self.clock, frame);
-            return;
+            slot.1 = self.clock;
+            return Some(core::mem::replace(&mut slot.2, frame));
         }
-        if self.frames.len() >= FRAME_STORE_CAP {
-            if let Some(oldest) = self.frames.iter().enumerate().min_by_key(|(_, f)| f.1).map(|(i, _)| i) {
-                self.frames.swap_remove(oldest);
-            }
-        }
+        let oldest = (self.frames.len() >= FRAME_STORE_CAP)
+            .then(|| self.frames.iter().enumerate().min_by_key(|(_, f)| f.1).map(|(i, _)| i))
+            .flatten();
+        let evicted = oldest.map(|i| self.frames.swap_remove(i).2);
         self.frames.push((luma_iova, self.clock, frame));
+        evicted
     }
 
     /// The frame of the surface whose luma plane is at `luma_iova`.

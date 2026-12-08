@@ -21,6 +21,11 @@ pub trait NvPlatform {
     fn read(&self, addr: u64, out: &mut [u8]) -> bool;
     /// Writes `data` at `addr`. `false` when the range is not writable memory.
     fn write(&mut self, addr: u64, data: &[u8]) -> bool;
+    /// Optional zero-copy write into verified writable process memory at `addr` for `len` bytes.
+    /// Returns `None` if unsupported (callers fall back to [`NvPlatform::write`]).
+    fn write_in_place(&mut self, _addr: u64, _len: usize, _fill: &mut dyn FnMut(&mut [u8])) -> Option<bool> {
+        None
+    }
     /// Memory of the platform for a buffer that the game allocated without its own memory (nvmap alloc with
     /// address 0). Zeroed. `None` when there is no memory.
     fn alloc(&mut self, size: u64, align: u64) -> Option<u64>;
@@ -39,6 +44,18 @@ pub trait NvPlatform {
     fn close_handle(&mut self, handle: u32);
     /// Decodes one frame of compressed video. See [`crate::video`].
     fn decode(&mut self, codec: Codec, data: &[u8]) -> Result<Option<DecodedFrame>, DecodeError>;
+    /// Submits one compressed frame with an associated surface `tag` for optional pipelined decoding.
+    /// Returns an immediately finished `(tag, frame)` pair if available; defaults to synchronous [`Self::decode`].
+    fn submit_decode(&mut self, codec: Codec, data: &[u8], tag: u64) -> Result<Option<(u64, DecodedFrame)>, DecodeError> {
+        self.decode(codec, data).map(|opt| opt.map(|f| (tag, f)))
+    }
+    /// Retrieves one finished `(tag, frame)` from pipelined decoding. When `wait` is `true`, blocks until
+    /// one frame is ready or times out.
+    fn poll_decoded(&mut self, _wait: bool) -> Result<Option<(u64, DecodedFrame)>, DecodeError> {
+        Ok(None)
+    }
+    /// Returns an evicted or replaced [`DecodedFrame`] so the decoder can reuse its backing buffers.
+    fn recycle_frame(&mut self, _frame: DecodedFrame) {}
     /// Writes one line to the log of the loader.
     fn log(&mut self, args: fmt::Arguments<'_>);
     /// `true` when the trace of the service is on (flag file of the loader): then the service logs each

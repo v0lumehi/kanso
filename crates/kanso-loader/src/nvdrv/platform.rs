@@ -152,11 +152,17 @@ pub(crate) struct LoaderPlatform {
     pub(crate) viddec: Viddec,
     /// Time of the hardware decode calls (a measurement for the log).
     decode_time: kanso_nvdrv::engine::Timing,
+    /// Accumulated `poll_decoded` wait/copy time charged to the next `submit_decode` window entry.
+    pending_viddec_ns: u64,
 }
 
 impl LoaderPlatform {
     pub(crate) const fn new() -> Self {
-        Self { viddec: Viddec::new(), decode_time: kanso_nvdrv::engine::Timing::new() }
+        Self {
+            viddec: Viddec::new(),
+            decode_time: kanso_nvdrv::engine::Timing::new(),
+            pending_viddec_ns: 0,
+        }
     }
 }
 
@@ -181,6 +187,21 @@ impl NvPlatform for LoaderPlatform {
             core::ptr::copy_nonoverlapping(data.as_ptr(), addr as usize as *mut u8, data.len());
         }
         true
+    }
+
+    fn write_in_place(&mut self, addr: u64, len: usize, fill: &mut dyn FnMut(&mut [u8])) -> Option<bool> {
+        unsafe {
+            step(format_args!("write_in_place 0x{addr:x} +0x{len:x}"));
+            if len == 0 {
+                return Some(true);
+            }
+            if !range_has(addr, len as u64, PERM_W) {
+                return Some(false);
+            }
+            let dst = core::slice::from_raw_parts_mut(addr as usize as *mut u8, len);
+            fill(dst);
+        }
+        Some(true)
     }
 
     fn alloc(&mut self, size: u64, align: u64) -> Option<u64> {
@@ -289,6 +310,67 @@ impl NvPlatform for LoaderPlatform {
             }
         }
         r
+    }
+
+    fn submit_decode(&mut self, codec: Codec, data: &[u8], tag: u64) -> Result<Option<(u64, DecodedFrame)>, DecodeError> {
+        if unsafe { no_decode() } {
+            return Ok(None);
+        }
+        let t0 = self.now_ns();
+        let r = unsafe { self.viddec.submit_decode(codec, data, tag) };
+        let dt = self.now_ns().saturating_sub(t0);
+        let total = self.pending_viddec_ns.saturating_add(dt);
+        self.pending_viddec_ns = 0;
+        if let Some(w) = self.decode_time.add(total) {
+            crate::shims::core::log_rust_locked(format_args!(
+                "[nvdrv] time of the last {} viddec calls: average {} us, longest {} us",
+                w.runs, w.avg_us, w.max_us
+            ));
+        }
+        if self.trace() {
+            let us = dt / 1000;
+            match &r {
+                Ok(Some((_, f))) => crate::shims::core::log_rust_locked(format_args!(
+                    "[nvdrv] submit {} {} bytes -> drained {}x{} in {} us",
+                    codec_name(codec),
+                    data.len(),
+                    f.width,
+                    f.height,
+                    us
+                )),
+                Ok(None) => crate::shims::core::log_rust_locked(format_args!(
+                    "[nvdrv] submit {} {} bytes queued in {} us",
+                    codec_name(codec),
+                    data.len(),
+                    us
+                )),
+                Err(e) => crate::shims::core::log_rust_locked(format_args!(
+                    "[nvdrv] submit {} {} bytes -> {:?} in {} us",
+                    codec_name(codec),
+                    data.len(),
+                    e,
+                    us
+                )),
+            }
+        }
+        r
+    }
+
+    fn poll_decoded(&mut self, wait: bool) -> Result<Option<(u64, DecodedFrame)>, DecodeError> {
+        if unsafe { no_decode() } {
+            return Ok(None);
+        }
+        let t0 = self.now_ns();
+        let r = unsafe { self.viddec.poll_decoded(wait) };
+        let dt = self.now_ns().saturating_sub(t0);
+        if r.as_ref().is_ok_and(|o| o.is_some()) || wait {
+            self.pending_viddec_ns = self.pending_viddec_ns.saturating_add(dt);
+        }
+        r
+    }
+
+    fn recycle_frame(&mut self, frame: DecodedFrame) {
+        self.viddec.recycle_frame(frame);
     }
 
     fn log(&mut self, args: fmt::Arguments<'_>) {
