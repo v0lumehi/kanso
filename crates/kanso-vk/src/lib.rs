@@ -28,6 +28,7 @@ pub mod pipe_gaps;
 pub mod retire;
 pub mod shaders;
 pub mod spv;
+pub mod spv_nonuniform;
 pub mod toast;
 pub mod trace;
 pub mod trace_ds;

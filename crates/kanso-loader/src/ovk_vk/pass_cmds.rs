@@ -990,22 +990,48 @@ unsafe fn pass_create_big(
     ctx.r
 }
 
+/// The shader modules that got the `NonUniform` decoration, and the access chains in them.
+static NONUNIFORM_MODULES: AtomicU32 = AtomicU32::new(0);
+static NONUNIFORM_CHAINS: AtomicU32 = AtomicU32::new(0);
+
 unsafe extern "C" fn pass_vkCreateShaderModule(
     d: VkDevice,
     ci: *const VkShaderModuleCreateInfo,
     _a: *const VkAllocationCallbacks,
     o: *mut VkShaderModule,
 ) -> VkResult {
-    let r = pass_create_big(d, ci as *const c_void, o as *mut c_void, false);
-    if r == VK_SUCCESS
-        && !ci.is_null()
-        && !o.is_null()
-        && !(*ci).pCode.is_null()
-        && (*ci).codeSize >= 4
-    {
-        let words = core::slice::from_raw_parts((*ci).pCode, (*ci).codeSize / 4);
-        trace_create_shader(*o, words);
+    if ci.is_null() || o.is_null() || (*ci).pCode.is_null() || (*ci).codeSize < 4 {
+        return pass_create_big(d, ci as *const c_void, o as *mut c_void, false);
     }
+    // The shim lock is held from here: the decorated copy of the module is heap memory.
+    let g = kanso_shims_tls_enter();
+    let game_words = core::slice::from_raw_parts((*ci).pCode, (*ci).codeSize / 4);
+    // A game can select a buffer block of an array with an index of the vertex and leave out the
+    // decoration that the host's driver needs for that. See `kanso_vk::spv_nonuniform`.
+    let patch = kanso_vk::spv_nonuniform::decorate_non_uniform_block_arrays(game_words);
+    let r = match &patch {
+        Some(p) => {
+            let mut lci = *ci;
+            lci.pCode = p.words.as_ptr();
+            lci.codeSize = p.words.len() * 4;
+            let r = pass_create_big(d, &lci as *const _ as *const c_void, o as *mut c_void, false);
+            let n = NONUNIFORM_MODULES.fetch_add(1, Ordering::Relaxed) + 1;
+            let chains = NONUNIFORM_CHAINS.fetch_add(p.chains, Ordering::Relaxed) + p.chains;
+            if n <= 4 || n.is_power_of_two() || r != VK_SUCCESS {
+                log_rust_locked(format_args!(
+                    "[vk-pass] shader module #{n} with the NonUniform decoration: {} access chains into an array of buffer blocks ({chains} in all) rc={r}",
+                    p.chains
+                ));
+            }
+            r
+        }
+        None => pass_create_big(d, ci as *const c_void, o as *mut c_void, false),
+    };
+    if r == VK_SUCCESS {
+        trace_create_shader(*o, patch.as_ref().map_or(game_words, |p| &p.words));
+    }
+    drop(patch);
+    kanso_shims_tls_exit(g);
     r
 }
 
