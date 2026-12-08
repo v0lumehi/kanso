@@ -135,6 +135,9 @@ pub const fn svc_entry(n: u32) -> SvcEntry {
         // Kanso process whenever the Vulkan driver maps memory. Mario Kart World makes it at start; refused,
         // its run ended 0.4 s later (run 2026-12-08-mkw1).
         0x80 => (Allowed, Loader("libounce services/gsv.c before it registers memory with the GPU")),
+        // ClearEvent: libounce's VI2 code (`switch2/services/vi2.c`, `_vi2DrainSignaled`) clears its kernel event
+        // before each drain of the vsync notifications. Events of the loader are answered by the dispatcher arm.
+        0x12 => (Allowed, Loader("libounce switch2/services/vi2.c clears its vsync event")),
 
         // --- Allowed, unchecked: no run shows the call; refusing it could break a game that runs. ---
         0x02 => (Allowed, Unchecked("the dispatcher arm forwards it; no game call seen")), // SetMemoryPermission
@@ -144,11 +147,13 @@ pub const fn svc_entry(n: u32) -> SvcEntry {
         0x28 => (Allowed, Unchecked("the loader's exception handler (exc.rs) calls it")), // ReturnFromException
         0x32 => (Allowed, Unchecked("Unity GC: the dispatcher had an arm to pass it")), // SetThreadActivity
         0x33 => (Allowed, Unchecked("Unity GC: the dispatcher had an arm to pass it")), // GetThreadContext3
+        // SignalEvent: not all writable events are the loader's. Mario Kart World gets a kernel event from the
+        // applet service (command 204) and signals it; refused, the game aborted with 0xE401 (run 2026-12-08-mkw2).
+        // Events of the loader are still answered by the dispatcher arm.
+        0x11 => (Allowed, Unchecked("a service gives the game a writable kernel event (run 2026-12-08-mkw2)")),
 
         // --- Emulated: the loader makes the call; the kernel never sees it. ---
         0x07 => (Emulated, Proof::None), // ExitProcess: the loader logs it and ends the process itself
-        0x11 => (Emulated, Proof::None), // SignalEvent: loader events only (all writable events are the loader's)
-        0x12 => (Emulated, Proof::None), // ClearEvent: loader events only (all writable events are the loader's)
         0x26 => (Emulated, Proof::None), // Break: the loader logs the caller and ends the process itself
         0x27 => (Emulated, Proof::None), // OutputDebugString: written to the loader log
         // CreateEvent: the kernel ends the process at the call (run 2026-12-08-mario18, 2026-12-08).

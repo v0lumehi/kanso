@@ -13,10 +13,10 @@ const SEEN_IN_GAME_RUNS: &[u32] = &[
 ];
 
 /// Allowed without proof ("unchecked"). A new entry here must be a choice, so the list is fixed.
-const UNCHECKED: &[u32] = &[0x02, 0x10, 0x14, 0x1E, 0x28, 0x32, 0x33];
+const UNCHECKED: &[u32] = &[0x02, 0x10, 0x11, 0x14, 0x1E, 0x28, 0x32, 0x33];
 
 /// Made by the loader; the kernel never sees them.
-const EMULATED: &[u32] = &[0x07, 0x11, 0x12, 0x26, 0x27, 0x45];
+const EMULATED: &[u32] = &[0x07, 0x26, 0x27, 0x45];
 
 const fn kernel_result(description: u32) -> u32 {
     1 | (description << 9)
@@ -45,6 +45,23 @@ fn unknown80_goes_to_the_kernel_because_libounce_makes_it_before_gpu_mappings() 
     assert!(matches!(e.proof, Proof::Loader(_)));
     assert_eq!(fallthrough(0x80), Fallthrough::Kernel);
     assert_eq!(action_word(SvcAction::Allowed), "allowed");
+}
+
+#[test]
+fn signal_and_clear_of_a_kernel_event_go_to_the_kernel() {
+    // Mario Kart World signals a kernel event from the applet service; refused with 0xE401, the game
+    // aborted (2026-12-08-mkw2). Events of the loader never reach the fallthrough: the dispatcher arm answers them.
+    let signal = svc_entry(0x11);
+    assert_eq!(signal.name_str(), "SignalEvent");
+    assert_eq!(signal.action, SvcAction::Allowed);
+    assert!(matches!(signal.proof, Proof::Unchecked(_)));
+    assert_eq!(fallthrough(0x11), Fallthrough::Kernel);
+
+    let clear = svc_entry(0x12);
+    assert_eq!(clear.name_str(), "ClearEvent");
+    assert_eq!(clear.action, SvcAction::Allowed);
+    assert!(matches!(clear.proof, Proof::Loader(_)));
+    assert_eq!(fallthrough(0x12), Fallthrough::Kernel);
 }
 
 #[test]

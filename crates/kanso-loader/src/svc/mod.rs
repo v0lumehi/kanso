@@ -1138,20 +1138,21 @@ mod tests {
             assert_eq!(kanso_svc_dispatch(regs.as_mut_ptr(), 0x30), 1);
             assert_eq!(regs[0], u64::from(svc_table::RESULT_NOT_IMPLEMENTED));
 
-            // SignalEvent on a handle the loader did not make: InvalidHandle, never the kernel.
+            // SignalEvent on a kernel handle goes to the kernel: a service can give the game a writable kernel
+            // event (Mario Kart World, applet command 204; refused, the game aborted, run 2026-12-08-mkw2).
             regs = [0u64; 20];
             regs[0] = 0x1234;
-            assert_eq!(kanso_svc_dispatch(regs.as_mut_ptr(), svc_id::SIGNAL_EVENT), 1);
-            assert_eq!(regs[0], u64::from(svc_table::RESULT_INVALID_HANDLE));
+            assert_eq!(kanso_svc_dispatch(regs.as_mut_ptr(), svc_id::SIGNAL_EVENT), 0);
+            assert_eq!(regs[0], 0x1234);
 
             // A call that games made in runs still goes to the kernel (CancelSynchronization has no arm).
             regs = [0u64; 20];
             assert_eq!(kanso_svc_dispatch(regs.as_mut_ptr(), svc_id::CANCEL_SYNCHRONIZATION), 0);
-            // ResetSignal on a kernel handle still goes to the kernel; ClearEvent on one is refused.
+            // ResetSignal and ClearEvent on a kernel handle go to the kernel.
             regs[0] = 0x1234;
             assert_eq!(kanso_svc_dispatch(regs.as_mut_ptr(), svc_id::RESET_SIGNAL), 0);
-            assert_eq!(kanso_svc_dispatch(regs.as_mut_ptr(), svc_id::CLEAR_EVENT), 1);
-            assert_eq!(regs[0], u64::from(svc_table::RESULT_INVALID_HANDLE));
+            assert_eq!(kanso_svc_dispatch(regs.as_mut_ptr(), svc_id::CLEAR_EVENT), 0);
+            assert_eq!(regs[0], 0x1234);
         }
     }
 
