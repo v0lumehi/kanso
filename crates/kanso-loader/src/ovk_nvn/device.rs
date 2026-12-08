@@ -327,7 +327,13 @@ unsafe extern "C" fn ovk_nvnDeviceGetSepSampHandle(_dev: *const c_void, sid: i32
 }
 
 unsafe extern "C" fn ovk_nvnDeviceSetWindowOriginMode(_dev: *mut c_void, mode: i32) {
-    OVK_VK.lock().window_origin_mode = mode;
+    static LINES: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+    let old = core::mem::replace(&mut OVK_VK.lock().window_origin_mode, mode);
+    if LINES.fetch_add(1, Ordering::Relaxed) < 4 {
+        log_rust(format_args!(
+            "[ouncevk] nvnDeviceSetWindowOriginMode({mode}) (0 = lower-left, 1 = upper-left), was {old}"
+        ));
+    }
 }
 
 unsafe extern "C" fn ovk_nvnDeviceGetWindowOriginMode(_dev: *const c_void) -> i32 {

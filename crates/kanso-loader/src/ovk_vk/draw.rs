@@ -13,8 +13,8 @@ use kanso_vk::cmd_ir::{
     OVK_MAX_VTX_ATTRIBS, OVK_MAX_VTX_STREAMS,
 };
 use kanso_vk::origin::{
-    compute_scissor, compute_viewport, plan_3d_slice_draws, select_3d_rt_view_type, ViewType3D,
-    ViewportInput, WindowOriginMode,
+    compute_scissor, compute_viewport, console_rows, plan_3d_slice_draws, scissor_origin,
+    select_3d_rt_view_type, ViewType3D, ViewportInput, WindowOriginMode,
 };
 use kanso_vk::pass::{select_storage_image_view, StorageImageViewChoice};
 use kanso_vk::pipe::{
@@ -1035,12 +1035,45 @@ unsafe fn bind_shader_descriptor_set_locked(
     (dummy_buf_hits, dummy_tex_hits)
 }
 
-pub(crate) unsafe fn current_scissor_rect(st: &OvkReplayState, w: u32, h: u32) -> VkRect2D {
-    let origin = if OVK_VK.lock().window_origin_mode == 1 {
+/// The device's window origin, as the game set it.
+pub(crate) fn device_origin() -> WindowOriginMode {
+    if OVK_VK.lock().window_origin_mode == 1 {
         WindowOriginMode::UpperLeft
     } else {
         WindowOriginMode::LowerLeft
-    };
+    }
+}
+
+/// `true` when a colour target that is bound now is a window texture. A pass with depth only has none.
+pub(crate) unsafe fn bound_targets_have_window(sc: &OvkSubmitCtx) -> bool {
+    sc.cur_rt_colors[..sc.cur_num_colors.min(OVK_MAX_COLOR_TARGETS)]
+        .iter()
+        .any(|&t| !t.is_null() && (*t).is_swapchain_target)
+}
+
+/// `kanso_vk::origin::console_rows` for the targets that are bound now: `true` for a lower-left origin when no
+/// colour target is a window texture (a pass with depth only is such a pass too).
+pub(crate) unsafe fn target_console_rows(sc: &OvkSubmitCtx) -> bool {
+    let rows = console_rows(device_origin(), bound_targets_have_window(sc));
+    if rows {
+        static FIRST: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+        if !FIRST.swap(true, core::sync::atomic::Ordering::Relaxed) {
+            log_rust_locked(format_args!(
+                "[ouncevk] lower-left origin: first draw to a target that is not the window ({}x{}); it keeps the console's rows",
+                sc.cur_rt_w, sc.cur_rt_h
+            ));
+        }
+    }
+    rows
+}
+
+pub(crate) unsafe fn current_scissor_rect(
+    st: &OvkReplayState,
+    w: u32,
+    h: u32,
+    console_rows: bool,
+) -> VkRect2D {
+    let origin = scissor_origin(device_origin(), console_rows);
     let r = compute_scissor(
         st.has_scissor,
         st.sc_x,
@@ -1092,17 +1125,8 @@ unsafe fn bind_and_draw_one_locked(
 
     vkCmdBindPipeline(sc.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
 
-    let (origin_mode, flip_y) = {
-        let vk = OVK_VK.lock();
-        (
-            if vk.window_origin_mode == 1 {
-                WindowOriginMode::UpperLeft
-            } else {
-                WindowOriginMode::LowerLeft
-            },
-            vk.cfg.pack.flip_y,
-        )
-    };
+    let (origin_mode, flip_y) = (device_origin(), OVK_VK.lock().cfg.pack.flip_y);
+    let rows = target_console_rows(sc);
     let k_vp = compute_viewport(&ViewportInput {
         has_vp: st.has_vp,
         vp_x: st.vp_x,
@@ -1119,6 +1143,7 @@ unsafe fn bind_and_draw_one_locked(
         origin_mode,
         flip_y,
         swizzle: st.vp_swizzle,
+        console_rows: rows,
     });
     let vp = VkViewport {
         x: k_vp.x,
@@ -1129,7 +1154,7 @@ unsafe fn bind_and_draw_one_locked(
         maxDepth: k_vp.max_depth,
     };
     vkCmdSetViewport(sc.cmd, 0, 1, &vp);
-    let rect = current_scissor_rect(st, sc.cur_rt_w, sc.cur_rt_h);
+    let rect = current_scissor_rect(st, sc.cur_rt_w, sc.cur_rt_h, rows);
     vkCmdSetScissor(sc.cmd, 0, 1, &rect);
     vkCmdSetBlendConstants(sc.cmd, st.blend_color.as_ptr());
     vkCmdSetStencilCompareMask(sc.cmd, VK_STENCIL_FACE_FRONT_BIT, st.stencil_val_mask[0]);
@@ -1464,9 +1489,10 @@ pub(crate) unsafe fn draw_arrays_or_elements_locked(
                 rp_key.color_fmts[0] = (*ct0).vk_format;
                 rp_key.num_colors = 1;
                 let rp = get_or_create_render_pass_locked(&rp_key);
+                let layered_rows = console_rows(device_origin(), (*ct0).is_swapchain_target);
                 if rp != VK_NULL_HANDLE {
                     if let Some((pipe, pl)) =
-                        get_or_create_gfx_pipe_locked(vs, fs, null(), rp, st, mode, 1)
+                        get_or_create_gfx_pipe_locked(vs, fs, null(), rp, st, mode, 1, layered_rows)
                     {
                         {
                             static FIRST_3D: core::sync::atomic::AtomicBool =
@@ -1558,8 +1584,9 @@ pub(crate) unsafe fn draw_arrays_or_elements_locked(
         note_rp_drop();
         return;
     }
+    let rows = target_console_rows(sc);
     let Some((pipe, pipe_layout)) =
-        get_or_create_gfx_pipe_locked(vs, fs, gs, sc.cur_rp, st, mode, sc.cur_num_colors)
+        get_or_create_gfx_pipe_locked(vs, fs, gs, sc.cur_rp, st, mode, sc.cur_num_colors, rows)
     else {
         return;
     };
@@ -1821,6 +1848,39 @@ pub(crate) unsafe fn draw_texture_locked(sc: &mut OvkSubmitCtx, st: &OvkReplaySt
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Celeste (lower-left origin) draws its picture to a target of 1922x1082 and then to the window. Only
+    /// the draw to the window is turned; the other one keeps the rows of the console.
+    #[test]
+    fn only_a_bound_window_texture_makes_the_pass_a_window_pass() {
+        let mut offscreen = crate::ovk_types::OunceTexture::default();
+        let mut window = crate::ovk_types::OunceTexture {
+            is_swapchain_target: true,
+            ..Default::default()
+        };
+        let mut sc = OvkSubmitCtx::default();
+        unsafe {
+            // A pass with depth only.
+            assert!(!bound_targets_have_window(&sc));
+            sc.cur_num_colors = 1;
+            sc.cur_rt_colors[0] = &mut offscreen;
+            assert!(!bound_targets_have_window(&sc));
+            assert!(console_rows(WindowOriginMode::LowerLeft, bound_targets_have_window(&sc)));
+            sc.cur_rt_colors[0] = &mut window;
+            assert!(bound_targets_have_window(&sc));
+            assert!(!console_rows(WindowOriginMode::LowerLeft, bound_targets_have_window(&sc)));
+            // An upper-left origin has the rows of Vulkan for each target.
+            assert!(!console_rows(WindowOriginMode::UpperLeft, false));
+            // A window texture in an entry that is not in use does not count.
+            sc.cur_rt_colors[0] = &mut offscreen;
+            sc.cur_rt_colors[1] = &mut window;
+            assert!(!bound_targets_have_window(&sc));
+            sc.cur_num_colors = 2;
+            assert!(bound_targets_have_window(&sc));
+            sc.cur_rt_colors[1] = core::ptr::null_mut();
+            assert!(!bound_targets_have_window(&sc));
+        }
+    }
 
     fn sampled_binding(nvn_slot: i32) -> ShaderBindingRecord {
         ShaderBindingRecord {

@@ -33,6 +33,7 @@ use crate::ovk_vk::core::{
 };
 use crate::ovk_vk::draw::{
     current_scissor_rect, dispatch_compute_locked, draw_arrays_or_elements_locked,
+    target_console_rows,
     draw_texture_locked, end_rp_locked, ensure_rp_active_locked, ro_depth_sample_draws_seen,
     support_buf_binds_seen, texel_buf_draws_seen,
 };
@@ -813,7 +814,7 @@ unsafe fn replay_one_cmd_locked(sc: &mut OvkSubmitCtx, st: &mut OvkReplayState, 
                     colorAttachment: *idx as u32,
                     clearValue: cv,
                 };
-                let rect = current_scissor_rect(st, sc.cur_rt_w, sc.cur_rt_h);
+                let rect = current_scissor_rect(st, sc.cur_rt_w, sc.cur_rt_h, target_console_rows(sc));
                 if rect.extent.width > 0 && rect.extent.height > 0 {
                     let cr = VkClearRect {
                         rect,
@@ -848,7 +849,7 @@ unsafe fn replay_one_cmd_locked(sc: &mut OvkSubmitCtx, st: &mut OvkReplayState, 
                         colorAttachment: 0,
                         clearValue: cv,
                     };
-                    let rect = current_scissor_rect(st, sc.cur_rt_w, sc.cur_rt_h);
+                    let rect = current_scissor_rect(st, sc.cur_rt_w, sc.cur_rt_h, target_console_rows(sc));
                     if rect.extent.width > 0 && rect.extent.height > 0 {
                         let cr = VkClearRect {
                             rect,

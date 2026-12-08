@@ -562,6 +562,7 @@ pub(crate) unsafe fn get_or_create_gfx_pipe_locked(
     st: &OvkReplayState,
     mode: i32,
     num_colors: usize,
+    console_rows: bool,
 ) -> Option<(VkPipeline, VkPipelineLayout)> {
     if vs.is_null() || rp == VK_NULL_HANDLE {
         return None;
@@ -597,6 +598,9 @@ pub(crate) unsafe fn get_or_create_gfx_pipe_locked(
         )
     };
 
+    // A draw that keeps the console's rows (`kanso_vk::origin::console_rows`) has a viewport of the other
+    // direction: Vulkan then sees the other winding, so the front face turns with it.
+    let flip_wind = flip_y ^ console_rows;
     let topo = nvn_mode_to_vk_topo(mode);
     let dm = if depth_mode == 1 {
         DepthMode::NearIsZero
@@ -625,7 +629,7 @@ pub(crate) unsafe fn get_or_create_gfx_pipe_locked(
         vtx_attribs: st.attribs,
         vtx_stream_count: st.num_streams,
         vtx_streams: st.streams,
-        flip_wind: flip_y,
+        flip_wind,
         depth_mode,
         c1_hash: {
             let mut h = 0u64;
@@ -825,7 +829,7 @@ pub(crate) unsafe fn get_or_create_gfx_pipe_locked(
         },
         polygonMode: VK_POLYGON_MODE_FILL,
         cullMode: nvn_cull_mode_to_vk(cull_mode),
-        frontFace: compute_front_face(front_face_bit, flip_y) as u32,
+        frontFace: compute_front_face(front_face_bit, flip_wind) as u32,
         depthBiasEnable: if depth_bias_enable { VK_TRUE } else { VK_FALSE },
         depthBiasConstantFactor: st.depth_bias_units,
         depthBiasClamp: st.depth_bias_clamp,

@@ -90,6 +90,33 @@ pub struct ViewportInput {
     pub origin_mode: WindowOriginMode,
     pub flip_y: bool,
     pub swizzle: [u32; 4],
+    /// [`console_rows`] of the draw: the target keeps the rows that it has on the console.
+    pub console_rows: bool,
+}
+
+/// `true` when a draw must leave its target with the rows that the console gives it.
+///
+/// With a lower-left device origin the console puts the bottom of the picture in row 0 of a target. For the
+/// window texture Kanso turns the draw instead (the top of the picture is in row 0), because the present shows
+/// row 0 at the top. A target that is not the window is read again by the game as a texture, with coordinates
+/// that are made for the console's rows. Such a target must have these rows: with the turn, a picture that
+/// goes through one such target comes out upside down (Celeste: game picture -> window), and the front-face
+/// test is the wrong way round. So: lower-left origin and not the window -> the console's rows.
+///
+/// Not covered: a copy between a window texture and another target, a window texture that the game reads as a
+/// texture, and a depth target that a window draw and another draw share. They mix the two row orders.
+pub const fn console_rows(origin: WindowOriginMode, target_is_window: bool) -> bool {
+    matches!(origin, WindowOriginMode::LowerLeft) && !target_is_window
+}
+
+/// The origin for the rectangle of a scissor ([`compute_scissor`]): with the console's rows a rectangle names
+/// the same rows as on the console, so it does not move.
+pub const fn scissor_origin(origin: WindowOriginMode, console_rows: bool) -> WindowOriginMode {
+    if console_rows {
+        WindowOriginMode::UpperLeft
+    } else {
+        origin
+    }
 }
 
 /// Computes the Vulkan `VkViewport` honoring the Octopath `UPPER_LEFT` + `!flip_y` rule
@@ -109,19 +136,16 @@ pub fn compute_viewport(in_: &ViewportInput) -> VkViewport {
         in_.active_h as f32
     };
 
-    let y_top = if in_.origin_mode == WindowOriginMode::LowerLeft {
-        in_.active_h as f32 - (vy + vh)
-    } else {
-        vy
-    };
-    let y_bot = if in_.origin_mode == WindowOriginMode::LowerLeft {
-        in_.active_h as f32 - vy
-    } else {
-        vy + vh
-    };
+    // The rectangle moves to the other end of the target only when the draw is turned (lower-left origin, to
+    // the window). With the console's rows it names the same rows as on the console.
+    let moved = in_.origin_mode == WindowOriginMode::LowerLeft && !in_.console_rows;
+    let y_top = if moved { in_.active_h as f32 - (vy + vh) } else { vy };
+    let y_bot = if moved { in_.active_h as f32 - vy } else { vy + vh };
 
+    // With the console's rows clip-space -1 is in the first row of the rectangle (a Vulkan viewport of
+    // positive height); a turned draw and an upper-left origin have +1 there.
     let neg_y = is_negative_y_swizzle(in_.swizzle);
-    let neg_vp = (!in_.flip_y) ^ neg_y;
+    let neg_vp = (!in_.flip_y) ^ neg_y ^ in_.console_rows;
 
     VkViewport {
         x: vx,
@@ -200,7 +224,9 @@ pub fn compute_scissor(
     }
 }
 
-/// Computes `VkFrontFace`: `flip_wind = flip_y` ONLY (`ovk_vk_pipe.c:456-457`).
+/// Computes `VkFrontFace`: `flip_wind = flip_y` ONLY (`ovk_vk_pipe.c:456-457`). The caller gives
+/// `flip_y ^ console_rows`: a draw with the console's rows has a viewport of the other direction, which turns
+/// the winding that Vulkan sees.
 /// Unaffected by `WindowOriginMode` or `ViewportSwizzle`.
 pub const fn compute_front_face(nvn_front_face: u32, flip_y: bool) -> VkFrontFace {
     if (nvn_front_face == 0) ^ flip_y {

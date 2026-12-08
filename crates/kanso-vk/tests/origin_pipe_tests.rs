@@ -1,7 +1,7 @@
 use kanso_vk::origin::{
     align_cmd_block_4_to_8, aspect_mask_for_clear, compute_front_face, compute_neg_one_to_one,
-    compute_scissor, compute_viewport, is_layer_picking_geometry, is_supported_viewport_swizzle,
-    plan_3d_slice_draws, select_3d_rt_view_type, ClearKeeps, DepthMode, Slice3dPass, ViewType3D,
+    compute_scissor, compute_viewport, console_rows, is_layer_picking_geometry, is_supported_viewport_swizzle,
+    plan_3d_slice_draws, scissor_origin, select_3d_rt_view_type, ClearKeeps, DepthMode, Slice3dPass, ViewType3D,
     ViewportInput, VkFrontFace, VkRect2D, VkViewport, WindowOriginMode, SWIZZLE_IDENTITY,
     SWIZZLE_NEGATIVE_Y, VK_IMAGE_ASPECT_DEPTH_BIT, VK_IMAGE_ASPECT_STENCIL_BIT,
 };
@@ -33,6 +33,7 @@ fn octopath_8_case_viewport_origin_flip_y_and_swizzle_matrix() {
         origin_mode,
         flip_y,
         swizzle,
+        console_rows: false,
     };
 
     // LOWER_LEFT: y_top = 120 - (20 + 40) = 60, y_bot = 120 - 20 = 100
@@ -227,4 +228,47 @@ fn regression_scissor_i32_max_and_quad_wrapping() {
         expand_quad_indices_non_indexed(u32::MAX - 1, 4),
         vec![u32::MAX - 1, u32::MAX, 0, u32::MAX - 1, 0, 1]
     );
+}
+
+#[test]
+fn a_lower_left_draw_to_a_target_that_is_not_the_window_keeps_the_rows_of_the_console() {
+    // Only a lower-left origin with a target that is not the window gives the console's rows.
+    assert!(console_rows(WindowOriginMode::LowerLeft, false));
+    assert!(!console_rows(WindowOriginMode::LowerLeft, true));
+    assert!(!console_rows(WindowOriginMode::UpperLeft, false));
+    assert!(!console_rows(WindowOriginMode::UpperLeft, true));
+
+    let mk = |rows, swizzle| ViewportInput {
+        has_vp: true,
+        vp_x: 10.0,
+        vp_y: 20.0,
+        vp_w: 100.0,
+        vp_h: 40.0,
+        has_depth_range: false,
+        depth_near: 0.0,
+        depth_far: 1.0,
+        active_w: 200,
+        active_h: 120,
+        sx: 1.0,
+        sy: 1.0,
+        origin_mode: WindowOriginMode::LowerLeft,
+        flip_y: false,
+        swizzle,
+        console_rows: rows,
+    };
+    // The console's rows: the rectangle stays (rows 20..60), clip-space -1 is in its first row.
+    let vp = compute_viewport(&mk(true, SWIZZLE_IDENTITY));
+    assert_eq!((vp.y, vp.height), (20.0, 40.0));
+    // A negative-Y swizzle turns the direction, not the rectangle.
+    let vp = compute_viewport(&mk(true, SWIZZLE_NEGATIVE_Y));
+    assert_eq!((vp.y, vp.height), (60.0, -40.0));
+    // The window: turned as before (rows 60..100 from the other end, +1 at the top).
+    let vp = compute_viewport(&mk(false, SWIZZLE_IDENTITY));
+    assert_eq!((vp.y, vp.height), (100.0, -40.0));
+
+    // The scissor of a draw with the console's rows does not move; the front face turns.
+    let sc = |o| compute_scissor(true, 10, 20, 100, 40, 200, 120, 1.0, 1.0, o);
+    assert_eq!(sc(scissor_origin(WindowOriginMode::LowerLeft, true)).y, 20);
+    assert_eq!(sc(scissor_origin(WindowOriginMode::LowerLeft, false)).y, 60);
+    assert_ne!(compute_front_face(0, true), compute_front_face(0, false));
 }
