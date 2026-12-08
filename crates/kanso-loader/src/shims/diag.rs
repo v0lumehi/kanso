@@ -101,6 +101,34 @@ pub(crate) unsafe fn walk_fp_backtrace(
     }
 }
 
+/// The frame pointer of the function that this is inlined into (0 on the host).
+#[inline(always)]
+unsafe fn current_fp() -> u64 {
+    #[cfg(all(target_arch = "aarch64", target_os = "none"))]
+    {
+        let out: u64;
+        core::arch::asm!("mov {}, x29", out(reg) out, options(nostack, nomem, preserves_flags));
+        out
+    }
+    #[cfg(not(all(target_arch = "aarch64", target_os = "none")))]
+    {
+        0
+    }
+}
+
+/// The callers of an abort of the SDK, for its log line: up to 8 return addresses as module and offset.
+/// The message of an abort says what failed; the callers say which part of the SDK asked for it (seen with
+/// Super Mario Galaxy: "SetGraphicsAllocator must be called prior to Alloc" at the start of a video, and
+/// the line did not say who called the allocator).
+///
+/// # Safety
+/// `fp` is 0 or the frame pointer of a function on the stack of this thread.
+unsafe fn abort_callers(fp: u64) -> StackBuf<512> {
+    let mut bt = StackBuf::<512>::new();
+    walk_fp_backtrace(fp, 0, 8, &mut bt);
+    bt
+}
+
 unsafe extern "C" fn shim_os_SetUserExceptionHandler(
     _handler: *const c_void,
     _stack: *mut c_void,
@@ -148,13 +176,15 @@ unsafe extern "C" fn shim_diag_AbortImpl_5_res(
     res: *const u32,
 ) -> ! {
     kanso_shims_force_restore_tls();
+    let bt = abort_callers(current_fp());
+    let bt_s = core::str::from_utf8(bt.as_bytes()).unwrap_or("");
     let r = if res.is_null() { 0 } else { *res };
     let c_s = core::str::from_utf8(cstr_bytes(cond, 128)).unwrap_or("(null)");
     let fn_s = core::str::from_utf8(cstr_bytes(func, 128)).unwrap_or("(null)");
     let fl_s = core::str::from_utf8(cstr_bytes(file, 128)).unwrap_or("(null)");
     force_log_rust(format_args!(
-        "SOFT-EXIT AbortImpl(res=0x{:08x} cond={} func={} file={}:{})",
-        r, c_s, fn_s, fl_s, line
+        "SOFT-EXIT AbortImpl(res=0x{:08x} cond={} func={} file={}:{}) bt=[{}]",
+        r, c_s, fn_s, fl_s, line, bt_s
     ));
     svcExitProcess()
 }
@@ -167,12 +197,14 @@ unsafe extern "C" fn shim_diag_AbortImpl_5_resval(
     res: u32,
 ) -> ! {
     kanso_shims_force_restore_tls();
+    let bt = abort_callers(current_fp());
+    let bt_s = core::str::from_utf8(bt.as_bytes()).unwrap_or("");
     let c_s = core::str::from_utf8(cstr_bytes(cond, 128)).unwrap_or("(null)");
     let fn_s = core::str::from_utf8(cstr_bytes(func, 128)).unwrap_or("(null)");
     let fl_s = core::str::from_utf8(cstr_bytes(file, 128)).unwrap_or("(null)");
     force_log_rust(format_args!(
-        "SOFT-EXIT AbortImpl(res=0x{:08x} cond={} func={} file={}:{})",
-        res, c_s, fn_s, fl_s, line
+        "SOFT-EXIT AbortImpl(res=0x{:08x} cond={} func={} file={}:{}) bt=[{}]",
+        res, c_s, fn_s, fl_s, line, bt_s
     ));
     svcExitProcess()
 }
@@ -188,6 +220,8 @@ unsafe extern "C" fn shim_diag_AbortImpl_6_fmt(
     a1: u64,
 ) -> ! {
     kanso_shims_force_restore_tls();
+    let bt = abort_callers(current_fp());
+    let bt_s = core::str::from_utf8(bt.as_bytes()).unwrap_or("");
     let r = if res.is_null() { 0 } else { *res };
     let mut msg = [0u8; 256];
     let n = format_printf_args(&mut msg, fmt, &[a0, a1, 0, 0, 0, 0, 0]);
@@ -196,8 +230,8 @@ unsafe extern "C" fn shim_diag_AbortImpl_6_fmt(
     let fn_s = core::str::from_utf8(cstr_bytes(func, 128)).unwrap_or("(null)");
     let fl_s = core::str::from_utf8(cstr_bytes(file, 128)).unwrap_or("(null)");
     force_log_rust(format_args!(
-        "SOFT-EXIT AbortImpl(res=0x{:08x} cond={} func={} file={}:{}) msg={}",
-        r, c_s, fn_s, fl_s, line, msg_s
+        "SOFT-EXIT AbortImpl(res=0x{:08x} cond={} func={} file={}:{}) msg={} bt=[{}]",
+        r, c_s, fn_s, fl_s, line, msg_s, bt_s
     ));
     svcExitProcess()
 }
@@ -213,6 +247,8 @@ unsafe extern "C" fn shim_diag_AbortImpl_5_fmt(
     a2: u64,
 ) -> ! {
     kanso_shims_force_restore_tls();
+    let bt = abort_callers(current_fp());
+    let bt_s = core::str::from_utf8(bt.as_bytes()).unwrap_or("");
     let mut msg = [0u8; 256];
     let n = format_printf_args(&mut msg, fmt, &[a0, a1, a2, 0, 0, 0, 0]);
     let msg_s = core::str::from_utf8(&msg[..n]).unwrap_or("");
@@ -220,8 +256,8 @@ unsafe extern "C" fn shim_diag_AbortImpl_5_fmt(
     let fn_s = core::str::from_utf8(cstr_bytes(func, 128)).unwrap_or("(null)");
     let fl_s = core::str::from_utf8(cstr_bytes(file, 128)).unwrap_or("(null)");
     force_log_rust(format_args!(
-        "SOFT-EXIT AbortImpl(cond={} func={} file={}:{}) msg={}",
-        c_s, fn_s, fl_s, line, msg_s
+        "SOFT-EXIT AbortImpl(cond={} func={} file={}:{}) msg={} bt=[{}]",
+        c_s, fn_s, fl_s, line, msg_s, bt_s
     ));
     svcExitProcess()
 }
@@ -237,6 +273,8 @@ unsafe extern "C" fn shim_diag_AbortImpl_6_fmt_resval(
     a1: u64,
 ) -> ! {
     kanso_shims_force_restore_tls();
+    let bt = abort_callers(current_fp());
+    let bt_s = core::str::from_utf8(bt.as_bytes()).unwrap_or("");
     let mut msg = [0u8; 256];
     let n = format_printf_args(&mut msg, fmt, &[a0, a1, 0, 0, 0, 0, 0]);
     let msg_s = core::str::from_utf8(&msg[..n]).unwrap_or("");
@@ -244,8 +282,8 @@ unsafe extern "C" fn shim_diag_AbortImpl_6_fmt_resval(
     let fn_s = core::str::from_utf8(cstr_bytes(func, 128)).unwrap_or("(null)");
     let fl_s = core::str::from_utf8(cstr_bytes(file, 128)).unwrap_or("(null)");
     force_log_rust(format_args!(
-        "SOFT-EXIT AbortImpl(res=0x{:08x} cond={} func={} file={}:{}) msg={}",
-        res, c_s, fn_s, fl_s, line, msg_s
+        "SOFT-EXIT AbortImpl(res=0x{:08x} cond={} func={} file={}:{}) msg={} bt=[{}]",
+        res, c_s, fn_s, fl_s, line, msg_s, bt_s
     ));
     svcExitProcess()
 }

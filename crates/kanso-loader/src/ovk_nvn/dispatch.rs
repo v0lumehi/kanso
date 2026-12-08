@@ -31,7 +31,46 @@ struct AlignedStack([u8; 0x10000]);
 static mut VI_VSYNC_THREAD: AlignedThread = AlignedThread([0u8; 512]);
 static mut VI_VSYNC_STACK: AlignedStack = AlignedStack([0u8; 0x10000]);
 
+/// `nv::SetGraphicsAllocator` of the SDK: allocate, free, reallocate and a user pointer.
+type NvSetAllocatorFn = unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void, *mut c_void);
+
+const NV_SET_GRAPHICS_ALLOCATOR: &str =
+    "_ZN2nv20SetGraphicsAllocatorEPFPvmmS0_EPFvS0_S0_EPFS0_S0_mS0_ES0_";
+
+/// Gives the graphics allocator of the game to the game's own SDK.
+///
+/// The loader replaces the graphics start of the SDK (`nv::InitializeGraphics`), because the graphics run on
+/// OunceVK. The allocator is not only for graphics: the SDK keeps it in its `nvos` library, and other parts
+/// of the SDK allocate through it. Without it the SDK aborts with "SetGraphicsAllocator must be called prior
+/// to Alloc" (seen with Super Mario Galaxy at the start of a video).
+///
+/// The SDK function only stores the four pointers and sets its own allocation functions (read in the SDK of
+/// Super Mario Galaxy, 272 bytes at sdk+0x40c450). It aborts when a function pointer is null, when it is
+/// called a second time and when the graphics of the SDK are started, as on the console.
 unsafe extern "C" fn shim_nv_SetGraphicsAllocator(
+    a: *mut c_void,
+    b: *mut c_void,
+    c: *mut c_void,
+    u: *mut c_void,
+) {
+    let real = active_linker_with_mut(|l| l.find_module_symbol(NV_SET_GRAPHICS_ALLOCATOR))
+        .flatten()
+        .unwrap_or(0);
+    if real == 0 {
+        log_rust(format_args!(
+            "nv::SetGraphicsAllocator: the SDK of the game has no such function, not passed on"
+        ));
+        return;
+    }
+    log_rust(format_args!(
+        "nv::SetGraphicsAllocator: passed on to the SDK of the game ({real:#x})"
+    ));
+    let real: NvSetAllocatorFn = core::mem::transmute(real);
+    real(a, b, c, u);
+}
+
+/// `nv::SetGraphicsDevtoolsAllocator`: not passed on. No run has shown a part of the SDK that needs it.
+unsafe extern "C" fn shim_nv_SetGraphicsDevtoolsAllocator(
     _a: *mut c_void,
     _b: *mut c_void,
     _c: *mut c_void,
@@ -401,12 +440,12 @@ pub fn register_dispatch_shims(linker: &mut Linker) {
         crate::ovk_nvn::kanso_ouncevk_get_proc_address as *const () as usize,
     );
     reg(
-        "_ZN2nv20SetGraphicsAllocatorEPFPvmmS0_EPFvS0_S0_EPFS0_S0_mS0_ES0_",
+        NV_SET_GRAPHICS_ALLOCATOR,
         shim_nv_SetGraphicsAllocator as *const () as usize,
     );
     reg(
         "_ZN2nv28SetGraphicsDevtoolsAllocatorEPFPvmmS0_EPFvS0_S0_EPFS0_S0_mS0_ES0_",
-        shim_nv_SetGraphicsAllocator as *const () as usize,
+        shim_nv_SetGraphicsDevtoolsAllocator as *const () as usize,
     );
     reg(
         "_ZN2nv18InitializeGraphicsEPvm",
