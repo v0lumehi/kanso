@@ -12,7 +12,7 @@ use alloc::vec::Vec;
 
 use crate::error::UnpackError;
 use crate::sha256::sha256;
-use crate::traits::{read_exact_at, UnpackFile};
+use crate::traits::{read_exact_at, UnpackFile, ZstdCodec};
 
 /// Folder index meaning "none".
 pub const NO_DIR: u32 = 0xFFFF_FFFF;
@@ -306,14 +306,35 @@ impl Nup {
         Ok(out)
     }
 
-    /// A small raw file read whole and checked (for `main.npdm`).
-    pub fn read_small<F: UnpackFile>(&self, file: &mut F, i: usize) -> Result<Vec<u8>, UnpackError> {
+    /// A small file (raw or one zstd frame) read whole, decompressed and checked (for `main.npdm`).
+    pub fn read_small<F: UnpackFile, Z: ZstdCodec>(
+        &self,
+        file: &mut F,
+        zstd: &Z,
+        i: usize,
+    ) -> Result<Vec<u8>, UnpackError> {
         let f = self.files.get(i).ok_or_else(|| bad("NUP file index out of bounds"))?;
-        if f.zstd || f.size > MAX_SMALL {
-            return Err(bad("NUP file is compressed or too large to read whole"));
+        if f.size > MAX_SMALL || f.stored > MAX_SMALL {
+            return Err(bad(format!(
+                "{} is too large to read whole ({} bytes)",
+                String::from_utf8_lossy(&f.name),
+                f.size
+            )));
         }
         let mut data = vec![0u8; to_usize(f.size, "NUP small file")?];
-        read_exact_at(file, f.off, 0, &mut data)?;
+        if f.zstd {
+            let mut packed = vec![0u8; to_usize(f.stored, "NUP small file")?];
+            read_exact_at(file, f.off, 0, &mut packed)?;
+            let got = zstd.decompress_into(&packed, &mut data)?;
+            if got != data.len() {
+                return Err(bad(format!(
+                    "{} does not match its size (damaged file)",
+                    String::from_utf8_lossy(&f.name)
+                )));
+            }
+        } else {
+            read_exact_at(file, f.off, 0, &mut data)?;
+        }
         if sha256(&data) != f.sha {
             return Err(bad(format!(
                 "{} does not match its SHA-256 (damaged file)",
@@ -326,7 +347,7 @@ impl Nup {
     /// The version to unpack: the base game (the Switch 2 one when there are several) with its newest update;
     /// the update's code, and its RomFS (else the base game's). The package must have `exefs/main` and
     /// `exefs/main.npdm`.
-    pub fn pick<F: UnpackFile>(&self, file: &mut F) -> Result<Choice, UnpackError> {
+    pub fn pick<F: UnpackFile, Z: ZstdCodec>(&self, file: &mut F, zstd: &Z) -> Result<Choice, UnpackError> {
         let bases: Vec<usize> = (0..self.packages.len())
             .filter(|&i| self.packages[i].kind == BASE)
             .collect();
@@ -356,7 +377,7 @@ impl Nup {
         ) else {
             return Err(bad("the NUP package has no exefs/main and exefs/main.npdm"));
         };
-        let program_id = npdm_program_id(&self.read_small(file, npdm)?)?;
+        let program_id = npdm_program_id(&self.read_small(file, zstd, npdm)?)?;
         let romfs = if k.romfs != NO_DIR {
             k.romfs
         } else {

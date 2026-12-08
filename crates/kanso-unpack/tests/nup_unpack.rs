@@ -279,7 +279,7 @@ fn sample(update_romfs: bool, damage_update_main: bool) -> Vec<u8> {
         file("a.bin", b"base a", false),                 // 2
         file("top.txt", b"top", false),                  // 3
         upd_main,                                        // 4
-        file("main.npdm", &npdm(PROGRAM_ID), false),     // 5
+        file("main.npdm", &npdm(PROGRAM_ID), true),      // 5: zstd, as in Pokopia
         file(".hidden", b"x", false),                    // 6
         file("a.bin", &big, true),                       // 7
         file("new.bin", b"new", false),                  // 8

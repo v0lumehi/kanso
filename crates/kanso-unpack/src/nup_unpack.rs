@@ -196,7 +196,7 @@ fn unpack_inner<F: UnpackFs, Z: ZstdCodec, P: ProgressSink>(
     prog.phase = String::from("Reading the NUP");
     progress.on_progress(prog);
     let nup = Nup::parse(&mut src)?;
-    let choice = nup.pick(&mut src)?;
+    let choice = nup.pick(&mut src, zstd)?;
     let pkg = nup
         .packages
         .get(choice.package)

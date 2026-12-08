@@ -12,7 +12,7 @@ const SEEN_IN_GAME_RUNS: &[u32] = &[
     0x19, 0x1A, 0x1B, 0x1C, 0x1D, 0x1F, 0x21, 0x25, 0x29, 0x2C, 0x2D, 0x34, 0x35,
 ];
 
-/// Allowed without proof ("ungeprüft"). A new entry here must be a choice, so the list is fixed.
+/// Allowed without proof ("unchecked"). A new entry here must be a choice, so the list is fixed.
 const UNCHECKED: &[u32] = &[0x02, 0x10, 0x14, 0x1E, 0x28, 0x32, 0x33];
 
 /// Made by the loader; the kernel never sees them.
@@ -34,6 +34,17 @@ fn create_event_is_made_by_the_loader_because_the_kernel_kills_the_process() {
     assert_eq!(e.name_str(), "CreateEvent");
     assert_eq!(e.action, SvcAction::Emulated);
     assert_eq!(e.proof, Proof::Fatal("2026-12-08-mario18"));
+}
+
+#[test]
+fn unknown80_goes_to_the_kernel_because_libounce_makes_it_before_gpu_mappings() {
+    // Mario Kart World makes it at start; refused (0x4201), its run ended 0.4 s later (2026-12-08-mkw1).
+    let e = svc_entry(0x80);
+    assert_eq!(e.name_str(), "Unknown80");
+    assert_eq!(e.action, SvcAction::Allowed);
+    assert!(matches!(e.proof, Proof::Loader(_)));
+    assert_eq!(fallthrough(0x80), Fallthrough::Kernel);
+    assert_eq!(action_word(SvcAction::Allowed), "allowed");
 }
 
 #[test]
@@ -81,13 +92,13 @@ fn emulated_calls_never_reach_the_kernel() {
 #[test]
 fn unknown_calls_are_refused_with_not_implemented() {
     // GetResourceLimitLimitValue: suspected to end the process, not proved.
-    for n in [0x00, 0x20, 0x22, 0x24, 0x30, 0x31, 0x40, 0x43, 0x4B, 0x80, 0xBF, 0xC0, 0xFFFF] {
+    for n in [0x00, 0x20, 0x22, 0x24, 0x30, 0x31, 0x40, 0x43, 0x4B, 0x81, 0xBF, 0xC0, 0xFFFF] {
         let e = svc_entry(n);
         assert_eq!(e.action, SvcAction::Unknown, "0x{n:02X}");
         assert_eq!(e.proof, Proof::None, "0x{n:02X}");
         assert_eq!(fallthrough(n), Fallthrough::Refuse(RESULT_NOT_IMPLEMENTED), "0x{n:02X}");
     }
-    assert_eq!(action_word(SvcAction::Unknown), "unbekannt");
+    assert_eq!(action_word(SvcAction::Unknown), "unknown");
 }
 
 #[test]

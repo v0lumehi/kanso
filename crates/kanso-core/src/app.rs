@@ -1354,11 +1354,18 @@ impl KansoApp {
                 focused_btn,
             } => {
                 let game = self.games.get(*game_idx)?;
-                let body = format!(
-                    "\"{}\" is an encrypted {} package. Unpack directly on console using prod.keys into exefs/ + romfs.bin for kaiHEN LayeredFS.",
-                    game.title,
-                    game.format.label()
-                );
+                let body = if game.format == GameFormat::Nup {
+                    format!(
+                        "\"{}\" is a NUP package. Unpack it once on the console into exefs/ + romfs.bin; no keys are needed. Kanso then starts the game folder directly.",
+                        game.title
+                    )
+                } else {
+                    format!(
+                        "\"{}\" is an encrypted {} package. Unpack directly on console using prod.keys into exefs/ + romfs.bin for kaiHEN LayeredFS.",
+                        game.title,
+                        game.format.label()
+                    )
+                };
                 Some(draw_modal_dialog_ex(
                     &mut self.draw_list,
                     &mut self.fonts,

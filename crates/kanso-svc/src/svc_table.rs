@@ -4,9 +4,9 @@
 //! not permit ends the process at once, with no exception and no crash report (run
 //! `2026-12-08-mario18`: `svcCreateEvent`). So every SVC has one of three actions:
 //!
-//! - [`SvcAction::Allowed`] ("erlaubt"): the dispatcher may give the call to the Switch 2 kernel.
-//! - [`SvcAction::Emulated`] ("nachgebaut"): the loader makes the call itself; the kernel never sees it.
-//! - [`SvcAction::Unknown`] ("unbekannt"): no proof that the kernel permits it. The dispatcher does not give
+//! - [`SvcAction::Allowed`] ("allowed"): the dispatcher may give the call to the Switch 2 kernel.
+//! - [`SvcAction::Emulated`] ("emulated"): the loader makes the call itself; the kernel never sees it.
+//! - [`SvcAction::Unknown`] ("unknown"): no proof that the kernel permits it. The dispatcher does not give
 //!   it to the kernel: it writes one log line per SVC and gives the game [`RESULT_NOT_IMPLEMENTED`].
 //!
 //! Each entry carries its proof ([`Proof`]). Proof from a run means: the run log
@@ -34,11 +34,11 @@ pub use crate::events::RESULT_INVALID_HANDLE;
 /// What the dispatcher does with a call.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SvcAction {
-    /// Erlaubt: the call may go to the Switch 2 kernel.
+    /// Allowed: the call may go to the Switch 2 kernel.
     Allowed,
-    /// Nachgebaut: the loader makes the call itself and never gives it to the kernel.
+    /// Emulated: the loader makes the call itself and never gives it to the kernel.
     Emulated,
-    /// Unbekannt: not given to the kernel; one log line and [`RESULT_NOT_IMPLEMENTED`].
+    /// Unknown: not given to the kernel; one log line and [`RESULT_NOT_IMPLEMENTED`].
     Unknown,
 }
 
@@ -49,7 +49,7 @@ pub enum Proof {
     GameRun(&'static [&'static str]),
     /// The loader itself makes the call on Switch 2 in every run and goes on (where in the loader).
     Loader(&'static str),
-    /// Not checked on the device ("ungeprüft"). Allowed because a refusal would break games that may run.
+    /// Not checked on the device ("unchecked"). Allowed because a refusal would break games that may run.
     Unchecked(&'static str),
     /// The call ended the process on the device (run folder).
     Fatal(&'static str),
@@ -95,7 +95,7 @@ pub const fn svc_entry(n: u32) -> SvcEntry {
     use Proof::{Fatal, GameRun, Loader, Unchecked};
     use SvcAction::{Allowed, Emulated, Unknown};
     let (action, proof) = match n {
-        // --- Erlaubt, with a run in which a game made the call and went on. ---
+        // --- Allowed, with a run in which a game made the call and went on. ---
         0x03 => (Allowed, GameRun(&["2026-12-08-mario13"])), // SetMemoryAttribute
         0x04 => (Allowed, GameRun(BOTH)),                    // MapMemory
         0x05 => (Allowed, GameRun(BOTH)),                    // UnmapMemory
@@ -127,11 +127,16 @@ pub const fn svc_entry(n: u32) -> SvcEntry {
         0x34 => (Allowed, GameRun(MARIO)),                   // WaitForAddress
         0x35 => (Allowed, GameRun(MARIO)),                   // SignalToAddress
 
-        // --- Erlaubt, because the loader makes the call itself in every run. ---
+        // --- Allowed, because the loader makes the call itself in every run. ---
         // SetHeapSize: the loader sets its heap at boot (`kanso-loader/src/entry.rs`), every run in build/runs.
         0x01 => (Allowed, Loader("entry.rs sets the heap at boot")),
+        // Unknown80 (Switch 2 only, libounce `switch2/kernel/svc.h`): sets a memory attribute (mask 0x20) on CPU
+        // memory before it is registered with the GPU. libounce's GSV1 code (`services/gsv.c`) makes it in the
+        // Kanso process whenever the Vulkan driver maps memory. Mario Kart World makes it at start; refused,
+        // its run ended 0.4 s later (run 2026-12-08-mkw1).
+        0x80 => (Allowed, Loader("libounce services/gsv.c before it registers memory with the GPU")),
 
-        // --- Erlaubt, ungeprüft: no run shows the call; refusing it could break a game that runs. ---
+        // --- Allowed, unchecked: no run shows the call; refusing it could break a game that runs. ---
         0x02 => (Allowed, Unchecked("the dispatcher arm forwards it; no game call seen")), // SetMemoryPermission
         0x10 => (Allowed, Unchecked("returns the core number, not a result; libounce newlib calls it")), // GetCurrentProcessorNumber
         0x14 => (Allowed, Unchecked("the unmap of MapSharedMemory (0x13, proved); libounce shmem calls it")), // UnmapSharedMemory
@@ -140,7 +145,7 @@ pub const fn svc_entry(n: u32) -> SvcEntry {
         0x32 => (Allowed, Unchecked("Unity GC: the dispatcher had an arm to pass it")), // SetThreadActivity
         0x33 => (Allowed, Unchecked("Unity GC: the dispatcher had an arm to pass it")), // GetThreadContext3
 
-        // --- Nachgebaut: the loader makes the call; the kernel never sees it. ---
+        // --- Emulated: the loader makes the call; the kernel never sees it. ---
         0x07 => (Emulated, Proof::None), // ExitProcess: the loader logs it and ends the process itself
         0x11 => (Emulated, Proof::None), // SignalEvent: loader events only (all writable events are the loader's)
         0x12 => (Emulated, Proof::None), // ClearEvent: loader events only (all writable events are the loader's)
@@ -149,7 +154,7 @@ pub const fn svc_entry(n: u32) -> SvcEntry {
         // CreateEvent: the kernel ends the process at the call (run 2026-12-08-mario18, 2026-12-08).
         0x45 => (Emulated, Fatal("2026-12-08-mario18")),
 
-        // --- Unbekannt: everything else (see the module docs). ---
+        // --- Unknown: everything else (see the module docs). ---
         // GetResourceLimitLimitValue (0x30) is suspected to end the process like CreateEvent: in the runs
         // before 2026-12-08-mario18 a death looked the same after svcGetInfo 9, but this was not proved alone.
         _ => (Unknown, Proof::None),
@@ -171,12 +176,12 @@ pub const fn fallthrough(n: u32) -> Fallthrough {
     }
 }
 
-/// The action as a short German word for log lines ("erlaubt", "nachgebaut", "unbekannt").
+/// The action as a short word for log lines ("allowed", "emulated", "unknown").
 pub const fn action_word(action: SvcAction) -> &'static str {
     match action {
-        SvcAction::Allowed => "erlaubt",
-        SvcAction::Emulated => "nachgebaut",
-        SvcAction::Unknown => "unbekannt",
+        SvcAction::Allowed => "allowed",
+        SvcAction::Emulated => "emulated",
+        SvcAction::Unknown => "unknown",
     }
 }
 
