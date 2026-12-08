@@ -8,7 +8,6 @@
 //!
 //! All sizes come from registers and memory of the game, so every size is capped and nothing here panics.
 
-use alloc::vec;
 use alloc::vec::Vec;
 
 use crate::engine::EngineHost;
@@ -72,24 +71,18 @@ pub const fn block_linear_size(width_bytes: usize, height: usize, block_height: 
     rows * gobs_across(width_bytes) * GOB_SIZE * bh
 }
 
-/// What one block row of a block-linear plane covers: the offset of its first byte, the bytes to read or
-/// write (the last block row is cut after the last GOB that has image rows), and its first row.
-struct BlockRow {
-    start: usize,
-    len: usize,
-    y0: usize,
-    y1: usize,
-}
-
-fn block_row(br: usize, width_bytes: usize, height: usize, bh: usize) -> BlockRow {
+/// Exact byte span covered by all active block rows of a block-linear plane (the last block row stops after
+/// the last GOB that has image rows).
+const fn bl_total_len(width_bytes: usize, height: usize, bh: usize) -> usize {
     let wg = gobs_across(width_bytes);
-    let y0 = br * GOB_HEIGHT * bh;
-    let y1 = (y0 + GOB_HEIGHT * bh).min(height);
-    let gobs = (y1 - y0 + GOB_HEIGHT - 1) / GOB_HEIGHT;
-    BlockRow { start: br * wg * bh * GOB_SIZE, len: (wg - 1) * bh * GOB_SIZE + gobs * GOB_SIZE, y0, y1 }
+    let rows = (height + GOB_HEIGHT * bh - 1) / (GOB_HEIGHT * bh);
+    let last_br = rows - 1;
+    let y0 = last_br * GOB_HEIGHT * bh;
+    let gobs = (height - y0 + GOB_HEIGHT - 1) / GOB_HEIGHT;
+    last_br * wg * bh * GOB_SIZE + (wg - 1) * bh * GOB_SIZE + gobs * GOB_SIZE
 }
 
-/// Checks the geometry of a plane. Returns `(width_bytes, height, block_height)` as `usize`.
+/// Checks the geometry of a plane. Returns `(block_height_or_0, host_span_bytes)`.
 fn check(width_bytes: usize, height: usize, layout: Layout) -> Option<(usize, usize)> {
     if width_bytes == 0 || height == 0 || width_bytes > MAX_PLANE_BYTES || height > MAX_PLANE_BYTES {
         return None;
@@ -112,7 +105,151 @@ fn check(width_bytes: usize, height: usize, layout: Layout) -> Option<(usize, us
             if size > MAX_PLANE_BYTES {
                 return None;
             }
-            Some((bh, size))
+            Some((bh, bl_total_len(width_bytes, height, bh)))
+        }
+    }
+}
+
+/// Returns the total byte span read from or written to host memory for a validated plane layout.
+pub fn plane_layout_size(width_bytes: usize, height: usize, layout: Layout) -> Option<usize> {
+    check(width_bytes, height, layout).map(|(_, span)| span)
+}
+
+/// `true` when writing all `width_bytes` x `height` bytes does not overwrite every byte of the block-linear
+/// span (so the caller must zero the span buffer beforehand).
+pub const fn block_linear_needs_zero(width_bytes: usize, height: usize, block_height: usize) -> bool {
+    let bh = if block_height == 0 { 1 } else { block_height };
+    width_bytes % GOB_WIDTH != 0 || height % (GOB_HEIGHT * bh) != 0
+}
+
+const SECTOR_OFFS: [usize; 4] = [0, 32, 256, 288];
+
+/// Writes one linear row `row` (at least `wb` bytes) into block-linear `span` at row `y`.
+pub fn write_row_bl(span: &mut [u8], row: &[u8], y: usize, wb: usize, bh: usize) -> bool {
+    if row.len() < wb || wb == 0 || bh == 0 {
+        return false;
+    }
+    let wg = gobs_across(wb);
+    let block_stride = bh * GOB_SIZE;
+    let br = y / (GOB_HEIGHT * bh);
+    let local = y - br * GOB_HEIGHT * bh;
+    let gob_in_block = local / GOB_HEIGHT;
+    let gy = (((local & 7) >> 1) << 6) | ((local & 1) << 4);
+    let base = br * wg * block_stride + gob_in_block * GOB_SIZE;
+    let full_gobs = wb / GOB_WIDTH;
+
+    for gx in 0..full_gobs {
+        let gob_off = base + gx * block_stride;
+        let Some(gob) = span.get_mut(gob_off..gob_off + GOB_SIZE) else {
+            return false;
+        };
+        let src_off = gx * GOB_WIDTH;
+        let src = &row[src_off..src_off + GOB_WIDTH];
+        gob[gy..gy + 16].copy_from_slice(&src[0..16]);
+        gob[gy + 32..gy + 48].copy_from_slice(&src[16..32]);
+        gob[gy + 256..gy + 272].copy_from_slice(&src[32..48]);
+        gob[gy + 288..gy + 304].copy_from_slice(&src[48..64]);
+    }
+
+    let rem = wb - full_gobs * GOB_WIDTH;
+    if rem > 0 {
+        let gob_off = base + full_gobs * block_stride;
+        let Some(gob) = span.get_mut(gob_off..gob_off + GOB_SIZE) else {
+            return false;
+        };
+        let tail = &row[full_gobs * GOB_WIDTH..wb];
+        for (k, &sec) in SECTOR_OFFS.iter().enumerate() {
+            let x_off = k * 16;
+            if x_off >= rem {
+                break;
+            }
+            let n = (rem - x_off).min(16);
+            gob[gy + sec..gy + sec + n].copy_from_slice(&tail[x_off..x_off + n]);
+        }
+    }
+    true
+}
+
+/// Reads one linear row `row` (at least `wb` bytes) from block-linear `span` at row `y`.
+pub fn read_row_bl(span: &[u8], row: &mut [u8], y: usize, wb: usize, bh: usize) -> bool {
+    if row.len() < wb || wb == 0 || bh == 0 {
+        return false;
+    }
+    let wg = gobs_across(wb);
+    let block_stride = bh * GOB_SIZE;
+    let br = y / (GOB_HEIGHT * bh);
+    let local = y - br * GOB_HEIGHT * bh;
+    let gob_in_block = local / GOB_HEIGHT;
+    let gy = (((local & 7) >> 1) << 6) | ((local & 1) << 4);
+    let base = br * wg * block_stride + gob_in_block * GOB_SIZE;
+    let full_gobs = wb / GOB_WIDTH;
+
+    for gx in 0..full_gobs {
+        let gob_off = base + gx * block_stride;
+        let Some(gob) = span.get(gob_off..gob_off + GOB_SIZE) else {
+            return false;
+        };
+        let dst_off = gx * GOB_WIDTH;
+        let dst = &mut row[dst_off..dst_off + GOB_WIDTH];
+        dst[0..16].copy_from_slice(&gob[gy..gy + 16]);
+        dst[16..32].copy_from_slice(&gob[gy + 32..gy + 48]);
+        dst[32..48].copy_from_slice(&gob[gy + 256..gy + 272]);
+        dst[48..64].copy_from_slice(&gob[gy + 288..gy + 304]);
+    }
+
+    let rem = wb - full_gobs * GOB_WIDTH;
+    if rem > 0 {
+        let gob_off = base + full_gobs * block_stride;
+        let Some(gob) = span.get(gob_off..gob_off + GOB_SIZE) else {
+            return false;
+        };
+        let tail = &mut row[full_gobs * GOB_WIDTH..wb];
+        for (k, &sec) in SECTOR_OFFS.iter().enumerate() {
+            let x_off = k * 16;
+            if x_off >= rem {
+                break;
+            }
+            let n = (rem - x_off).min(16);
+            tail[x_off..x_off + n].copy_from_slice(&gob[gy + sec..gy + sec + n]);
+        }
+    }
+    true
+}
+
+/// Reads a plane of `width_bytes` x `height` bytes into `out` (packed rows, no padding), reusing `tmp`.
+/// `false` when the geometry is refused or the memory is not mapped; `out` is then unspecified.
+pub fn read_plane_with(
+    host: &mut dyn EngineHost,
+    iova: u64,
+    width_bytes: usize,
+    height: usize,
+    layout: Layout,
+    out: &mut Vec<u8>,
+    tmp: &mut Vec<u8>,
+) -> bool {
+    let Some((bh, span_len)) = check(width_bytes, height, layout) else { return false };
+    out.resize(width_bytes * height, 0);
+    tmp.resize(span_len, 0);
+    if !host.read(iova, &mut tmp[..span_len]) {
+        return false;
+    }
+    match layout {
+        Layout::Pitch { pitch } => {
+            let pitch = pitch as usize;
+            for (y, dst) in out[..width_bytes * height].chunks_exact_mut(width_bytes).enumerate() {
+                let s = y * pitch;
+                dst.copy_from_slice(&tmp[s..s + width_bytes]);
+            }
+            true
+        }
+        Layout::BlockLinear { .. } => {
+            let span = &tmp[..span_len];
+            for (y, dst) in out[..width_bytes * height].chunks_exact_mut(width_bytes).enumerate() {
+                if !read_row_bl(span, dst, y, width_bytes, bh) {
+                    return false;
+                }
+            }
+            true
         }
     }
 }
@@ -127,43 +264,49 @@ pub fn read_plane(
     layout: Layout,
     out: &mut Vec<u8>,
 ) -> bool {
-    let Some((bh, size)) = check(width_bytes, height, layout) else { return false };
-    out.clear();
-    out.resize(width_bytes * height, 0);
+    let mut tmp = Vec::new();
+    read_plane_with(host, iova, width_bytes, height, layout, out, &mut tmp)
+}
+
+/// Writes a packed plane (`width_bytes` x `height`) to memory, reusing `tmp`. Padding bytes are written as zero.
+pub fn write_plane_with(
+    host: &mut dyn EngineHost,
+    iova: u64,
+    width_bytes: usize,
+    height: usize,
+    layout: Layout,
+    data: &[u8],
+    tmp: &mut Vec<u8>,
+) -> bool {
+    let Some((bh, span_len)) = check(width_bytes, height, layout) else { return false };
+    if data.len() < width_bytes * height {
+        return false;
+    }
+    tmp.resize(span_len, 0);
     match layout {
         Layout::Pitch { pitch } => {
-            let mut tmp = vec![0u8; size];
-            if !host.read(iova, &mut tmp) {
-                return false;
+            let pitch = pitch as usize;
+            let dst_buf = &mut tmp[..span_len];
+            for (y, src) in data[..width_bytes * height].chunks_exact(width_bytes).enumerate() {
+                let s = y * pitch;
+                dst_buf[s..s + width_bytes].copy_from_slice(src);
+                if y + 1 < height && pitch > width_bytes {
+                    dst_buf[s + width_bytes..s + pitch].fill(0);
+                }
             }
-            for y in 0..height {
-                let s = y * pitch as usize;
-                let (Some(src), Some(dst)) = (tmp.get(s..s + width_bytes), out.get_mut(y * width_bytes..(y + 1) * width_bytes))
-                else {
-                    return false;
-                };
-                dst.copy_from_slice(src);
-            }
-            true
+            host.write(iova, dst_buf)
         }
         Layout::BlockLinear { .. } => {
-            let rows = (height + GOB_HEIGHT * bh - 1) / (GOB_HEIGHT * bh);
-            let mut tmp: Vec<u8> = Vec::new();
-            for br in 0..rows {
-                let b = block_row(br, width_bytes, height, bh);
-                tmp.clear();
-                tmp.resize(b.len, 0);
-                if !host.read(iova + b.start as u64, &mut tmp) {
+            let span = &mut tmp[..span_len];
+            if block_linear_needs_zero(width_bytes, height, bh) {
+                span.fill(0);
+            }
+            for (y, src) in data[..width_bytes * height].chunks_exact(width_bytes).enumerate() {
+                if !write_row_bl(span, src, y, width_bytes, bh) {
                     return false;
                 }
-                for y in b.y0..b.y1 {
-                    // `y` is the row of the plane; the GOB position inside the block uses `y - y0`.
-                    if !copy_row_bl(&mut tmp, out, y, width_bytes, bh, b.y0, true) {
-                        return false;
-                    }
-                }
             }
-            true
+            host.write(iova, span)
         }
     }
 }
@@ -177,62 +320,6 @@ pub fn write_plane(
     layout: Layout,
     data: &[u8],
 ) -> bool {
-    let Some((bh, size)) = check(width_bytes, height, layout) else { return false };
-    if data.len() < width_bytes * height {
-        return false;
-    }
-    match layout {
-        Layout::Pitch { pitch } => {
-            let mut tmp = vec![0u8; size];
-            for y in 0..height {
-                let s = y * pitch as usize;
-                let (Some(dst), Some(src)) = (tmp.get_mut(s..s + width_bytes), data.get(y * width_bytes..(y + 1) * width_bytes))
-                else {
-                    return false;
-                };
-                dst.copy_from_slice(src);
-            }
-            host.write(iova, &tmp)
-        }
-        Layout::BlockLinear { .. } => {
-            let rows = (height + GOB_HEIGHT * bh - 1) / (GOB_HEIGHT * bh);
-            let mut plane = data[..width_bytes * height].to_vec();
-            let mut tmp: Vec<u8> = Vec::new();
-            for br in 0..rows {
-                let b = block_row(br, width_bytes, height, bh);
-                tmp.clear();
-                tmp.resize(b.len, 0);
-                for y in b.y0..b.y1 {
-                    if !copy_row_bl(&mut tmp, &mut plane, y, width_bytes, bh, b.y0, false) {
-                        return false;
-                    }
-                }
-                if !host.write(iova + b.start as u64, &tmp) {
-                    return false;
-                }
-            }
-            true
-        }
-    }
-}
-
-/// Like [`copy_row`], with the row `y` of the plane and the first row `y0` of the block row.
-fn copy_row_bl(span: &mut [u8], plane: &mut [u8], y: usize, wb: usize, bh: usize, y0: usize, to_plane: bool) -> bool {
-    let local = y - y0;
-    let gob_in_block = (local / GOB_HEIGHT) % bh;
-    let mut x = 0;
-    while x < wb {
-        let n = (wb - x).min(16);
-        let off = (x / GOB_WIDTH) * bh * GOB_SIZE + gob_in_block * GOB_SIZE + gob_offset(x, local);
-        let (Some(s), Some(p)) = (span.get_mut(off..off + n), plane.get_mut(y * wb + x..y * wb + x + n)) else {
-            return false;
-        };
-        if to_plane {
-            p.copy_from_slice(s);
-        } else {
-            s.copy_from_slice(p);
-        }
-        x += n;
-    }
-    true
+    let mut tmp = Vec::new();
+    write_plane_with(host, iova, width_bytes, height, layout, data, &mut tmp)
 }

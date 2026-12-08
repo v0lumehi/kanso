@@ -9,18 +9,20 @@
 //! behaviour follows the VIC emulation of Ryujinx (MIT license), extended with scaling.
 
 use alloc::format;
-use alloc::vec;
 use alloc::vec::Vec;
 
 use crate::engine::{Engine, EngineHost, FrameStore};
 
 pub mod config;
 pub mod convert;
+mod fast;
 pub mod io;
 pub mod regs;
+mod shade;
 
 use config::{Config, CONFIG_SIZE};
 use convert::{ColorSpace, Draw};
+use io::{InputScratch, Source, WorkScratch};
 use regs::*;
 
 /// The VIC engine.
@@ -29,11 +31,26 @@ pub struct Vic {
     executes: u32,
     /// Messages that were logged already (each is logged once).
     logged: Vec<&'static str>,
+    input: InputScratch,
+    work: WorkScratch,
 }
 
 impl Default for Vic {
     fn default() -> Self {
-        Self { regs: [0; REG_COUNT], executes: 0, logged: Vec::new() }
+        Self {
+            regs: [0; REG_COUNT],
+            executes: 0,
+            logged: Vec::new(),
+            input: InputScratch::default(),
+            work: WorkScratch::default(),
+        }
+    }
+}
+
+fn log_once(logged: &mut Vec<&'static str>, host: &mut dyn EngineHost, msg: &'static str) {
+    if !logged.contains(&msg) {
+        logged.push(msg);
+        host.log(format_args!("vic: {msg}"));
     }
 }
 
@@ -46,17 +63,10 @@ impl Vic {
         [self.reg(base), self.reg(base + 1), self.reg(base + 2)]
     }
 
-    fn log_once(&mut self, host: &mut dyn EngineHost, msg: &'static str) {
-        if !self.logged.contains(&msg) {
-            self.logged.push(msg);
-            host.log(format_args!("vic: {msg}"));
-        }
-    }
-
     fn execute(&mut self, host: &mut dyn EngineHost, frames: &mut FrameStore) {
         self.executes += 1;
         let n = self.executes;
-        let mut raw = vec![0u8; CONFIG_SIZE];
+        let mut raw = [0u8; CONFIG_SIZE];
         let iova = (self.reg(SET_CONFIG_STRUCT_OFFSET) as u64) << 8;
         if !host.read(iova, &mut raw) {
             host.log(format_args!("vic {n}: config at {iova:#x} is not readable"));
@@ -88,12 +98,59 @@ impl Vic {
             return Err("output surface too large");
         }
         if !io::output_supported(o.format) {
-            self.log_once(host, "output pixel format is not supported, nothing written");
+            log_once(&mut self.logged, host, "output pixel format is not supported, nothing written");
             return Err("unsupported output pixel format");
         }
+        let out_offsets = self.offsets(SET_OUTPUT_SURFACE);
+        let enabled_count = cfg.slots.iter().filter(|s| s.enable).count();
         let bg = o.background;
-        let mut canvas = vec![[(bg[1] >> 2) as u8, (bg[2] >> 2) as u8, (bg[3] >> 2) as u8, (bg[0] >> 2) as u8]; w * h];
+        let bg_px = [(bg[1] >> 2) as u8, (bg[2] >> 2) as u8, (bg[3] >> 2) as u8, (bg[0] >> 2) as u8];
         let yuv_out = io::output_is_yuv(o.format);
+
+        if enabled_count == 1 {
+            let idx = cfg.slots.iter().position(|s| s.enable).unwrap_or(0);
+            let s = &cfg.slots[idx];
+            let offsets = self.offsets(surface_reg(idx, 0, 0));
+            match io::read_source(host, frames, s, offsets, &mut self.input) {
+                Ok(src) => {
+                    if let Source::Yuv(ref yuv) = src {
+                        if let Some(res) = fast::try_run_yuv(host, cfg, idx, yuv, out_offsets, &mut self.work) {
+                            return res;
+                        }
+                    }
+                    self.work.canvas.clear();
+                    self.work.canvas.resize(w * h, bg_px);
+                    let d = Draw {
+                        slot: s,
+                        default_convert: src.is_yuv() && !yuv_out,
+                        color_space: convert::pick_color_space(src.width(), src.height()),
+                    };
+                    let drawn = convert::draw_source(&mut self.work.canvas, w, h, &src, &d, &mut self.work.xs);
+                    if host.trace() {
+                        let how = if s.matrix.enable {
+                            "slot matrix"
+                        } else if d.default_convert {
+                            if d.color_space == ColorSpace::Bt709 { "BT.709" } else { "BT.601" }
+                        } else {
+                            "none"
+                        };
+                        host.log(format_args!(
+                            "vic: slot {idx} picture {}x{} yuv {} colour {how}, {drawn} pixels",
+                            src.width(), src.height(), src.is_yuv()
+                        ));
+                    }
+                }
+                Err(e) => {
+                    log_once(&mut self.logged, host, e);
+                    self.work.canvas.clear();
+                    self.work.canvas.resize(w * h, bg_px);
+                }
+            }
+            return io::write_work_canvas(host, w, h, o, out_offsets, &mut self.work);
+        }
+
+        self.work.canvas.clear();
+        self.work.canvas.resize(w * h, bg_px);
         let mut enabled = 0;
         for (i, s) in cfg.slots.iter().enumerate() {
             if !s.enable {
@@ -101,27 +158,40 @@ impl Vic {
             }
             enabled += 1;
             if enabled == 2 {
-                self.log_once(host, "more than one slot is enabled, drawn in order without blending");
+                log_once(&mut self.logged, host, "more than one slot is enabled, drawn in order without blending");
             }
             let offsets = self.offsets(surface_reg(i, 0, 0));
-            let pic = match io::read_picture(host, frames, s, offsets) {
+            let src = match io::read_source(host, frames, s, offsets, &mut self.input) {
                 Ok(p) => p,
                 Err(e) => {
-                    self.log_once(host, e);
+                    log_once(&mut self.logged, host, e);
                     continue;
                 }
             };
-            let d = Draw { slot: s, default_convert: pic.yuv && !yuv_out, color_space: convert::pick_color_space(pic.width, pic.height) };
-            let drawn = convert::draw(&mut canvas, w, h, &pic, &d);
+            let d = Draw {
+                slot: s,
+                default_convert: src.is_yuv() && !yuv_out,
+                color_space: convert::pick_color_space(src.width(), src.height()),
+            };
+            let drawn = convert::draw_source(&mut self.work.canvas, w, h, &src, &d, &mut self.work.xs);
             if host.trace() {
-                let how = if s.matrix.enable { "slot matrix" } else if d.default_convert { if d.color_space == ColorSpace::Bt709 { "BT.709" } else { "BT.601" } } else { "none" };
-                host.log(format_args!("vic: slot {i} picture {}x{} yuv {} colour {how}, {drawn} pixels", pic.width, pic.height, pic.yuv));
+                let how = if s.matrix.enable {
+                    "slot matrix"
+                } else if d.default_convert {
+                    if d.color_space == ColorSpace::Bt709 { "BT.709" } else { "BT.601" }
+                } else {
+                    "none"
+                };
+                host.log(format_args!(
+                    "vic: slot {i} picture {}x{} yuv {} colour {how}, {drawn} pixels",
+                    src.width(), src.height(), src.is_yuv()
+                ));
             }
         }
         if enabled == 0 {
-            self.log_once(host, "execute without an enabled slot writes the background");
+            log_once(&mut self.logged, host, "execute without an enabled slot writes the background");
         }
-        io::write_output(host, &canvas, w, h, o, self.offsets(SET_OUTPUT_SURFACE))
+        io::write_work_canvas(host, w, h, o, out_offsets, &mut self.work)
     }
 }
 
