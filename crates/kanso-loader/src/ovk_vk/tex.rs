@@ -9,6 +9,10 @@ use kanso_vk::cmd_ir::OVK_FIF;
 use kanso_vk::retire::RetireList;
 
 use kanso_abi::OvkLevelGeom;
+use kanso_nvn::bands::{
+    band_budget, band_len, band_texel_rows, deswizzle_band_tegra, level_bands, linear_band_range,
+    needs_bands,
+};
 use kanso_nvn::format::{nvn_format_info, nvn_swizzle_to_vk};
 use kanso_nvn::layout::{level_swizzled_bytes, tex_level_geom_layer};
 use kanso_nvn::swizzle::deswizzle_level_tegra;
@@ -20,7 +24,7 @@ use crate::ovk_types::{OunceTexture, OvkSubmitCtx};
 use crate::ovk_vk::core::{
     alloc_upload_locked, alloc_upload_sc_locked, begin_work_cmd_locked, cmd_barrier_image,
     ensure_cap_buffer_locked, ensure_pool_vk_buffer, submit_work_cmd_sync_locked,
-    upload_buf_handle, upload_ptr_base, work_acquire_slot_unlocked, work_drain_unlocked, work_lock,
+    upload_buf_handle, upload_ptr_base, upload_share, work_acquire_slot_unlocked, work_drain_unlocked, work_lock,
     work_unlock,
 };
 use crate::ovk_vk::mem::{mem_alloc_image_locked, mem_free_image_locked, refusal_is_logged};
@@ -1224,6 +1228,8 @@ pub(crate) unsafe fn upload_from_pool_locked(sc: &mut OvkSubmitCtx, t: *mut Ounc
     );
 
     let mut copied_any = false;
+    // Why a level was not copied, with the bytes there were and the bytes that were necessary.
+    let mut miss: (&str, usize, usize) = ("no level", 0, 0);
     if tex.target == 10 {
         let bpp = tex.bpp.max(1) as usize;
         let total_2d = (vk_w as usize)
@@ -1283,6 +1289,7 @@ pub(crate) unsafe fn upload_from_pool_locked(sc: &mut OvkSubmitCtx, t: *mut Ounc
         for mip in 0..mips {
             for lay in 0..layers {
                 let Some(geom) = tex_level_geom_layer(&desc, mip, lay) else {
+                    miss = ("no geometry for the level", 0, 0);
                     continue;
                 };
                 let addr = base_addr.wrapping_add(geom.base_offset as u64);
@@ -1309,6 +1316,7 @@ pub(crate) unsafe fn upload_from_pool_locked(sc: &mut OvkSubmitCtx, t: *mut Ounc
                     }
                     scratch.resize(need_src, 0);
                     if !with_global_vspace(|vs| vs.gather_bytes(addr, &mut scratch)) {
+                        miss = ("the virtual pool has no memory for the level", 0, need_src);
                         continue;
                     }
                     &scratch
@@ -1316,10 +1324,112 @@ pub(crate) unsafe fn upload_from_pool_locked(sc: &mut OvkSubmitCtx, t: *mut Ounc
                     let mut avail = 0usize;
                     let src_ptr = ovk_cpu_ptr_range(addr, &mut avail);
                     if src_ptr.is_null() || avail == 0 {
+                        miss = ("the storage address is in no pool", 0, lin_bytes);
                         continue;
                     }
                     core::slice::from_raw_parts(src_ptr, avail)
                 };
+                miss = ("no room in the upload buffer", src_slice.len(), lin_bytes);
+
+                // A level larger than the staging share of one frame goes up in bands of rows.
+                let share = upload_share();
+                if needs_bands(lin_bytes, share) && img_type != VK_IMAGE_TYPE_1D {
+                    let block_h = u32::from(nvn_format_info(desc.format).block_h);
+                    let Some(bands) = level_bands(&geom_rel, pitch, band_budget(share)) else {
+                        miss = ("one row is larger than the upload buffer", share, pitch);
+                        continue;
+                    };
+                    let mut count = 0u32;
+                    let mut done = true;
+                    for band in bands {
+                        let n = band_len(&band, pitch).unwrap_or(0);
+                        let off = if n == 0 {
+                            None
+                        } else {
+                            alloc_upload_sc_locked(Some(sc), n, n, null())
+                        };
+                        let up_base = upload_ptr_base();
+                        let Some(off) = off.filter(|_| !up_base.is_null()) else {
+                            miss = ("no room in the upload buffer for a band", share, n);
+                            done = false;
+                            break;
+                        };
+                        let dst_slice = core::slice::from_raw_parts_mut(up_base.add(off), n);
+                        let ok = if is_linear {
+                            match linear_band_range(&geom_rel, &band, pitch)
+                                .and_then(|r| src_slice.get(r))
+                            {
+                                Some(rows) => {
+                                    dst_slice.copy_from_slice(rows);
+                                    true
+                                }
+                                None => false,
+                            }
+                        } else {
+                            deswizzle_band_tegra(&geom_rel, &band, src_slice, dst_slice, pitch)
+                        };
+                        if !ok {
+                            miss = (
+                                "the storage is shorter than the level",
+                                src_slice.len(),
+                                level_swizzled_bytes(&geom).max(lin_bytes),
+                            );
+                            done = false;
+                            break;
+                        }
+                        let (first_row, rows) =
+                            band_texel_rows(&band, block_h, (vk_h >> mip).max(1));
+                        let bic = VkBufferImageCopy {
+                            bufferOffset: off as u64,
+                            bufferRowLength: 0,
+                            bufferImageHeight: 0,
+                            imageSubresource: VkImageSubresourceLayers {
+                                aspectMask: if tex.is_depth {
+                                    VK_IMAGE_ASPECT_DEPTH_BIT
+                                } else {
+                                    VK_IMAGE_ASPECT_COLOR_BIT
+                                },
+                                mipLevel: mip,
+                                baseArrayLayer: lay,
+                                layerCount: 1,
+                            },
+                            imageOffset: VkOffset3D {
+                                x: 0,
+                                y: first_row as i32,
+                                z: band.z as i32,
+                            },
+                            imageExtent: VkExtent3D {
+                                width: (vk_w >> mip).max(1),
+                                height: rows,
+                                depth: 1,
+                            },
+                        };
+                        // The staging buffer can have sent the commands before this band: `sc.cmd` is read here.
+                        set_ovk_abort_ctx("vkCmdCopyBufferToImage(pool_band)");
+                        vkCmdCopyBufferToImage(
+                            sc.cmd,
+                            upload_buf_handle(),
+                            tex.vk_img,
+                            VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                            1,
+                            &bic,
+                        );
+                        clear_ovk_abort_ctx();
+                        count += 1;
+                    }
+                    if done {
+                        copied_any = true;
+                        static LINES: AtomicU32 = AtomicU32::new(0);
+                        if LINES.fetch_add(1, Ordering::Relaxed) < 4 {
+                            log_rust_locked(format_args!(
+                                "[ouncevk] texture level uploaded in {} bands: key=0x{:x} fmt=0x{:x} {}x{}x{} mip={} layer={} ({} bytes, the share of one frame is {} bytes)",
+                                count, tex.key_obj, tex.format, tex.width, tex.height, tex.depth,
+                                mip, lay, lin_bytes, share
+                            ));
+                        }
+                    }
+                    continue;
+                }
 
                 if let Some(off) = alloc_upload_sc_locked(Some(sc), lin_bytes, lin_bytes, null()) {
                     let up_base = upload_ptr_base();
@@ -1333,6 +1443,13 @@ pub(crate) unsafe fn upload_from_pool_locked(sc: &mut OvkSubmitCtx, t: *mut Ounc
                         } else {
                             deswizzle_level_tegra(&geom_rel, src_slice, dst_slice, pitch)
                         };
+                        if !ok {
+                            miss = (
+                                "the storage is shorter than the level",
+                                src_slice.len(),
+                                level_swizzled_bytes(&geom).max(lin_bytes),
+                            );
+                        }
                         if ok {
                             let bic = VkBufferImageCopy {
                                 bufferOffset: off as u64,
@@ -1393,6 +1510,16 @@ pub(crate) unsafe fn upload_from_pool_locked(sc: &mut OvkSubmitCtx, t: *mut Ounc
     tex.vk_layout = target_layout;
     if copied_any {
         tex.content_dirty = false;
+    } else {
+        // The texture stays empty and is tried again at its next use: say why, for the first cases.
+        static LINES: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+        if LINES.fetch_add(1, core::sync::atomic::Ordering::Relaxed) < 8 {
+            log_rust_locked(format_args!(
+                "[ouncevk] texture not uploaded: key=0x{:x} fmt=0x{:x} {}x{}x{} lv={} flags=0x{:x} pool off=0x{:x} size=0x{:x}: {} (have {} bytes, need {})",
+                tex.key_obj, tex.format, tex.width, tex.height, tex.depth, tex.levels, tex.flags,
+                tex.pool_offset, (*tex.pool).size, miss.0, miss.1, miss.2
+            ));
+        }
     }
 }
 

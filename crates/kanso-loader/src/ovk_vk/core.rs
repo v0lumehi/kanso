@@ -852,6 +852,12 @@ pub fn upload_buf_handle() -> VkBuffer {
     WORK_STATE.lock().upload_buf
 }
 
+/// The bytes of the staging buffer that one frame slot has in all (not what is free now).
+pub fn upload_share() -> usize {
+    let ws = WORK_STATE.lock();
+    ws.upload_limit.saturating_sub(ws.upload_base)
+}
+
 pub fn current_upload_remaining() -> usize {
     let ws = WORK_STATE.lock();
     ws.upload_limit.saturating_sub(ws.upload_off)

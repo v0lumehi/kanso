@@ -1,5 +1,6 @@
 #![cfg_attr(target_os = "none", no_std)]
 
+pub mod bands;
 pub mod device;
 pub mod format;
 pub mod layout;
