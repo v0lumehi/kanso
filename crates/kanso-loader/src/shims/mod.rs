@@ -8,6 +8,7 @@ pub mod fs;
 pub mod fs_dir;
 pub mod online;
 pub mod sys;
+pub mod run_logs;
 pub mod thread_tags;
 
 use ::core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};

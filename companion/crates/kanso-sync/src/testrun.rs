@@ -13,6 +13,9 @@ use serde::Serialize;
 
 use crate::storage::{StorageBackend, UsbMtpBackend, is_usb_mtp_available, normalize_sd_path};
 
+mod crash;
+pub use crash::{CrashFacts, LAST_LINES, TABLE_LINES, last_log_lines, read_crash_log};
+
 /// The menu polls this file and starts the game folder written in it.
 pub const AUTOLAUNCH_PATH: &str = "/kanso/autolaunch.txt";
 /// Settings for the loader's test mode, written by the runner before the launch.
@@ -24,6 +27,56 @@ pub const LAUNCH_LOG_PATH: &str = "/kanso/launch.log";
 pub const CRASH_LOG_PATH: &str = "/kanso/crash.log";
 pub const FRAME_PATH: &str = "/kanso/frame.bmp";
 pub const MESA_LOG_PATH: &str = "/kanso/mesa.log";
+
+/// The loader's files of one run (crates/kanso-loader/src/shims/run_logs.rs). They are in [`run_dir`] once the
+/// loader knows the title id, and in `/kanso/` (the `*_PATH` paths above) when the run ended before. So
+/// `/kanso/loader.log` is there after a run only when the run ended before the loader knew the title id; an
+/// older loader always writes there.
+pub const RUN_FILE_NAMES: [&str; 5] = [
+    "loader.log",
+    "crash.log",
+    "run.result",
+    "frame.bmp",
+    "mesa.log",
+];
+/// The folder with one folder per title id.
+pub const LOGS_DIR: &str = "/kanso/logs";
+/// Names the title id of the loader's last run (16 hex digits and a newline).
+pub const LAST_RUN_PATH: &str = "/kanso/logs/last.txt";
+
+/// The run folder of a title: `/kanso/logs/<16 hex digits, lower case>`, with the files of the last run, and of
+/// the run before in `prev/`.
+pub fn run_dir(title_id: u64) -> String {
+    format!("{LOGS_DIR}/{title_id:016x}")
+}
+
+/// The title id in the text of [`LAST_RUN_PATH`].
+pub fn parse_last_run(text: &str) -> Option<u64> {
+    let t = text.trim();
+    if t.len() != 16 {
+        return None;
+    }
+    u64::from_str_radix(t, 16).ok()
+}
+
+/// Where the files of the loader's last run are on the card ([`run_files_dir`]). Without `title_id` the title id is
+/// the one in [`LAST_RUN_PATH`].
+pub fn locate_run_files(backend: &mut dyn StorageBackend, title_id: Option<u64>) -> String {
+    let title_id = title_id.or_else(|| {
+        let raw = backend.read_file(LAST_RUN_PATH).ok()?;
+        parse_last_run(&String::from_utf8_lossy(&raw))
+    });
+    run_files_dir(backend.exists(LOADER_LOG_PATH), title_id)
+}
+
+/// Where the files of the last run are: `/kanso` when `root_log_exists` (the run ended before the loader knew the
+/// title id, or an older loader ran) or the title id is not known, else the run folder of `title_id`.
+pub fn run_files_dir(root_log_exists: bool, title_id: Option<u64>) -> String {
+    match title_id {
+        Some(id) if !root_log_exists => run_dir(id),
+        _ => String::from("/kanso"),
+    }
+}
 
 /// The folders on the SD card that hold game folders.
 pub const GAME_ROOTS: [&str; 2] = ["/games", "/kanso/games"];
@@ -504,6 +557,10 @@ pub struct Classification {
     /// One line for the "where it stopped" column.
     pub stopped_at: Option<String>,
     pub missing_nvn: MissingNvn,
+    /// From crash.log, when there was one.
+    pub crash: Option<CrashFacts>,
+    /// The last lines of loader.log (without heartbeats) when the game did not boot.
+    pub last_log_lines: Vec<String>,
 }
 
 impl Classification {
@@ -521,6 +578,8 @@ impl Classification {
             presents: None,
             stopped_at,
             missing_nvn: MissingNvn::default(),
+            crash: None,
+            last_log_lines: Vec::new(),
         }
     }
 }
@@ -540,6 +599,10 @@ pub fn classify(
     let rr = run_result.map(parse_run_result).unwrap_or_default();
     let log = loader_log.map(read_loader_log).unwrap_or_default();
     let crash = crash_log.and_then(crash_summary);
+    let crash_facts = crash_log.map(read_crash_log);
+    let lines = loader_log
+        .map(|l| last_log_lines(l, LAST_LINES))
+        .unwrap_or_default();
     let hb = log.last_heartbeat.as_ref();
     let first_frame_ms = rr.first_frame_ms.or(log.first_frame_ms);
     let presents = rr.presents.or(hb.and_then(|h| h.presents));
@@ -614,9 +677,12 @@ pub fn classify(
                 presents,
                 stopped_at: s,
                 missing_nvn: rr.missing_nvn,
+                crash: crash_facts,
+                last_log_lines: lines,
             };
         }
     };
+    let booted = matches!(outcome, Outcome::Booted { .. });
     Classification {
         outcome,
         source: ResultSource::RunResult,
@@ -624,6 +690,8 @@ pub fn classify(
         presents,
         stopped_at: stopped_at.map(|s| one_line(&s, 200)),
         missing_nvn: rr.missing_nvn,
+        crash: crash_facts,
+        last_log_lines: if booted { Vec::new() } else { lines },
     }
 }
 
@@ -716,13 +784,27 @@ fn fmt_ms(ms: Option<u64>) -> String {
     }
 }
 
+/// The last log lines of a row for the table: the last [`TABLE_LINES`], joined by `<br>`.
+fn log_cell(lines: &[String]) -> String {
+    if lines.is_empty() {
+        return String::from("-");
+    }
+    let from = lines.len().saturating_sub(TABLE_LINES);
+    lines[from..]
+        .iter()
+        .map(|l| md_cell(&one_line(l, 120)))
+        .collect::<Vec<_>>()
+        .join("<br>")
+}
+
 /// The Markdown table: title id, folder name, outcome, time to first frame, presents, where it
-/// stopped, and the number of NVN functions the game called that Kanso does not implement (the
-/// names are in `missing_nvn_section`).
+/// stopped; for a run that did not boot the crash place as module+offset, the last SVC and the
+/// last log lines (more of them in `crash_section`); and the number of NVN functions the game
+/// called that Kanso does not implement (the names are in `missing_nvn_section`).
 pub fn markdown_table(rows: &[SummaryRow]) -> String {
     let mut s = String::from(
-        "| title id | folder | outcome | first frame | presents | where it stopped | missing NVN |\n\
-         |---|---|---|---|---|---|---|\n",
+        "| title id | folder | outcome | first frame | presents | where it stopped | crash at | last SVC | last log lines | missing NVN |\n\
+         |---|---|---|---|---|---|---|---|---|---|\n",
     );
     for r in rows {
         let c = &r.classification;
@@ -736,8 +818,9 @@ pub fn markdown_table(rows: &[SummaryRow]) -> String {
         if c.source == ResultSource::RunResultStillRunning {
             outcome.push_str(" (run.result: running)");
         }
+        let crash = c.crash.as_ref();
         s.push_str(&format!(
-            "| {} | {} | {} | {} | {} | {} | {} |\n",
+            "| {} | {} | {} | {} | {} | {} | {} | {} | {} | {} |\n",
             md_cell(&r.title_id),
             md_cell(&r.folder),
             md_cell(&outcome),
@@ -745,8 +828,60 @@ pub fn markdown_table(rows: &[SummaryRow]) -> String {
             c.presents
                 .map_or_else(|| String::from("-"), |p| p.to_string()),
             md_cell(c.stopped_at.as_deref().unwrap_or("-")),
+            md_cell(
+                &crash
+                    .and_then(CrashFacts::at_text)
+                    .unwrap_or_else(|| String::from("-"))
+            ),
+            md_cell(crash.and_then(|f| f.last_svc.as_deref()).unwrap_or("-")),
+            log_cell(&c.last_log_lines),
             c.missing_nvn.count_text(),
         ));
+    }
+    s
+}
+
+/// For each game that did not boot: the crash place and its caller, the last SVC, and the last log lines in a
+/// code block. Empty when every game booted.
+pub fn crash_section(rows: &[SummaryRow]) -> String {
+    let mut s = String::new();
+    for r in rows {
+        let c = &r.classification;
+        if c.crash.is_none() && c.last_log_lines.is_empty() {
+            continue;
+        }
+        if s.is_empty() {
+            s.push_str("## Runs that did not boot\n\n");
+        }
+        s.push_str(&format!(
+            "### {} {} ({})\n\n",
+            one_line(&r.title_id, 200),
+            one_line(&r.folder, 200),
+            c.outcome.label()
+        ));
+        if let Some(f) = &c.crash {
+            let at = f
+                .at_text()
+                .unwrap_or_else(|| String::from("crash.log has no backtrace"));
+            s.push_str(&format!("- crash at: {}\n", one_line(&at, 200)));
+            if let Some(caller) = &f.caller {
+                s.push_str(&format!("- called from: {}\n", one_line(caller, 200)));
+            }
+            s.push_str(&format!(
+                "- last SVC: {}\n",
+                one_line(f.last_svc.as_deref().unwrap_or("not in crash.log"), 200)
+            ));
+        }
+        if !c.last_log_lines.is_empty() {
+            s.push_str("\nlast lines of loader.log:\n\n```text\n");
+            for l in &c.last_log_lines {
+                // A fence in a log line must not end the block.
+                s.push_str(&l.replace("```", "` ` `"));
+                s.push('\n');
+            }
+            s.push_str("```\n");
+        }
+        s.push('\n');
     }
     s
 }
@@ -1454,5 +1589,150 @@ mod tests {
         assert!(lines[3].contains("device lost"));
         let json = serde_json::to_string(&rows).unwrap();
         assert!(json.contains("\"kind\":\"frozen\""));
+    }
+
+    #[test]
+    fn run_folder_per_title_and_where_the_files_of_a_run_are() {
+        assert_eq!(
+            run_dir(0x0100_A350_1946_E000),
+            "/kanso/logs/0100a3501946e000"
+        );
+        assert_eq!(
+            parse_last_run("0100A3501946E000\n"),
+            Some(0x0100_A350_1946_E000)
+        );
+        assert_eq!(
+            parse_last_run("0100a3501946e000"),
+            Some(0x0100_A350_1946_E000)
+        );
+        assert_eq!(parse_last_run("12\n"), None);
+        assert_eq!(parse_last_run(""), None);
+        // The loader knew the title id: the files are in its run folder.
+        assert_eq!(
+            run_files_dir(false, Some(0x10)),
+            "/kanso/logs/0000000000000010"
+        );
+        // /kanso/loader.log is there: the run ended before the loader knew the title id.
+        assert_eq!(run_files_dir(true, Some(0x10)), "/kanso");
+        assert_eq!(run_files_dir(false, None), "/kanso");
+    }
+
+    #[test]
+    fn locate_run_files_reads_last_txt_and_prefers_an_early_log() {
+        let root =
+            std::env::temp_dir().join(format!("kanso_testrun_locate_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("kanso/logs/0100000000001000")).unwrap();
+        std::fs::write(root.join("kanso/logs/last.txt"), "0100000000001000\n").unwrap();
+        let mut sd = crate::storage::SdCardBackend::open(&root).unwrap();
+        assert_eq!(
+            locate_run_files(&mut sd, None),
+            "/kanso/logs/0100000000001000"
+        );
+        assert_eq!(
+            locate_run_files(&mut sd, Some(0x20)),
+            "/kanso/logs/0000000000000020"
+        );
+        std::fs::write(root.join("kanso/loader.log"), "STAGE0: main\n").unwrap();
+        assert_eq!(locate_run_files(&mut sd, None), "/kanso");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    const CRASH_AT_START: &str = "CRASH DataAbort (desc=0x100) esr=0x92000006 far=0x8 pc=0x9bb5510 lr=0x9bb5500 sp=0x1\nCRASH bt=[main+0x510 <- main+0x500]\nCRASH last_svc thread=this name=MapMemory n=0x4 from=sdk+0x40 since=0\n";
+
+    #[test]
+    fn a_crash_at_start_has_place_svc_and_last_lines_in_the_table() {
+        let log = format!("{LOG_START}{HB_EARLY}\n[svc] first MapMemory (0x4) x0=0x1 x1=0x2\n");
+        let c = classify(Some("status=crash\n"), Some(&log), Some(CRASH_AT_START));
+        assert!(matches!(c.outcome, Outcome::Crashed { .. }));
+        let f = c.crash.clone().unwrap();
+        assert_eq!(f.at.as_deref(), Some("main+0x510"));
+        assert_eq!(
+            c.last_log_lines.last().map(String::as_str),
+            Some("[svc] first MapMemory (0x4) x0=0x1 x1=0x2")
+        );
+        assert!(!c.last_log_lines.iter().any(|l| l.starts_with("[hb] 250ms")));
+        let rows = vec![SummaryRow {
+            title_id: "0100000000001000".into(),
+            folder: "Game".into(),
+            device_dir: "/games/switch1/Game".into(),
+            classification: c,
+            wall_ms: 1,
+            files: vec![],
+        }];
+        let t = markdown_table(&rows);
+        let row = t.lines().nth(2).unwrap();
+        assert!(
+            row.contains("| DataAbort at main+0x510 (far=0x8) |"),
+            "{row}"
+        );
+        assert!(
+            row.contains("| MapMemory (0x4) from sdk+0x40, the last SVC of the process |"),
+            "{row}"
+        );
+        assert!(
+            row.contains("STAGE1: pre-linker<br>[svc] first MapMemory"),
+            "{row}"
+        );
+        assert_eq!(
+            row.matches(" | ").count() + 2,
+            t.lines().next().unwrap().matches('|').count()
+        );
+        let sec = crash_section(&rows);
+        assert!(sec.starts_with("## Runs that did not boot"));
+        assert!(sec.contains("- crash at: DataAbort at main+0x510 (far=0x8)"));
+        assert!(sec.contains("- called from: main+0x500"));
+        assert!(sec.contains("```text\nSTAGE_INIT: userAppInit ok\n"));
+        let json = serde_json::to_string(&rows).unwrap();
+        assert!(json.contains(
+            "\"last_svc\":\"MapMemory (0x4) from sdk+0x40, the last SVC of the process\""
+        ));
+    }
+
+    #[test]
+    fn a_booted_run_has_no_crash_columns_and_no_section() {
+        let log = format!("{LOG_START}[boot-wd] first frame after 900ms, stopping\n");
+        let c = classify(Some("status=done\npresents=100\n"), Some(&log), None);
+        assert!(c.last_log_lines.is_empty());
+        assert_eq!(c.crash, None);
+        let rows = vec![SummaryRow {
+            title_id: "0100000000001000".into(),
+            folder: "Game".into(),
+            device_dir: "/games/switch1/Game".into(),
+            classification: c,
+            wall_ms: 1,
+            files: vec![],
+        }];
+        assert!(
+            markdown_table(&rows)
+                .lines()
+                .nth(2)
+                .unwrap()
+                .ends_with("| - | - | - | - |")
+        );
+        assert_eq!(crash_section(&rows), "");
+    }
+
+    #[test]
+    fn a_silent_death_at_start_keeps_the_last_lines() {
+        let log = format!("{LOG_START}[svc] refused CreateEvent (0x45)\n");
+        let c = classify(Some("status=running\n"), Some(&log), None);
+        assert!(matches!(c.outcome, Outcome::DiedSilently { .. }));
+        assert_eq!(
+            c.last_log_lines.last().map(String::as_str),
+            Some("[svc] refused CreateEvent (0x45)")
+        );
+        let rows = vec![SummaryRow {
+            title_id: "t".into(),
+            folder: "f".into(),
+            device_dir: "/d".into(),
+            classification: c,
+            wall_ms: 1,
+            files: vec![],
+        }];
+        let sec = crash_section(&rows);
+        assert!(sec.contains("(died silently)"));
+        assert!(!sec.contains("crash at"));
+        assert!(sec.contains("[svc] refused CreateEvent (0x45)"));
     }
 }

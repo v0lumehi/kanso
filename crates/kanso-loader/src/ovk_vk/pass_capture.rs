@@ -2,9 +2,9 @@
 //!
 //! The present of the passthrough copies the game's own image to a buffer and writes it as a `.bmp`:
 //!
-//! - Test mode asks for one picture near the end of the run: `sdmc:/kanso/frame.bmp`.
+//! - Test mode asks for one picture near the end of the run: `frame.bmp` in the run folder (`shims::run_logs`).
 //! - The flag file `sdmc:/kanso/capture_frame` asks for one picture (an empty file) or for a series
-//!   (`every=<presents> count=<n>`): `sdmc:/kanso/frame_<k>.bmp`, `k` from 1. The file is looked for each
+//!   (`every=<presents> count=<n>`): `frame_<k>.bmp` in the run folder, `k` from 1. The file is looked for each
 //!   60 presents and deleted when it is read.
 //!
 //! The picture is the game's image before the upscaler and the overlays. A game that draws straight to the
@@ -159,13 +159,14 @@ pub(crate) unsafe fn finish_locked(
         ));
         return;
     }
+    use crate::shims::run_logs;
     let name = if cap.series == 0 {
-        format!("sdmc:/kanso/frame.bmp\0")
+        format!("{}\0", run_logs::path(run_logs::FRAME).as_str())
     } else {
-        format!("sdmc:/kanso/frame_{}.bmp\0", cap.series)
+        format!("{}\0", run_logs::path(&format!("frame_{}.bmp", cap.series)).as_str())
     };
     let saved = write_bmp24_locked(
-        b"sdmc:/kanso/frame.tmp\0",
+        run_logs::path("frame.tmp").as_bytes_with_nul(),
         name.as_bytes(),
         cap.ptr,
         w as i32,

@@ -216,7 +216,10 @@ pub(crate) unsafe fn show_fatal_error(title: &str, detail: &str) {
     printf(c"\n  ".as_ptr());
     printf(dbuf.as_ptr() as *const c_char);
     printf(c"\n\n".as_ptr());
-    printf(c"  Log: /kanso/loader.log\n".as_ptr());
+    let log = crate::shims::run_logs::path(crate::shims::run_logs::LOADER_LOG);
+    printf(c"  Log: ".as_ptr());
+    printf(log.as_ptr());
+    printf(c"\n".as_ptr());
     printf(c"  Press B or + to return to Kanso.\n".as_ptr());
     consoleUpdate(core::ptr::null_mut());
 

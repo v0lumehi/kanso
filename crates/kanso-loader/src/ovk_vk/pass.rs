@@ -56,11 +56,8 @@ unsafe extern "C" fn pass_vkCreateInstance(
     let g = kanso_shims_tls_enter();
     splash_close();
     setenv(c"MESA_LOG".as_ptr(), c"file".as_ptr(), 1);
-    setenv(
-        c"MESA_LOG_FILE".as_ptr(),
-        c"sdmc:/kanso/mesa.log".as_ptr(),
-        1,
-    );
+    let mesa_log = crate::shims::run_logs::path(crate::shims::run_logs::MESA_LOG);
+    setenv(c"MESA_LOG_FILE".as_ptr(), mesa_log.as_ptr(), 1);
     setenv(c"MESA_LOG_LEVEL".as_ptr(), c"info".as_ptr(), 1);
 
     let mut ecnt = 0u32;

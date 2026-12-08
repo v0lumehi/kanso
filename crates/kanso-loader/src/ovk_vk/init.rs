@@ -741,17 +741,14 @@ pub(crate) unsafe fn ensure_surface_for_window(nw: *mut c_void) -> bool {
     ensure_nvn_device()
 }
 
-/// Sends the driver's own log lines to `sdmc:/kanso/mesa.log`, as the path for Switch 2 titles does. The driver
+/// Sends the driver's own log lines to `mesa.log` in the run folder (`shims::run_logs`), as the path for Switch 2 titles does. The driver
 /// writes there why it refused memory; without the file that reason is lost (seen on Octopath Traveler II:
 /// `vkAllocateMemory` gave "out of device memory" and no log said which limit was reached).
 /// Must run before `vkCreateInstance`. Caller holds the SHIM lock.
 unsafe fn apply_mesa_log_locked() {
     setenv(c"MESA_LOG".as_ptr(), c"file".as_ptr(), 1);
-    setenv(
-        c"MESA_LOG_FILE".as_ptr(),
-        c"sdmc:/kanso/mesa.log".as_ptr(),
-        1,
-    );
+    let mesa_log = crate::shims::run_logs::path(crate::shims::run_logs::MESA_LOG);
+    setenv(c"MESA_LOG_FILE".as_ptr(), mesa_log.as_ptr(), 1);
     setenv(c"MESA_LOG_LEVEL".as_ptr(), c"info".as_ptr(), 1);
 }
 

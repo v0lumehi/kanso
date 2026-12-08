@@ -8,10 +8,7 @@ use zip::{CompressionMethod, ZipWriter};
 
 use crate::installer::ProgressEvent;
 use crate::storage::StorageBackend;
-use crate::testrun::{
-    CRASH_LOG_PATH, Classification, FRAME_PATH, RUN_RESULT_PATH, classify, one_line,
-    parse_run_result,
-};
+use crate::testrun::{Classification, classify, locate_run_files, one_line, parse_run_result};
 use crate::updater::COMPANION_VERSION;
 
 mod body;
@@ -229,23 +226,27 @@ pub fn collect_and_export_issue_report_to_dir(
     let mut crash_text: Option<String> = None;
     let mut run_result_text: Option<String> = None;
 
+    // The loader's files of the last run: in /kanso/logs/<title id>/, or in /kanso/ when that run ended before the
+    // loader knew the title id. The zip keeps the names it always had.
+    let run_dir = locate_run_files(backend, None);
+    let in_run = |name: &str| format!("{run_dir}/{name}");
     for (i, (sd_path, zip_name, cap)) in [
-        ("/kanso/loader.log", "kanso/loader.log", 2 * 1024 * 1024),
-        ("/kanso/mesa.log", "kanso/mesa.log", 1024 * 1024),
-        ("/kanso/kanso.log", "kanso/kanso.log", 512 * 1024),
-        ("/kanso/launch.log", "kanso/launch.log", 256 * 1024),
-        (CRASH_LOG_PATH, "kanso/crash.log", 256 * 1024),
-        (RUN_RESULT_PATH, "kanso/run.result", 16 * 1024),
+        (in_run("loader.log"), "kanso/loader.log", 2 * 1024 * 1024),
+        (in_run("mesa.log"), "kanso/mesa.log", 1024 * 1024),
+        (String::from("/kanso/kanso.log"), "kanso/kanso.log", 512 * 1024),
+        (String::from("/kanso/launch.log"), "kanso/launch.log", 256 * 1024),
+        (in_run("crash.log"), "kanso/crash.log", 256 * 1024),
+        (in_run("run.result"), "kanso/run.result", 16 * 1024),
     ]
     .into_iter()
     .enumerate()
     {
         emit(i.min(3), 6, &format!("Reading {sd_path}…"));
-        if let Some(txt) = read_clean_text(backend, sd_path, cap) {
-            match sd_path {
-                "/kanso/loader.log" => loader_text = txt.clone(),
-                CRASH_LOG_PATH => crash_text = Some(txt.clone()),
-                RUN_RESULT_PATH => run_result_text = Some(txt.clone()),
+        if let Some(txt) = read_clean_text(backend, &sd_path, cap) {
+            match zip_name {
+                "kanso/loader.log" => loader_text = txt.clone(),
+                "kanso/crash.log" => crash_text = Some(txt.clone()),
+                "kanso/run.result" => run_result_text = Some(txt.clone()),
                 _ => {}
             }
             entries.push((zip_name.to_owned(), txt.into_bytes()));
@@ -325,10 +326,11 @@ pub fn collect_and_export_issue_report_to_dir(
 
     // frame.bmp is binary and is not changed: it goes in only when the zip stays under 25 MB.
     let mut frame_note: Option<String> = None;
-    if let Some(frame_bytes) = backend.file_size(FRAME_PATH) {
+    let frame_path = in_run("frame.bmp");
+    if let Some(frame_bytes) = backend.file_size(&frame_path) {
         let other: u64 = entries.iter().map(|(_, d)| d.len() as u64).sum();
         if frame_fits(other, frame_bytes) {
-            match backend.read_file(FRAME_PATH) {
+            match backend.read_file(&frame_path) {
                 Ok(data) => {
                     frame_note = Some(format!("included ({} bytes)", data.len()));
                     entries.push(("kanso/frame.bmp".to_owned(), data));

@@ -22,6 +22,7 @@ use crate::shims::core::{kanso_shims_force_log, kanso_shims_log};
 pub mod entry_asm;
 pub(crate) mod events;
 pub mod ipc;
+pub(crate) mod last_svc;
 pub mod stood;
 
 pub use entry_asm::{
@@ -386,6 +387,8 @@ pub unsafe extern "C" fn kanso_svc_dispatch(r: *mut u64, n: u32) -> c_int {
             0,
         );
     }
+
+    last_svc::on_svc(r, n);
 
     let is_switch2 = SVC_IS_SWITCH2.load(Ordering::Acquire);
     let answered = dispatch_arms(r, n, is_switch2, verbose_on);

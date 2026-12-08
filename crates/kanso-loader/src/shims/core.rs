@@ -593,12 +593,9 @@ unsafe fn write_log_line(line: &[u8], sync: bool) {
 
     let mut fd = LOG_FD.load(Ordering::Relaxed);
     if fd < 0 {
-        ensure_dir_tree(b"sdmc:/kanso");
-        fd = open(
-            c"sdmc:/kanso/loader.log".as_ptr(),
-            O_WRONLY | O_CREAT | O_APPEND,
-            0o644u32,
-        );
+        let path = super::run_logs::path(super::run_logs::LOADER_LOG);
+        ensure_parent_dir(path.as_str().as_bytes());
+        fd = open(path.as_ptr(), O_WRONLY | O_CREAT | O_APPEND, 0o644u32);
         if fd >= 0 {
             LOG_FD.store(fd, Ordering::Relaxed);
         }
@@ -702,12 +699,9 @@ unsafe fn force_write_bytes(bytes: &[u8]) {
         let _ = fsync(existing);
         return;
     }
-    ensure_dir_tree(b"sdmc:/kanso");
-    let fd = open(
-        c"sdmc:/kanso/loader.log".as_ptr(),
-        O_WRONLY | O_CREAT | O_APPEND,
-        0o644u32,
-    );
+    let path = super::run_logs::path(super::run_logs::LOADER_LOG);
+    ensure_parent_dir(path.as_str().as_bytes());
+    let fd = open(path.as_ptr(), O_WRONLY | O_CREAT | O_APPEND, 0o644u32);
     if fd >= 0 {
         let _ = write(fd, out.as_ptr() as *const c_void, len);
         let _ = fsync(fd);

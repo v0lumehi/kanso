@@ -687,9 +687,10 @@ pub(crate) unsafe fn present_frame(win: *mut OunceWindow, tex_idx: i32) {
     if did_cap && sub_rc == VK_SUCCESS {
         if let Some((cap_ptr, _)) = cap_info {
             if vkWaitForFences(dev, 1, &pfence, VK_TRUE, 1_000_000_000) == VK_SUCCESS {
+                use crate::shims::run_logs;
                 cap_saved = write_bmp24_locked(
-                    b"sdmc:/kanso/frame.tmp\0",
-                    b"sdmc:/kanso/frame.bmp\0",
+                    run_logs::path("frame.tmp").as_bytes_with_nul(),
+                    run_logs::path(run_logs::FRAME).as_bytes_with_nul(),
                     cap_ptr,
                     src_w,
                     src_h,
@@ -706,8 +707,11 @@ pub(crate) unsafe fn present_frame(win: *mut OunceWindow, tex_idx: i32) {
 
     if cap_saved {
         log_rust(format_args!(
-            "[ouncevk] captured frame #{} -> sdmc:/kanso/frame.bmp ({}x{})",
-            hb_count, src_w, src_h
+            "[ouncevk] captured frame #{} -> {} ({}x{})",
+            hb_count,
+            crate::shims::run_logs::path(crate::shims::run_logs::FRAME).as_str(),
+            src_w,
+            src_h
         ));
     }
     if did_blit && !FIRST_BLIT_LOGGED.swap(true, Ordering::Relaxed) {

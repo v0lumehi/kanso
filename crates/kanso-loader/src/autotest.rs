@@ -3,7 +3,8 @@
 //! A runner on the Mac writes `sdmc:/kanso/autotest` (`key=value` lines: `run_seconds`, `timeout_seconds`,
 //! `capture`) and then asks the menu to start a game. When that file exists, the loader:
 //!
-//! - writes `sdmc:/kanso/run.result` with `status=running` early, from the main thread;
+//! - writes `run.result` with `status=running` early, from the main thread, into the title's run folder
+//!   `sdmc:/kanso/logs/<title id>/` (`shims::run_logs`; `sdmc:/kanso/` while the title id is not known);
 //! - starts a deadline thread that watches the present counters, notes the first frame, asks for one frame
 //!   capture a few seconds before the end (`capture=1`), and ends the test `run_seconds` after the first frame
 //!   or `timeout_seconds` after the first loader start;
@@ -456,8 +457,10 @@ pub unsafe fn write_running_result(title_id: u64) {
 unsafe fn write_result_file(text: &[u8]) {
     use crate::ffi_switch::{close, fsync, mkdir, open, rename, unlink, write};
     use crate::ffi_switch::{O_CREAT, O_TRUNC, O_WRONLY};
-    let tmp = c"sdmc:/kanso/run.result.tmp";
-    let dst = c"sdmc:/kanso/run.result";
+    use crate::shims::run_logs::{self, RUN_RESULT};
+    // The run folder of the title once the loader knows it (`run_logs::select`), else sdmc:/kanso/.
+    let tmp = run_logs::path("run.result.tmp");
+    let dst = run_logs::path(RUN_RESULT);
     let _ = mkdir(c"sdmc:/kanso".as_ptr(), 0o777);
     let fd = open(tmp.as_ptr(), O_WRONLY | O_CREAT | O_TRUNC, 0o644u32);
     if fd < 0 {

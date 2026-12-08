@@ -10,6 +10,12 @@
 //! and `/kanso/autolaunch.txt`, wait until the game has started (MTP gone) and until the menu is
 //! back, copy the result files to `<out>/<title id>/` and classify the run. At the end it writes
 //! `<out>/summary.md` and `<out>/summary.json` and removes `/kanso/autotest`.
+//!
+//! The loader writes the files of a run to `/kanso/logs/<title id>/` once it knows the title id,
+//! and to `/kanso/` when the run ends before that (a crash at the very start). The runner takes
+//! them from where this run left them (`testrun::run_files_dir`). Games are run one after the
+//! other; a crash at start goes into the table with the crash place as module+offset, the last
+//! SVC and the last log lines.
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -43,24 +49,16 @@ const MENU_WAIT: Duration = Duration::from_secs(120);
 /// How long the menu may take to start the game after autolaunch.txt is written.
 const LAUNCH_WAIT: Duration = Duration::from_secs(30);
 
-/// The files copied after each run, all optional.
-const PULL_FILES: [&str; 6] = [
-    testrun::LOADER_LOG_PATH,
-    testrun::LAUNCH_LOG_PATH,
+/// Removed before each run, so a file found after the run belongs to it: the loader's files in
+/// `/kanso/` and the pointer to the last run. The same files in the title's run folder are removed
+/// too (see `prepare_and_launch`); its `prev/` stays.
+const CLEAR_FILES: [&str; 6] = [
+    testrun::RUN_RESULT_PATH,
     testrun::CRASH_LOG_PATH,
     testrun::FRAME_PATH,
-    testrun::RUN_RESULT_PATH,
+    testrun::LOADER_LOG_PATH,
     testrun::MESA_LOG_PATH,
-];
-
-/// Removed before each run, so a file found after the run belongs to it. loader.log is removed
-/// too: the loader truncates it at start, so only a run where the loader never started loses
-/// nothing but a stale log.
-const CLEAR_FILES: [&str; 4] = [
-    testrun::RUN_RESULT_PATH,
-    testrun::CRASH_LOG_PATH,
-    testrun::FRAME_PATH,
-    testrun::LOADER_LOG_PATH,
+    testrun::LAST_RUN_PATH,
 ];
 
 static STOP: AtomicBool = AtomicBool::new(false);
@@ -300,10 +298,14 @@ fn write_summary(out: &Path, s: &Summary<'_>) -> Result<(), String> {
         s.grace_seconds,
         testrun::markdown_table(s.rows)
     );
-    let missing = testrun::missing_nvn_section(s.rows);
-    if !missing.is_empty() {
-        md.push('\n');
-        md.push_str(&missing);
+    for section in [
+        testrun::crash_section(s.rows),
+        testrun::missing_nvn_section(s.rows),
+    ] {
+        if !section.is_empty() {
+            md.push('\n');
+            md.push_str(&section);
+        }
     }
     std::fs::write(out.join("summary.md"), md).map_err(|e| format!("writing summary.md: {e}"))?;
     let json = serde_json::to_string_pretty(s).map_err(|e| e.to_string())?;
@@ -358,18 +360,24 @@ fn pull_results(mtp: &mut UsbMtpBackend, dir: &Path, title_id: Option<u64>) -> P
         crash_log: None,
         files: Vec::new(),
     };
-    for sd in PULL_FILES {
-        let Some(data) = pull_one(mtp, sd, dir, &mut p.files) else {
+    // Without the title id of the game folder: the one the loader wrote to last.txt (removed before
+    // the launch, so it is this run's).
+    let from = testrun::locate_run_files(mtp, title_id);
+    eprintln!("  files of the run: {from}/");
+    for name in testrun::RUN_FILE_NAMES {
+        let Some(data) = pull_one(mtp, &format!("{from}/{name}"), dir, &mut p.files) else {
             continue;
         };
         let text = || Some(String::from_utf8_lossy(&data).into_owned());
-        match sd {
-            testrun::RUN_RESULT_PATH => p.run_result = text(),
-            testrun::LOADER_LOG_PATH => p.loader_log = text(),
-            testrun::CRASH_LOG_PATH => p.crash_log = text(),
+        match name {
+            "run.result" => p.run_result = text(),
+            "loader.log" => p.loader_log = text(),
+            "crash.log" => p.crash_log = text(),
             _ => {}
         }
     }
+    // The menu's log of the launch is always in /kanso/.
+    let _ = pull_one(mtp, testrun::LAUNCH_LOG_PATH, dir, &mut p.files);
     if let Some(folder) = title_folder(mtp, title_id) {
         let _ = pull_one(mtp, &format!("{folder}/{SHADER_GAPS_FILE}"), dir, &mut p.files);
     }
@@ -385,6 +393,15 @@ fn prepare_and_launch(
 ) -> Result<(), String> {
     for f in CLEAR_FILES {
         mtp.remove_file(f)?;
+    }
+    // The files of the title's last run: the loader moves them to prev/ at the start, but a run
+    // that ends before the loader knows the title id leaves them, and then they must not pass for
+    // this run's. remove_file does nothing for a file that is not there.
+    if let Some(id) = title_id {
+        let run_dir = testrun::run_dir(id);
+        for name in testrun::RUN_FILE_NAMES {
+            mtp.remove_file(&format!("{run_dir}/{name}"))?;
+        }
     }
     // The record file of an earlier run must not pass for this run's.
     if let Some(folder) = title_folder(mtp, title_id) {
@@ -695,9 +712,13 @@ fn run(args: &[String]) -> Result<ExitCode, String> {
     };
     write_summary(&out, &summary)?;
     println!("{}", testrun::markdown_table(&rows));
-    let missing = testrun::missing_nvn_section(&rows);
-    if !missing.is_empty() {
-        println!("{missing}");
+    for section in [
+        testrun::crash_section(&rows),
+        testrun::missing_nvn_section(&rows),
+    ] {
+        if !section.is_empty() {
+            println!("{section}");
+        }
     }
     println!("results: {}", out.display());
     if lost {

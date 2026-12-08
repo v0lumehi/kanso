@@ -6,7 +6,7 @@ use crate::nso::{rd32, rd64};
 pub struct LoaderGameConfig {
     /// Requested heap override in MiB (0 = auto-size from available RAM).
     pub memory_mb: u32,
-    /// Enable verbose `/kanso/loader.log` diagnostics.
+    /// Enable verbose `loader.log` diagnostics (in `sdmc:/kanso/logs/<title id>/`).
     pub log_enabled: bool,
 }
 

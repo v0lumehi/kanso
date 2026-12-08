@@ -632,6 +632,7 @@ unsafe fn run_main(argc: c_int, argv: *const *const c_char) -> c_int {
     }
 
     let tid_hex = format!("{:016x}", cfg.title_id);
+    crate::shims::run_logs::select(cfg.title_id, argv_parse_nso_mb() == 0);
     crate::autotest::write_running_result(cfg.title_id);
     if cfg.title_id != 0 {
         set_fixed_str(&mut cfg.save_dir, &format!("sdmc:/kanso/{}/save", tid_hex));

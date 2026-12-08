@@ -14,6 +14,9 @@
 //! thread's position. In debug mode (`sdmc:/kanso/debug` exists) the faulting
 //! thread is parked instead of ending the process, so the USB debug server keeps
 //! running and the state can be inspected; otherwise the process exits.
+//!
+//! The report goes to `crash.log` in the run folder (`shims::run_logs`). Its lines start with `CRASH`; the
+//! runner on the Mac reads `CRASH ... pc=`, `CRASH bt=[...]` and `CRASH last_svc ...`.
 
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
@@ -328,11 +331,9 @@ pub unsafe extern "C" fn kanso_exc_report(d: *mut ThreadExceptionDump) -> ! {
     let d = &*d;
     // The faulting thread may hold the loader log's lock (it often crashes mid-log), so the
     // report goes to its own file, raw values first: symbolising takes the module-table lock.
-    let fd = open(
-        c"sdmc:/kanso/crash.log".as_ptr(),
-        O_WRONLY | O_CREAT | O_TRUNC,
-        0o644u32,
-    );
+    // The run folder of the title (`sdmc:/kanso/logs/<title id>/`), or sdmc:/kanso/ before the title id is known.
+    let path = crate::shims::run_logs::path(crate::shims::run_logs::CRASH_LOG);
+    let fd = open(path.as_ptr(), O_WRONLY | O_CREAT | O_TRUNC, 0o644u32);
     set_stage(5);
     let mut clog = |args: core::fmt::Arguments<'_>| {
         if fd < 0 {
@@ -375,6 +376,7 @@ pub unsafe extern "C" fn kanso_exc_report(d: *mut ThreadExceptionDump) -> ! {
         "CRASH bt=[{}]",
         core::str::from_utf8(&bt[..n]).unwrap_or("?")
     ));
+    crate::svc::last_svc::report(&mut clog);
     crate::bootwd::log_all_threads("CRASH-thr", &mut clog);
     set_stage(7);
     // Test mode never parks: the exit below ends the test and restarts the program.

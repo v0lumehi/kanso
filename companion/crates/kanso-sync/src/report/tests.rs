@@ -433,3 +433,47 @@ fn shader_gap_lines_and_nvn_line_and_loader_version() {
     );
     assert_eq!(body::loader_version_from_log("nothing 1.2.3\n"), None);
 }
+
+#[test]
+fn the_files_of_the_last_run_come_from_its_run_folder() {
+    let fx = Fixture::new("run_folder");
+    let dir = format!("kanso/logs/{}", TID.to_ascii_lowercase());
+    fx.write(
+        "kanso/logs/last.txt",
+        format!("{}\n", TID.to_ascii_lowercase()),
+    );
+    fx.write(
+        &format!("{dir}/loader.log"),
+        format!("tid={TID}\nrun folder log\n"),
+    );
+    fx.write(&format!("{dir}/crash.log"), "CRASH bt=[main+0x10]\n");
+    fx.write(
+        &format!("{dir}/run.result"),
+        format!("status=crash\ntitle={TID}\n"),
+    );
+    fx.write(&format!("{dir}/frame.bmp"), vec![1u8; 100]);
+    // The run before, in prev/, is not the last run.
+    fx.write(&format!("{dir}/prev/loader.log"), "older run\n");
+    let (b, files) = fx.run();
+    assert_eq!(b.title_id.as_deref(), Some(TID));
+    assert!(text(&files, "kanso/loader.log").contains("run folder log"));
+    assert!(text(&files, "kanso/crash.log").contains("main+0x10"));
+    assert!(text(&files, "kanso/run.result").contains("status=crash"));
+    assert_eq!(files["kanso/frame.bmp"].len(), 100);
+}
+
+#[test]
+fn a_run_that_ended_before_the_title_id_was_known_is_read_from_kanso() {
+    let fx = Fixture::new("early_end");
+    let dir = format!("kanso/logs/{}", TID.to_ascii_lowercase());
+    fx.write(
+        "kanso/logs/last.txt",
+        format!("{}\n", TID.to_ascii_lowercase()),
+    );
+    fx.write(&format!("{dir}/loader.log"), "the run before\n");
+    fx.write(&format!("{dir}/crash.log"), "CRASH old\n");
+    fx.write("kanso/loader.log", format!("tid={TID}\nSTAGE0: main\n"));
+    let (_, files) = fx.run();
+    assert!(text(&files, "kanso/loader.log").contains("STAGE0: main"));
+    assert!(!files.contains_key("kanso/crash.log"));
+}
