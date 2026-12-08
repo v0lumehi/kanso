@@ -589,6 +589,7 @@ pub(crate) unsafe fn write_log_line_nosync_locked(line: &[u8]) {
 unsafe fn write_log_line(line: &[u8], sync: bool) {
     // Push to standalone zero-alloc Level 4 log ring regardless of file logging
     crate::ovk_vk::toast::push_log_line(line);
+    crate::bootwd::dense::on_log_line(line);
 
     let mut fd = LOG_FD.load(Ordering::Relaxed);
     if fd < 0 {

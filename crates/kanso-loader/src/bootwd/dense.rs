@@ -8,17 +8,20 @@
 //! initialisers are done ([`go`]): it lets the main thread run for a very short slice, stops it, and writes
 //! its position and stack pointer to `sdmc:/kanso/wd_dense.log`, flushed to the card while the thread is still
 //! stopped. The last line of that file is then at most one slice before the end of the process, also when the
-//! whole system goes down. See [`run`] for the one case where a line waits in memory.
+//! whole system goes down. A stop in the host runtime is written after the thread runs again (see [`run`]).
+//!
+//! The first line of the switch file can be a text (three characters or more): the phase then starts at the
+//! first line of `loader.log` that has this text, for a game that ends late in its start.
 //!
 //! The file has raw addresses only: to name them, the module table's lock is necessary, and the stopped
 //! thread can be the one that holds it. The `mapped ...` lines of `loader.log` give the module bases.
 
 use core::fmt::Write as _;
-use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
 use super::{frame_chain, get_thread_context3, set_thread_activity, ThreadContext};
 use crate::ffi_switch::{
-    arm_get_system_tick, arm_get_system_tick_freq, close, fsync, open, svcQueryMemory,
+    arm_get_system_tick, arm_get_system_tick_freq, close, fsync, open, read, svcQueryMemory,
     svcSleepThread, write, MemoryInfo, O_CREAT, O_RDONLY, O_TRUNC, O_WRONLY,
 };
 use crate::prof::StackBuf;
@@ -31,10 +34,8 @@ const MAX_LINES: u32 = 30_000;
 const MAX_MS: u64 = 40_000;
 /// How long the main thread runs between two samples. The kernel's timer makes this longer in practice.
 const SLICE_NS: i64 = 20_000;
-/// Lines that wait for a moment where a write is safe. Used by the watchdog thread only.
+/// The lines of one sample, until they are written. Used by the watchdog thread only.
 static mut PENDING: StackBuf<65536> = StackBuf::new();
-/// With this many bytes waiting, the lines are written although the thread runs meanwhile.
-const PENDING_HIGH: usize = 48_000;
 
 static ARMED: AtomicBool = AtomicBool::new(false);
 static GO: AtomicBool = AtomicBool::new(false);
@@ -47,6 +48,31 @@ static CODE_HI: AtomicU64 = AtomicU64::new(0);
 /// another module), so a write is safe too.
 static LOADER_LO: AtomicU64 = AtomicU64::new(0);
 static LOADER_HI: AtomicU64 = AtomicU64::new(0);
+
+/// Text of a log line that starts the phase, from the switch file. Empty: the phase starts when the game's
+/// initialisers are done. Written once in [`arm_from_file`], before the watchdog thread exists.
+static mut TRIGGER: [u8; 64] = [0; 64];
+static TRIGGER_LEN: AtomicUsize = AtomicUsize::new(0);
+
+/// The part of the switch file that is a trigger text: the first line without the spaces around it. A file
+/// with less than three such characters (the usual `1`) has no trigger.
+fn trigger_text(file: &[u8]) -> &[u8] {
+    let line = file
+        .split(|&b| b == b'\n' || b == b'\r')
+        .next()
+        .unwrap_or(b"");
+    let line = line.trim_ascii();
+    if line.len() < 3 {
+        b""
+    } else {
+        line
+    }
+}
+
+/// True when `line` has `needle` in it.
+fn contains(line: &[u8], needle: &[u8]) -> bool {
+    !needle.is_empty() && line.windows(needle.len()).any(|w| w == needle)
+}
 
 /// Records the code range of a game module.
 pub fn note_game_code(base: u64, len: u64) {
@@ -61,23 +87,50 @@ pub fn note_game_code(base: u64, len: u64) {
 pub unsafe fn arm_from_file() {
     let fd = open(c"sdmc:/kanso/wd_dense".as_ptr(), O_RDONLY, 0u32);
     if fd >= 0 {
+        let mut text = [0u8; 64];
+        let n = read(fd, text.as_mut_ptr().cast(), text.len()).max(0) as usize;
         close(fd);
+        let trig = trigger_text(&text[..n.min(text.len())]);
+        let dst = &mut *core::ptr::addr_of_mut!(TRIGGER);
+        dst[..trig.len()].copy_from_slice(trig);
+        TRIGGER_LEN.store(trig.len(), Ordering::Release);
         let mut mi = MemoryInfo::default();
         let mut pi = 0u32;
-        if svcQueryMemory(&mut mi, &mut pi, arm_from_file as usize as u64) == 0 {
+        if svcQueryMemory(&mut mi, &mut pi, arm_from_file as *const () as usize as u64) == 0 {
             LOADER_LO.store(mi.addr, Ordering::Relaxed);
             LOADER_HI.store(mi.addr.saturating_add(mi.size), Ordering::Relaxed);
         }
-        ARMED.store(true, Ordering::Release);
         log_rust(format_args!(
-            "[boot-wd] dense: on (sdmc:/kanso/wd_dense); samples go to sdmc:/kanso/wd_dense.log"
+            "[boot-wd] dense: on (sdmc:/kanso/wd_dense); samples go to sdmc:/kanso/wd_dense.log; starts {} '{}'",
+            if trig.is_empty() { "when the initialisers are done" } else { "at the log line with" },
+            core::str::from_utf8(trig).unwrap_or("?")
         ));
+        // After the line above: it has the trigger text in it and must not start the phase.
+        ARMED.store(true, Ordering::Release);
     }
 }
 
-/// The game's initialisers are done: the dense phase starts at the watchdog's next step.
+/// The game's initialisers are done: the dense phase starts at the watchdog's next step, unless the switch
+/// file names a log line to wait for.
 pub fn go() {
-    GO.store(true, Ordering::Release);
+    if TRIGGER_LEN.load(Ordering::Acquire) == 0 {
+        GO.store(true, Ordering::Release);
+    }
+}
+
+/// Called for every line of the loader log. With a trigger text in the switch file, the line that has it
+/// starts the dense phase at the watchdog's next step.
+#[inline]
+pub fn on_log_line(line: &[u8]) {
+    if !ARMED.load(Ordering::Relaxed) || GO.load(Ordering::Relaxed) {
+        return;
+    }
+    let len = TRIGGER_LEN.load(Ordering::Acquire);
+    // SAFETY: the text is written once, before `ARMED` is set, and never changes after that.
+    let trig = unsafe { &(&(*core::ptr::addr_of!(TRIGGER)))[..len] };
+    if contains(line, trig) {
+        GO.store(true, Ordering::Release);
+    }
 }
 
 /// True when the dense phase must run now.
@@ -103,7 +156,8 @@ fn sample_line(out: &mut StackBuf<512>, us: u64, ctx: &ThreadContext, frames: &[
 /// Each step stops the thread, reads its position and lets it run for one slice. A line is written to the card
 /// (with a flush) while the thread is still stopped, when it is stopped in game code or in the loader's own
 /// code: the file then has every such position up to the last slice before the end. A thread that is stopped
-/// inside the host runtime can hold a lock of the file layer; its lines wait in memory until the next safe stop.
+/// inside the host runtime can hold a lock of the file layer: it runs again first, and its line is written then.
+/// The thread runs without samples for the time of that write (about 1 ms).
 ///
 /// # Safety
 /// Call from the watchdog thread only, with the handle of the game's main thread.
@@ -127,10 +181,19 @@ pub unsafe fn run(main: u32) {
             p.clear();
         }
     };
-    let (lo, hi) = (CODE_LO.load(Ordering::Relaxed), CODE_HI.load(Ordering::Relaxed));
-    let (llo, lhi) = (LOADER_LO.load(Ordering::Relaxed), LOADER_HI.load(Ordering::Relaxed));
+    let (lo, hi) = (
+        CODE_LO.load(Ordering::Relaxed),
+        CODE_HI.load(Ordering::Relaxed),
+    );
+    let (llo, lhi) = (
+        LOADER_LO.load(Ordering::Relaxed),
+        LOADER_HI.load(Ordering::Relaxed),
+    );
     let (t0, freq) = (arm_get_system_tick(), arm_get_system_tick_freq().max(1));
-    let _ = writeln!(pending, "game code 0x{lo:x}..0x{hi:x}; loader code 0x{llo:x}..0x{lhi:x}");
+    let _ = writeln!(
+        pending,
+        "game code 0x{lo:x}..0x{hi:x}; loader code 0x{llo:x}..0x{lhi:x}"
+    );
     let (mut last_pc, mut last_sp, mut min_sp, mut written) = (0u64, 0u64, u64::MAX, 0u32);
     // The stack block the last sample was in: a sample outside it gets a line with its block.
     let (mut blk_lo, mut blk_hi) = (0u64, 0u64);
@@ -183,17 +246,42 @@ pub unsafe fn run(main: u32) {
             flush(pending);
             let _ = set_thread_activity(main, false);
         } else {
+            // In the host runtime the thread can hold a lock that the write needs: let it run first, then
+            // write. A game that takes the whole system down then leaves its last host position on the card;
+            // the cost is that the thread runs without samples for the time of the write.
             let _ = set_thread_activity(main, false);
-            if pending.len >= PENDING_HIGH {
-                flush(pending);
-            }
+            flush(pending);
         }
         svcSleepThread(SLICE_NS);
     }
-    let _ = writeln!(pending, "end: {written} lines in {steps} steps, lowest sp=0x{min_sp:x}");
+    let _ = writeln!(
+        pending,
+        "end: {written} lines in {steps} steps, lowest sp=0x{min_sp:x}"
+    );
     flush(pending);
     close(fd);
     log_rust(format_args!(
         "[boot-wd] dense: done, {written} lines in {steps} steps, lowest sp=0x{min_sp:x}"
     ));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{contains, trigger_text};
+
+    #[test]
+    fn the_switch_file_gives_a_trigger_text_or_none() {
+        assert_eq!(trigger_text(b"1\n"), b"");
+        assert_eq!(trigger_text(b""), b"");
+        assert_eq!(
+            trigger_text(b"  surfaceFmts raw \r\nsecond line"),
+            b"surfaceFmts raw"
+        );
+        assert!(contains(
+            b"[vk-pass] surfaceFmts raw: n=1",
+            b"surfaceFmts raw"
+        ));
+        assert!(!contains(b"[vk-pass] surfaceCaps", b"surfaceFmts raw"));
+        assert!(!contains(b"any line", b""));
+    }
 }
