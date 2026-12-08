@@ -1,6 +1,6 @@
 //! The headers of a VP9 frame, written again from the picture info and the probabilities of NVDEC.
 //!
-//! The SDK gives the hardware only the tile data of a frame. A software decoder wants the complete frame:
+//! The SDK gives the hardware only the tile data of a frame. A bitstream decoder wants the complete frame:
 //! uncompressed header, compressed header, tiles (VP9 specification sections 6.2 and 6.3). The original
 //! headers cannot be written again bit for bit, because the picture info does not have all their fields
 //! (see [`super::picinfo`]). The engine writes headers that make the decoder do the same work:
@@ -18,7 +18,7 @@
 //! writes them to `VP9_SET_CTX_COUNTER_BUF_OFFSET`, the SDK adapts with them); a decoder behind
 //! `EngineHost::decode` does not give them, so such a stream decodes with wrong probabilities.
 //!
-//! The idea to write the headers again for FFmpeg is known from other emulators; this code is written
+//! The idea to write the headers again for a bitstream decoder is known from other emulators; this code is written
 //! from the specification.
 
 use alloc::vec::Vec;
@@ -75,7 +75,7 @@ pub fn show_existing_frame(slot: u8) -> [u8; 1] {
 /// frame before was not shown. The engine shows every frame (it does not know which ones the stream
 /// hides until the next frame comes: the picture info of that one says `prevShowFrame` 0). This frame,
 /// sent between the two, puts the decoder into the same state. (`error_resilient_mode` would also turn the
-/// prediction off, but FFmpeg then ignores the sign biases, which breaks compound prediction.)
+/// prediction off, but decoders then ignore the sign biases, which breaks compound prediction.)
 pub fn hidden_marker_frame() -> Vec<u8> {
     // Compressed header: only 4x4 transforms, no change of a probability.
     let mut compressed = BoolEncoder::new();

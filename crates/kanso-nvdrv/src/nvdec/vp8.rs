@@ -3,7 +3,7 @@
 //! A VP8 frame begins with a tag of 3 bytes (10 bytes in a key frame: start code and size follow), then the
 //! first partition (frame header and macroblock modes) and the token partitions (RFC 6386 section 9.1). The
 //! SDK gives NVDEC the frame without the tag; the values of the tag are in the picture info. The hardware
-//! reads the frame header in the first partition itself, and so does a software decoder, so nothing else is
+//! reads the frame header in the first partition itself, and so does a bitstream decoder, so nothing else is
 //! needed. Method: Ryujinx `Ryujinx.Graphics.Nvdec.FFmpeg/Vp8/Decoder.cs` and
 //! `Ryujinx.Graphics.Nvdec/Types/Vp8/PictureInfo.cs` (MIT); struct `nvdec_vp8_pic_s` of NVIDIA open-gpu-doc
 //! `nvdec_drv.h` (MIT).

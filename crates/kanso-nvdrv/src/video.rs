@@ -1,4 +1,4 @@
-//! The software decoder under NVDEC: the input is a complete compressed frame, the output a planar picture.
+//! The platform video decoder under NVDEC: the input is a complete compressed frame, the output a planar picture.
 
 use alloc::vec::Vec;
 
@@ -35,6 +35,6 @@ pub struct DecodedFrame {
 pub enum DecodeError {
     /// The platform has no decoder for this codec.
     Unsupported,
-    /// The decoder refused the data. The value is the error of the decoder (for FFmpeg an `AVERROR`).
+    /// The decoder refused the data. The value is the error of the decoder (for Switch 2 viddec a Horizon result code).
     Failed(i32),
 }

@@ -5,10 +5,11 @@
 //! (NvMM in `subsdk0`, used by `nn::movie`) opens the video decoder (NVDEC), the video image converter (VIC),
 //! the memory device (`/dev/nvmap`) and the syncpoint device (`/dev/nvhost-ctrl`) through it. A program on a
 //! Switch 2 cannot reach these devices (measured, commit becf04a). This crate answers the service like the
-//! Switch 1 driver would: it keeps the devices, reads the command streams that the SDK submits, and does the
-//! work of NVDEC (decode in software) and VIC (colour conversion) on the CPU.
+//! Switch 1 driver would: it keeps the devices, reads the command streams that the SDK submits, forwards NVDEC
+//! frames to the platform video decoder (Switch 2 hardware viddec on the device), and runs VIC (colour
+//! conversion) on the CPU.
 //!
-//! The crate is pure: the platform (memory of the process, kernel events, the software decoder, the log) is
+//! The crate is pure: the platform (memory of the process, kernel events, the video decoder, the log) is
 //! the trait [`platform::NvPlatform`], implemented by the loader. All of it can be tested on the host.
 //!
 //! Parts:

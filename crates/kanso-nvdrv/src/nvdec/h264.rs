@@ -1,7 +1,7 @@
 //! The parameter sets of H.264 (SPS and PPS), written again from the picture info of NVDEC.
 //!
 //! The SDK parses the parameter sets of the stream itself and gives the hardware only their values and the
-//! slices. A software decoder wants the NAL units, so the engine writes them again. Syntax: ITU-T H.264
+//! slices. The backend decoder wants the NAL units, so the engine writes them again. Syntax: ITU-T H.264
 //! clauses 7.3.2.1 (SPS), 7.3.2.2 (PPS) and E.1.1 (VUI). The method and the choice of the values that the
 //! picture info does not have follow Ryujinx `Ryujinx.Graphics.Nvdec.FFmpeg/H264/SpsAndPpsReconstruction.cs`
 //! (MIT). Differences from Ryujinx:
@@ -63,8 +63,8 @@ const ZIGZAG_8X8: [u8; 64] = [
 /// - `pic_order_cnt_type` 1: the offsets are 0 and the cycle is empty, like Ryujinx;
 /// - a VUI with `bitstream_restriction_flag` and `max_num_reorder_frames` 0. The hardware decodes each
 ///   picture at once into the surface of that picture, and the SDK puts the pictures into display order. A
-///   software decoder would hold pictures back to put them into display order itself; this value tells it
-///   not to (FFmpeg: `has_b_frames` stays 0), so each decode call gives the picture of its own data.
+///   A bitstream decoder would hold pictures back to put them into display order itself; this value tells it
+///   not to, so each decode call gives the picture of its own data.
 pub fn write_sps(info: &H264PicInfo, out: &mut Vec<u8>) -> Result<(), HeaderError> {
     let size_ok = |mbs: u32| (1..=MAX_MBS_PER_SIDE).contains(&mbs);
     if !size_ok(info.width_mbs) || !size_ok(info.height_mbs) {
@@ -115,8 +115,9 @@ pub fn write_sps(info: &H264PicInfo, out: &mut Vec<u8>) -> Result<(), HeaderErro
 /// The VUI: nothing but the bitstream restriction. `max_num_reorder_frames` 0 makes the decoder give each
 /// picture in the call that decodes it, as the hardware does (the game shows the surfaces in its own order).
 ///
-/// KNOWN LIMIT: FFmpeg's H.264 decoder then drops a picture whose picture order count is below that of a
-/// picture it gave already, which is so for B-frames (`tests/nvdec_h264_ffmpeg.rs` measures it). Streams
+/// KNOWN LIMIT: a decoder that enforces strict POC display order then drops a picture whose picture order
+/// count is below that of a picture it gave already, which is so for B-frames (`tests/nvdec_h264_ffmpeg.rs`
+/// measures it). Streams
 /// without B-frames are exact. To keep B-frames, the decoder behind `EngineHost::decode` must give
 /// pictures in decode order itself; the stream cannot tell it to.
 fn write_vui(w: &mut BitWriter) {

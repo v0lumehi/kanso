@@ -3,7 +3,7 @@
 //! A VP9 stream keeps 8 reference pictures in numbered slots; each frame header says which 3 slots the
 //! frame predicts from and which slots get the new picture. NVDEC does not see slot numbers: the SDK
 //! gives it the surfaces of the 3 references and the surface for the new picture. The engine numbers the
-//! slots of the software decoder itself and remembers which surface is in which slot.
+//! slots of the backend decoder itself and remembers which surface is in which slot.
 //!
 //! The SDK does not say when it drops a picture. The engine keeps a picture until its slot is needed:
 //! a new picture goes into the slots that hold an older picture of the same surface (that one is gone),
@@ -23,7 +23,7 @@ struct Slot {
     last_use: u64,
 }
 
-/// Which surface is in which slot of the software decoder.
+/// Which surface is in which slot of the backend decoder.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct RefSlots {
     slots: [Option<Slot>; SLOT_COUNT],

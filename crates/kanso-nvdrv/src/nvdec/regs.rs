@@ -135,7 +135,7 @@ impl CodecId {
         }
     }
 
-    /// The codec of the software decoder, when the decoder interface has it.
+    /// The codec for the platform video decoder, when the decoder interface has it.
     pub fn codec(self) -> Option<Codec> {
         match self {
             Self::H264 => Some(Codec::H264),

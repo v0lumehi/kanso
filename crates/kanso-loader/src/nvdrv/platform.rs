@@ -72,7 +72,7 @@ unsafe fn step(args: fmt::Arguments<'_>) {
     }
 }
 
-/// Flag file for a measurement: with it the service does not call FFmpeg; the engine gets no picture.
+/// Flag file for a measurement: with it the service does not call the hardware decoder; the engine gets no picture.
 const NO_DECODE_FLAG: &str = "sdmc:/kanso/nvdrv_nodecode";
 /// 0: not read yet, 1: off, 2: on.
 static NO_DECODE: AtomicU8 = AtomicU8::new(0);
@@ -85,7 +85,7 @@ unsafe fn no_decode() -> bool {
         NO_DECODE.store(on, Ordering::Relaxed);
         if on == 2 {
             crate::shims::core::log_rust_locked(format_args!(
-                "[nvdrv] {NO_DECODE_FLAG}: FFmpeg is not called, the video engine gives no picture"
+                "[nvdrv] {NO_DECODE_FLAG}: viddec is not called, the video engine gives no picture"
             ));
         }
     }

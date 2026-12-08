@@ -1,10 +1,10 @@
-//! NVDEC (host1x class 0xF0): the video decoder of the Switch 1, done in software.
+//! NVDEC (host1x class 0xF0): the video decoder of the Switch 1, backed by the platform video decoder.
 //!
 //! The video library of the SDK does the work above the slices itself: it reads the container and the
 //! headers of the stream, keeps the reference pictures, and gives the hardware one picture at a time: a
 //! "picture info" struct with the values of the headers, the compressed data of the picture, and the
 //! surfaces to decode into. The engine keeps the registers ([`regs`]) and, on a write to `EXECUTE`, makes a
-//! complete compressed frame again that a software decoder (`EngineHost::decode`, FFmpeg on the device)
+//! complete compressed frame again that the platform decoder (`EngineHost::decode`, Switch 2 hardware `viddec` on the device)
 //! understands:
 //! - H.264 ([`h264`]): SPS and PPS are written from the picture info and put before the slices.
 //! - VP9 ([`vp9`]): the two frame headers are written from the picture info and the probability buffer and
@@ -16,7 +16,7 @@
 //! output surface; VIC takes it from there.
 //!
 //! The decoder must give the picture of the data of each call at once: no frame threads and no reordering
-//! delay. The engine writes the headers so that FFmpeg needs none (see [`h264::write_sps`]).
+//! delay. The engine writes the headers so that the decoder needs none (see [`h264::write_sps`]).
 //!
 //! With the trace on, the engine keeps per `EXECUTE` number `n`: `nvdec_<n>_picinfo.bin` (the picture
 //! info), `nvdec_<n>_bitstream.bin` (the bitstream buffer of the game), `nvdec_<n>_<codec>.bin` (what the

@@ -459,7 +459,7 @@ pub(crate) fn stack_used(stack: &[u8]) -> usize {
 /// Logs the use of the stack of the service each time it is 8 KiB deeper than the last logged use. Below the
 /// stack is the stack of the driver (`kanso_nvk_stack`), so a call that used all of it wrote over memory of
 /// the driver. A measurement: Super Mario Galaxy took down the whole system a few milliseconds after the first
-/// video frame that FFmpeg decoded on this stack (runs mario11 to mario15).
+/// video frame decoded on this stack (runs mario11 to mario15).
 ///
 /// # Safety
 /// Shim lock and no call on the stack of the service.

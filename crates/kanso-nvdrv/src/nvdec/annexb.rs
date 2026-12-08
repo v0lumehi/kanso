@@ -2,8 +2,8 @@
 //!
 //! The engine gets the slices of a picture from the bitstream buffer of the game and makes one complete
 //! access unit of them. Three forms of the input are read:
-//! - Annex B (start codes) - what the video library of the SDK is known to give NVDEC (Ryujinx hands the
-//!   buffer to FFmpeg as it is);
+//! - Annex B (start codes) - what the video library of the SDK is known to give NVDEC (passed to the
+//!   decoder as it is);
 //! - NAL units with a 4 byte big endian length before each (the form in MP4 files);
 //! - NAL units with nothing before them; then the slice offsets buffer of NVDEC says where each begins.
 

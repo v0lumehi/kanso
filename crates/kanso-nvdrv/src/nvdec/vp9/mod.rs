@@ -4,7 +4,7 @@
 //! headers ([`picinfo`]), a buffer with all probabilities of the frame ([`probs`]) and the surfaces of
 //! the three references and of the new picture (picture indices 0 to 2 and 3; Ryujinx `Vp9Decoder.cs`).
 //! The engine writes the two frame headers again ([`header`]) and numbers the reference slots of the
-//! software decoder itself ([`slots`]).
+//! backend decoder itself ([`slots`]).
 //!
 //! Most pictures are one frame for the decoder. Two cases need a second, small frame (with the trace on they
 //! are the dumps `nvdec_<n>_vp9_pre.bin` and `nvdec_<n>_vp9_post.bin`, to be decoded before and after
@@ -102,8 +102,8 @@ pub(crate) fn decode(state: &mut Vp9State, cx: &mut Cx<'_>) {
     };
     cx.dump("bitstream", &bitstream);
 
-    // The SDK adapts the probabilities after a frame with the symbol counts of the hardware. The software
-    // decoder gives no counts. Counts of zero leave the probabilities as the frame header set them, which
+    // The SDK adapts the probabilities after a frame with the symbol counts of the hardware. The bitstream
+    // decoder interface gives no counts. Counts of zero leave the probabilities as the frame header set them, which
     // is right for streams that do not adapt (see `header`); old counts from another frame would not be.
     if cx.regs.get(VP9_SET_CTX_COUNTER_BUF_OFFSET) != 0 {
         let zeros = alloc::vec![0u8; COUNTERS_SIZE];

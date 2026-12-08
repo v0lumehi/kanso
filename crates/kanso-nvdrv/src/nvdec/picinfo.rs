@@ -3,7 +3,7 @@
 //! Layout: NVIDIA open-gpu-doc `classes/video/nvdec_drv.h`, struct `nvdec_h264_pic_s` (MIT; field names
 //! and bit fields), and Ryujinx `Ryujinx.Graphics.Nvdec/Types/H264/PictureInfo.cs` (MIT; the byte offsets of
 //! the struct of the Tegra X1). All values are little endian. Only the fields that the engine needs are
-//! kept; the list of reference pictures (`dpb`, offset 0xC0) is not needed, the software decoder keeps its
+//! kept; the list of reference pictures (`dpb`, offset 0xC0) is not needed, the backend decoder keeps its
 //! own references.
 
 use alloc::vec;
