@@ -196,6 +196,12 @@ fn render_snapshot(out_path: &str, view: &str, select: usize, is_handheld: bool)
             game.kind = kind;
         }
     }
+    // `KANSO_PREVIEW_TITLE=...` gives the selected game another title, for example one that needs two lines.
+    if let Ok(title) = std::env::var("KANSO_PREVIEW_TITLE") {
+        if let Some(game) = app.games.get_mut(select) {
+            game.title = title;
+        }
+    }
     let mut events = Vec::new();
     match view {
         "home" => {

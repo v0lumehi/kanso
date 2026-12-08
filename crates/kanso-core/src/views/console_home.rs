@@ -164,13 +164,15 @@ pub fn draw_console_home(
         );
         let line_h = 58.0;
         let start_y = title_bottom_y - (lines.len() as f32) * line_h;
+        // The logo stands at the middle of the whole title: of its one row, or between the two rows.
+        let (mark_y, mark_h) = title_mark_rows(title_bottom_y, line_h, lines.len());
         draw_console_mark(
             dl,
             fonts,
             &game.kind.mark(),
             w - inset,
-            title_bottom_y - line_h,
-            line_h,
+            mark_y,
+            mark_h,
             console::MARK_TITLE_SIZE,
             color::TEXT_PRIMARY,
         );
@@ -336,5 +338,34 @@ pub fn draw_console_home(
         apps_pill: hints.left.get(2).copied(),
         settings_pill: hints.right.first().copied(),
         tiles: tile_hits,
+    }
+}
+
+/// The rows in which the console logo is centred: the top and the height of the whole title, which ends at
+/// `title_bottom_y` and has `lines` rows of `line_h`. A title with no line counts as one row.
+///
+/// With one row the logo is at the middle of that row. With two rows it is between them, at the middle of
+/// the title, not at the middle of the last row.
+pub fn title_mark_rows(title_bottom_y: f32, line_h: f32, lines: usize) -> (f32, f32) {
+    let h = lines.max(1) as f32 * line_h;
+    (title_bottom_y - h, h)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::title_mark_rows;
+
+    #[test]
+    fn the_logo_is_centred_on_the_whole_title() {
+        // One row of 58 that ends at 550: the logo is centred at 521, as the row is.
+        let (y, h) = title_mark_rows(550.0, 58.0, 1);
+        assert_eq!((y, h), (492.0, 58.0));
+        assert_eq!(y + h * 0.5, 521.0);
+        // Two rows: the middle is the line between the rows, not the middle of the last row.
+        let (y, h) = title_mark_rows(550.0, 58.0, 2);
+        assert_eq!((y, h), (434.0, 116.0));
+        assert_eq!(y + h * 0.5, 492.0);
+        // A game with an empty title has its logo where a title with one row has it.
+        assert_eq!(title_mark_rows(550.0, 58.0, 0), title_mark_rows(550.0, 58.0, 1));
     }
 }
