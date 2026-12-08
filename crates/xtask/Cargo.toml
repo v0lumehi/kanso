@@ -8,3 +8,4 @@ license.workspace = true
 layer = "tooling"
 
 [dependencies]
+kanso-vk = { path = "../kanso-vk" }

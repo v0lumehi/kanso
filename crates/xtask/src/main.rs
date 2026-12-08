@@ -1,5 +1,7 @@
-//! Kanso repository invariant checker and tooling (`cargo run -p xtask -- check|gen-shaders|gen-titles|shim-audit`).
+//! Kanso repository invariant checker and tooling (`cargo run -p xtask -- check|gen-shaders|gen-titles|shim-audit|cap`).
 
+mod cap;
+mod cap_layers;
 mod shaders;
 mod titles;
 mod shim_audit;
@@ -49,8 +51,15 @@ fn main() -> ExitCode {
                 ExitCode::FAILURE
             }
         },
+        Some("cap") => match cap::run(&args[1..]) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => {
+                eprintln!("cap failed: {e}");
+                ExitCode::FAILURE
+            }
+        },
         _ => {
-            eprintln!("usage: cargo run -p xtask -- <check|gen-shaders|gen-titles|shim-audit>");
+            eprintln!("usage: cargo run -p xtask -- <check|gen-shaders|gen-titles|shim-audit|cap>");
             ExitCode::from(2)
         }
     }

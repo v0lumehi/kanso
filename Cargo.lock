@@ -277,6 +277,9 @@ dependencies = [
 [[package]]
 name = "xtask"
 version = "0.1.0"
+dependencies = [
+ "kanso-vk",
+]
 
 [[package]]
 name = "zlib-rs"
