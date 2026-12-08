@@ -101,6 +101,19 @@ impl FrameStore {
         evicted
     }
 
+    /// Removes and returns any frame cached at `luma_iova`.
+    pub fn remove(&mut self, luma_iova: u64) -> Option<DecodedFrame> {
+        let idx = self.frames.iter().position(|f| f.0 == luma_iova)?;
+        Some(self.frames.swap_remove(idx).2)
+    }
+
+    /// Removes every cached frame from the store, passing each to `on_frame` for buffer recycling.
+    pub fn drain_all(&mut self, mut on_frame: impl FnMut(DecodedFrame)) {
+        for (_, _, frame) in self.frames.drain(..) {
+            on_frame(frame);
+        }
+    }
+
     /// The frame of the surface whose luma plane is at `luma_iova`.
     pub fn get(&self, luma_iova: u64) -> Option<&DecodedFrame> {
         self.frames.iter().find(|f| f.0 == luma_iova).map(|f| &f.2)
@@ -176,5 +189,22 @@ mod timing_tests {
         assert_eq!(w.max_us, 9000);
         assert_eq!(w.avg_us, (63 * 1000 + 9000) / 64);
         assert_eq!(t, Timing::default());
+    }
+
+    #[test]
+    fn frame_store_remove_and_drain_all() {
+        let mut store = FrameStore::default();
+        assert!(store.insert(0x1000, DecodedFrame { width: 16, height: 16, ..DecodedFrame::default() }).is_none());
+        assert!(store.insert(0x2000, DecodedFrame { width: 32, height: 32, ..DecodedFrame::default() }).is_none());
+
+        assert_eq!(store.remove(0x1000).map(|f| f.width), Some(16));
+        assert!(store.remove(0x1000).is_none());
+        assert_eq!(store.len(), 1);
+        assert_eq!(store.get(0x2000).map(|f| f.width), Some(32));
+
+        let mut drained = Vec::new();
+        store.drain_all(|f| drained.push(f.width));
+        assert!(store.is_empty());
+        assert_eq!(drained, [32]);
     }
 }

@@ -56,6 +56,8 @@ pub trait NvPlatform {
     }
     /// Returns an evicted or replaced [`DecodedFrame`] so the decoder can reuse its backing buffers.
     fn recycle_frame(&mut self, _frame: DecodedFrame) {}
+    /// Resets any active hardware decoder session when the NVDEC channel closes.
+    fn reset_decoder(&mut self) {}
     /// Writes one line to the log of the loader.
     fn log(&mut self, args: fmt::Arguments<'_>);
     /// `true` when the trace of the service is on (flag file of the loader): then the service logs each

@@ -269,3 +269,20 @@ fn closing_a_ctrl_fd_closes_its_events() {
     closed.sort();
     assert_eq!(closed, vec![0x100, 0x101, 0x102, 0x103]);
 }
+
+#[test]
+fn closing_last_nvdec_fd_resets_decoder() {
+    let (mut drv, mut plat) = (NvDrv::new(), FakePlat::new());
+    let nvdec_a = open_ok(&mut drv, &mut plat, "/dev/nvhost-nvdec");
+    let nvdec_b = open_ok(&mut drv, &mut plat, "/dev/nvhost-nvdec");
+    let vic = open_ok(&mut drv, &mut plat, "/dev/nvhost-vic");
+
+    cmd(&mut drv, &mut plat, 2, &words(&[nvdec_a]), &[]);
+    assert_eq!(plat.resets, 0, "another nvdec channel is still open");
+
+    cmd(&mut drv, &mut plat, 2, &words(&[nvdec_b]), &[]);
+    assert_eq!(plat.resets, 1, "last nvdec channel closed");
+
+    cmd(&mut drv, &mut plat, 2, &words(&[vic]), &[]);
+    assert_eq!(plat.resets, 1, "closing vic does not trigger extra decoder reset");
+}

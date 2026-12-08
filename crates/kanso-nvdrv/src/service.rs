@@ -275,17 +275,52 @@ impl NvDrv {
         }
     }
 
+    fn has_channel(&self, kind: ChannelKind) -> bool {
+        self.fds
+            .iter()
+            .flatten()
+            .any(|f| matches!(f.dev, Device::Channel(c) if c.kind == kind))
+    }
+
+    fn on_channel_closed(&mut self, kind: ChannelKind, plat: &mut dyn NvPlatform) {
+        if !matches!(kind, ChannelKind::Nvdec | ChannelKind::Vic) {
+            return;
+        }
+        let has_nvdec = self.has_channel(ChannelKind::Nvdec);
+        let has_vic = self.has_channel(ChannelKind::Vic);
+        if kind == ChannelKind::Nvdec && !has_nvdec {
+            if let Some(eng) = self.engines.as_deref_mut() {
+                while let Ok(Some((tag, frame))) = plat.poll_decoded(false) {
+                    if tag != 0 && has_vic {
+                        if let Some(old) = eng.frames.insert(tag, frame) {
+                            plat.recycle_frame(old);
+                        }
+                    } else {
+                        plat.recycle_frame(frame);
+                    }
+                }
+                eng.nvdec.reset_stream();
+            }
+            plat.reset_decoder();
+        }
+        if !has_nvdec && !has_vic {
+            if let Some(eng) = self.engines.as_deref_mut() {
+                eng.frames.drain_all(|frame| plat.recycle_frame(frame));
+            }
+        }
+    }
+
     fn close(&mut self, fd: u32, plat: &mut dyn NvPlatform) -> u32 {
         let i = match self.file_index(fd) {
             Ok(i) => i,
             Err(r) => return r,
         };
-        if let Some(Some(OpenFile {
-            dev: Device::Ctrl(mut ev),
-            ..
-        })) = self.fds.get_mut(i).map(Option::take)
-        {
-            ev.close_all(plat);
+        if let Some(Some(closed)) = self.fds.get_mut(i).map(Option::take) {
+            match closed.dev {
+                Device::Ctrl(mut ev) => ev.close_all(plat),
+                Device::Channel(ch) => self.on_channel_closed(ch.kind, plat),
+                Device::Nvmap => {}
+            }
         }
         result::SUCCESS
     }

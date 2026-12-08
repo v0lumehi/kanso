@@ -373,6 +373,10 @@ impl NvPlatform for LoaderPlatform {
         self.viddec.recycle_frame(frame);
     }
 
+    fn reset_decoder(&mut self) {
+        unsafe { self.viddec.reset() };
+    }
+
     fn log(&mut self, args: fmt::Arguments<'_>) {
         let mut line = Line { buf: [0; 512], len: 0 };
         let _ = line.write_fmt(args);

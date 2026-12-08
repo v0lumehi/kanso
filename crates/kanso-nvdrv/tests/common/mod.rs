@@ -37,6 +37,7 @@ pub struct FakePlat {
     pub dumps: Vec<(String, Vec<u8>)>,
     pub trace: bool,
     pub refuse_events: bool,
+    pub resets: usize,
 }
 
 impl FakePlat {
@@ -54,6 +55,7 @@ impl FakePlat {
             dumps: Vec::new(),
             trace: false,
             refuse_events: false,
+            resets: 0,
         }
     }
 
@@ -151,6 +153,10 @@ impl NvPlatform for FakePlat {
 
     fn decode(&mut self, _codec: Codec, _data: &[u8]) -> Result<Option<DecodedFrame>, DecodeError> {
         Err(DecodeError::Unsupported)
+    }
+
+    fn reset_decoder(&mut self) {
+        self.resets += 1;
     }
 
     fn log(&mut self, args: fmt::Arguments<'_>) {

@@ -163,8 +163,8 @@ pub(crate) fn decode(state: &mut Vp9State, cx: &mut Cx<'_>) {
     if inter && !info.error_resilient && !info.last_show_frame && !state.last_hidden {
         let marker = header::hidden_marker_frame();
         cx.dump("vp9_pre", &marker);
-        // A hidden frame gives no picture; if the decoder gives one, it is not a picture of the game.
-        if cx.host.submit_decode(Codec::Vp9, &marker, 0).is_err() {
+        // A hidden frame gives no picture; if submitting it harvests an earlier completed frame, keep it.
+        if cx.submit_hidden(Codec::Vp9, &marker).is_err() {
             cx.fail(Fail::Inexact, format_args!("VP9: the decoder refused the hidden marker frame"));
         }
         if info.seg_enabled && (!info.seg_update_map || info.seg_temporal_update) {

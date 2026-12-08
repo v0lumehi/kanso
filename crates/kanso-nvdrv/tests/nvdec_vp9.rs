@@ -178,3 +178,99 @@ fn failures_are_logged_a_few_times_only() {
     rig.buffer(regs::SET_DRV_PIC_SETUP_OFFSET, PIC_INFO_AT, vec![0xFF; 0x40]);
     rig.execute();
 }
+
+#[test]
+fn async_submit_evicts_stale_frame_and_preserves_marker_harvested_frame() {
+    use kanso_nvdrv::engine::{Engine, EngineHost, FrameStore};
+    use kanso_nvdrv::nvdec::Nvdec;
+    use kanso_nvdrv::video::{DecodeError, DecodedFrame};
+    use nvdec_common::FakeHost;
+
+    struct AsyncHost {
+        inner: FakeHost,
+        next_submit: Option<(u64, DecodedFrame)>,
+        recycled: usize,
+    }
+
+    impl EngineHost for AsyncHost {
+        fn read(&mut self, iova: u64, out: &mut [u8]) -> bool {
+            self.inner.read(iova, out)
+        }
+        fn write(&mut self, iova: u64, data: &[u8]) -> bool {
+            self.inner.write(iova, data)
+        }
+        fn decode(&mut self, codec: Codec, data: &[u8]) -> Result<Option<DecodedFrame>, DecodeError> {
+            self.inner.decode(codec, data)
+        }
+        fn submit_decode(
+            &mut self,
+            codec: Codec,
+            data: &[u8],
+            _tag: u64,
+        ) -> Result<Option<(u64, DecodedFrame)>, DecodeError> {
+            self.inner.decoded.push((codec, data.to_vec()));
+            Ok(self.next_submit.take())
+        }
+        fn recycle_frame(&mut self, _frame: DecodedFrame) {
+            self.recycled += 1;
+        }
+        fn log(&mut self, args: std::fmt::Arguments<'_>) {
+            self.inner.log(args);
+        }
+        fn trace(&self) -> bool {
+            self.inner.trace()
+        }
+        fn dump(&mut self, name: &str, data: &[u8]) {
+            EngineHost::dump(&mut self.inner, name, data);
+        }
+    }
+
+    fn exec(
+        nvdec: &mut Nvdec,
+        host: &mut AsyncHost,
+        frames: &mut FrameStore,
+        info: &Vp9PicInfo,
+        surfaces: [u64; 4],
+    ) {
+        host.inner.buffers.insert(PIC_INFO_AT, info.encode());
+        for (method, val) in [
+            (regs::SET_APPLICATION_ID, 9),
+            (regs::SET_IN_BUF_BASE_OFFSET, (BITSTREAM_AT >> 8) as u32),
+            (regs::VP9_SET_PROB_TAB_BUF_OFFSET, (PROBS_AT >> 8) as u32),
+            (regs::VP9_SET_CTX_COUNTER_BUF_OFFSET, (COUNTERS_AT >> 8) as u32),
+            (regs::SET_DRV_PIC_SETUP_OFFSET, (PIC_INFO_AT >> 8) as u32),
+        ] {
+            nvdec.write_method(method, val, host, frames);
+        }
+        for (i, iova) in surfaces.into_iter().enumerate() {
+            nvdec.write_method(regs::SET_PICTURE_LUMA_OFFSET0 + i as u32, (iova >> 8) as u32, host, frames);
+        }
+        nvdec.write_method(regs::EXECUTE, 1, host, frames);
+    }
+
+    let mut nvdec = Nvdec::default();
+    let mut frames = FrameStore::default();
+    let mut host = AsyncHost {
+        inner: FakeHost::default(),
+        next_submit: None,
+        recycled: 0,
+    };
+    host.inner.buffers.insert(BITSTREAM_AT, TILES.to_vec());
+    host.inner.buffers.insert(PROBS_AT, DEFAULT_PROBS.encode());
+    host.inner.buffers.insert(COUNTERS_AT, vec![0; COUNTERS_SIZE + 16]);
+
+    // Pre-populate a stale frame at SURFACE[3] from an earlier video.
+    frames.insert(SURFACE[3], DecodedFrame { width: 32, height: 32, ..DecodedFrame::default() });
+
+    // Async submit must evict the stale SURFACE[3] frame immediately so VIC won't reuse it.
+    exec(&mut nvdec, &mut host, &mut frames, &info(true), SURFACE);
+    assert!(frames.get(SURFACE[3]).is_none());
+    assert_eq!(host.recycled, 1);
+
+    // Next submit triggers `hidden_marker_frame`; returning the finished SURFACE[3] frame from
+    // `submit_hidden` must retain it in `FrameStore`.
+    host.next_submit = Some((SURFACE[3], DecodedFrame { width: 64, height: 64, ..DecodedFrame::default() }));
+    let after_hidden = Vp9PicInfo { last_show_frame: false, ..info(false) };
+    exec(&mut nvdec, &mut host, &mut frames, &after_hidden, [SURFACE[3], SURFACE[3], SURFACE[3], SURFACE[0]]);
+    assert_eq!(frames.get(SURFACE[3]).map(|f| f.width), Some(64));
+}

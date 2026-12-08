@@ -60,6 +60,7 @@ pub(crate) struct Viddec {
     /// Pictures ready at the same time as a newer one (dropped so the newest is kept).
     pub(crate) dropped: u64,
     timeout_logs: u8,
+    unexpected_ts_logs: u8,
 }
 
 // SAFETY: only accessed under the global `NVDRV` service lock, by one thread at a time.
@@ -256,6 +257,11 @@ fn vp9_is_hidden(data: &[u8]) -> bool {
     data.first().is_some_and(|&b| (b & 0x08) == 0 && (b & 0x02) == 0)
 }
 
+/// `true` when a hidden VP9 inter/marker frame carries `intra_only = 1` (profile 0..3).
+fn vp9_is_intra_only(data: &[u8]) -> bool {
+    data.len() >= 2 && (data[0] & 0x0F) == 0x04 && (data[1] & 0x80) != 0
+}
+
 /// Parses `(width, height)` from a VP9 uncompressed keyframe header (profile 0).
 fn parse_vp9_dims(data: &[u8]) -> Option<(u32, u32)> {
     let first = *data.first()?;
@@ -346,7 +352,25 @@ impl Viddec {
             recycle: Vec::new(),
             dropped: 0,
             timeout_logs: 0,
+            unexpected_ts_logs: 0,
         }
+    }
+
+    /// Closes any active decoder session and clears stale per-stream queues when a video ends.
+    ///
+    /// # Safety
+    /// Caller holds the shim lock and NVDRV service lock.
+    pub(crate) unsafe fn reset(&mut self) {
+        if let Some(mut old) = self.active.take() {
+            videoDecoderClose(&mut *old.dec);
+        }
+        self.pending.clear();
+        let ready = core::mem::take(&mut self.ready);
+        for (_, frame) in ready {
+            self.recycle_frame(frame);
+        }
+        self.timeout_logs = 0;
+        self.unexpected_ts_logs = 0;
     }
 
     pub(crate) fn recycle_frame(&mut self, mut frame: DecodedFrame) {
@@ -380,11 +404,19 @@ impl Viddec {
             }
             let tag = match self.pending.iter().position(|&(t, _)| t == frame.timestamp_ns) {
                 Some(idx) => {
-                    let (_, tag) = self.pending[idx];
-                    self.pending.drain(..=idx);
+                    let (ts, tag) = self.pending.remove(idx);
+                    self.pending.retain(|&(t, tg)| !(tg == tag && t < ts));
                     tag
                 }
                 None => {
+                    if self.unexpected_ts_logs < 8 {
+                        self.unexpected_ts_logs += 1;
+                        crate::shims::core::log_rust_locked(format_args!(
+                            "[nvdrv] viddec: unexpected frame ts={} pending={}",
+                            frame.timestamp_ns,
+                            self.pending.len()
+                        ));
+                    }
                     videoDecoderReleaseFrame(&mut *act.dec, &mut frame);
                     continue;
                 }
@@ -458,7 +490,12 @@ impl Viddec {
                 videoDecoderClose(&mut *old.dec);
             }
             self.pending.clear();
-            self.ready.clear();
+            let ready = core::mem::take(&mut self.ready);
+            for (_, frame) in ready {
+                self.recycle_frame(frame);
+            }
+            self.timeout_logs = 0;
+            self.unexpected_ts_logs = 0;
             let (cfg_ptr, cfg_size) = match &h264_headers {
                 Some(hdr) if !hdr.codec_config.is_empty() => {
                     (hdr.codec_config.as_ptr().cast::<c_void>(), hdr.codec_config.len())
@@ -472,7 +509,7 @@ impl Viddec {
                 codec: viddec_codec_id(codec),
                 width: w,
                 height: h,
-                image_count: 4,
+                image_count: 8,
                 frame_rate: 0,
                 tiling: VIDDEC_TILING_PITCH_LINEAR,
                 color_policy: 0,
@@ -491,7 +528,7 @@ impl Viddec {
                 return Err(DecodeError::Failed(rc as i32));
             }
             crate::shims::core::log_rust_locked(format_args!(
-                "[nvdrv] viddec {}: hardware decoder made ({w}x{h}, images=4, pitch-linear)",
+                "[nvdrv] viddec {}: hardware decoder made ({w}x{h}, images=8, pitch-linear)",
                 codec_name(codec)
             ));
             self.active = Some(ActiveDecoder { codec, width: w, height: h, dec });
@@ -527,7 +564,10 @@ impl Viddec {
         }
 
         let hidden = codec == Codec::Vp9 && vp9_is_hidden(data);
-        if tag != 0 && !hidden {
+        if tag != 0 && (!hidden || vp9_is_intra_only(data)) {
+            if self.pending.len() >= 64 {
+                self.pending.remove(0);
+            }
             self.pending.push((ts, tag));
         }
         Ok(if self.ready.is_empty() { None } else { Some(self.ready.remove(0)) })
@@ -559,10 +599,12 @@ impl Viddec {
                     if now_ns().saturating_sub(start) >= FRAME_TIMEOUT_NS {
                         if self.timeout_logs < 8 {
                             self.timeout_logs += 1;
+                            let head = self.pending.first().map_or(0, |&(t, _)| t);
                             crate::shims::core::log_rust_locked(format_args!(
-                                "[nvdrv] viddec: poll timed out after {} us (pending={})",
+                                "[nvdrv] viddec: poll timed out after {} us (pending={}, head={head}, next={})",
                                 FRAME_TIMEOUT_NS / 1000,
-                                self.pending.len()
+                                self.pending.len(),
+                                self.next_ts_ns
                             ));
                         }
                         return Ok(None);
@@ -710,5 +752,14 @@ mod tests {
         let mut vd = Viddec::new();
         assert_eq!(unsafe { vd.decode(Codec::Vp9, &[0x82, 0x49, 0x83, 0x42]) }, Err(DecodeError::Unsupported));
         assert!(vd.service_failed);
+    }
+
+    #[test]
+    fn vp9_intra_only_detection() {
+        assert!(vp9_is_intra_only(&[0x84, 0x80]));
+        assert!(!vp9_is_intra_only(&[0x86, 0x80])); // shown
+        assert!(!vp9_is_intra_only(&[0x84, 0x00])); // inter
+        assert!(!vp9_is_intra_only(&[0x80, 0x80])); // key frame
+        assert!(!vp9_is_intra_only(&[0x84])); // too short
     }
 }

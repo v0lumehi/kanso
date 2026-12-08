@@ -141,20 +141,49 @@ impl Cx<'_> {
         }
     }
 
-    /// Gives `data` to the decoder. A picture goes into the frame store as the content of the surface
-    /// whose luma plane is at `luma` (`None`: the output picture has no register).
-    pub fn decode(&mut self, codec: Codec, data: &[u8], luma: Option<u64>) -> Outcome {
+    fn drain_ready(&mut self) {
         while let Ok(Some((tag, frame))) = self.host.poll_decoded(false) {
             if tag != 0 {
                 if let Some(old) = self.frames.insert(tag, frame) {
                     self.host.recycle_frame(old);
                 }
+            } else {
+                self.host.recycle_frame(frame);
+            }
+        }
+    }
+
+    /// Submits a hidden synthetic frame (for example a VP9 hidden-frame marker) without assigning a
+    /// target surface, while still storing any previously finished frame harvested during `submit_decode`.
+    pub fn submit_hidden(&mut self, codec: Codec, data: &[u8]) -> Result<(), crate::video::DecodeError> {
+        if let Some((tag, frame)) = self.host.submit_decode(codec, data, 0)? {
+            if tag != 0 {
+                if let Some(old) = self.frames.insert(tag, frame) {
+                    self.host.recycle_frame(old);
+                }
+            } else {
+                self.host.recycle_frame(frame);
+            }
+        }
+        Ok(())
+    }
+
+    /// Gives `data` to the decoder. A picture goes into the frame store as the content of the surface
+    /// whose luma plane is at `luma` (`None`: the output picture has no register).
+    pub fn decode(&mut self, codec: Codec, data: &[u8], luma: Option<u64>) -> Outcome {
+        self.drain_ready();
+        // Evict any stale frame cached at `luma` before submitting an async decode so VIC does
+        // not treat a previous video frame at the reused surface address as ready.
+        if let Some(addr) = luma {
+            if let Some(old) = self.frames.remove(addr) {
+                self.host.recycle_frame(old);
             }
         }
         match self.host.submit_decode(codec, data, luma.unwrap_or(0)) {
             Ok(Some((tag, frame))) => {
                 let target = if tag != 0 { Some(tag) } else { luma };
                 let Some(luma) = target else {
+                    self.host.recycle_frame(frame);
                     self.fail(Fail::Surface, format_args!("the output picture has no surface register"));
                     return Outcome::Failed;
                 };
@@ -167,10 +196,15 @@ impl Cx<'_> {
                 if let Some(old) = self.frames.insert(luma, frame) {
                     self.host.recycle_frame(old);
                 }
+                self.drain_ready();
                 outcome
             }
-            Ok(None) => Outcome::NoPicture,
+            Ok(None) => {
+                self.drain_ready();
+                Outcome::NoPicture
+            }
             Err(error) => {
+                self.drain_ready();
                 self.fail(Fail::Decode, format_args!("the decoder refused {} bytes of {codec:?}: {error:?}", data.len()));
                 Outcome::Failed
             }
@@ -192,6 +226,12 @@ pub struct Nvdec {
 }
 
 impl Nvdec {
+    /// Resets per-stream codec state (for example when `/dev/nvhost-nvdec` closes between videos).
+    pub fn reset_stream(&mut self) {
+        self.vp9 = vp9::Vp9State::default();
+        self.vp8 = vp8::Vp8State::default();
+    }
+
     /// The registers of the engine.
     pub fn registers(&self) -> &Registers {
         &self.regs
