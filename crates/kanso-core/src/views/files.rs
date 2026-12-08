@@ -2,6 +2,7 @@
 //! Same two-column layout as the Settings page. State is in `file_browser`.
 
 use alloc::format;
+use alloc::string::String;
 use alloc::vec::Vec;
 
 use crate::draw::{DrawCmd, DrawList, Rect, TextAlign, TextureId};
@@ -50,8 +51,20 @@ pub fn draw_files_page(
 
     // Left context column
     dl.text_box("KANSO", gutter, 84.0, console::FOOTNOTE_SIZE, 1.2, color::ACCENT, art_col_w, 1, TextAlign::Left);
+    let (page_title, page_body) = match &browser.pick_for {
+        Some(game) => (
+            "Import Save",
+            format!(
+                "Pick the save of \"{game}\": open the folder that holds its files (from nx2-flow, JKSV, Checkpoint or another launcher) and press Y. Kanso copies it; the folder stays as it is."
+            ),
+        ),
+        None => (
+            "Files",
+            String::from("Browse the SD card and delete leftovers, for example from an unpack that did not finish."),
+        ),
+    };
     dl.text_box(
-        "Files",
+        page_title,
         gutter,
         112.0,
         console::LARGE_TITLE_SIZE,
@@ -62,14 +75,14 @@ pub fn draw_files_page(
         TextAlign::Left,
     );
     dl.text_box(
-        "Browse the SD card and delete leftovers, for example from an unpack that did not finish.",
+        page_body.as_str(),
         gutter,
         186.0,
         console::CALLOUT_SIZE,
         0.0,
         color::TEXT_SECONDARY,
         art_col_w - 40.0,
-        3,
+        4,
         TextAlign::Left,
     );
 
@@ -185,7 +198,9 @@ pub fn draw_files_page(
     if focused_is_dir {
         left.push(HintItem { key: "A", label: "Open", primary: true });
     }
-    if browser.focused_entry().is_some() {
+    if browser.is_picking() {
+        left.push(HintItem { key: "Y", label: "Use This Folder", primary: !focused_is_dir });
+    } else if browser.focused_entry().is_some() {
         left.push(HintItem { key: "Y", label: "Delete", primary: false });
     }
     let back_label = if parent_path(&browser.dir).is_some() { "Up" } else { "Back" };

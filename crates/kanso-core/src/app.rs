@@ -34,8 +34,11 @@ use crate::views::common::{
 use crate::views::console_home::draw_console_home;
 use crate::views::cover_flow::draw_cover_flow;
 use crate::file_browser::{protected_paths, FileBrowser, FilesDialog, FilesOutcome};
+use crate::save_import;
 use crate::views::files::draw_files_page;
-use crate::views::game_page::{draw_game_page, launch_tab_row_count, launch_tab_shows_fps, GameTab};
+use crate::views::game_page::{
+    draw_game_page, launch_tab_row_count, launch_tab_shows_fps, GameTab, LAUNCH_TAB_SAVE_ROW,
+};
 use crate::views::settings::draw_settings_page;
 use crate::motion::{AnimValue, SpringValue};
 
@@ -184,6 +187,13 @@ pub enum ModalState {
     },
     DeletePackagesConfirm {
         game_idx: usize,
+        focused: usize,
+    },
+    /// Kanso has a save for the game; the user picked another one in the file browser.
+    ReplaceSaveConfirm {
+        game_idx: usize,
+        title_id: u64,
+        from: String,
         focused: usize,
     },
 }
@@ -1457,6 +1467,23 @@ impl KansoApp {
                     *focused,
                 ))
             }
+            ModalState::ReplaceSaveConfirm { game_idx, title_id, from, focused } => {
+                let game = self.games.get(*game_idx)?;
+                let sub = crate::file_browser::display_path(from);
+                let body = format!(
+                    "Kanso already has a save for \"{}\". It is kept as a backup in sdmc:/kanso/{:016x}/ and the picked save is used from now on.",
+                    game.title, title_id
+                );
+                Some(draw_modal_dialog(
+                    &mut self.draw_list,
+                    &mut self.fonts,
+                    "Replace Kanso's Save?",
+                    sub.as_str(),
+                    body.as_str(),
+                    &[("Replace", false, true), ("Cancel", true, false)],
+                    *focused,
+                ))
+            }
         }
     }
 
@@ -1485,6 +1512,7 @@ impl KansoApp {
             }
             ModalState::UnpackError { .. } => 1,
             ModalState::DeletePackagesConfirm { .. } => 2,
+            ModalState::ReplaceSaveConfirm { .. } => 2,
             ModalState::UnpackProgress { .. } => 1,
         };
         if let ModalState::UnpackPrompt {
@@ -1556,7 +1584,8 @@ impl KansoApp {
                     let f = match m {
                         ModalState::DefaultLauncherPrompt { focused }
                         | ModalState::UnpackComplete { focused, .. }
-                        | ModalState::DeletePackagesConfirm { focused, .. } => Some(focused),
+                        | ModalState::DeletePackagesConfirm { focused, .. }
+                        | ModalState::ReplaceSaveConfirm { focused, .. } => Some(focused),
                         _ => None,
                     };
                     if let Some(f) = f {
@@ -1569,7 +1598,8 @@ impl KansoApp {
                     let f = match m {
                         ModalState::DefaultLauncherPrompt { focused }
                         | ModalState::UnpackComplete { focused, .. }
-                        | ModalState::DeletePackagesConfirm { focused, .. } => Some(focused),
+                        | ModalState::DeletePackagesConfirm { focused, .. }
+                        | ModalState::ReplaceSaveConfirm { focused, .. } => Some(focused),
                         _ => None,
                     };
                     if let Some(f) = f {
@@ -1588,7 +1618,8 @@ impl KansoApp {
                 let focused = match &modal {
                     ModalState::DefaultLauncherPrompt { focused }
                     | ModalState::UnpackComplete { focused, .. }
-                    | ModalState::DeletePackagesConfirm { focused, .. } => *focused,
+                    | ModalState::DeletePackagesConfirm { focused, .. }
+                    | ModalState::ReplaceSaveConfirm { focused, .. } => *focused,
                     _ => 0,
                 };
                 self.activate_modal_button(focused, fs, sys);
@@ -1693,6 +1724,12 @@ impl KansoApp {
                         self.rescan(fs, self.sample_fallback);
                         self.set_toast(format!("Deleted {removed} redundant package file(s)"));
                     }
+                }
+            }
+            ModalState::ReplaceSaveConfirm { game_idx, title_id, from, .. } => {
+                // Cancel stays in the file browser, so another folder can be picked.
+                if btn_idx == 0 {
+                    self.finish_save_import(fs, game_idx, title_id, &from, true);
                 }
             }
         }
@@ -1894,8 +1931,10 @@ impl KansoApp {
             },
             Screen::Files => match self.files.handle_action(action, fs) {
                 FilesOutcome::Stay => {}
+                FilesOutcome::Leave if self.files.is_picking() => self.navigate_to(Screen::GamePage),
                 FilesOutcome::Leave => self.navigate_to(Screen::Settings),
                 FilesOutcome::Toast(msg) => self.set_toast(msg),
+                FilesOutcome::Picked(dir) => self.pick_save_folder(fs, &dir),
             },
         }
     }
@@ -1903,6 +1942,65 @@ impl KansoApp {
     fn open_files(&mut self, fs: &dyn PlatformFs) {
         self.files.open(fs, protected_paths());
         self.navigate_to(Screen::Files);
+    }
+
+    /// Opens the file browser to pick a save for the selected game, at its nx2-flow folder when there is one.
+    fn open_save_picker(&mut self, fs: &dyn PlatformFs) {
+        let Some(game) = self.games.get(self.selected) else {
+            return;
+        };
+        let tid = save_import::save_title_id(fs, &game.path, game.title_id);
+        if tid == 0 {
+            self.set_toast("This game has no title id, so Kanso has no save folder for it");
+            return;
+        }
+        let title = game.title.clone();
+        self.files.open_pick(fs, &format!("/nx2-flow/{tid:016x}"), &title);
+        self.navigate_to(Screen::Files);
+    }
+
+    /// The user picked `dir` in the file browser as the selected game's save.
+    fn pick_save_folder(&mut self, fs: &dyn PlatformFs, dir: &str) {
+        let game_idx = self.selected;
+        let Some(game) = self.games.get(game_idx) else {
+            return;
+        };
+        let title_id = save_import::save_title_id(fs, &game.path, game.title_id);
+        let from = match save_import::resolve_picked_save(fs, dir) {
+            Ok(from) => from,
+            Err(msg) => {
+                self.files.set_status(msg.clone(), true);
+                self.set_toast(msg);
+                return;
+            }
+        };
+        if save_import::kanso_has_save(fs, title_id) {
+            self.modal = Some(ModalState::ReplaceSaveConfirm { game_idx, title_id, from, focused: 1 });
+        } else {
+            self.finish_save_import(fs, game_idx, title_id, &from, false);
+        }
+    }
+
+    fn finish_save_import(&mut self, fs: &dyn PlatformFs, game_idx: usize, title_id: u64, from: &str, replace: bool) {
+        match save_import::import_save_from(fs, title_id, from, replace) {
+            Ok(done) => {
+                let mut msg = format!(
+                    "Imported save ({} file(s)) from {}",
+                    done.files,
+                    crate::file_browser::display_path(&done.from)
+                );
+                if let Some(bak) = &done.backup {
+                    msg.push_str(&format!(" · old save kept in {}", crate::file_browser::display_path(bak)));
+                }
+                self.set_toast(msg);
+                self.selected = game_idx;
+                self.navigate_to(Screen::GamePage);
+            }
+            Err(msg) => {
+                self.files.set_status(msg.clone(), true);
+                self.set_toast(msg);
+            }
+        }
     }
 
     fn handle_files_tap(
@@ -2411,7 +2509,7 @@ impl KansoApp {
                 let graphics_row = 2;
                 let upscaler_row = 3;
                 let display_row = 4;
-                let restore_row = if show_fps { 6 } else { 2 };
+                let restore_row = if show_fps { 7 } else { 2 };
                 let delete_row = restore_row + 1;
 
                 if show_fps && row == 1 {
@@ -2458,6 +2556,8 @@ impl KansoApp {
                         save_game_display_mode(fs, &tid, next);
                     }
                     self.set_toast(format!("Display profile: {}", next.label()));
+                } else if show_fps && row == LAUNCH_TAB_SAVE_ROW {
+                    self.open_save_picker(fs);
                 } else if row == restore_row {
                     match restore_previous(fs) {
                         Ok(true) => self.set_toast("Restored previous LayeredFS game files"),

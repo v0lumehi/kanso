@@ -353,6 +353,8 @@ pub enum FilesOutcome {
     /// Leave the browser (B at the SD root).
     Leave,
     Toast(String),
+    /// In pick mode: the user chose the folder they are in.
+    Picked(String),
 }
 
 /// One line the view shows under the path. `is_error` picks the color.
@@ -371,6 +373,9 @@ pub struct FileBrowser {
     /// True after a delete removed something. The app rescans the library on leave.
     pub changed: bool,
     pub protected: Vec<ProtectedPath>,
+    /// Set while the browser picks a folder for the game named here (the save import) instead of deleting.
+    /// Y then picks the folder the user is in; nothing can be deleted.
+    pub pick_for: Option<String>,
     job: Option<DeleteJob>,
 }
 
@@ -390,6 +395,7 @@ impl FileBrowser {
             status: None,
             changed: false,
             protected: Vec::new(),
+            pick_for: None,
             job: None,
         }
     }
@@ -399,6 +405,33 @@ impl FileBrowser {
         *self = Self::new();
         self.protected = protected;
         self.reload(fs);
+    }
+
+    /// Opens the browser to pick a folder for `game` (a title for the page), at `start` if it is a folder, else at the
+    /// SD root.
+    pub fn open_pick(&mut self, fs: &dyn PlatformFs, start: &str, game: &str) {
+        *self = Self::new();
+        self.pick_for = Some(String::from(game));
+        if fs.is_dir(start) {
+            self.dir = String::from(start.trim_end_matches('/'));
+            if self.dir.is_empty() {
+                self.dir = String::from(SD_ROOT);
+            }
+        }
+        self.status = Some(FilesStatus {
+            text: String::from("Open the folder that holds the save files, then press Y."),
+            is_error: false,
+        });
+        self.reload(fs);
+    }
+
+    pub fn is_picking(&self) -> bool {
+        self.pick_for.is_some()
+    }
+
+    /// Shows a line under the path, for example why a picked folder was refused.
+    pub fn set_status(&mut self, text: String, is_error: bool) {
+        self.status = Some(FilesStatus { text, is_error });
     }
 
     pub fn reload(&mut self, fs: &dyn PlatformFs) {
@@ -520,6 +553,7 @@ impl FileBrowser {
                 self.focused = (self.focused + PAGE_ROWS).min(last)
             }
             InputAction::Activate => self.enter_focused(fs),
+            InputAction::Options if self.is_picking() => return FilesOutcome::Picked(self.dir.clone()),
             InputAction::Options => return self.request_delete(),
             InputAction::Back => {
                 if !self.go_up(fs) {

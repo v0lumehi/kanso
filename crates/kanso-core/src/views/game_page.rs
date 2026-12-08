@@ -57,8 +57,16 @@ pub fn launch_tab_shows_fps(game: &GameEntry) -> bool {
         && game.format != crate::library::GameFormat::Nro
 }
 
+/// The Launch tab row that imports a save: Switch 1 games only, after the four per-game runtime rows.
+pub const LAUNCH_TAB_SAVE_ROW: usize = 5;
+
+/// True when the Launch tab has the "Import Save" row (the same games that run with the direct loader's runtime rows).
+pub fn launch_tab_shows_save(game: &GameEntry) -> bool {
+    launch_tab_shows_fps(game)
+}
+
 pub fn launch_tab_row_count(game: &GameEntry) -> usize {
-    let fps_rows = if launch_tab_shows_fps(game) { 4 } else { 0 };
+    let fps_rows = if launch_tab_shows_fps(game) { 4 } else { 0 } + usize::from(launch_tab_shows_save(game));
     1 + fps_rows + 2 + usize::from(!game.redundant_packages.is_empty())
 }
 
@@ -464,6 +472,15 @@ pub fn draw_game_page(
                     title: "Display Profile",
                     sub: String::from("Simulate Docked for native 1080p · Switch to Handheld if Touch is needed"),
                     val: String::from(game_display_mode.label()),
+                    tone: RowTone::Normal,
+                });
+            }
+            if launch_tab_shows_save(game) {
+                debug_assert_eq!(rows.len(), LAUNCH_TAB_SAVE_ROW);
+                rows.push(LaunchRow {
+                    title: "Import Save",
+                    sub: String::from("Pick a save folder on the SD card: nx2-flow, JKSV, Checkpoint …"),
+                    val: String::from("Browse"),
                     tone: RowTone::Normal,
                 });
             }

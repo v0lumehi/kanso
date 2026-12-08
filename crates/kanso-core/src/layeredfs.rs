@@ -1155,17 +1155,9 @@ pub fn launch_game(
         };
         // A user who comes from another launcher plays on from its save: the loader names the save folder by the
         // program id of main.npdm, so that id is the one looked up.
-        let save_tid = fs
-            .read_file(&format!("{}/exefs/main.npdm", game.path))
-            .and_then(|npdm| crate::save_import::npdm_program_id(&npdm))
-            .unwrap_or(game.title_id);
+        let save_tid = crate::save_import::save_title_id(fs, &game.path, game.title_id);
         if let Some(import) = crate::save_import::import_foreign_save(fs, save_tid)? {
-            sys.log(&format!(
-                "save: took {} files from {} ({})",
-                import.files,
-                import.from,
-                import.source.label()
-            ));
+            sys.log(&format!("save: took {} files from {}", import.files, import.from));
         }
         let argv = format!(
             "\"sdmc:{loader}\" \"sdmc:{}\" menu=sdmc:/switch/kanso/kanso.nro",

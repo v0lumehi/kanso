@@ -604,3 +604,30 @@ fn deleting_switch_keeps_protected_trees_complete() {
         assert!(!fs.has(gone), "{gone} must be deleted");
     }
 }
+
+#[test]
+fn pick_mode_starts_in_the_given_folder_and_y_picks_the_folder_the_user_is_in() {
+    let fs = sample_fs();
+    let mut b = FileBrowser::new();
+    b.open_pick(&fs, "/games/switch1", "Junk");
+    assert!(b.is_picking());
+    assert_eq!(b.dir, "/games/switch1");
+    focus(&mut b, "Junk");
+    b.handle_action(InputAction::Activate, &fs);
+    // Y picks; nothing is deleted and no dialog opens.
+    assert_eq!(
+        b.handle_action(InputAction::Options, &fs),
+        FilesOutcome::Picked(String::from("/games/switch1/Junk"))
+    );
+    assert!(b.dialog.is_none());
+    assert!(fs.has("/games/switch1/Junk/exefs/main"));
+
+    // A start folder that is not there opens at the root.
+    b.open_pick(&fs, "/nx2-flow/0100000000010000", "Junk");
+    assert_eq!(b.dir, "/");
+    assert_eq!(b.handle_action(InputAction::Back, &fs), FilesOutcome::Leave);
+
+    // Opening the browser from Settings leaves pick mode.
+    b.open(&fs, protected_paths());
+    assert!(!b.is_picking());
+}

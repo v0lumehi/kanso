@@ -256,6 +256,19 @@ fn render_snapshot(out_path: &str, view: &str, select: usize, is_handheld: bool)
         "settings" => {
             app.screen = Screen::Settings;
         }
+        // The Launch tab with the "Import Save" row focused.
+        "launchtab" => {
+            app.screen = Screen::GamePage;
+            app.game_tab = kanso_core::views::game_page::GameTab::Launch;
+            app.game_row = kanso_core::views::game_page::LAUNCH_TAB_SAVE_ROW;
+        }
+        // The file browser picking a save for the selected game ("Import Save" on the Launch tab).
+        "savepick" => {
+            app.screen = Screen::GamePage;
+            app.game_tab = kanso_core::views::game_page::GameTab::Launch;
+            app.game_row = kanso_core::views::game_page::LAUNCH_TAB_SAVE_ROW;
+            events.push(InputAction::Activate);
+        }
         other => panic!("Unknown view: {other}"),
     }
 
@@ -274,6 +287,13 @@ fn render_snapshot(out_path: &str, view: &str, select: usize, is_handheld: bool)
         touch: None,
     };
     app.update(&input, &fs, &sys);
+    if view == "savepick" {
+        // Let the page transition to the file browser end.
+        let later = FrameInput { events: Vec::new(), ..input.clone() };
+        for _ in 0..60 {
+            app.update(&later, &fs, &sys);
+        }
+    }
     if view == "launch" {
         // The launch screen fades in from black: show it near the end of the fade, before the game starts.
         let later = FrameInput { events: Vec::new(), ..input };
