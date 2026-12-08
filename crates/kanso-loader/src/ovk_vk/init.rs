@@ -10,6 +10,7 @@ use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use kanso_vk::config::{
     compute_window_dims, fnv1a64, parse_caps_line, parse_runtime_line, parse_settings_line,
 };
+use kanso_vk::driver_env::driver_env_value;
 use kanso_vk::origin::DepthMode;
 use kanso_vk::pipe_gaps::{check_cache_blob, CacheBlobCheck, SaveGate};
 
@@ -791,6 +792,28 @@ unsafe fn apply_mesa_cache_flags_locked() {
     }
 }
 
+/// Flag file `sdmc:/kanso/nvk_debug` for a measurement: its first line goes into the environment variable
+/// `NVK_DEBUG` of the driver, for example `no_cbuf` (bind no uniform buffer as a constant buffer of the GPU),
+/// `push_sync` (wait for each batch of commands) or `full_cmd_flush`. More than one option: `a,b`.
+/// Without the file the variable is untouched. The file stays on the card; remove it after the measurement.
+/// Must run before `vkCreateInstance`: the driver reads the variable when the instance is created.
+/// Caller holds the SHIM lock.
+unsafe fn apply_nvk_debug_flag_locked() {
+    let Some(file) = read_file_bytes("sdmc:/kanso/nvk_debug") else {
+        return;
+    };
+    match driver_env_value(&file) {
+        Some(value) => {
+            let c_value = format!("{value}\0");
+            setenv(c"NVK_DEBUG".as_ptr(), c_value.as_ptr() as *const c_char, 1);
+            log_rust_locked(format_args!("[ouncevk] nvk_debug: NVK_DEBUG={value}"));
+        }
+        None => log_rust_locked(format_args!(
+            "[ouncevk] nvk_debug: the file has no usable value (small letters, digits, _ and , in the first line)"
+        )),
+    }
+}
+
 pub(crate) unsafe fn ensure_nvn_device() -> bool {
     if OVK_VK.lock().active {
         return true;
@@ -803,6 +826,7 @@ pub(crate) unsafe fn ensure_nvn_device() -> bool {
     crate::splash::close();
     apply_mesa_log_locked();
     apply_mesa_cache_flags_locked();
+    apply_nvk_debug_flag_locked();
 
     let ext0 = c"VK_KHR_surface".as_ptr();
     let ext1 = c"VK_NN_vi_surface".as_ptr();

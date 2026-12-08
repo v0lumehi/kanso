@@ -18,6 +18,7 @@ pub mod cmd_ir;
 pub mod cmd_state;
 pub mod cmd_state_refs;
 pub mod config;
+pub mod driver_env;
 pub mod font5x7;
 pub mod mem;
 pub mod nvn_shadow;
