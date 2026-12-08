@@ -1,0 +1,10 @@
+[package]
+name = "kanso-nvdrv"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[package.metadata.kanso]
+layer = "domain"
+
+[dependencies]

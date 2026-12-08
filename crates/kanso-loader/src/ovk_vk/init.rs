@@ -838,7 +838,11 @@ const NV_PROBE_DEVICES: [&core::ffi::CStr; 5] = [
 /// Caller holds the SHIM lock.
 pub(crate) unsafe fn probe_nv_devices_locked() {
     static DONE: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
-    if DONE.swap(true, core::sync::atomic::Ordering::Relaxed) || !file_exists_non_dir("sdmc:/kanso/nv_probe") {
+    if DONE.swap(true, core::sync::atomic::Ordering::Relaxed) {
+        return;
+    }
+    probe_svcs_locked();
+    if !file_exists_non_dir("sdmc:/kanso/nv_probe") {
         return;
     }
     for path in NV_PROBE_DEVICES {
@@ -852,6 +856,49 @@ pub(crate) unsafe fn probe_nv_devices_locked() {
             let rc = crate::ffi_switch::nvClose(fd);
             if rc != 0 {
                 log_rust_locked(format_args!("[ouncevk] nv_probe: close -> result {rc:#x}"));
+            }
+        }
+    }
+}
+
+/// Flag files for a measurement of kernel calls that no game had made in Kanso before the emulated `nvdrv`
+/// service made them: `sdmc:/kanso/svc_probe_event` calls `svcCreateEvent` (and closes both handles),
+/// `sdmc:/kanso/svc_probe_limit` reads the event limit of the process (`svcGetInfo` 9, then
+/// `svcGetResourceLimitLimitValue` and `svcGetResourceLimitCurrentValue`). Each call is logged before and after
+/// it runs. Runs on a game thread with the SHIM lock, on the stack of the thread, at the time of
+/// [`probe_nv_devices_locked`].
+///
+/// Why: Super Mario Galaxy ended without a crash report, the whole screen black, inside the first of these
+/// calls that the service made, on its own stack (runs mario14 to mario17, 2026-12-08). This tells whether the
+/// call itself ends the process, or the place it is made from.
+unsafe fn probe_svcs_locked() {
+    use crate::ffi_switch::{svcCloseHandle, svcCreateEvent, svcGetInfo, svcGetResourceLimitCurrentValue, svcGetResourceLimitLimitValue};
+    if file_exists_non_dir("sdmc:/kanso/svc_probe_event") {
+        log_rust_locked(format_args!("[svc_probe] svcCreateEvent: calling"));
+        let (mut w, mut r) = (0u32, 0u32);
+        let rc = svcCreateEvent(&mut w, &mut r);
+        log_rust_locked(format_args!("[svc_probe] svcCreateEvent -> {rc:#x} w {w:#x} r {r:#x}"));
+        if rc == 0 {
+            let a = svcCloseHandle(w);
+            let b = svcCloseHandle(r);
+            log_rust_locked(format_args!("[svc_probe] closed the two handles -> {a:#x} {b:#x}"));
+        }
+    }
+    if file_exists_non_dir("sdmc:/kanso/svc_probe_limit") {
+        log_rust_locked(format_args!("[svc_probe] svcGetInfo(resource limit): calling"));
+        let mut h64 = 0u64;
+        let rc = svcGetInfo(&mut h64, 9, 0, 0);
+        log_rust_locked(format_args!("[svc_probe] svcGetInfo(resource limit) -> {rc:#x} handle {h64:#x}"));
+        if rc == 0 {
+            let h = h64 as u32;
+            let (mut lim, mut cur) = (-1i64, -1i64);
+            log_rust_locked(format_args!("[svc_probe] svcGetResourceLimitLimitValue: calling"));
+            let a = svcGetResourceLimitLimitValue(&mut lim, h, 2);
+            log_rust_locked(format_args!("[svc_probe] svcGetResourceLimitLimitValue(events) -> {a:#x} {lim}"));
+            let b = svcGetResourceLimitCurrentValue(&mut cur, h, 2);
+            log_rust_locked(format_args!("[svc_probe] svcGetResourceLimitCurrentValue(events) -> {b:#x} {cur}"));
+            if h != 0 {
+                let _ = svcCloseHandle(h);
             }
         }
     }

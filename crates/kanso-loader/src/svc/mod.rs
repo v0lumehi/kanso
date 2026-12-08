@@ -10,7 +10,7 @@ use kanso_svc::{
 };
 
 use crate::ffi_switch::{
-    r_succeeded, svcConnectToNamedPort, svcCreateEvent, svcCreateThread, svcCreateTransferMemory,
+    r_succeeded, svcConnectToNamedPort, svcCreateThread, svcCreateTransferMemory,
     svcExitProcess, svcGetInfo, svcMapMemory, svcMapPhysicalMemory, svcMapSharedMemory,
     svcQueryMemory, svcSetHeapSize, svcSetMemoryAttribute, svcSetMemoryPermission,
     svcSetThreadCoreMask, svcSleepThread, svcUnmapPhysicalMemory, svcWaitSynchronization,
@@ -20,6 +20,7 @@ use crate::prof::SpinLock;
 use crate::shims::core::{kanso_shims_force_log, kanso_shims_log};
 
 pub mod entry_asm;
+pub(crate) mod events;
 pub mod ipc;
 pub mod stood;
 
@@ -109,6 +110,7 @@ const fn svc_name_cstr(n: u32) -> &'static CStr {
         svc_id::SET_THREAD_ACTIVITY => c"SetThreadActivity",
         svc_id::GET_THREAD_CONTEXT3 => c"GetThreadContext3",
         svc_id::CREATE_EVENT => c"CreateEvent",
+        svc_id::SIGNAL_EVENT => c"SignalEvent",
         _ => c"svc",
     }
 }
@@ -414,6 +416,19 @@ pub unsafe extern "C" fn kanso_svc_dispatch(r: *mut u64, n: u32) -> c_int {
     match n {
         svc_id::SEND_SYNC_REQUEST => ipc::handle_sync_request(r, verbose_on),
 
+        // A session of the emulated `nvdrv` with the message in a buffer of the client.
+        crate::nvdrv::SVC_SEND_SYNC_REQUEST_WITH_USER_BUFFER
+            if crate::nvdrv::is_session(*r.add(2) as u32) =>
+        {
+            *r = u64::from(crate::nvdrv::answer(
+                *r as *mut u8,
+                *r.add(1) as usize,
+                *r.add(2) as u32,
+                true,
+            ));
+            1
+        }
+
         svc_id::CONNECT_TO_NAMED_PORT => {
             let mut h = 0u32;
             let name = *r.add(1) as *const c_char;
@@ -431,9 +446,14 @@ pub unsafe extern "C" fn kanso_svc_dispatch(r: *mut u64, n: u32) -> c_int {
 
         svc_id::CLOSE_HANDLE => {
             let h = *r as u32;
+            if events::close(h) {
+                *r = 0;
+                return 1;
+            }
             ipc::session_forget(h);
             crate::shims::thread_tags::on_handle_closed(h);
             if is_stood_handle(h) {
+                crate::nvdrv::on_handle_closed(h);
                 *r = 0;
                 1
             } else {
@@ -442,6 +462,11 @@ pub unsafe extern "C" fn kanso_svc_dispatch(r: *mut u64, n: u32) -> c_int {
         }
 
         svc_id::RESET_SIGNAL | svc_id::CLEAR_EVENT => {
+            let h = *r as u32;
+            if events::is_event(h) {
+                *r = u64::from(if n == svc_id::RESET_SIGNAL { events::reset_signal(h) } else { events::clear(h) });
+                return 1;
+            }
             if is_stood_handle(*r as u32) {
                 *r = 0;
                 1
@@ -457,6 +482,11 @@ pub unsafe extern "C" fn kanso_svc_dispatch(r: *mut u64, n: u32) -> c_int {
                 return 0;
             }
             let all = core::slice::from_raw_parts(all_ptr, count);
+            if let Some((rc, idx)) = events::wait(all, *r.add(3) as i64) {
+                *r = u64::from(rc);
+                *r.add(1) = idx;
+                return 1;
+            }
             if is_switch2 {
                 if let Some(k) = ipc::applet_focus_match(all) {
                     *r = 0;
@@ -774,12 +804,12 @@ pub unsafe extern "C" fn kanso_svc_dispatch(r: *mut u64, n: u32) -> c_int {
         }
 
         svc_id::CREATE_EVENT => {
-            let mut w = 0u32;
-            let mut rd = 0u32;
-            let rc = svcCreateEvent(&mut w, &mut rd);
+            // Never the kernel: the Switch 2 process of Kanso may not call svcCreateEvent; the kernel ends the
+            // process at the call, without a crash report (run mario18, 2026-12-08). See `events`.
+            let (rc, w, rd) = events::create();
             if rc != 0 {
                 kanso_shims_log(
-                    c"[svc] CreateEvent -> rc=0x%x".as_ptr(),
+                    c"[svc] CreateEvent (made by the loader) -> rc=0x%x".as_ptr(),
                     u64::from(rc),
                     0,
                     0,
@@ -793,6 +823,16 @@ pub unsafe extern "C" fn kanso_svc_dispatch(r: *mut u64, n: u32) -> c_int {
             *r.add(1) = u64::from(w);
             *r.add(2) = u64::from(rd);
             1
+        }
+
+        svc_id::SIGNAL_EVENT => {
+            let h = *r as u32;
+            if events::is_event(h) {
+                *r = u64::from(events::signal(h));
+                1
+            } else {
+                0
+            }
         }
 
         svc_id::SET_THREAD_CORE_MASK => {

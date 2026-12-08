@@ -16,7 +16,7 @@
 pub mod dense;
 
 use core::ffi::c_void;
-use core::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 
 use crate::ffi_switch::{
     arm_get_system_tick, arm_get_system_tick_freq, svcSleepThread, threadCreate, threadStart,
@@ -405,6 +405,9 @@ pub unsafe fn dump_process_map() {
     ));
 }
 
+/// `true` when the flag file `sdmc:/kanso/thread_dump` was there at the first heartbeat.
+static THREAD_DUMP: AtomicBool = AtomicBool::new(false);
+
 /// Logs every registered game thread's position (fsync'd), resuming each one afterwards.
 /// Used by the crash report; the faulting thread itself cannot be paused and is skipped.
 pub fn log_all_threads(tag: &str, sink: &mut dyn FnMut(core::fmt::Arguments<'_>)) {
@@ -467,6 +470,15 @@ unsafe extern "C" fn heartbeat(_arg: *mut c_void) {
         svcSleepThread(250_000_000);
         // Test mode: the first-frame and end lines, and the result write when the test ends.
         crate::autotest::on_heartbeat();
+        // Flag file `sdmc:/kanso/thread_dump` (a measurement): every 30 s the place of each game thread, to see
+        // what a thread that stopped waits for. Read at the first heartbeat.
+        if tick == 0 {
+            THREAD_DUMP.store(crate::nso_loader::file_exists_non_dir("sdmc:/kanso/thread_dump"), Ordering::Relaxed);
+        }
+        if tick % 120 == 119 && THREAD_DUMP.load(Ordering::Relaxed) {
+            crate::shims::core::log_raw(format_args!("[hb] thread dump at {}s (sdmc:/kanso/thread_dump)", (tick + 1) / 4));
+            log_all_threads("dump", &mut |a| crate::shims::core::log_raw(a));
+        }
         // Every 5 s: the title's record files. Never waits for the shim lock (`Busy` = next time).
         if tick % 20 == 19 {
             let _ = crate::ovk_vk::pipe_record::snapshot();

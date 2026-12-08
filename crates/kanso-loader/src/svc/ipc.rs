@@ -448,6 +448,11 @@ pub(crate) unsafe fn handle_sync_request(r: *mut u64, verbose_on: bool) -> c_int
     let m: &mut [u8; TLS_MSG_SIZE] = &mut *(m_ptr as *mut [u8; TLS_MSG_SIZE]);
     let h = *r as u32;
 
+    if crate::nvdrv::is_session(h) {
+        *r = u64::from(crate::nvdrv::answer(m.as_mut_ptr(), TLS_MSG_SIZE, h, false));
+        return 1;
+    }
+
     let mut who_buf = [0u8; 28];
     let who_len = session_name_copy(h, &mut who_buf);
     let who = core::str::from_utf8(&who_buf[..who_len]).unwrap_or("?");
@@ -614,6 +619,17 @@ pub(crate) unsafe fn handle_sync_request(r: *mut u64, verbose_on: bool) -> c_int
 
     let text_len = text_buf.iter().position(|&b| b == 0).unwrap_or(8);
     let text_str = core::str::from_utf8(&text_buf[..text_len]).unwrap_or("");
+
+    // The NVIDIA driver service: the system refuses it on a Switch 2, the loader answers it (`crate::nvdrv`).
+    if asks_service
+        && got == 0
+        && (rc != 0 || result != 0)
+        && crate::nvdrv::serves(text_str)
+        && crate::nvdrv::open_from_sm(m, sfci_off.is_some(), text_str, rc, result)
+    {
+        *r = 0;
+        return 1;
+    }
 
     if asks_service && rc == 0 && got == 0 && result == 0x1015 {
         let audu_kind = if !is_switch2 && !AUDIO_OFF.load(Ordering::Relaxed) {

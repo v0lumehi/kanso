@@ -30,6 +30,7 @@ pub mod svc_id {
     pub const SET_THREAD_PRIORITY: u32 = 0x0D;
     pub const SET_THREAD_CORE_MASK: u32 = 0x0F;
     pub const GET_CURRENT_PROCESSOR_NUMBER: u32 = 0x10;
+    pub const SIGNAL_EVENT: u32 = 0x11;
     pub const CLEAR_EVENT: u32 = 0x12;
     pub const MAP_SHARED_MEMORY: u32 = 0x13;
     pub const CREATE_TRANSFER_MEMORY: u32 = 0x15;
@@ -98,6 +99,7 @@ pub const fn svc_name(svc: u32) -> &'static str {
         svc_id::SET_THREAD_ACTIVITY => "SetThreadActivity",
         svc_id::GET_THREAD_CONTEXT3 => "GetThreadContext3",
         svc_id::CREATE_EVENT => "CreateEvent",
+        svc_id::SIGNAL_EVENT => "SignalEvent",
         _ => "svc",
     }
 }
@@ -127,7 +129,8 @@ pub const fn classify_svc(svc: u32) -> SvcClass {
         | svc_id::SET_THREAD_ACTIVITY
         | svc_id::GET_THREAD_CONTEXT3 => SvcClass::Thread,
 
-        svc_id::CLEAR_EVENT
+        svc_id::SIGNAL_EVENT
+        | svc_id::CLEAR_EVENT
         | svc_id::CLOSE_HANDLE
         | svc_id::RESET_SIGNAL
         | svc_id::WAIT_SYNCHRONIZATION

@@ -14,6 +14,7 @@ crate-type = ["staticlib"]
 kanso-abi = { path = "../kanso-abi" }
 kanso-core = { path = "../kanso-core" }
 kanso-nvn = { path = "../kanso-nvn" }
+kanso-nvdrv = { path = "../kanso-nvdrv" }
 kanso-svc = { path = "../kanso-svc" }
 kanso-titles = { path = "../kanso-titles" }
 kanso-usbmtp = { path = "../kanso-usbmtp" }

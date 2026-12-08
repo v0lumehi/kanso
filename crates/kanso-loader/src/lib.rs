@@ -15,6 +15,7 @@ pub mod heap_plan;
 pub mod host_args;
 pub mod nso;
 pub mod nso_loader;
+pub mod nvdrv;
 pub mod ovk_nvn;
 pub mod ovk_types;
 pub mod ovk_vk;

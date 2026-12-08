@@ -561,6 +561,13 @@ unsafe extern "C" {
         perm: u32,
     ) -> ResultCode;
     pub fn svcCreateEvent(server_handle: *mut Handle, client_handle: *mut Handle) -> ResultCode;
+    /// libounce: the limit of one resource (`which`: 0 memory, 1 threads, 2 events, 3 transfer memories,
+    /// 4 sessions) of a resource limit.
+    pub fn svcGetResourceLimitLimitValue(out: *mut i64, reslimit: Handle, which: u32) -> ResultCode;
+    /// libounce: the current use of one resource of a resource limit.
+    pub fn svcGetResourceLimitCurrentValue(out: *mut i64, reslimit: Handle, which: u32) -> ResultCode;
+    pub fn svcSignalEvent(handle: Handle) -> ResultCode;
+    pub fn svcClearEvent(handle: Handle) -> ResultCode;
     pub fn svcCreateThread(
         out: *mut Handle,
         entry: *mut c_void,
@@ -770,6 +777,40 @@ unsafe extern "C" {
     pub fn printf(fmt: *const c_char, ...) -> c_int;
 }
 
+// FFmpeg 7.1 (devkitPro `switch-ffmpeg`, libavcodec 61 / libavutil 59): the software video decoder under the
+// emulated NVDEC (`crate::nvdrv::ffmpeg`). All structs are opaque here; the few fields that the loader reads
+// have their offsets in `crate::nvdrv::ffmpeg`.
+#[cfg(target_os = "none")]
+unsafe extern "C" {
+    /// The decoders, referenced directly (not through `avcodec_find_decoder`, which would pull every codec of
+    /// the library into the binary). Each is an `FFCodec` whose first member is its `AVCodec`, so the address
+    /// of the symbol is the `const AVCodec *` of the API. Only the address is used.
+    pub static ff_h264_decoder: u8;
+    pub static ff_vp8_decoder: u8;
+    pub static ff_vp9_decoder: u8;
+
+    pub fn avcodec_alloc_context3(codec: *const c_void) -> *mut c_void;
+    pub fn avcodec_open2(ctx: *mut c_void, codec: *const c_void, options: *mut *mut c_void) -> c_int;
+    pub fn avcodec_free_context(ctx: *mut *mut c_void);
+    pub fn avcodec_send_packet(ctx: *mut c_void, pkt: *const c_void) -> c_int;
+    pub fn avcodec_receive_frame(ctx: *mut c_void, frame: *mut c_void) -> c_int;
+    pub fn av_packet_alloc() -> *mut c_void;
+    pub fn av_packet_free(pkt: *mut *mut c_void);
+    pub fn av_new_packet(pkt: *mut c_void, size: c_int) -> c_int;
+    pub fn av_packet_unref(pkt: *mut c_void);
+    pub fn av_frame_alloc() -> *mut c_void;
+    pub fn av_frame_free(frame: *mut *mut c_void);
+    pub fn av_frame_unref(frame: *mut c_void);
+    pub fn av_opt_set_int(obj: *mut c_void, name: *const c_char, val: i64, search_flags: c_int) -> c_int;
+    pub fn av_opt_set(
+        obj: *mut c_void,
+        name: *const c_char,
+        val: *const c_char,
+        search_flags: c_int,
+    ) -> c_int;
+    pub fn av_log_set_level(level: c_int);
+}
+
 // Host test stubs (never used on target_os = "none")
 #[cfg(not(target_os = "none"))]
 mod host_stubs {
@@ -832,9 +873,73 @@ mod host_stubs {
     ) -> ResultCode {
         1
     }
+    pub unsafe fn svcGetResourceLimitLimitValue(_out: *mut i64, _reslimit: Handle, _which: u32) -> ResultCode {
+        0
+    }
+    pub unsafe fn svcGetResourceLimitCurrentValue(_out: *mut i64, _reslimit: Handle, _which: u32) -> ResultCode {
+        0
+    }
     pub unsafe fn svcCreateEvent(_server: *mut Handle, _client: *mut Handle) -> ResultCode {
         1
     }
+    pub unsafe fn svcSignalEvent(_handle: Handle) -> ResultCode {
+        1
+    }
+    pub unsafe fn svcClearEvent(_handle: Handle) -> ResultCode {
+        1
+    }
+
+    // FFmpeg: on the host there is no decoder; every call fails.
+    pub static ff_h264_decoder: u8 = 0;
+    pub static ff_vp8_decoder: u8 = 0;
+    pub static ff_vp9_decoder: u8 = 0;
+    pub unsafe fn avcodec_alloc_context3(_codec: *const c_void) -> *mut c_void {
+        core::ptr::null_mut()
+    }
+    pub unsafe fn avcodec_open2(
+        _ctx: *mut c_void,
+        _codec: *const c_void,
+        _options: *mut *mut c_void,
+    ) -> c_int {
+        -1
+    }
+    pub unsafe fn avcodec_free_context(_ctx: *mut *mut c_void) {}
+    pub unsafe fn avcodec_send_packet(_ctx: *mut c_void, _pkt: *const c_void) -> c_int {
+        -1
+    }
+    pub unsafe fn avcodec_receive_frame(_ctx: *mut c_void, _frame: *mut c_void) -> c_int {
+        -1
+    }
+    pub unsafe fn av_packet_alloc() -> *mut c_void {
+        core::ptr::null_mut()
+    }
+    pub unsafe fn av_packet_free(_pkt: *mut *mut c_void) {}
+    pub unsafe fn av_new_packet(_pkt: *mut c_void, _size: c_int) -> c_int {
+        -1
+    }
+    pub unsafe fn av_packet_unref(_pkt: *mut c_void) {}
+    pub unsafe fn av_frame_alloc() -> *mut c_void {
+        core::ptr::null_mut()
+    }
+    pub unsafe fn av_frame_free(_frame: *mut *mut c_void) {}
+    pub unsafe fn av_frame_unref(_frame: *mut c_void) {}
+    pub unsafe fn av_opt_set_int(
+        _obj: *mut c_void,
+        _name: *const c_char,
+        _val: i64,
+        _search_flags: c_int,
+    ) -> c_int {
+        -1
+    }
+    pub unsafe fn av_opt_set(
+        _obj: *mut c_void,
+        _name: *const c_char,
+        _val: *const c_char,
+        _search_flags: c_int,
+    ) -> c_int {
+        -1
+    }
+    pub unsafe fn av_log_set_level(_level: c_int) {}
     pub unsafe fn svcCreateThread(
         _out: *mut Handle,
         _entry: *mut c_void,

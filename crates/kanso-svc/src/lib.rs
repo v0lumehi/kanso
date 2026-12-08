@@ -6,6 +6,7 @@
 extern crate alloc;
 
 pub mod cmif;
+pub mod events;
 pub mod fixed_sessions;
 pub mod hipc;
 pub mod modules;

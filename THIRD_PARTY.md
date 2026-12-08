@@ -125,3 +125,68 @@ images and does not distribute them.
 | Nintendo of Europe game search (`searching.nintendo-europe.com`) | Images for Switch titles, and wide images for GameCube titles, found by title |
 | GameTDB (`www.gametdb.com/wiitdb.txt`, `art.gametdb.com`) | The list that gives the title of a GameCube disc ID, and GameCube box art by disc ID when Nintendo has no wide image. No licence text was found for this data |
 | libretro-thumbnails (<https://github.com/libretro-thumbnails>) | Title screens and screenshots for PSP games, and box art by name as the last source |
+
+## FFmpeg, dav1d and zlib (linked into `kanso-loader.nro`)
+
+The loader decodes the videos of Switch 1 games in software: the emulated NVIDIA driver service
+(`crates/kanso-loader/src/nvdrv/`) gives each frame that a game sends to the video decoder (NVDEC) to FFmpeg's
+decoders (`ff_vp9_decoder`, `ff_h264_decoder`, `ff_vp8_decoder`). The libraries are not in this repository. The
+build (`scripts/build-switch2.sh`) links them statically from the devkitPro packages in the build image:
+
+| Package | Version | Libraries | Licence |
+| --- | --- | --- | --- |
+| `switch-ffmpeg` (FFmpeg, <https://ffmpeg.org>) | 7.1-5 | `libavcodec.a`, `libavutil.a`, `libswresample.a` | LGPL-2.1-or-later code, built with `--enable-gpl` (see below) |
+| `switch-dav1d` (dav1d, <https://code.videolan.org/videolan/dav1d>) | 1.5.0-1 | `libdav1d.a` (FFmpeg's AV1 decoder needs it) | BSD-2-Clause |
+| `switch-zlib` (zlib, <https://zlib.net>) | 1.3.1-1 | `libz.a` | zlib licence |
+
+The `switch-ffmpeg` package is configured with `--enable-gpl` (its configure line is in `libavcodec.a`). Such a
+build of FFmpeg is under the GNU General Public License, version 2 or later. A binary linked with it is then under
+GPL-2.0-or-later as a whole: **the distributed `kanso-loader.nro` is under GPL-2.0-or-later**, and whoever
+distributes it must offer the complete corresponding source code (Kanso's source and the source of these
+libraries) under that licence. The source code of Kanso itself stays under the MIT License (`LICENSE`); the MIT
+terms let it be combined with GPL code. `kanso.nro` (the menu) does not link FFmpeg and is not affected.
+
+The link keeps all decoders of the library, not only the three that Kanso uses: `avcodec_alloc_context3` refers to
+the list of all codecs. Before a release, a build of FFmpeg of Kanso's own may replace the package: configured
+without `--enable-gpl` (LGPL-2.1-or-later) and with only the needed decoders (`--disable-everything
+--enable-decoder=vp9,h264,vp8`). The loader then stays under the LGPL terms for the FFmpeg part, which ask that
+the user can relink the loader with a changed FFmpeg (for example by giving the object files of the loader).
+
+The BSD-2-Clause licence of dav1d asks that its copyright notice and licence text go with a binary
+distribution; a release of the loader must include them (they are in the dav1d source, file `COPYING`).
+
+FFmpeg is a trademark of Fabrice Bellard, originator of the FFmpeg project.
+
+## Ryujinx, libdrm and NVIDIA open-gpu-doc (`crates/kanso-nvdrv/`)
+
+The emulated NVIDIA driver service in `crates/kanso-nvdrv` (the `nvdrv` commands, `/dev/nvmap`, `/dev/nvhost-ctrl`, the host1x channels, NVDEC and VIC) is Kanso's own Rust code. Its register numbers, struct layouts and behaviour were taken from these sources, all under the MIT License:
+
+- [Ryujinx](https://github.com/Ryujinx/Ryujinx) (the original repository is gone; read from mirrors): `Ryujinx.HLE/HOS/Services/Nv` (`INvDrvServices`, `NvHostChannelDeviceFile`, `NvHostCtrlDeviceFile`, `NvHostEvent`, `NvMapDeviceFile`), `Ryujinx.Graphics.Host1x` (`Host1xDevice`, `ThiDevice`, `ThiRegisters`, `Host1xClass`, `Host1xClassRegisters`, `OpCode`, `ClassId`), `Ryujinx.Graphics.Nvdec` (`NvdecRegisters`, `ApplicationId`, `NvdecDevice`, the H.264, VP8 and VP9 decoders and their `Types`), `Ryujinx.Graphics.Nvdec.FFmpeg` (`SpsAndPpsReconstruction`, `H264BitStreamWriter`, the H.264 and VP8 decoders), `Ryujinx.Graphics.Nvdec.Vp9` (`Entropy`, the default probability tables), `Ryujinx.Graphics.Vic` (`VicRegisters`, `VicDevice`, `Blender`, `Types`, `Image/SurfaceReader`, `SurfaceWriter`, `SurfaceCommon`).
+- [libdrm](https://gitlab.freedesktop.org/mesa/drm): `tests/tegra/vic40.c` and `vic40.h` (VIC 4.0 config struct and rectangle convention).
+- [NVIDIA open-gpu-doc](https://github.com/NVIDIA/open-gpu-doc): `classes/video/clc5b0.h`, `nvdec_drv.h` (NVDEC methods and codec ids).
+
+```text
+MIT License
+
+Copyright (c) Ryujinx Team and Contributors
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
+libdrm's Tegra test files and NVIDIA open-gpu-doc carry the same MIT permission notice with their own copyright lines (NVIDIA Corporation).

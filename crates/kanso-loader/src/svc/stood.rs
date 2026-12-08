@@ -68,6 +68,11 @@ pub(crate) unsafe fn handle_preselected_before(
     }
 }
 
+/// A new stood-in handle, for a session of the emulated `nvdrv` (`crate::nvdrv`).
+pub(crate) fn stood_alloc_handle() -> u32 {
+    STOOD.lock().alloc_handle()
+}
+
 fn bind_stood_handle(handle: u32, domain_kind: u8, index: usize, service: &str) {
     let (tag, len) = StoodTable::format_stood_tag(domain_kind, index, service);
     let tag_str = core::str::from_utf8(&tag[..len]).unwrap_or("~nA");

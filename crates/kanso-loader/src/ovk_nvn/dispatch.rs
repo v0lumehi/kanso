@@ -83,26 +83,24 @@ type NvInitializeGraphicsFn = unsafe extern "C" fn(*mut c_void, usize);
 
 const NV_INITIALIZE_GRAPHICS: &str = "_ZN2nv18InitializeGraphicsEPvm";
 
-/// Flag file for a measurement: with it the graphics start of the game's own SDK runs too, after the start
-/// of the loader. Not consumed: it applies to each title until it is removed.
+/// The graphics start of the game: the loader's own start, then the start of the game's own SDK.
 ///
 /// The graphics of the game run on OunceVK, so the loader does not need the start of the SDK. But the start
 /// also opens the connection of the SDK to the NVIDIA driver service, and other parts of the game use this
 /// connection: the video decoder of Super Mario Galaxy opens a channel with `NvRmChannelOpen`, and the SDK
 /// aborts in `NvOsDrvOpen` with "Use of nv::InitializeGraphics is required" (the check reads the address that
-/// only the start of the SDK stores; read in the SDK of Super Mario Galaxy at sdk+0x40c950).
-const NV_SDK_START_FLAG: &str = "sdmc:/kanso/nv_sdk_start";
-
+/// only the start of the SDK stores; read in the SDK of Super Mario Galaxy at sdk+0x40c950). The SDK start
+/// makes a transfer memory of the pool and opens `nvdrv`, which the loader answers (`crate::nvdrv`); the
+/// service's Initialize closes that transfer memory, so the pool is memory of the game again.
+///
+/// With the flag file `sdmc:/kanso/nvdrv_off` the SDK start does not run (and `nvdrv` is refused).
 unsafe extern "C" fn shim_nv_InitializeGraphics(addr: *mut c_void, sz: usize) {
     NV_POOL_SIZE.store(sz, Ordering::Release);
     log_rust(format_args!(
         "nv::InitializeGraphics(sz=0x{:x}) -> OunceVK active",
         sz
     ));
-    let guard = kanso_shims_tls_enter();
-    let wanted = crate::nso_loader::file_exists_non_dir(NV_SDK_START_FLAG);
-    kanso_shims_tls_exit(guard);
-    if !wanted {
+    if !crate::nvdrv::emulation_on() {
         return;
     }
     let real = active_linker_with_mut(|l| l.find_module_symbol(NV_INITIALIZE_GRAPHICS))
@@ -110,18 +108,18 @@ unsafe extern "C" fn shim_nv_InitializeGraphics(addr: *mut c_void, sz: usize) {
         .unwrap_or(0);
     if real == 0 {
         log_rust(format_args!(
-            "nv::InitializeGraphics: nv_sdk_start: the SDK of the game has no such function"
+            "nv::InitializeGraphics: the SDK of the game has no such function"
         ));
         return;
     }
     log_rust(format_args!(
-        "nv::InitializeGraphics: nv_sdk_start: the start of the SDK runs too ({real:#x}, memory {:#x}, size {sz:#x})",
+        "nv::InitializeGraphics: the start of the SDK runs too ({real:#x}, memory {:#x}, size {sz:#x})",
         addr as usize
     ));
     let real: NvInitializeGraphicsFn = core::mem::transmute(real);
     real(addr, sz);
     log_rust(format_args!(
-        "nv::InitializeGraphics: nv_sdk_start: the start of the SDK returned"
+        "nv::InitializeGraphics: the start of the SDK returned"
     ));
 }
 

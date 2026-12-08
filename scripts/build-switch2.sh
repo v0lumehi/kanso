@@ -145,6 +145,7 @@ docker run --rm \
       -L/opt/devkitpro/portlibs/switch2/lib \
       -L/opt/devkitpro/libounce/lib \
       -L/opt/devkitpro/portlibs/switch/lib \
+      -lavcodec -lswresample -lavutil -ldav1d -lz \
       -lvulkan -lzstd -lm \
       -o /work/target/switch2-link/kanso-loader.elf
     nacptool --create "Kanso Loader" "Kanso Contributors" "0.1.1" /work/target/switch2-link/kanso-loader.nacp

@@ -140,6 +140,7 @@ version = "0.1.0"
 dependencies = [
  "kanso-abi",
  "kanso-core",
+ "kanso-nvdrv",
  "kanso-nvn",
  "kanso-svc",
  "kanso-titles",
@@ -153,6 +154,10 @@ version = "0.1.0"
 dependencies = [
  "kanso-abi",
 ]
+
+[[package]]
+name = "kanso-nvdrv"
+version = "0.1.0"
 
 [[package]]
 name = "kanso-nvn"
