@@ -472,8 +472,37 @@ fn a_run_that_ended_before_the_title_id_was_known_is_read_from_kanso() {
     );
     fx.write(&format!("{dir}/loader.log"), "the run before\n");
     fx.write(&format!("{dir}/crash.log"), "CRASH old\n");
-    fx.write("kanso/loader.log", format!("tid={TID}\nSTAGE0: main\n"));
+    fx.write(
+        "kanso/loader.log",
+        format!("STAGE_INIT: userAppInit ok\nSTAGE0: main\ntid={TID}\n"),
+    );
     let (_, files) = fx.run();
     assert!(text(&files, "kanso/loader.log").contains("STAGE0: main"));
     assert!(!files.contains_key("kanso/crash.log"));
+}
+
+#[test]
+fn late_breadcrumbs_in_kanso_do_not_hide_the_run_folder() {
+    // Run mario28: after the move to the run folder the loader wrote two more lines to /kanso/loader.log.
+    let fx = Fixture::new("late_breadcrumbs");
+    let dir = format!("kanso/logs/{}", TID.to_ascii_lowercase());
+    fx.write(
+        "kanso/logs/last.txt",
+        format!("{}\n", TID.to_ascii_lowercase()),
+    );
+    fx.write(
+        &format!("{dir}/loader.log"),
+        format!("tid={TID}\nthe whole run\n"),
+    );
+    fx.write(
+        &format!("{dir}/run.result"),
+        format!("status=done\ntitle={TID}\npresents=9000\n"),
+    );
+    fx.write(
+        "kanso/loader.log",
+        "STAGE1: pre-linker\nSTAGE_OVK: init done ok=1\n",
+    );
+    let (_, files) = fx.run();
+    assert!(text(&files, "kanso/loader.log").contains("the whole run"));
+    assert!(text(&files, "kanso/run.result").contains("presents=9000"));
 }

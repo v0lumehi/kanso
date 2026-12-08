@@ -29,9 +29,8 @@ pub const FRAME_PATH: &str = "/kanso/frame.bmp";
 pub const MESA_LOG_PATH: &str = "/kanso/mesa.log";
 
 /// The loader's files of one run (crates/kanso-loader/src/shims/run_logs.rs). They are in [`run_dir`] once the
-/// loader knows the title id, and in `/kanso/` (the `*_PATH` paths above) when the run ended before. So
-/// `/kanso/loader.log` is there after a run only when the run ended before the loader knew the title id; an
-/// older loader always writes there.
+/// loader knows the title id, and in `/kanso/` (the `*_PATH` paths above) when the run ended before, or when an
+/// older loader ran. [`root_log_starts_a_run`] tells the two apart.
 pub const RUN_FILE_NAMES: [&str; 5] = [
     "loader.log",
     "crash.log",
@@ -66,14 +65,35 @@ pub fn locate_run_files(backend: &mut dyn StorageBackend, title_id: Option<u64>)
         let raw = backend.read_file(LAST_RUN_PATH).ok()?;
         parse_last_run(&String::from_utf8_lossy(&raw))
     });
-    run_files_dir(backend.exists(LOADER_LOG_PATH), title_id)
+    let root_head = backend.file_size(LOADER_LOG_PATH).and_then(|size| {
+        let len = size.min(ROOT_HEAD_BYTES as u64) as usize;
+        backend.read_range(LOADER_LOG_PATH, 0, len).ok()
+    });
+    let root_is_a_run =
+        root_head.is_some_and(|h| root_log_starts_a_run(&String::from_utf8_lossy(&h)));
+    run_files_dir(root_is_a_run, title_id)
 }
 
-/// Where the files of the last run are: `/kanso` when `root_log_exists` (the run ended before the loader knew the
-/// title id, or an older loader ran) or the title id is not known, else the run folder of `title_id`.
-pub fn run_files_dir(root_log_exists: bool, title_id: Option<u64>) -> String {
+/// How much of `/kanso/loader.log` [`locate_run_files`] reads.
+const ROOT_HEAD_BYTES: usize = 4096;
+
+/// Whether `/kanso/loader.log` (its first bytes in `head`) is the log of a whole run: every start of the loader
+/// truncates the file and writes `STAGE_INIT: userAppInit ok` (or `STAGE0: main ...` when `userAppInit` did not
+/// run) as the first line. A file that starts with another line is not a run: the loader of 10b8a55 writes its
+/// later `STAGE1`/`STAGE_OVK` lines to `/kanso/loader.log` after it moved the log to the run folder (run mario28),
+/// so the file is there again with two lines.
+pub fn root_log_starts_a_run(head: &str) -> bool {
+    head.lines()
+        .find(|l| !l.trim().is_empty())
+        .is_some_and(|l| l.starts_with("STAGE_INIT:") || l.starts_with("STAGE0:"))
+}
+
+/// Where the files of the last run are: `/kanso` when `root_is_a_run` (`/kanso/loader.log` is the log of a run that
+/// ended before the loader knew the title id, or of an older loader) or the title id is not known, else the run
+/// folder of `title_id`.
+pub fn run_files_dir(root_is_a_run: bool, title_id: Option<u64>) -> String {
     match title_id {
-        Some(id) if !root_log_exists => run_dir(id),
+        Some(id) if !root_is_a_run => run_dir(id),
         _ => String::from("/kanso"),
     }
 }
@@ -1615,6 +1635,14 @@ mod tests {
         // /kanso/loader.log is there: the run ended before the loader knew the title id.
         assert_eq!(run_files_dir(true, Some(0x10)), "/kanso");
         assert_eq!(run_files_dir(false, None), "/kanso");
+        assert!(root_log_starts_a_run(
+            "STAGE_INIT: userAppInit ok\nSTAGE0: main\n"
+        ));
+        assert!(root_log_starts_a_run("\nSTAGE0: main argc=4\n"));
+        assert!(!root_log_starts_a_run(
+            "STAGE1: pre-linker\nSTAGE_OVK: init done ok=1\n"
+        ));
+        assert!(!root_log_starts_a_run(""));
     }
 
     #[test]
@@ -1633,6 +1661,24 @@ mod tests {
             locate_run_files(&mut sd, Some(0x20)),
             "/kanso/logs/0000000000000020"
         );
+        // Run mario28: the loader's later breadcrumbs made /kanso/loader.log again after the move. The run
+        // folder still has the run.
+        std::fs::write(
+            root.join("kanso/loader.log"),
+            "STAGE1: pre-linker\nSTAGE_OVK: init start\nSTAGE_OVK: init done ok=1\n",
+        )
+        .unwrap();
+        assert_eq!(
+            locate_run_files(&mut sd, None),
+            "/kanso/logs/0100000000001000"
+        );
+        // A run that ended before the loader knew the title id starts the file anew.
+        std::fs::write(
+            root.join("kanso/loader.log"),
+            "STAGE_INIT: userAppInit ok\nSTAGE0: main\n",
+        )
+        .unwrap();
+        assert_eq!(locate_run_files(&mut sd, None), "/kanso");
         std::fs::write(root.join("kanso/loader.log"), "STAGE0: main\n").unwrap();
         assert_eq!(locate_run_files(&mut sd, None), "/kanso");
         let _ = std::fs::remove_dir_all(&root);
