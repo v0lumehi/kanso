@@ -289,6 +289,9 @@ unsafe extern "C" fn vi_vsync_pacer_thread(_arg: *mut c_void) {
                 if !logged {
                     continue;
                 }
+                crate::svc::arb_trace::report(&mut |a| {
+                    let _ = log_rust_try(a);
+                });
                 stall_ticks = 0;
                 wd_logs += 1;
                 p_fsc = fsc;

@@ -18,6 +18,7 @@ use crate::ffi_switch::{
 use crate::prof::SpinLock;
 use crate::shims::core::{kanso_shims_force_log, kanso_shims_log};
 
+pub(crate) mod arb_trace;
 pub mod entry_asm;
 pub(crate) mod events;
 pub mod ipc;
@@ -348,6 +349,26 @@ pub unsafe extern "C" fn kanso_svc_get_watchdog_counts(out: *mut u32) {
     core::ptr::copy_nonoverlapping(snap.as_ptr(), out, snap.len());
 }
 
+/// Logs the count of each SVC the game called so far (only those called at all), in one line.
+///
+/// The hang dump of the boot watchdog writes it at each sample, so two samples give what the threads call
+/// while one holds the shim lock (run 2026-12-09-ssbu25: the main thread ran at full load in an SDK wait
+/// function and starved the thread that held `NVN_TABLES`; the log did not say which SVC it called).
+pub(crate) fn log_svc_counts_raw() {
+    let mut line = crate::prof::StackBuf::<1024>::new();
+    let _ = core::fmt::Write::write_str(&mut line, "[hb] svc counts:");
+    for id in 0..kanso_svc::policy::SVC_TABLE_LEN as u32 {
+        let n = SVC_COUNTS.count(id);
+        if n != 0 {
+            let _ = core::fmt::Write::write_fmt(&mut line, format_args!(" {id:02x}={n}"));
+        }
+    }
+    crate::shims::core::log_raw(format_args!(
+        "{}",
+        core::str::from_utf8(line.as_bytes()).unwrap_or("[hb] svc counts: ?")
+    ));
+}
+
 const RESULT_TIMED_OUT: u32 = 0xEA01;
 
 #[inline]
@@ -418,6 +439,9 @@ pub unsafe extern "C" fn kanso_svc_dispatch(r: *mut u64, n: u32) -> c_int {
 
     last_svc::on_svc(r, n);
     wait_trace::on_svc(r, n);
+    if n == svc_id::ARBITRATE_LOCK {
+        arb_trace::on_arbitrate_lock(r);
+    }
 
     let is_switch2 = SVC_IS_SWITCH2.load(Ordering::Acquire);
     let answered = dispatch_arms(r, n, is_switch2, verbose_on);

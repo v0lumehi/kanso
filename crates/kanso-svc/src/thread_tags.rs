@@ -98,6 +98,11 @@ impl ThreadRegistry {
         None
     }
 
+    /// `true` when a thread with this handle is in the registry.
+    pub fn contains_handle(&self, handle: u32) -> bool {
+        is_handle(handle) && self.slots.iter().any(|slot| slot.handle.load(Ordering::Acquire) == handle)
+    }
+
     /// Removes the thread with this handle. `true` when there was one.
     pub fn remove_handle(&self, handle: u32) -> bool {
         if !is_handle(handle) {
@@ -379,6 +384,11 @@ impl ThreadTags {
     /// The handle of the game thread with this kernel thread id, when it is in the registry.
     pub fn handle_of(&self, tid: u64) -> Option<u32> {
         self.registry.handle_of(tid)
+    }
+
+    /// `true` when this is the handle of a game thread in the registry.
+    pub fn is_game_thread(&self, handle: u32) -> bool {
+        self.registry.contains_handle(handle)
     }
 
     /// How many threads the game created so far.

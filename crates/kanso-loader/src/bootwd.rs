@@ -122,6 +122,11 @@ unsafe fn get_thread_context3(_out: *mut ThreadContext, _handle: u32) -> u32 {
 /// The handle of the game's main thread, for the dense phase.
 static MAIN_THREAD: AtomicU32 = AtomicU32::new(0);
 
+/// The kernel handle of the game's main thread (0 before the boot watchdog started).
+pub(crate) fn main_thread_handle() -> u32 {
+    MAIN_THREAD.load(Ordering::Acquire)
+}
+
 /// Starts the watchdog thread. Called once, right before the hand-off to the game.
 ///
 /// # Safety
@@ -534,6 +539,20 @@ unsafe extern "C" fn heartbeat(_arg: *mut c_void) {
                 held_ticks / 4
             ));
             dump_threads_raw();
+            crate::svc::log_svc_counts_raw();
+            crate::svc::arb_trace::report(&mut |a| crate::shims::core::log_raw(a));
+            crate::prio_boost::report(&mut |a| crate::shims::core::log_raw(a));
+            match crate::ovk_nvn::NVN_TABLES.holder() {
+                Some((at, tls)) => crate::shims::core::log_raw(format_args!(
+                    "[hb] NVN_TABLES held by tls=0x{tls:x}, taken at {}:{}",
+                    at.file(),
+                    at.line()
+                )),
+                None if crate::ovk_nvn::NVN_TABLES.is_locked() => {
+                    crate::shims::core::log_raw(format_args!("[hb] NVN_TABLES held, holder not noted yet"))
+                }
+                None => crate::shims::core::log_raw(format_args!("[hb] NVN_TABLES is free")),
+            }
             let mut waiters = [crate::shims::core::LockWaiter::default(); crate::shims::core::WAITER_SLOTS];
             let n = crate::shims::core::shim_lock_waiters(&mut waiters);
             for w in &waiters[..n] {

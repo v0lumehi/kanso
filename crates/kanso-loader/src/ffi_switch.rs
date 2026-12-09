@@ -662,6 +662,7 @@ unsafe extern "C" {
     pub fn svcArbitrateLock(wait_tag: u32, tag_location: *mut u32, self_tag: u32) -> ResultCode;
     pub fn svcArbitrateUnlock(tag_location: *mut u32) -> ResultCode;
     pub fn svcGetThreadPriority(priority: *mut i32, handle: Handle) -> ResultCode;
+    pub fn svcSetThreadPriority(handle: Handle, priority: u32) -> ResultCode;
     pub fn svcGetThreadCoreMask(preferred_core: *mut i32, affinity_mask: *mut u64, handle: Handle) -> ResultCode;
     pub fn heapGetFreeSize() -> u64;
     pub fn heapGetTotalSize() -> u64;
@@ -966,6 +967,9 @@ mod host_stubs {
         0
     }
     pub unsafe fn svcGetThreadPriority(_priority: *mut i32, _handle: Handle) -> ResultCode {
+        1
+    }
+    pub unsafe fn svcSetThreadPriority(_handle: Handle, _priority: u32) -> ResultCode {
         1
     }
     pub unsafe fn svcGetThreadCoreMask(

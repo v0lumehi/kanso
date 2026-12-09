@@ -21,6 +21,7 @@ pub mod ovk_nvn;
 pub mod ovk_types;
 pub mod ovk_vk;
 pub mod printf;
+pub mod prio_boost;
 pub mod prof;
 pub mod romfs;
 pub mod shim_audit;

@@ -3,7 +3,8 @@
 use core::cell::UnsafeCell;
 use core::fmt;
 use core::ops::{Deref, DerefMut};
-use core::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering};
+use core::panic::Location;
+use core::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, AtomicUsize, Ordering};
 
 // Global profiling counters (matching nnsdk_shims.h)
 pub static BOOT_DONE: AtomicBool = AtomicBool::new(false);
@@ -76,9 +77,16 @@ pub(crate) fn rank_pop(name: &'static str, rank: u8) {
 }
 
 /// Lightweight no_std spin mutex backed by AtomicBool.
+///
+/// It notes where it was taken and by which thread (the TLS address, the tag the shim lock uses), so that a
+/// hang names the holder (run 2026-12-09-ssbu24: a thread held the shim lock and spun on `NVN_TABLES` for
+/// 45 s, and nothing told who held `NVN_TABLES`).
 #[cfg(not(test))]
 pub struct SpinLock<T> {
     locked: AtomicBool,
+    holder_at: AtomicUsize,
+    holder_tls: AtomicUsize,
+    boost: crate::prio_boost::HolderBoost,
     val: UnsafeCell<T>,
 }
 
@@ -86,6 +94,9 @@ pub struct SpinLock<T> {
 #[cfg(test)]
 pub struct SpinLock<T> {
     locked: AtomicBool,
+    holder_at: AtomicUsize,
+    holder_tls: AtomicUsize,
+    boost: crate::prio_boost::HolderBoost,
     name: &'static str,
     rank: u8,
     val: UnsafeCell<T>,
@@ -97,12 +108,26 @@ unsafe impl<T: Send> Send for SpinLock<T> {}
 impl<T> SpinLock<T> {
     #[cfg(not(test))]
     pub const fn new(v: T) -> Self {
-        Self { locked: AtomicBool::new(false), val: UnsafeCell::new(v) }
+        Self {
+            locked: AtomicBool::new(false),
+            holder_at: AtomicUsize::new(0),
+            holder_tls: AtomicUsize::new(0),
+            boost: crate::prio_boost::HolderBoost::new(),
+            val: UnsafeCell::new(v),
+        }
     }
 
     #[cfg(test)]
     pub const fn new(v: T) -> Self {
-        Self { locked: AtomicBool::new(false), name: "unnamed", rank: 35, val: UnsafeCell::new(v) }
+        Self {
+            locked: AtomicBool::new(false),
+            holder_at: AtomicUsize::new(0),
+            holder_tls: AtomicUsize::new(0),
+            boost: crate::prio_boost::HolderBoost::new(),
+            name: "unnamed",
+            rank: 35,
+            val: UnsafeCell::new(v),
+        }
     }
 
     #[cfg(not(test))]
@@ -112,9 +137,18 @@ impl<T> SpinLock<T> {
 
     #[cfg(test)]
     pub const fn new_ranked(v: T, name: &'static str, rank: u8) -> Self {
-        Self { locked: AtomicBool::new(false), name, rank, val: UnsafeCell::new(v) }
+        Self {
+            locked: AtomicBool::new(false),
+            holder_at: AtomicUsize::new(0),
+            holder_tls: AtomicUsize::new(0),
+            boost: crate::prio_boost::HolderBoost::new(),
+            name,
+            rank,
+            val: UnsafeCell::new(v),
+        }
     }
 
+    #[track_caller]
     pub fn lock(&self) -> SpinGuard<'_, T> {
         #[cfg(test)]
         rank_push(self.name, self.rank);
@@ -127,6 +161,10 @@ impl<T> SpinLock<T> {
                 let ns = spin_backoff_ns(rounds);
                 rounds = rounds.saturating_add(1);
                 #[cfg(target_os = "none")]
+                if rounds == crate::prio_boost::BOOST_AFTER_ROUNDS {
+                    self.raise_holder();
+                }
+                #[cfg(target_os = "none")]
                 unsafe {
                     crate::ffi_switch::svcSleepThread(ns);
                 }
@@ -135,17 +173,46 @@ impl<T> SpinLock<T> {
             }
             core::hint::spin_loop();
         }
+        self.note_holder(Location::caller());
         SpinGuard { parent: self }
     }
 
+    #[track_caller]
     pub fn try_lock(&self) -> Option<SpinGuard<'_, T>> {
         if self.locked.compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed).is_ok() {
             #[cfg(test)]
             rank_push_trylock(self.name, self.rank);
+            self.note_holder(Location::caller());
             Some(SpinGuard { parent: self })
         } else {
             None
         }
+    }
+
+    /// Gives the holder a priority above the game's threads until it releases the lock (see `prio_boost`).
+    #[cfg(target_os = "none")]
+    #[cold]
+    #[inline(never)]
+    fn raise_holder(&self) {
+        // SAFETY: `holder_tls` is 0 or the TLS address of the thread that took the lock.
+        let handle = unsafe { crate::prio_boost::holder_handle(self.holder_tls.load(Ordering::Relaxed)) };
+        self.boost.raise(&crate::prio_boost::Horizon, handle, || self.locked.load(Ordering::SeqCst));
+    }
+
+    fn note_holder(&self, at: &'static Location<'static>) {
+        self.holder_at.store(at as *const Location<'static> as usize, Ordering::Relaxed);
+        self.holder_tls.store(unsafe { crate::ffi_switch::arm_get_tls() } as usize, Ordering::Relaxed);
+    }
+
+    /// Where the lock was taken and the TLS address of the thread that took it, while it is held.
+    pub fn holder(&self) -> Option<(&'static Location<'static>, usize)> {
+        if !self.locked.load(Ordering::Relaxed) {
+            return None;
+        }
+        let at = self.holder_at.load(Ordering::Relaxed) as *const Location<'static>;
+        // SAFETY: only `note_holder` stores here, with a `&'static Location`.
+        let at = unsafe { at.as_ref() }?;
+        Some((at, self.holder_tls.load(Ordering::Relaxed)))
     }
 
     /// Force-unlock (used only if needed or testing).
@@ -176,7 +243,11 @@ impl<T> DerefMut for SpinGuard<'_, T> {
 impl<T> Drop for SpinGuard<'_, T> {
     #[inline]
     fn drop(&mut self) {
-        self.parent.locked.store(false, Ordering::Release);
+        self.parent.holder_at.store(0, Ordering::Relaxed);
+        // SeqCst: a waiter that raised this thread sees the release before it looks at the record, or this thread
+        // sees the record (`prio_boost::HolderBoost::raise`).
+        self.parent.locked.store(false, Ordering::SeqCst);
+        self.parent.boost.on_released(&crate::prio_boost::Horizon);
         #[cfg(test)]
         rank_pop(self.parent.name, self.parent.rank);
     }
@@ -270,6 +341,22 @@ pub(crate) const fn spin_backoff_ns(round: u32) -> i64 {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_held_spin_lock_names_the_line_that_took_it_and_forgets_it_on_release() {
+        let lock = super::SpinLock::new(0u32);
+        assert!(lock.holder().is_none());
+        let line = line!() + 1;
+        let guard = lock.lock();
+        let (at, tls) = lock.holder().expect("held");
+        assert_eq!((at.file(), at.line()), (file!(), line));
+        assert_ne!(tls, 0);
+        drop(guard);
+        assert!(lock.holder().is_none());
+        let guard = lock.try_lock().expect("free");
+        assert_eq!(lock.holder().map(|(at, _)| at.line()), Some(line!() - 1));
+        drop(guard);
+    }
+
     use super::*;
 
     #[test]
