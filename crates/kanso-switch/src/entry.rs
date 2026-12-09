@@ -44,6 +44,12 @@ pub extern "C" fn main(_argc: i32, _argv: *const *const u8) -> i32 {
 
     let fs = SwitchFs;
     let sys = SwitchSys;
+    // The console's reports of programs it closed for an error: the only record of a Switch 2 game's fault.
+    let status = match crate::erpt::copy_new_reports() {
+        Ok(n) => alloc::format!("copied {n} new report(s)\n"),
+        Err(why) => alloc::format!("{why}\n"),
+    };
+    let _ = crate::fs::sd_write_file("/kanso/reports/status.txt", status.as_bytes());
     workers::unpack_worker_init();
     workers::cover_worker_init();
 

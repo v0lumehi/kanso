@@ -50,6 +50,10 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
+## `nx2-flow` loader (`crates/kanso-core/src/erpt.rs`, `crates/kanso-switch/src/erpt.rs`)
+
+The reader of the console's error reports follows the `erpt:r` command layout and report list layout of [Olmectron/nx2-flow](https://github.com/Olmectron/nx2-flow)'s `loader/runtime/erpt.c` (the `loader/` part of that repository is under the MIT License, with the same copyright line and permission notice as `nx2-relink` above).
+
 ## nxnative (`crates/kanso-loader/src/shims/`, `crates/kanso-loader/src/shim_audit.rs`)
 
 Kanso's HLE shims for `nn::friends`, `nn::pctl`, `nn::bcat`, `nn::ssl`, `nn::account`, `nn::aoc`, `nn::fs`, `nn::err` and `nn::diag`, and the reference catalog of the shim audit, follow the HLE behaviour notes of [seedds/nxnative](https://github.com/seedds/nxnative), licensed under the MIT License:

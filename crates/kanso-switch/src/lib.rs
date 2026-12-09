@@ -4,6 +4,8 @@
 
 extern crate alloc;
 
+#[cfg(target_os = "none")]
+pub mod erpt;
 pub mod ffi;
 pub mod fs;
 pub mod gl;
