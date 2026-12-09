@@ -106,7 +106,52 @@ fn is_gamecube_disc(path: &Path) -> bool {
         .is_ok_and(|()| header[0x1C..0x20] == [0xC2, 0x33, 0x9F, 0x3D])
 }
 
+/// What to copy where. The path on the card has only ASCII letters (see [`ascii_sd_path`]).
 pub fn classify_path(path: &Path) -> TransferItem {
+    let mut item = classify_path_any_name(path);
+    item.target_sd_path = ascii_sd_path(&item.target_sd_path);
+    item
+}
+
+/// A card path with only ASCII letters: accented Latin letters lose the accent ("Pokémon" -> "Pokemon"), ™ ® ©
+/// go, other letters become `_`. On the Switch 2 (2026-12-09) the folder Companion made for "Pokémon Pokopia" was
+/// listed as "Pok_mon Pokopia [NUP]", could neither be opened nor deleted under that name, and the menu did not
+/// show the game; the "é" is the likely cause. The menu names its unpack folders the same way (`kanso-core` `unpack_target_dir`).
+pub fn ascii_sd_path(path: &str) -> String {
+    let mut out = String::with_capacity(path.len());
+    for c in path.chars() {
+        if c.is_ascii() {
+            out.push(c);
+            continue;
+        }
+        match c {
+            '™' | '®' | '©' => {}
+            'à' | 'á' | 'â' | 'ã' | 'ä' | 'å' => out.push('a'),
+            'À' | 'Á' | 'Â' | 'Ã' | 'Ä' | 'Å' => out.push('A'),
+            'æ' => out.push_str("ae"),
+            'Æ' => out.push_str("AE"),
+            'ç' => out.push('c'),
+            'Ç' => out.push('C'),
+            'è' | 'é' | 'ê' | 'ë' => out.push('e'),
+            'È' | 'É' | 'Ê' | 'Ë' => out.push('E'),
+            'ì' | 'í' | 'î' | 'ï' => out.push('i'),
+            'Ì' | 'Í' | 'Î' | 'Ï' => out.push('I'),
+            'ñ' => out.push('n'),
+            'Ñ' => out.push('N'),
+            'ò' | 'ó' | 'ô' | 'õ' | 'ö' | 'ø' => out.push('o'),
+            'Ò' | 'Ó' | 'Ô' | 'Õ' | 'Ö' | 'Ø' => out.push('O'),
+            'ù' | 'ú' | 'û' | 'ü' => out.push('u'),
+            'Ù' | 'Ú' | 'Û' | 'Ü' => out.push('U'),
+            'ý' | 'ÿ' => out.push('y'),
+            'Ý' => out.push('Y'),
+            'ß' => out.push_str("ss"),
+            _ => out.push('_'),
+        }
+    }
+    out
+}
+
+fn classify_path_any_name(path: &Path) -> TransferItem {
     let fname = path
         .file_name()
         .and_then(|s| s.to_str())
@@ -295,6 +340,19 @@ pub fn classify_path(path: &Path) -> TransferItem {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn card_paths_have_only_ascii_letters() {
+        let nup = classify_path(Path::new("/tmp/Pokémon Pokopia [0400000000000000][Base].nup"));
+        assert_eq!(nup.kind, TransferKind::Switch2Nup);
+        assert!(nup.target_sd_path.is_ascii(), "{}", nup.target_sd_path);
+        assert_eq!(
+            nup.target_sd_path,
+            "/games/switch2/Pokemon Pokopia [NUP]/Pokemon Pokopia [0400000000000000][Base].nup"
+        );
+        assert_eq!(ascii_sd_path("/games/switch1/Ōkami™ HD/ö.nsp"), "/games/switch1/_kami HD/o.nsp");
+        assert_eq!(ascii_sd_path("/roms/gba/Pokemon.gba"), "/roms/gba/Pokemon.gba");
+    }
 
     #[test]
     fn classifies_switch1_update_dlc_switch2_and_roms() {
