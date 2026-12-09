@@ -664,6 +664,7 @@ mod tests {
         fs.add_file(&format!("{game_dir}/exefs/main"), b"NSO");
         fs.add_file(&format!("{game_dir}/exefs/main.npdm"), &npdm_with_program_id(TID));
         fs.add_file(&format!("{}/system.sav", nx2_lfs(USER_A)), b"PROGRESS");
+        fs.add_file(&format!("/kanso/{TID:016x}/switch2/shaders.spvpack"), b"SPVPACK");
         let sys = LaunchSys { launched: RefCell::new(None) };
 
         // The library's title id may be a different one (an update's, say): the npdm's is what the loader uses.
@@ -682,6 +683,7 @@ mod tests {
         let game_dir = "/games/switch1/Octopath";
         fs.add_file(&format!("{game_dir}/exefs/main"), b"NSO");
         fs.add_file(&format!("{}/system.sav", nx2_lfs(USER_A)), b"PROGRESS");
+        fs.add_file(&format!("/kanso/{TID:016x}/switch2/shaders.spvpack"), b"SPVPACK");
         let sys = LaunchSys { launched: RefCell::new(None) };
 
         let err = launch_game(&fs, &sys, &game_folder(game_dir, TID), "", LaunchMode::DirectNupLoader).unwrap_err();
