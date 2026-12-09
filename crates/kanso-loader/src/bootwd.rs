@@ -653,14 +653,22 @@ unsafe fn sample_thread(h: u32) -> Option<ThreadContext> {
 /// The loader has no frame pointers and uses x29 like any other register, so the chain ends at the first word
 /// that is not a code address: a thread that sits in loader code gets an empty chain here, and the caller scans
 /// its stack.
+/// A return address as saved on the stack, without its pointer authentication code. Games built with PAC
+/// (`pacibsp`/`retab`, Super Mario Bros. Wonder) sign the return address in the high bits; without this the walk
+/// stops at the first game frame (run 2026-12-09-smbw4: `ret=[]` for every sample in game code).
+pub(crate) const fn return_address(saved: u64) -> u64 {
+    kanso_svc::mask_addr_39(saved)
+}
+
 unsafe fn frame_chain(ctx: &ThreadContext, frames: &mut [u64; 12]) -> usize {
     let mut seen = crate::ffi_switch::MemoryInfo::default();
     let mut fp = ctx.fp;
     let mut k = 0;
     while k < frames.len() {
-        let (Some(next), Some(ret)) = (read_u64_checked(fp), read_u64_checked(fp + 8)) else {
+        let (Some(next), Some(signed)) = (read_u64_checked(fp), read_u64_checked(fp + 8)) else {
             break;
         };
+        let ret = return_address(signed);
         if !is_code(ret, &mut seen) {
             break;
         }

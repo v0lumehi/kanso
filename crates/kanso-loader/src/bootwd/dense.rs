@@ -140,7 +140,12 @@ fn sample_line(out: &mut StackBuf<512>, us: u64, ctx: &ThreadContext, frames: &[
     let _ = write!(
         out,
         "{us}us pc=0x{:x} lr=0x{:x} sp=0x{:x} fp=0x{:x} x0=0x{:x} x1=0x{:x} ret=[",
-        ctx.pc, ctx.lr, ctx.sp, ctx.fp, ctx.x[0], ctx.x[1]
+        ctx.pc,
+        super::return_address(ctx.lr),
+        ctx.sp,
+        ctx.fp,
+        ctx.x[0],
+        ctx.x[1]
     );
     for (i, f) in frames.iter().enumerate() {
         let _ = write!(out, "{}0x{f:x}", if i == 0 { "" } else { " " });
@@ -256,5 +261,13 @@ mod tests {
         assert!(contains(b"[vk-pass] surfaceFmts raw: n=1", b"surfaceFmts raw"));
         assert!(!contains(b"[vk-pass] surfaceCaps", b"surfaceFmts raw"));
         assert!(!contains(b"any line", b""));
+    }
+
+    #[test]
+    fn a_pac_signed_return_address_is_a_code_address() {
+        // The lr of a sample of Super Mario Bros. Wonder (run 2026-12-09-smbw2), signed with pacibsp.
+        assert_eq!(super::super::return_address(0xa922_3980_09ed_5d34), 0x9ed_5d34);
+        // An address without a code stays as it is.
+        assert_eq!(super::super::return_address(0x73_dd07_c4f0), 0x73_dd07_c4f0);
     }
 }

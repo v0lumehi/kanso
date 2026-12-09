@@ -451,6 +451,7 @@ static STACK_LOGGED: core::sync::atomic::AtomicUsize = core::sync::atomic::Atomi
 
 /// The bytes of a stack of `stack.len()` bytes that a call used: the stack grows down from its end and starts
 /// with zeros, so the first byte that is not zero is the deepest point a call wrote.
+#[cfg(any(test, all(target_arch = "aarch64", target_os = "none")))]
 pub(crate) fn stack_used(stack: &[u8]) -> usize {
     stack.iter().position(|&b| b != 0).map_or(0, |i| stack.len() - i)
 }
