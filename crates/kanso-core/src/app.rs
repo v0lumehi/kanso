@@ -257,6 +257,9 @@ pub struct KansoApp {
     pub usb_mtp_enabled: bool,
     pub usb_status: UsbMtpStatus,
     usb_last_files_received: u32,
+    usb_last_sd_changes: u32,
+    /// The pending rescan was caused by a received file (else by a delete, move or rename).
+    usb_rescan_received: bool,
     usb_needs_rescan: bool,
     pub sample_fallback: bool,
     pub toast_msg: String,
@@ -360,6 +363,8 @@ impl KansoApp {
             usb_mtp_enabled: settings.usb_mtp_enabled,
             usb_status: UsbMtpStatus::default(),
             usb_last_files_received: 0,
+            usb_last_sd_changes: 0,
+            usb_rescan_received: false,
             usb_needs_rescan: false,
             sample_fallback,
             toast_msg: String::new(),
@@ -434,6 +439,8 @@ impl KansoApp {
             usb_mtp_enabled: true,
             usb_status: UsbMtpStatus::default(),
             usb_last_files_received: 0,
+            usb_last_sd_changes: 0,
+            usb_rescan_received: false,
             usb_needs_rescan: false,
             sample_fallback,
             toast_msg: String::new(),
@@ -1012,11 +1019,21 @@ impl KansoApp {
             if next_usb.files_received > self.usb_last_files_received {
                 self.usb_last_files_received = next_usb.files_received;
                 self.usb_needs_rescan = true;
+                self.usb_rescan_received = true;
+            }
+            // A game deleted, moved or renamed on the computer must leave the library too.
+            if next_usb.sd_changes > self.usb_last_sd_changes {
+                self.usb_last_sd_changes = next_usb.sd_changes;
+                self.usb_needs_rescan = true;
             }
             if self.usb_needs_rescan && next_usb.state != UsbMtpState::Transferring {
                 self.usb_needs_rescan = false;
                 self.rescan(fs, self.sample_fallback);
-                self.set_toast("USB transfer complete — library refreshed");
+                if core::mem::take(&mut self.usb_rescan_received) {
+                    self.set_toast("USB transfer complete — library refreshed");
+                } else {
+                    self.set_toast("SD card changed over USB — library refreshed");
+                }
             }
             self.usb_status = next_usb;
             self.stream_next_cover(fs, sys);
@@ -3786,6 +3803,7 @@ mod tests {
             total: 512 * 1024 * 1024,
             speed_kbs: 40960,
             files_received: 0,
+            sd_changes: 0,
             name: String::from("Celeste.nsz"),
         };
         let mut input = FrameInput::default();
@@ -3802,10 +3820,17 @@ mod tests {
             total: 0,
             speed_kbs: 0,
             files_received: 1,
+            sd_changes: 0,
             name: String::new(),
         };
         app.update(&input, &fs, &sys);
         assert!(app.toast_msg.contains("USB transfer complete"));
+
+        // A delete over USB rescans the library too.
+        app.toast_msg.clear();
+        sys.status.borrow_mut().sd_changes = 1;
+        app.update(&input, &fs, &sys);
+        assert!(app.toast_msg.contains("SD card changed over USB"), "{}", app.toast_msg);
 
         // Navigate to Settings row 7 (USB File Transfer) and toggle OFF
         app.screen = Screen::Settings;

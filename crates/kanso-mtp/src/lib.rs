@@ -243,6 +243,9 @@ mod tests {
         assert_eq!(end.dir, XferDir::None);
         assert_eq!(end.bytes_to_switch, 4096);
         assert_eq!(end.files_to_switch, 1);
+        assert_eq!(end.sd_changes, 0);
+        st.sd_changed();
+        assert_eq!(st.snapshot().sd_changes, 1);
 
         for i in 0..20 {
             let line = alloc::format!("event-{i}");

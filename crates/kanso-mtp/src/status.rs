@@ -76,6 +76,8 @@ pub struct StatusSnapshot {
     pub bytes_to_switch: u64,
     pub files_to_pc: u32,
     pub files_to_switch: u32,
+    /// Files and folders the host deleted, moved or renamed this session (see [`MtpStatus::sd_changed`]).
+    pub sd_changes: u32,
     pub log: [[u8; STATUS_LINE_LEN]; STATUS_LOG_LINES],
     pub log_head: u32,
 }
@@ -95,6 +97,7 @@ impl Default for StatusSnapshot {
             bytes_to_switch: 0,
             files_to_pc: 0,
             files_to_switch: 0,
+            sd_changes: 0,
             log: [[0u8; STATUS_LINE_LEN]; STATUS_LOG_LINES],
             log_head: 0,
         }
@@ -178,6 +181,7 @@ pub struct MtpStatus {
     bytes_to_switch: AtomicU64,
     files_to_pc: AtomicU32,
     files_to_switch: AtomicU32,
+    sd_changes: AtomicU32,
     log: [[AtomicU8; STATUS_LINE_LEN]; STATUS_LOG_LINES],
     log_head: AtomicU32,
 }
@@ -205,6 +209,7 @@ impl MtpStatus {
             bytes_to_switch: AtomicU64::new(0),
             files_to_pc: AtomicU32::new(0),
             files_to_switch: AtomicU32::new(0),
+            sd_changes: AtomicU32::new(0),
             log: [const { [const { AtomicU8::new(0) }; STATUS_LINE_LEN] }; STATUS_LOG_LINES],
             log_head: AtomicU32::new(0),
         }
@@ -243,6 +248,7 @@ impl MtpStatus {
             s.bytes_to_switch.store(0, Ordering::Relaxed);
             s.files_to_pc.store(0, Ordering::Relaxed);
             s.files_to_switch.store(0, Ordering::Relaxed);
+            s.sd_changes.store(0, Ordering::Relaxed);
             for line in &s.log {
                 write_atomic_str(line, "");
             }
@@ -327,6 +333,15 @@ impl MtpStatus {
         });
     }
 
+    /// Counts a file or folder the host deleted, moved or renamed: the menu rescans its library when the count
+    /// grows, as it does for a received file.
+    pub fn sd_changed(&self) {
+        self.write_locked(|s| {
+            let prev = s.sd_changes.load(Ordering::Relaxed);
+            s.sd_changes.store(prev.saturating_add(1), Ordering::Relaxed);
+        });
+    }
+
     /// Reads a consistent lock-free snapshot via the seqlock retry loop.
     pub fn snapshot(&self) -> StatusSnapshot {
         loop {
@@ -352,6 +367,7 @@ impl MtpStatus {
                 bytes_to_switch: self.bytes_to_switch.load(Ordering::Relaxed),
                 files_to_pc: self.files_to_pc.load(Ordering::Relaxed),
                 files_to_switch: self.files_to_switch.load(Ordering::Relaxed),
+                sd_changes: self.sd_changes.load(Ordering::Relaxed),
                 log,
                 log_head: self.log_head.load(Ordering::Relaxed),
             };

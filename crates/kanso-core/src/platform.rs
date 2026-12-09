@@ -181,6 +181,8 @@ pub struct UsbMtpStatus {
     pub total: u64,
     pub speed_kbs: u32,
     pub files_received: u32,
+    /// Files and folders deleted, moved or renamed over USB this session.
+    pub sd_changes: u32,
     pub name: String,
 }
 

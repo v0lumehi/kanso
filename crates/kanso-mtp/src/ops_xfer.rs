@@ -183,6 +183,7 @@ pub fn op_delete_object<F: MtpFs, T: MtpTransport>(
     let gone = fs.stat(&path).is_err();
     if gone {
         state.db.remove(h);
+        status.sd_changed();
     } else if is_dir {
         let _ = sync_dir_from_fs(fs, &mut state.db, h);
     }
@@ -237,6 +238,7 @@ pub fn op_move_object<F: MtpFs>(
         return Ok(());
     }
     state.db.move_obj(h, np);
+    status.sd_changed();
     status.log(&format!("Moved {name}"));
     rs.code = ResponseCode::Ok as u16;
     Ok(())

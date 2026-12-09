@@ -272,6 +272,7 @@ pub fn op_set_object_prop_value<F: MtpFs, T: MtpTransport>(
         }
         status.log(&format!("Renamed {old_name} -> {name}"));
         state.db.rename(h, &name);
+        status.sd_changed();
     }
     rs.code = ResponseCode::Ok as u16;
     Ok(())

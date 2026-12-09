@@ -81,6 +81,7 @@ mod imp {
             total: snap.total,
             speed_kbs,
             files_received: snap.files_to_switch,
+            sd_changes: snap.sd_changes,
             name,
         }
     }
