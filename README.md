@@ -41,7 +41,7 @@
 
 ## Downloads
 
-Download `kanso.nro` and **Kanso Companion** for macOS (Apple Silicon), Windows (x86_64), and Linux (x86_64) from [GitHub Releases](https://github.com/v0lumehi/kanso/releases).
+Download `kanso-switch2.zip` (the menu `kanso.nro` and the loader `kanso-loader.nro`, unpacked to the SD card root) and **Kanso Companion** for macOS (Apple Silicon), Windows (x86_64), and Linux (x86_64) from [GitHub Releases](https://github.com/v0lumehi/kanso/releases). The Companion installs and updates both files together.
 
 ---
 
@@ -62,6 +62,7 @@ Download `kanso.nro` and **Kanso Companion** for macOS (Apple Silicon), Windows 
 ```text
 sdmc:/
 ├── switch/kanso/kanso.nro      # Kanso launcher (+ /switch/prod.keys for NSP/NSZ unpack)
+├── switch/kanso/kanso-loader.nro  # Starts every game folder; same version as kanso.nro
 ├── games/                      # Extracted folders, .nup, .nsp, .nsz
 ├── roms/{gba,gbc,nds,psp,gc}/  # Retro ROMs for standalone emulators / RetroArch
 └── kanso/
@@ -84,6 +85,11 @@ cargo run --manifest-path companion/Cargo.toml --release --bin kanso-sync-covers
 # override image tag via KANSO_DOCKER_IMAGE=...)
 ./scripts/build-switch2.sh
 ./scripts/build-switch2.sh --docker-only
+
+# Pack build/kanso.nro and build/kanso-loader.nro into build/kanso-switch2.zip + build/SHA256SUMS
+# for a GitHub release (both NROs must carry the same NACP version), then upload both files
+cargo run -p xtask -- kanso-release
+gh release upload v<version> build/kanso-switch2.zip build/SHA256SUMS
 
 # Run Rust tests, C unpacker tests (ASan+UBSan), or macOS preview
 cargo test -p kanso-core

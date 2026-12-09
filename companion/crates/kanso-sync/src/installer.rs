@@ -12,6 +12,10 @@ use crate::registry::{
 use crate::storage::StorageBackend;
 
 const INSTALLED_MANIFEST_PATH: &str = "/kanso/installed.json";
+/// Kanso's menu. When Kanso is the default launcher, `/hbmenu.nro` is a copy of it.
+const KANSO_MENU_PATH: &str = "/switch/kanso/kanso.nro";
+/// Kanso's loader: the menu starts every game folder through it (`kanso-core` `launch.rs`).
+const KANSO_LOADER_PATH: &str = "/switch/kanso/kanso-loader.nro";
 
 #[derive(Clone, Debug)]
 pub struct ProgressEvent {
@@ -102,9 +106,24 @@ fn probe_kaihen_version(backend: &mut dyn StorageBackend, has_kaihen: bool) -> O
     has_kaihen.then(|| String::from("installed"))
 }
 
+/// Kanso's version on the card: the menu's NACP version when the loader (and, for the default launcher, the
+/// `/hbmenu.nro` copy) carries the same one. Otherwise the text names the part that differs, so the install
+/// counts as outdated: a new menu cannot start games with an old or missing loader.
+fn probe_kanso_version(backend: &mut dyn StorageBackend, default_launcher: bool) -> Option<String> {
+    let menu = probe_nro_version(backend, &[KANSO_MENU_PATH], &[])?;
+    let loader = probe_nro_version(backend, &[KANSO_LOADER_PATH], &[]);
+    let boot_menu = if default_launcher { probe_nro_version(backend, &["/hbmenu.nro"], &[]) } else { None };
+    Some(match (loader, boot_menu) {
+        (None, _) => format!("{menu}, no loader"),
+        (Some(l), _) if l != menu => format!("{menu}, loader {l}"),
+        (_, Some(b)) if b != menu => format!("{menu}, /hbmenu.nro {b}"),
+        _ => menu,
+    })
+}
+
 pub fn inspect_preflight(backend: &mut dyn StorageBackend) -> PreflightStatus {
     let has_kaihen = backend.exists("/kaihen/bin/hen/main") || backend.exists("/kaihen");
-    let has_kanso = backend.exists("/switch/kanso/kanso.nro");
+    let has_kanso = backend.exists(KANSO_MENU_PATH);
     let has_prod_keys = backend.exists("/switch/prod.keys");
     let has_default_hbmenu = backend.exists("/kanso/.default_launcher");
     let mut installed = backend
@@ -117,7 +136,7 @@ pub fn inspect_preflight(backend: &mut dyn StorageBackend) -> PreflightStatus {
         if has_default_hbmenu { &["/switch/hbmenu/hbmenu.nro"] } else { &["/switch/hbmenu/hbmenu.nro", "/hbmenu.nro"] };
     let detected: [(&str, Option<String>, bool); 9] = [
         ("kaihen", probe_kaihen_version(backend, has_kaihen), true),
-        ("kanso", probe_nro_version(backend, &["/switch/kanso/kanso.nro"], &[]), false),
+        ("kanso", probe_kanso_version(backend, has_default_hbmenu), false),
         ("hbmenu", probe_nro_version(backend, hbmenu_paths, &[]), false),
         ("mgba", probe_nro_version(backend, &["/switch/mgba.nro", "/switch/mgba/mgba.nro"], &[]), false),
         (
@@ -199,6 +218,40 @@ fn note_driver_without_record(backend: &mut dyn StorageBackend, installed: &mut 
     }
 }
 
+fn download(spec: &PackageSpec, url: &str) -> Result<Vec<u8>, String> {
+    let resp = ureq::get(url)
+        .set("User-Agent", "KansoCompanion/0.2")
+        .call()
+        .map_err(|e| format!("Download {} ({url}) failed: {e}", spec.name))?;
+    let mut bytes = Vec::new();
+    resp.into_reader().read_to_end(&mut bytes).map_err(|e| format!("Read download body for {}: {e}", spec.name))?;
+    Ok(bytes)
+}
+
+/// A local Kanso build: `kanso.nro` alone, or packed like the release archive when `kanso-loader.nro` lies
+/// next to it, so the menu and the loader go to the card together.
+fn local_kanso_payload(local_nro: &std::path::Path) -> Result<Vec<u8>, String> {
+    let menu = std::fs::read(local_nro).map_err(|e| format!("Read local {}: {e}", local_nro.display()))?;
+    let loader_path = local_nro.with_file_name("kanso-loader.nro");
+    if !loader_path.is_file() {
+        return Ok(menu);
+    }
+    let loader = std::fs::read(&loader_path).map_err(|e| format!("Read local {}: {e}", loader_path.display()))?;
+    let mut cursor = Cursor::new(Vec::new());
+    let mut zw = zip::ZipWriter::new(&mut cursor);
+    let opts = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+    for (dest, data) in [(KANSO_MENU_PATH, &menu), (KANSO_LOADER_PATH, &loader)] {
+        zw.start_file(dest.trim_start_matches('/'), opts).map_err(|e| format!("Pack local build: {e}"))?;
+        std::io::Write::write_all(&mut zw, data).map_err(|e| format!("Pack local build: {e}"))?;
+    }
+    zw.finish().map_err(|e| format!("Pack local build: {e}"))?;
+    Ok(cursor.into_inner())
+}
+
+fn is_zip(bytes: &[u8]) -> bool {
+    bytes.starts_with(b"PK\x03\x04")
+}
+
 fn fetch_package_bytes(spec: &PackageSpec, opts: &InstallOptions) -> Result<Vec<u8>, String> {
     if let Some(override_path) = opts.local_overrides.get(&spec.id) {
         return std::fs::read(override_path).map_err(|e| format!("Read override {}: {e}", override_path.display()));
@@ -206,16 +259,20 @@ fn fetch_package_bytes(spec: &PackageSpec, opts: &InstallOptions) -> Result<Vec<
     if spec.id == "kanso" {
         if let Some(local_nro) = &opts.local_kanso_nro {
             if local_nro.is_file() {
-                return std::fs::read(local_nro).map_err(|e| format!("Read local {}: {e}", local_nro.display()));
+                return local_kanso_payload(local_nro);
             }
         }
     }
-    let resp = ureq::get(&spec.url)
-        .set("User-Agent", "KansoCompanion/0.2")
-        .call()
-        .map_err(|e| format!("Download {} ({}) failed: {e}", spec.name, spec.url))?;
-    let mut bytes = Vec::new();
-    resp.into_reader().read_to_end(&mut bytes).map_err(|e| format!("Read download body for {}: {e}", spec.name))?;
+    let bytes = match download(spec, &spec.url) {
+        Ok(bytes) => bytes,
+        // A release from before the archive has only the legacy file; its checksum is not the archive's.
+        Err(e) => {
+            return match spec.legacy_url() {
+                Some(legacy) => download(spec, &legacy).map_err(|_| e),
+                None => Err(e),
+            };
+        }
+    };
 
     if let Some(expected_hex) = &spec.sha256 {
         let digest = Sha256::digest(&bytes);
@@ -273,12 +330,24 @@ pub fn install_packages(
         }
 
         let payload = fetch_package_bytes(spec, opts)?;
+        // The menu as written to the card, for the `/hbmenu.nro` copy when Kanso is the default launcher.
+        let mut kanso_menu: Option<Vec<u8>> = None;
 
-        match spec.archive_kind {
-            ArchiveKind::Raw => {
-                backend.write_file_bytes(&spec.target_path, &payload)?;
+        let legacy = spec.legacy_asset.as_ref().filter(|_| spec.archive_kind == ArchiveKind::Zip && !is_zip(&payload));
+        match (spec.archive_kind, legacy) {
+            (_, Some(legacy)) => {
+                backend.write_file_bytes(&legacy.target_path, &payload)?;
+                if legacy.target_path == KANSO_MENU_PATH {
+                    kanso_menu = Some(payload.clone());
+                }
             }
-            ArchiveKind::Zip => {
+            (ArchiveKind::Raw, None) => {
+                backend.write_file_bytes(&spec.target_path, &payload)?;
+                if spec.target_path == KANSO_MENU_PATH {
+                    kanso_menu = Some(payload.clone());
+                }
+            }
+            (ArchiveKind::Zip, None) => {
                 let mut zip = zip::ZipArchive::new(Cursor::new(&payload))
                     .map_err(|e| format!("Invalid ZIP for {}: {e}", spec.name))?;
                 let default_kanso = backend.exists("/kanso/.default_launcher");
@@ -356,6 +425,9 @@ pub fn install_packages(
                     let mut file_bytes = Vec::new();
                     entry.read_to_end(&mut file_bytes).map_err(|e| format!("Extract {dest}: {e}"))?;
                     backend.write_file_bytes(&dest, &file_bytes)?;
+                    if dest == KANSO_MENU_PATH {
+                        kanso_menu = Some(file_bytes);
+                    }
                 }
             }
         }
@@ -366,6 +438,9 @@ pub fn install_packages(
         }
 
         if spec.id == "kanso" && opts.set_default_launcher {
+            let menu = kanso_menu
+                .as_deref()
+                .ok_or_else(|| format!("{} has no {KANSO_MENU_PATH} to copy to /hbmenu.nro", spec.name))?;
             if backend.exists("/hbmenu.nro")
                 && !backend.exists("/kanso/.default_launcher")
                 && !backend.exists("/switch/hbmenu/hbmenu.nro")
@@ -374,7 +449,7 @@ pub fn install_packages(
                     backend.write_file_bytes("/switch/hbmenu/hbmenu.nro", &old_hb)?;
                 }
             }
-            backend.write_file_bytes("/hbmenu.nro", &payload)?;
+            backend.write_file_bytes("/hbmenu.nro", menu)?;
             backend.write_file_bytes("/kanso/.default_launcher", b"1\n")?;
         }
 
@@ -383,8 +458,9 @@ pub fn install_packages(
         }
         report.installed_ids.push(spec.id.clone());
 
+        let default_launcher = backend.exists("/kanso/.default_launcher");
         let written_nacp = match spec.id.as_str() {
-            "kanso" => probe_nro_version(backend, &["/switch/kanso/kanso.nro"], &[]),
+            "kanso" => probe_kanso_version(backend, default_launcher),
             "hbmenu" => probe_nro_version(backend, &["/switch/hbmenu/hbmenu.nro", "/hbmenu.nro"], &[]),
             "mgba" => probe_nro_version(backend, &["/switch/mgba.nro", "/switch/mgba/mgba.nro"], &[]),
             "melonds" => {
@@ -569,6 +645,10 @@ pub fn transfer_items(
     }
     Ok(done_count)
 }
+
+#[cfg(test)]
+#[path = "installer_kanso_tests.rs"]
+mod kanso_tests;
 
 #[cfg(test)]
 mod tests {
@@ -766,6 +846,7 @@ mod tests {
         std::fs::write(sd_dir.join("kaihen/bin/hen/main"), b"HEN").unwrap();
         std::fs::create_dir_all(sd_dir.join("switch/kanso")).unwrap();
         std::fs::write(sd_dir.join("switch/kanso/kanso.nro"), b"KANSO").unwrap();
+        std::fs::write(sd_dir.join("switch/kanso/kanso-loader.nro"), b"LOADER").unwrap();
         std::fs::write(sd_dir.join("switch/mgba.nro"), b"MGBA").unwrap();
         std::fs::create_dir_all(sd_dir.join("switch/melonds")).unwrap();
         std::fs::write(sd_dir.join("switch/melonds/melonds-switch2.nro"), b"MELON").unwrap();
@@ -835,6 +916,7 @@ mod tests {
         kanso_nro[nacp_off..nacp_off + 5].copy_from_slice(b"Kanso");
         kanso_nro[nacp_off + 0x3060..nacp_off + 0x3065].copy_from_slice(b"0.1.1");
         std::fs::write(sd_dir.join("switch/kanso/kanso.nro"), &kanso_nro).unwrap();
+        std::fs::write(sd_dir.join("switch/kanso/kanso-loader.nro"), &kanso_nro).unwrap();
 
         let mut melon_nro = kanso_nro.clone();
         melon_nro[nacp_off + 0x3060..nacp_off + 0x3070].fill(0);

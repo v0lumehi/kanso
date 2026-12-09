@@ -76,7 +76,7 @@ pub fn read_sd_nro_nacp(backend: &mut dyn StorageBackend, sd_path: &str) -> Opti
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::classifier::{TransferKind, classify_path};
     use std::time::{SystemTime, UNIX_EPOCH};

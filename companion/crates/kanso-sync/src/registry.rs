@@ -74,6 +74,27 @@ pub struct PackageSpec {
     pub unreleased: bool,
     #[serde(default)]
     pub nacp_versions: Vec<String>,
+    /// The single file that older releases carry in place of `url`'s archive, and where it goes on the card.
+    #[serde(default)]
+    pub legacy_asset: Option<LegacyAsset>,
+}
+
+/// A single file that older releases of a package carry instead of its archive: Kanso releases up to v0.1.1
+/// have only `kanso.nro`, the newer ones `kanso-switch2.zip` with the menu and the loader. Such a release still
+/// installs: the file goes to `target_path`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LegacyAsset {
+    pub name: String,
+    pub target_path: String,
+}
+
+impl PackageSpec {
+    /// The URL of the legacy file in the same release as `url`.
+    pub fn legacy_url(&self) -> Option<String> {
+        let legacy = self.legacy_asset.as_ref()?;
+        let (base, file) = self.url.rsplit_once('/')?;
+        (file != legacy.name).then(|| format!("{base}/{}", legacy.name))
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -199,9 +220,10 @@ pub fn refresh_registry_from_github(reg: &mut PackageRegistry) {
         };
         let pinned = spec.sha256.is_some();
         apply_latest_release(spec, &tag, &assets);
-        if pinned && spec.sha256.is_none() {
+        if spec.sha256.is_none() {
+            // A release that ships a SHA256SUMS (Kanso's, the driver's) is checked against it.
             spec.sha256 = release_checksum(&agent, spec, &assets);
-            if spec.sha256.is_none() {
+            if pinned && spec.sha256.is_none() {
                 // A package that ships with a checksum is never installed without one.
                 spec.unreleased = true;
             }
@@ -243,9 +265,11 @@ fn apply_latest_release(spec: &mut PackageSpec, tag: &str, assets: &[(String, St
         return;
     };
     let expected_fname = old_fname.replace(&old_ver, tag_clean);
+    let legacy_name = spec.legacy_asset.as_ref().map(|l| l.name.as_str());
     if let Some((_, dl_url)) = assets
         .iter()
         .find(|(name, _)| name.eq_ignore_ascii_case(&expected_fname) || name.eq_ignore_ascii_case(&old_fname))
+        .or_else(|| assets.iter().find(|(name, _)| legacy_name.is_some_and(|l| name.eq_ignore_ascii_case(l))))
     {
         if !old_ver.eq_ignore_ascii_case(tag_clean) {
             spec.nacp_versions.clear();
@@ -258,8 +282,13 @@ fn apply_latest_release(spec: &mut PackageSpec, tag: &str, assets: &[(String, St
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+
+    /// `apply_latest_release` for tests of other modules.
+    pub(crate) fn apply_release(spec: &mut PackageSpec, tag: &str, assets: &[(String, String)]) {
+        apply_latest_release(spec, tag, assets);
+    }
 
     #[test]
     fn a_newer_release_is_offered_although_the_old_nacp_alias_matches_the_installed_version() {

@@ -1,5 +1,8 @@
-//! Kanso repository invariant checker and tooling (`cargo run -p xtask -- check|gen-shaders|gen-titles|shim-audit`).
+//! Kanso repository invariant checker and tooling
+//! (`cargo run -p xtask -- check|gen-shaders|gen-titles|kanso-release|shim-audit`).
 
+mod kanso_release;
+mod pack;
 mod shaders;
 mod shim_audit;
 mod title_layers;
@@ -49,8 +52,15 @@ fn main() -> ExitCode {
                 ExitCode::FAILURE
             }
         },
+        Some("kanso-release") => match kanso_release::run(&root, &args[1..]) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => {
+                eprintln!("kanso-release failed: {e}");
+                ExitCode::FAILURE
+            }
+        },
         _ => {
-            eprintln!("usage: cargo run -p xtask -- <check|gen-shaders|gen-titles|shim-audit>");
+            eprintln!("usage: cargo run -p xtask -- <check|gen-shaders|gen-titles|kanso-release|shim-audit>");
             ExitCode::from(2)
         }
     }
