@@ -13,7 +13,7 @@ const SEEN_IN_GAME_RUNS: &[u32] = &[
 ];
 
 /// Allowed without proof ("unchecked"). A new entry here must be a choice, so the list is fixed.
-const UNCHECKED: &[u32] = &[0x02, 0x10, 0x11, 0x14, 0x1E, 0x28, 0x32, 0x33];
+const UNCHECKED: &[u32] = &[0x02, 0x10, 0x11, 0x14, 0x1E, 0x32, 0x33];
 
 /// Made by the loader; the kernel never sees them.
 const EMULATED: &[u32] = &[0x07, 0x26, 0x27, 0x45];
@@ -34,6 +34,15 @@ fn create_event_is_made_by_the_loader_because_the_kernel_kills_the_process() {
     assert_eq!(e.name_str(), "CreateEvent");
     assert_eq!(e.action, SvcAction::Emulated);
     assert_eq!(e.proof, Proof::Fatal("2026-12-08-mario18"));
+}
+
+#[test]
+fn return_from_exception_is_refused_because_the_kernel_kills_the_process() {
+    let e = svc_entry(0x28);
+    assert_eq!(e.name_str(), "ReturnFromException");
+    assert_eq!(e.action, SvcAction::Unknown);
+    assert_eq!(e.proof, Proof::Fatal("2026-12-09-totk8"));
+    assert_eq!(fallthrough(0x28), Fallthrough::Refuse(RESULT_NOT_IMPLEMENTED));
 }
 
 #[test]

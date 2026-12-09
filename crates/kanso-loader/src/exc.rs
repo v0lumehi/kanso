@@ -8,8 +8,10 @@
 //! `svcReturnFromException(0xF801)` before our handler logs anything.
 //!
 //! [`install`] points that slot at [`kanso_exc_entry`] (assembly below), which
-//! saves the full context into a [`ThreadExceptionDump`], moves the faulting
-//! thread onto a dedicated exception stack and resumes it in [`kanso_exc_report`].
+//! saves the full context into a [`ThreadExceptionDump`], switches the faulting
+//! thread to a dedicated exception stack and calls [`kanso_exc_report`] there. It never
+//! calls `svcReturnFromException`: on Switch 2 that call ends the process at once, with
+//! no report (run 2026-12-09-totk8).
 //! The report logs the fault, the faulting thread's backtrace and every other game
 //! thread's position. In debug mode (`sdmc:/kanso/debug` exists) the faulting
 //! thread is parked instead of ending the process, so the USB debug server keeps
@@ -63,19 +65,26 @@ kanso_exc_busy:
     .global kanso_exc_stage
 kanso_exc_stage:
     .space 8
+    .global kanso_exc_hold
+kanso_exc_hold:
+    .space 8
 
     .section .text.kanso_exc, "ax", %progbits
     .balign 16
     // x0 = exception type, x1 = kernel exception frame:
     //   x0..x8 (0x48), lr (+0x48), sp (+0x50), pc (+0x58), psr/afsr0/afsr1/esr (+0x60), far (+0x70).
-    // x9..x29 still hold the faulting thread's values. svcReturnFromException(0) resumes the
-    // thread from the (rewritten) frame.
+    // x9..x29 still hold the faulting thread's values. The frame is only read: the report runs in
+    // this entry and does not go back to the kernel (see below).
     .global kanso_exc_entry
     .type kanso_exc_entry, %function
 kanso_exc_entry:
     adrp x2, kanso_exc_stage
     mov w3, #1
     str w3, [x2, :lo12:kanso_exc_stage]
+    // Measurement (sdmc:/kanso/exc_hold): stop here, so the watchdog logs that the entry was reached.
+    adrp x2, kanso_exc_hold
+    ldr x3, [x2, :lo12:kanso_exc_hold]
+    cbnz x3, 7f
     cbz x1, 9f
     // Only one thread reports; any other faulting thread is parked.
     adrp x2, kanso_exc_busy
@@ -93,8 +102,7 @@ kanso_exc_entry:
     str wzr, [x2], #4
     str wzr, [x2], #4
     str wzr, [x2], #4
-    ldp x3, x4, [x1]
-    str x5, [x1], #16
+    ldp x3, x4, [x1], #16
     stp x3, x4, [x2], #16
     ldp x3, x4, [x1], #16
     stp x3, x4, [x2], #16
@@ -118,15 +126,9 @@ kanso_exc_entry:
     str x29, [x2], #8
     ldr x3, [x1], #8
     str x3, [x2], #8
-    adrp x4, kanso_exc_stack_top
-    add x4, x4, :lo12:kanso_exc_stack_top
-    ldr x3, [x1]
-    str x4, [x1], #8
+    ldr x3, [x1], #8
     str x3, [x2], #8
-    adrp x4, kanso_exc_return
-    add x4, x4, :lo12:kanso_exc_return
-    ldr x3, [x1]
-    str x4, [x1], #8
+    ldr x3, [x1], #8
     str x3, [x2], #8
     str xzr, [x2], #8
     stp q0, q1, [x2], #32
@@ -158,28 +160,34 @@ kanso_exc_entry:
     adrp x2, kanso_exc_stage
     mov w3, #2
     str w3, [x2, :lo12:kanso_exc_stage]
-    mov w0, wzr
-    svc 0x28
+    // The report runs here, in the exception entry, on its own stack, and never returns to the kernel:
+    // on Switch 2, svcReturnFromException ends the process at once (run 2026-12-09-totk8).
+    adrp x0, kanso_exc_dump
+    add x0, x0, :lo12:kanso_exc_dump
+    adrp x4, kanso_exc_stack_top
+    add x4, x4, :lo12:kanso_exc_stack_top
+    mov sp, x4
+    b kanso_exc_return
 
-    // Busy: resume this thread in the park loop on the shared park stack.
+    // Busy: this thread goes to the park loop on the shared park stack (the loop does not use the stack).
 8:  clrex
     adrp x2, kanso_exc_stage
     mov w3, #9
     str w3, [x2, :lo12:kanso_exc_stage]
     adrp x4, kanso_exc_park_stack_top
     add x4, x4, :lo12:kanso_exc_park_stack_top
-    str x4, [x1, #0x50]
-    adrp x4, kanso_exc_park
-    add x4, x4, :lo12:kanso_exc_park
-    str x4, [x1, #0x58]
-    mov w0, wzr
-    svc 0x28
-9:  mov w0, #0xf801
-    svc 0x28
+    mov sp, x4
+    b kanso_exc_park
+    // No kernel frame: nothing to report; end the process.
+9:  svc 0x07
+7:  mvn x0, xzr
+    lsr x0, x0, #1
+    svc 0x0b
+    b 7b
 
     .type kanso_exc_return, %function
 kanso_exc_return:
-    // x0 = &kanso_exc_dump, sp = kanso_exc_stack_top
+    // x0 = &kanso_exc_dump, sp = kanso_exc_stack_top (set by kanso_exc_entry)
     adrp x2, kanso_exc_stage
     mov w3, #3
     str w3, [x2, :lo12:kanso_exc_stage]
@@ -201,6 +209,26 @@ kanso_exc_park:
 unsafe extern "C" {
     fn kanso_exc_entry();
     static kanso_exc_stage: core::sync::atomic::AtomicU32;
+    static kanso_exc_hold: core::sync::atomic::AtomicU64;
+}
+
+/// The value in the hook slot now and whether it still names the crash entry. `None` without a hook.
+/// A slot that something else overwrote sends the next fault to that value: the process then ends
+/// without a report.
+pub fn hook_check() -> Option<(u64, bool)> {
+    let slot = HOOK_SLOT.load(Ordering::Relaxed);
+    if slot == 0 {
+        return None;
+    }
+    #[cfg(all(target_arch = "aarch64", target_os = "none"))]
+    unsafe {
+        let v = core::ptr::read_volatile(slot as *const u64);
+        Some((v, v == kanso_exc_entry as usize as u64))
+    }
+    #[cfg(not(all(target_arch = "aarch64", target_os = "none")))]
+    {
+        None
+    }
 }
 
 /// How far the last exception got: 1 entry, 2 resumed to report, 3 report stack, 4 TLS,
@@ -298,6 +326,9 @@ pub unsafe fn install() -> Option<u64> {
         HOOK_PREV.store(core::ptr::read_volatile(p), Ordering::Relaxed);
         core::ptr::write_volatile(p, kanso_exc_entry as usize as u64);
         HOOK_SLOT.store(slot, Ordering::Relaxed);
+        if crate::nso_loader::file_exists_non_dir("sdmc:/kanso/exc_hold") {
+            kanso_exc_hold.store(1, Ordering::Release);
+        }
     }
     Some(slot)
 }
@@ -397,6 +428,16 @@ pub unsafe extern "C" fn kanso_exc_report(d: *mut ThreadExceptionDump) -> ! {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// On Switch 2, `svcReturnFromException` ends the process at once (run 2026-12-09-totk8): a crash
+    /// path that calls it never writes `crash.log`. The entry must report without it.
+    #[test]
+    fn the_crash_path_never_returns_to_the_kernel() {
+        let src = include_str!("exc.rs");
+        let call = concat!("svc 0x", "28");
+        assert!(!src.contains(call), "exc.rs calls svcReturnFromException");
+        assert!(src.contains("    mov sp, x4\n    b kanso_exc_return\n"));
+    }
 
     #[test]
     fn decodes_the_switch2_hbloader_exception_slot() {

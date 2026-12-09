@@ -144,7 +144,6 @@ pub const fn svc_entry(n: u32) -> SvcEntry {
         0x10 => (Allowed, Unchecked("returns the core number, not a result; libounce newlib calls it")), // GetCurrentProcessorNumber
         0x14 => (Allowed, Unchecked("the unmap of MapSharedMemory (0x13, proved); libounce shmem calls it")), // UnmapSharedMemory
         0x1E => (Allowed, Unchecked("returns the tick, not a result; libounce vi2 calls it")), // GetSystemTick
-        0x28 => (Allowed, Unchecked("the loader's exception handler (exc.rs) calls it")), // ReturnFromException
         0x32 => (Allowed, Unchecked("Unity GC: the dispatcher had an arm to pass it")), // SetThreadActivity
         0x33 => (Allowed, Unchecked("Unity GC: the dispatcher had an arm to pass it")), // GetThreadContext3
         // SignalEvent: not all writable events are the loader's. Mario Kart World gets a kernel event from the
@@ -158,6 +157,10 @@ pub const fn svc_entry(n: u32) -> SvcEntry {
         0x27 => (Emulated, Proof::None), // OutputDebugString: written to the loader log
         // CreateEvent: the kernel ends the process at the call (run 2026-12-08-mario18, 2026-12-08).
         0x45 => (Emulated, Fatal("2026-12-08-mario18")),
+
+        // ReturnFromException: the kernel ends the process at the call (run 2026-12-09-totk8, made alone with
+        // result 0 outside an exception). Refused, a game gets NotImplemented and a log line instead.
+        0x28 => (Unknown, Fatal("2026-12-09-totk8")),
 
         // --- Unknown: everything else (see the module docs). ---
         // GetResourceLimitLimitValue (0x30) is suspected to end the process like CreateEvent: in the runs

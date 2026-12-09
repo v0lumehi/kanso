@@ -458,6 +458,7 @@ const RECORD_EVERY_NS: i64 = 5_000_000_000;
 
 unsafe extern "C" fn heartbeat(_arg: *mut c_void) {
     let (mut held_by, mut held_ticks, mut dumps) = (0usize, 0u32, 0u32);
+    let mut hook_lost = false;
     let (t0, freq) = (arm_get_system_tick(), arm_get_system_tick_freq().max(1));
     // Two minutes of measurement; in test mode until the test ends, and after two minutes one line per 2 s.
     for tick in 0u32.. {
@@ -472,6 +473,16 @@ unsafe extern "C" fn heartbeat(_arg: *mut c_void) {
         // Test mode: the first-frame and end lines, and the result write when the test ends.
         crate::autotest::on_heartbeat();
         crate::movie_trace::flush();
+        // The crash hook: once, when its slot no longer names the crash entry.
+        if let Some((now, ok)) = crate::exc::hook_check() {
+            if !ok && !hook_lost {
+                hook_lost = true;
+                crate::shims::core::log_raw(format_args!(
+                    "[exc] the crash hook slot 0x{:x} was overwritten: it holds 0x{now:x}; a fault now ends the process without a report",
+                    crate::exc::HOOK_SLOT.load(Ordering::Relaxed)
+                ));
+            }
+        }
         // Flag file `sdmc:/kanso/thread_dump` (a measurement): every 30 s the place of each game thread, to see
         // what a thread that stopped waits for. Read at the first heartbeat.
         if tick == 0 {
