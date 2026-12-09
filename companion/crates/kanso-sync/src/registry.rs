@@ -188,29 +188,79 @@ pub fn refresh_registry_from_github(reg: &mut PackageRegistry) {
         let Some((tag, assets)) = release else {
             continue;
         };
-        if tag.is_empty() {
-            spec.unreleased = true;
-            continue;
+        apply_latest_release(spec, &tag, &assets);
+    }
+}
+
+/// Takes the newest GitHub release (`tag`, assets as name and download URL) into `spec`.
+///
+/// `nacp_versions` are the version strings the bundled release writes into its NACP, so they belong to the
+/// bundled version only. When the release is newer they are dropped: else an installed old version that
+/// matches one of them counts as up to date (NS2xUSBDirect 0.5.0-RC1 next to release 0.6.1-RC1, 2026-12-09).
+fn apply_latest_release(spec: &mut PackageSpec, tag: &str, assets: &[(String, String)]) {
+    if tag.is_empty() {
+        spec.unreleased = true;
+        return;
+    }
+    spec.unreleased = false;
+    let tag_clean = normalize_version(tag);
+    let old_ver = normalize_version(&spec.version).to_string();
+    let Some(old_fname) = spec.url.rsplit('/').next().map(str::to_string) else {
+        return;
+    };
+    let expected_fname = old_fname.replace(&old_ver, tag_clean);
+    if let Some((_, dl_url)) = assets
+        .iter()
+        .find(|(name, _)| name.eq_ignore_ascii_case(&expected_fname) || name.eq_ignore_ascii_case(&old_fname))
+    {
+        if !old_ver.eq_ignore_ascii_case(tag_clean) {
+            spec.nacp_versions.clear();
         }
-        spec.unreleased = false;
-        let tag_clean = normalize_version(&tag);
-        let old_ver = normalize_version(&spec.version);
-        if let Some(old_fname) = spec.url.rsplit('/').next() {
-            let expected_fname = old_fname.replace(old_ver, tag_clean);
-            if let Some((_, dl_url)) = assets
-                .iter()
-                .find(|(name, _)| name.eq_ignore_ascii_case(&expected_fname) || name.eq_ignore_ascii_case(old_fname))
-            {
-                spec.version = tag_clean.to_string();
-                spec.url = dl_url.clone();
-            }
-        }
+        spec.version = tag_clean.to_string();
+        spec.url = dl_url.clone();
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_newer_release_is_offered_although_the_old_nacp_alias_matches_the_installed_version() {
+        let mut reg = load_bundled_registry().unwrap();
+        let spec = reg.packages.iter_mut().find(|p| p.id == "ns2xusbdirect").unwrap();
+        spec.version = String::from("0.5.0-RC1");
+        spec.url = String::from(
+            "https://github.com/blueshockz47/NS2xUSBDirect/releases/download/v0.5.0-RC1/NS2xUSBDirect-v0.5.0-RC1.zip",
+        );
+        spec.nacp_versions = vec![String::from("0.5.0-RC1")];
+        let assets = vec![
+            (String::from("NS2xUSBDirect-v0.6.1-RC1-SOURCE.zip"), String::from("https://example.invalid/src.zip")),
+            (String::from("NS2xUSBDirect-v0.6.1-RC1.zip"), String::from("https://example.invalid/app.zip")),
+        ];
+        apply_latest_release(spec, "v0.6.1-RC1", &assets);
+        assert_eq!((spec.version.as_str(), spec.url.as_str()), ("0.6.1-RC1", "https://example.invalid/app.zip"));
+
+        let installed = InstalledManifest {
+            packages: vec![InstalledRecord {
+                id: String::from("ns2xusbdirect"),
+                version: String::from("0.5.0-RC1"),
+                nacp_version: None,
+                requires_reboot: false,
+            }],
+        };
+        let item = diff_updates(&reg, &installed).into_iter().find(|u| u.spec.id == "ns2xusbdirect").unwrap();
+        assert!(item.needs_update);
+    }
+
+    #[test]
+    fn the_same_release_keeps_its_nacp_alias() {
+        let mut reg = load_bundled_registry().unwrap();
+        let spec = reg.packages.iter_mut().find(|p| p.id == "mgba").unwrap();
+        let assets = vec![(String::from("mgba.nro"), String::from("https://example.invalid/mgba.nro"))];
+        apply_latest_release(spec, "v1.0.0", &assets);
+        assert_eq!(spec.nacp_versions, vec![String::from("0.11-1-d58ea8a-")]);
+    }
 
     #[test]
     fn bundled_registry_loads_all_core_packages() {
