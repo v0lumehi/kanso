@@ -11,6 +11,7 @@ use crate::ffi_switch::{
 };
 use crate::prof::SpinLock;
 use crate::romfs::RomFsDirChild;
+use kanso_vk::trace_chan::Channel;
 use crate::shims::core::{ensure_parent_dir, kanso_shims_tls_enter, kanso_shims_tls_exit};
 use crate::shims::fs::{
     cstr_bytes, current_errno_to_fs_res, fixed_cstr_bytes, join_path_to_buf, map_writable_sd_path,
@@ -196,6 +197,7 @@ unsafe extern "C" fn shim_fs_GetEntryType(out_type: *mut c_int, path: *const c_c
     }
     let guard = kanso_shims_tls_enter();
     let path_b = cstr_bytes(path, 512);
+    crate::trace_locked!(Channel::Fs, "GetEntryType {}", core::str::from_utf8(path_b).unwrap_or("?"));
 
     if let Some((mount, rel)) = split_vfs_path(path_b) {
         if crate::shims::fs::is_rom_mount(mount) {
@@ -224,6 +226,7 @@ unsafe extern "C" fn shim_fs_GetEntryType(out_type: *mut c_int, path: *const c_c
                 .flatten()
                 {
                     *out_type = found;
+                    crate::trace_locked!(Channel::Fs, "GetEntryType -> {} (0 dir, 1 file)", found);
                     kanso_shims_tls_exit(guard);
                     return RES_OK;
                 }
@@ -292,6 +295,7 @@ unsafe extern "C" fn shim_fs_OpenDirectory(
     let guard = kanso_shims_tls_enter();
     let path_b = cstr_bytes(path, 512);
     let mut entries: Vec<RomFsDirChild> = Vec::new();
+    crate::trace_locked!(Channel::Fs, "OpenDirectory {}", core::str::from_utf8(path_b).unwrap_or("?"));
     let mut ok = false;
 
     if let Some((mount, rel)) = split_vfs_path(path_b) {

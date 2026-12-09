@@ -68,6 +68,37 @@ pub(crate) fn set_thread_core_policy(policy: ThreadCorePolicy) {
 
 /// Thread-sync and clock SVCs: frequent, and they only touch the calling process, so the
 /// recorder skips them.
+/// Trace (`sdmc:/kanso/svc_trace`): the first wait of at least one second on each handle set, with its
+/// handles, so a thread that never wakes can be matched to the IPC answer that gave it the handle
+/// (`ipc< ... got=`).
+fn trace_long_wait(all: &[u32], timeout_ns: i64) {
+    static SEEN: SpinLock<[u32; 128]> = SpinLock::new_ranked([0; 128], "SVC_WAIT_SEEN", 39);
+    if !SVC_TRACE.load(Ordering::Relaxed) || (timeout_ns >= 0 && timeout_ns < 1_000_000_000) {
+        return;
+    }
+    let key = all.iter().fold(0x811c_9dc5u32, |k, &h| (k ^ h).wrapping_mul(0x0100_0193)) | 1;
+    {
+        let mut seen = SEEN.lock();
+        if seen.contains(&key) {
+            return;
+        }
+        if let Some(slot) = seen.iter_mut().find(|s| **s == 0) {
+            *slot = key;
+        } else {
+            return;
+        }
+    }
+    let mut hs = [0u32; 8];
+    let n = all.len().min(8);
+    hs[..n].copy_from_slice(&all[..n]);
+    crate::shims::core::log_rust(format_args!(
+        "[trace] wait timeout={}ms n={} h={:x?}",
+        if timeout_ns < 0 { -1 } else { timeout_ns / 1_000_000 },
+        all.len(),
+        &hs[..n]
+    ));
+}
+
 fn svc_trace_skips(n: u32) -> bool {
     matches!(
         n,
@@ -516,6 +547,7 @@ unsafe fn dispatch_arms(r: *mut u64, n: u32, is_switch2: bool, verbose_on: bool)
                 return 0;
             }
             let all = core::slice::from_raw_parts(all_ptr, count);
+            trace_long_wait(all, *r.add(3) as i64);
             if let Some((rc, idx)) = events::wait(all, *r.add(3) as i64) {
                 *r = u64::from(rc);
                 *r.add(1) = idx;

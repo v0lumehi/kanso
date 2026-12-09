@@ -792,6 +792,12 @@ unsafe extern "C" fn shim_fs_OpenFile(
     let path_b = cstr_bytes(path, 512);
     PROF_OPEN_CALLS.fetch_add(1, Ordering::Relaxed);
     set_last_open(path_b);
+    crate::trace_locked!(
+        kanso_vk::trace_chan::Channel::Fs,
+        "OpenFile {} mode={}",
+        core::str::from_utf8(path_b).unwrap_or("?"),
+        mode
+    );
 
     if let Some((mount, rel)) = split_vfs_path(path_b) {
         if is_rom_mount(mount) {

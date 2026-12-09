@@ -502,8 +502,9 @@ pub(crate) unsafe fn handle_sync_request(r: *mut u64, verbose_on: bool) -> c_int
             .iter()
             .position(|&b| b == 0)
             .unwrap_or(text_buf.len());
+        let arg = |i: usize| sfci_off.and_then(|q| read_u32_le(m, q + 16 + 4 * i)).unwrap_or(0);
         crate::shims::core::log_rust(format_args!(
-            "[trace] ipc> {} h=0x{:x} cmd={} type={} {} w=[{:08x} {:08x} {:08x} {:08x}]",
+            "[trace] ipc> {} h=0x{:x} cmd={} type={} {} w=[{:08x} {:08x} {:08x} {:08x}] in=[{:08x} {:08x} {:08x} {:08x}]",
             who,
             h,
             cmd as i32,
@@ -512,7 +513,11 @@ pub(crate) unsafe fn handle_sync_request(r: *mut u64, verbose_on: bool) -> c_int
             read_u32_le(m, 0).unwrap_or(0),
             read_u32_le(m, 4).unwrap_or(0),
             read_u32_le(m, 8).unwrap_or(0),
-            read_u32_le(m, 12).unwrap_or(0)
+            read_u32_le(m, 12).unwrap_or(0),
+            arg(0),
+            arg(1),
+            arg(2),
+            arg(3)
         ));
     }
 
@@ -691,9 +696,18 @@ pub(crate) unsafe fn handle_sync_request(r: *mut u64, verbose_on: bool) -> c_int
     }
 
     if super::SVC_TRACE.load(Ordering::Relaxed) {
+        let out = |i: usize| a_off.and_then(|q| read_u32_le(m, q + 16 + 4 * i)).unwrap_or(0);
         crate::shims::core::log_rust(format_args!(
-            "[trace] ipc< {} cmd={} rc=0x{:x} res=0x{:x}",
-            who, cmd as i32, rc, result
+            "[trace] ipc< {} cmd={} rc=0x{:x} res=0x{:x} got=0x{:x} out=[{:08x} {:08x} {:08x} {:08x}]",
+            who,
+            cmd as i32,
+            rc,
+            result,
+            got,
+            out(0),
+            out(1),
+            out(2),
+            out(3)
         ));
     }
     *r = u64::from(rc);
