@@ -2730,29 +2730,99 @@ fn sort_games_vec(games: &mut [GameEntry], order: GameSortOrder, history: &[Stri
     games.sort_by(|a, b| compare_games_by_order(a, b, order, history));
 }
 
+/// The folder an unpack writes the game to.
+///
+/// - A package in its own folder (`/games/switch2/Pokopia [NUP]/p.nup`, the way games are copied to the card):
+///   next to that folder, named after it, as `<name> [Unpacked]` (`/games/switch2/Pokopia [Unpacked]`). Bracket
+///   tags at the end of the folder name (`[NUP]`, `[NSP]`, a title id) are left out.
+/// - A package straight in a games folder: `<games root>/switch1|switch2/<title>`.
+///
+/// The name has only ASCII letters: after an unpack to "Pokémon Pokopia" neither the game list nor the USB view
+/// showed a game folder (2026-12-09); the "é" is the likely cause, not proved. Accented letters lose the accent,
+/// other letters become `_`.
 pub fn unpack_target_dir(games_root: &str, game: &GameEntry) -> String {
+    let root = games_root.trim_end_matches('/');
     let sub = if game.kind == GameKind::Switch2 || game.kind == GameKind::EnhancedEdition {
         "switch2"
     } else {
         "switch1"
     };
-    let clean: String = game
-        .title
-        .chars()
-        .map(|c| match c {
-            '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|' => ' ',
-            _ => c,
-        })
-        .collect();
-    let trimmed = clean.trim();
-    let name = if trimmed.is_empty() { "Game" } else { trimmed };
-    let candidate = format!("{}/{}/{}", games_root.trim_end_matches('/'), sub, name);
     let parent_dir = game.path.rsplit_once('/').map(|(d, _)| d).unwrap_or("");
-    if parent_dir == candidate {
-        format!("{candidate} [Unpacked]")
-    } else {
-        candidate
+    let games_dirs = [
+        String::from(root),
+        format!("{root}/switch1"),
+        format!("{root}/switch2"),
+        format!("{root}/homebrew"),
+        String::from("/kanso/games"),
+    ];
+    if !games_dirs.iter().any(|d| d == parent_dir) {
+        if let Some((grand, folder)) = parent_dir.rsplit_once('/') {
+            let name = ascii_folder_name(strip_bracket_tags(folder));
+            if !grand.is_empty() && !name.is_empty() {
+                return format!("{grand}/{name} [Unpacked]");
+            }
+        }
     }
+    let name = ascii_folder_name(&game.title);
+    let name = if name.is_empty() { String::from("Game") } else { name };
+    format!("{root}/{sub}/{name}")
+}
+
+/// `name` without the bracket tags at its end: "Pokopia [NUP]" and "Hades [0100535012974000]" give "Pokopia" and
+/// "Hades".
+fn strip_bracket_tags(name: &str) -> &str {
+    let mut s = name.trim_end();
+    while s.ends_with(']') {
+        match s.rfind('[') {
+            Some(open) if open > 0 => s = s[..open].trim_end(),
+            _ => break,
+        }
+    }
+    s
+}
+
+/// A folder name from `name` with only printable ASCII: accented Latin letters lose the accent, characters that
+/// FAT forbids become a space, other characters `_`; spaces at both ends are removed.
+fn ascii_folder_name(name: &str) -> String {
+    let mut out = String::new();
+    for c in name.chars() {
+        match c {
+            '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|' => out.push(' '),
+            ' '..='~' => out.push(c),
+            '™' | '®' | '©' => {}
+            _ => match ascii_letter(c) {
+                Some(s) => out.push_str(s),
+                None => out.push('_'),
+            },
+        }
+    }
+    String::from(out.trim().trim_end_matches('.'))
+}
+
+/// The ASCII letter(s) of an accented Latin letter.
+fn ascii_letter(c: char) -> Option<&'static str> {
+    Some(match c {
+        'à' | 'á' | 'â' | 'ã' | 'ä' | 'å' => "a",
+        'À' | 'Á' | 'Â' | 'Ã' | 'Ä' | 'Å' => "A",
+        'æ' => "ae",
+        'Æ' => "AE",
+        'ç' => "c",
+        'Ç' => "C",
+        'è' | 'é' | 'ê' | 'ë' => "e",
+        'È' | 'É' | 'Ê' | 'Ë' => "E",
+        'ì' | 'í' | 'î' | 'ï' => "i",
+        'Ì' | 'Í' | 'Î' | 'Ï' => "I",
+        'ñ' => "n",
+        'Ñ' => "N",
+        'ò' | 'ó' | 'ô' | 'õ' | 'ö' | 'ø' => "o",
+        'Ò' | 'Ó' | 'Ô' | 'Õ' | 'Ö' | 'Ø' => "O",
+        'ù' | 'ú' | 'û' | 'ü' => "u",
+        'Ù' | 'Ú' | 'Û' | 'Ü' => "U",
+        'ý' | 'ÿ' => "y",
+        'Ý' => "Y",
+        'ß' => "ss",
+        _ => return None,
+    })
 }
 
 pub fn virtual_canvas(width: f32, height: f32, is_handheld: bool) -> (f32, f32) {
@@ -3189,6 +3259,36 @@ mod tests {
         assert!(matches!(app_gone.modal, Some(ModalState::UnpackError { .. })));
         assert!(fs_gone.removed_files.borrow().is_empty());
         assert_eq!(fs_gone.files.borrow().len(), 2);
+    }
+
+    #[test]
+    fn unpack_goes_next_to_the_package_folder_with_an_ascii_name() {
+        let mut g = preview_sample_library()[0].clone();
+        g.kind = GameKind::Switch2;
+        g.title = String::from("Pokémon Pokopia");
+
+        // In its own folder: next to it, named after the folder (2026-12-09: no "Pokémon Pokopia" folder was seen).
+        g.path = String::from("/games/switch2/Pok_mon Pokopia [NUP]/Pokopia [0400][Base].nup");
+        assert_eq!(unpack_target_dir("/games", &g), "/games/switch2/Pok_mon Pokopia [Unpacked]");
+        g.path = String::from("/games/switch2/Pokémon Pokopia [NUP]/p.nup");
+        assert_eq!(unpack_target_dir("/games/", &g), "/games/switch2/Pokemon Pokopia [Unpacked]");
+        g.kind = GameKind::Switch1;
+        g.path = String::from("/games/switch1/Celeste/Celeste.nsp");
+        assert_eq!(unpack_target_dir("/games", &g), "/games/switch1/Celeste [Unpacked]");
+        g.path = String::from("/games/switch1/Hades [0100535012974000]/h.nsz");
+        assert_eq!(unpack_target_dir("/games", &g), "/games/switch1/Hades [Unpacked]");
+
+        // Straight in a games folder: games root, by title, ASCII only.
+        g.kind = GameKind::Switch2;
+        g.path = String::from("/games/switch2/p.nup");
+        assert_eq!(unpack_target_dir("/games", &g), "/games/switch2/Pokemon Pokopia");
+        g.path = String::from("/games/p.nup");
+        g.title = String::from("ぽこ あ ポケモン: Test™");
+        assert_eq!(unpack_target_dir("/games", &g), "/games/switch2/__ _ ____  Test");
+        g.title = String::from("…");
+        assert_eq!(unpack_target_dir("/games", &g), "/games/switch2/_");
+        g.title = String::from("  ");
+        assert_eq!(unpack_target_dir("/games", &g), "/games/switch2/Game");
     }
 
     #[test]
