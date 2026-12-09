@@ -972,6 +972,7 @@ impl KansoApp {
 
         enum UnpackDoneAction {
             Success {
+                title: String,
                 unpacked_dir: String,
                 delete_source: bool,
                 source_paths: Vec<String>,
@@ -1011,6 +1012,7 @@ impl KansoApp {
                             target_dir.clone()
                         };
                         unpack_done_action = Some(UnpackDoneAction::Success {
+                            title: title.clone(),
                             unpacked_dir,
                             delete_source: *delete_source,
                             source_paths: source_paths.clone(),
@@ -1036,39 +1038,47 @@ impl KansoApp {
         if let Some(done) = unpack_done_action {
             match done {
                 UnpackDoneAction::Success {
+                    title,
                     unpacked_dir,
                     delete_source,
                     source_paths,
                 } => {
-                    let deleted_count = if delete_source {
-                        remove_redundant_packages(fs, &self.games_root, &source_paths)
-                    } else {
-                        0
-                    };
-                    let match_tid = self
-                        .games
-                        .get(self.selected)
-                        .map(|g| g.title_id)
-                        .unwrap_or(0);
+                    // The title id of the package, to find the game folder when its path differs.
+                    let package_tid = self.games.get(self.selected).map(|g| g.title_id).unwrap_or(0);
+                    let unpacked_tid = unpacked_title_id(fs, &unpacked_dir).unwrap_or(package_tid);
                     self.rescan(fs, self.sample_fallback);
-                    let new_idx = self
-                        .games
-                        .iter()
-                        .position(|g| g.path == unpacked_dir)
-                        .or_else(|| {
-                            if match_tid != 0 {
-                                self.games.iter().position(|g| g.title_id == match_tid)
+                    // The package is deleted only when the game list shows the unpacked game. Before, the
+                    // package was deleted first, and a game folder that the list did not show made "Play Now"
+                    // start the first game of the list (Pokopia started Mario Kart World, 2026-12-09).
+                    let found = find_unpacked_game(&self.games, &unpacked_dir, unpacked_tid);
+                    match found {
+                        Some(_) => {
+                            let deleted_count = if delete_source {
+                                remove_redundant_packages(fs, &self.games_root, &source_paths)
                             } else {
-                                None
+                                0
+                            };
+                            if deleted_count > 0 {
+                                self.rescan(fs, self.sample_fallback);
                             }
-                        })
-                        .unwrap_or(0);
-                    self.select_game(new_idx, true);
-                    self.modal = Some(ModalState::UnpackComplete {
-                        game_idx: self.selected,
-                        focused: 0,
-                        deleted_count,
-                    });
+                            let idx = find_unpacked_game(&self.games, &unpacked_dir, unpacked_tid).unwrap_or(0);
+                            self.select_game(idx, true);
+                            self.modal = Some(ModalState::UnpackComplete {
+                                game_idx: self.selected,
+                                focused: 0,
+                                deleted_count,
+                            });
+                        }
+                        None => {
+                            self.modal = Some(ModalState::UnpackError {
+                                title,
+                                error: format!(
+                                    "The unpack finished, but the game list does not show a game in \"{unpacked_dir}\". \
+                                     The package was kept."
+                                ),
+                            });
+                        }
+                    }
                 }
                 UnpackDoneAction::Failed { title, error } => {
                     self.modal = Some(ModalState::UnpackError { title, error });
@@ -2751,6 +2761,30 @@ pub fn virtual_canvas(width: f32, height: f32, is_handheld: bool) -> (f32, f32) 
     (base_h * aspect, base_h)
 }
 
+/// The `title_id=` of the `info.txt` in the unpacked game folder `dir`, when there is one.
+fn unpacked_title_id(fs: &dyn PlatformFs, dir: &str) -> Option<u64> {
+    let bytes = fs.read_file(&format!("{}/info.txt", dir.trim_end_matches('/')))?;
+    let text = core::str::from_utf8(&bytes).ok()?;
+    text.lines()
+        .find_map(|l| l.trim().strip_prefix("title_id="))
+        .and_then(|v| u64::from_str_radix(v.trim().trim_start_matches("0x"), 16).ok())
+        .filter(|&t| t != 0)
+}
+
+/// The index of the unpacked game in `games`: the entry at `dir`, else an unpacked entry (not a package that
+/// still needs unpacking) with title id `tid`. `None` when the list does not show it.
+fn find_unpacked_game(games: &[GameEntry], dir: &str, tid: u64) -> Option<usize> {
+    let dir = dir.trim_end_matches('/');
+    games.iter().position(|g| g.path.trim_end_matches('/') == dir).or_else(|| {
+        if tid == 0 {
+            return None;
+        }
+        games
+            .iter()
+            .position(|g| g.title_id == tid && g.status != GameStatus::NeedsExtract)
+    })
+}
+
 fn is_removable_source_dir(dir: &str, root: &str) -> bool {
     let root = root.trim_end_matches('/');
     if dir.is_empty()
@@ -2951,11 +2985,12 @@ mod tests {
             })
         ));
 
-        // Transition to Done -> UnpackComplete
+        // Done, but this file system has no game folder: an error, never another game's "Play Now".
+        // (The way to UnpackComplete is in successful_unpack_cleans_up_source_files_only_on_success.)
         sys.poll_state.set(2);
         input.events.clear();
         app.update(&input, &fs, &sys);
-        assert!(matches!(app.modal, Some(ModalState::UnpackComplete { .. })));
+        assert!(matches!(app.modal, Some(ModalState::UnpackError { .. })));
 
         // Failed case -> UnpackError
         app.modal = None;
@@ -2991,8 +3026,12 @@ mod tests {
                         String::from("/games/switch1/TestPkg/upd.nsz"),
                     ]),
                     dirs: RefCell::new(alloc::vec![
+                        String::from("/games"),
                         String::from("/games/switch1"),
                         String::from("/games/switch1/TestPkg"),
+                        // The game folder the unpack made (DummySys reports this out_dir).
+                        String::from("/games/switch1/Octopath Traveler"),
+                        String::from("/games/switch1/Octopath Traveler/exefs"),
                     ]),
                     removed_files: RefCell::new(Vec::new()),
                     removed_dirs: RefCell::new(Vec::new()),
@@ -3119,6 +3158,59 @@ mod tests {
             &[String::from("/games/switch1/TestPkg")]
         );
         assert!(fs_ok.is_dir("/games/switch1"));
+        // "Play Now" starts the unpacked game, not the first game of the list.
+        let ModalState::UnpackComplete { game_idx, .. } = app_ok.modal.clone().expect("modal") else {
+            panic!("no UnpackComplete");
+        };
+        assert_eq!(app_ok.games[game_idx].path, "/games/switch1/Octopath Traveler");
+
+        // Case 3: Done, but the game list does not show the unpacked game. Before 2026-12-09 the source was
+        // deleted and "Play Now" started the first game of the list (Pokopia started Mario Kart World).
+        let fs_gone = CleanupFs::new();
+        fs_gone.dirs.borrow_mut().retain(|d| !d.contains("Octopath"));
+        let sys_gone = DummySys::new();
+        let mut app_gone = KansoApp::new(&fs_gone, &sys_gone, true);
+        app_gone.modal = Some(ModalState::UnpackProgress {
+            game_idx: 0,
+            title: String::from("Test Game"),
+            target_dir: String::from("/games/switch1/Test Game"),
+            delete_source: true,
+            source_paths: alloc::vec![
+                String::from("/games/switch1/TestPkg/base.nsz"),
+                String::from("/games/switch1/TestPkg/upd.nsz"),
+            ],
+            bytes_done: 100,
+            bytes_total: 100,
+            phase: String::from("Complete"),
+            cancelling: false,
+        });
+        sys_gone.poll_state.set(2);
+        app_gone.update(&FrameInput::default(), &fs_gone, &sys_gone);
+        assert!(matches!(app_gone.modal, Some(ModalState::UnpackError { .. })));
+        assert!(fs_gone.removed_files.borrow().is_empty());
+        assert_eq!(fs_gone.files.borrow().len(), 2);
+    }
+
+    #[test]
+    fn find_unpacked_game_takes_the_folder_or_an_unpacked_entry_with_the_title_id() {
+        let mut folder = preview_sample_library()[0].clone();
+        folder.path = String::from("/games/switch2/Pokopia");
+        folder.title_id = 0x0400_0000_1234_0000;
+        folder.status = GameStatus::Ready;
+        let mut package = folder.clone();
+        package.path = String::from("/games/switch2/Pokopia [NUP]/p.nup");
+        package.status = GameStatus::NeedsExtract;
+        let mut other = folder.clone();
+        other.path = String::from("/games/Mario Kart World");
+        other.title_id = 0x0400_c3f0_0006_e000;
+
+        let games = alloc::vec![other.clone(), package.clone(), folder.clone()];
+        assert_eq!(find_unpacked_game(&games, "/games/switch2/Pokopia/", 0), Some(2));
+        assert_eq!(find_unpacked_game(&games, "/games/switch2/Elsewhere", folder.title_id), Some(2));
+        // Only the package has the title id: not found (Play Now would open the unpack prompt again).
+        let games = alloc::vec![other, package];
+        assert_eq!(find_unpacked_game(&games, "/games/switch2/Pokopia", 0x0400_0000_1234_0000), None);
+        assert_eq!(find_unpacked_game(&games, "/games/switch2/Pokopia", 0), None);
     }
 
     #[test]
