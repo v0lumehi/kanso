@@ -2,6 +2,9 @@ use kanso_abi::{OvkFormatInfo, OvkLevelGeom, OvkTexDesc, OvkTexLayout};
 
 use crate::format::nvn_format_info;
 
+mod linear;
+pub use linear::{is_cpu_written_linear, linear_level_geom_layer, linear_row_texels, storage_sum};
+
 pub const TEX_FLAG_LINEAR: i32 = 0x10;
 pub const TEX_FLAG_SPARSE: i32 = 0x20;
 pub const TEX_FLAG_LINEAR_RT: i32 = 0x40;

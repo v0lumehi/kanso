@@ -851,6 +851,7 @@ unsafe extern "C" fn ovk_nvnTexFlushTexels(
     crate::trace!(Channel::Texture, "flush key=0x{:x} known={}", tex_obj as usize, !t.is_null());
     if !t.is_null() {
         (*t).content_dirty = true;
+        (*t).dirty_by = crate::ovk_vk::upload_stats::Reason::FlushTexels as u8;
     }
 }
 

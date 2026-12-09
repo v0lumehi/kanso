@@ -13,7 +13,7 @@ use kanso_nvn::bands::{
     band_budget, band_len, band_texel_rows, deswizzle_band_tegra, level_bands, linear_band_range, needs_bands,
 };
 use kanso_nvn::format::{nvn_format_info, nvn_swizzle_to_vk};
-use kanso_nvn::layout::{level_swizzled_bytes, tex_level_geom_layer};
+use kanso_nvn::layout::{level_swizzled_bytes, linear_level_geom_layer, linear_row_texels, tex_level_geom_layer};
 use kanso_nvn::swizzle::deswizzle_level_tegra;
 use kanso_nvn::vspace::with_global_vspace;
 use kanso_vk::pass::{plan_tex_slot_view, texture_storage_ok};
@@ -1116,14 +1116,38 @@ unsafe fn storage_summary(addr: u64) -> (usize, usize, usize, u32) {
     (bytes.len(), zeros, ones, hash)
 }
 
+/// Names a texture as the source of the uploads until it is dropped (`upload_stats`).
+struct UploadSourceGuard;
+
+impl UploadSourceGuard {
+    fn texture(reason: u8, key: u64) -> Self {
+        crate::ovk_vk::upload_stats::STATS.set(crate::ovk_vk::upload_stats::Source::Texture, reason, key);
+        Self
+    }
+}
+
+impl Drop for UploadSourceGuard {
+    fn drop(&mut self) {
+        crate::ovk_vk::upload_stats::STATS.clear_source();
+    }
+}
+
 pub(crate) unsafe fn upload_from_pool_locked(sc: &mut OvkSubmitCtx, t: *mut OunceTexture) {
-    if t.is_null() || !(*t).content_dirty || (*t).pool.is_null() || !(*(*t).pool).in_use {
+    if t.is_null() || (*t).pool.is_null() || !(*(*t).pool).in_use {
+        return;
+    }
+    let frame = crate::ovk_vk::present::present_count();
+    crate::ovk_vk::cpu_linear::mark_if_cpu_changed_locked(t, frame);
+    if !(*t).content_dirty {
         return;
     }
     let tex = &mut *t;
     if !ensure_texture_locked(t) {
         return;
     }
+    let _source = UploadSourceGuard::texture(tex.dirty_by, tex.key_obj);
+    tex.dirty_by = 0;
+    crate::ovk_vk::cpu_linear::note_upload_locked(t, frame);
     let desc = tex.to_desc();
     let pool_gpu = (*tex.pool).gpu_base;
     let base_addr = pool_gpu.wrapping_add(tex.pool_offset as u64);
@@ -1215,12 +1239,24 @@ pub(crate) unsafe fn upload_from_pool_locked(sc: &mut OvkSubmitCtx, t: *mut Ounc
         let mut scratch = alloc::vec::Vec::new();
         for mip in 0..mips {
             for lay in 0..layers {
-                let Some(geom) = tex_level_geom_layer(&desc, mip, lay) else {
+                // A linear texture (the glyph cache of `nn::font`) has rows `stride` bytes apart; the copy reads
+                // them with that pitch and tells Vulkan the row length in texels.
+                let geom = if is_linear {
+                    linear_level_geom_layer(&desc, mip, lay)
+                } else {
+                    tex_level_geom_layer(&desc, mip, lay)
+                };
+                let Some(geom) = geom else {
                     miss = ("no geometry for the level", 0, 0);
                     continue;
                 };
                 let addr = base_addr.wrapping_add(geom.base_offset as u64);
-                let pitch = geom.row_bytes.max(1) as usize;
+                let pitch = if is_linear { geom.laid_out_row_bytes.max(1) } else { geom.row_bytes.max(1) } as usize;
+                let row_texels = if is_linear { linear_row_texels(&desc, &geom) } else { Some(0) };
+                let Some(row_texels) = row_texels else {
+                    miss = ("the stride of the linear texture is no whole number of texels", pitch, 0);
+                    continue;
+                };
                 let level_slices = geom.slices.max(1) as usize;
                 let lin_bytes =
                     geom.linear_bytes.max(pitch.saturating_mul(geom.rows.max(1) as usize).saturating_mul(level_slices));
@@ -1291,7 +1327,7 @@ pub(crate) unsafe fn upload_from_pool_locked(sc: &mut OvkSubmitCtx, t: *mut Ounc
                         let (first_row, rows) = band_texel_rows(&band, block_h, (vk_h >> mip).max(1));
                         let bic = VkBufferImageCopy {
                             bufferOffset: off as u64,
-                            bufferRowLength: 0,
+                            bufferRowLength: row_texels,
                             bufferImageHeight: 0,
                             imageSubresource: VkImageSubresourceLayers {
                                 aspectMask: if tex.is_depth {
@@ -1354,7 +1390,7 @@ pub(crate) unsafe fn upload_from_pool_locked(sc: &mut OvkSubmitCtx, t: *mut Ounc
                         if ok {
                             let bic = VkBufferImageCopy {
                                 bufferOffset: off as u64,
-                                bufferRowLength: 0,
+                                bufferRowLength: row_texels,
                                 bufferImageHeight: 0,
                                 imageSubresource: VkImageSubresourceLayers {
                                     aspectMask: if tex.is_depth {

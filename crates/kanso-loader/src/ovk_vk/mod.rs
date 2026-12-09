@@ -3,6 +3,7 @@
 pub mod clip_probe;
 pub mod cmd_capture;
 pub mod core;
+pub mod cpu_linear;
 pub mod depth_bounds;
 pub mod diag_frame;
 pub mod draw;
@@ -24,6 +25,7 @@ pub mod tensor;
 pub mod tex;
 pub mod toast;
 pub mod trace;
+pub mod upload_stats;
 pub mod upscale;
 
 /// # Safety

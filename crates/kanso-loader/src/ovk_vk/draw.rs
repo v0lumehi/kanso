@@ -650,6 +650,7 @@ unsafe fn sync_pool_textures_for_draw_locked(
             {
                 continue;
             }
+            crate::ovk_vk::cpu_linear::mark_if_cpu_changed_locked(stex, crate::ovk_vk::present::present_count());
             if let Some(target_lay) =
                 tex_sync_target_layout((*stex).content_dirty, (*stex).vk_created, (*stex).vk_layout, b.kind)
             {

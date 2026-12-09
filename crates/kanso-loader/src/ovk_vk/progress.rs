@@ -129,6 +129,7 @@ pub fn batch_end() -> u64 {
 #[inline]
 pub fn uploaded(bytes: usize) {
     UPLOAD_BYTES.fetch_add(bytes as u64, Ordering::Relaxed);
+    crate::ovk_vk::upload_stats::STATS.add(bytes as u64);
 }
 
 /// The size of the program table, seen at a lookup.

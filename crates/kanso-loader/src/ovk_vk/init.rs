@@ -708,6 +708,20 @@ unsafe fn apply_mesa_log_locked() {
     setenv(c"MESA_LOG_LEVEL".as_ptr(), c"info".as_ptr(), 1);
 }
 
+/// The size limit of the driver's shader cache on the card (`MESA_SHADER_CACHE_MAX_SIZE`, Mesa's notation).
+///
+/// The driver build sets 256M (`shader-cache-max-size`). The cache is one file per driver build for all games;
+/// once it reaches the limit the driver stores no new shader and says "is full", with free space on the card
+/// (Super Smash Bros. Ultimate alone compiles about 7800 programs, run 2026-12-09-ssbu21). A game then compiles
+/// its shaders again at each start. 2 GiB stays below the 4 GiB file limit of FAT32 cards.
+pub(crate) const SHADER_CACHE_MAX_SIZE: &core::ffi::CStr = c"2G";
+
+/// Sets the size limit of the driver's shader cache ([`SHADER_CACHE_MAX_SIZE`]). Must run before
+/// `vkCreateInstance`. Caller holds the SHIM lock.
+pub(crate) unsafe fn apply_shader_cache_size_locked() {
+    setenv(c"MESA_SHADER_CACHE_MAX_SIZE".as_ptr(), SHADER_CACHE_MAX_SIZE.as_ptr(), 1);
+}
+
 /// Flag files for Mesa's own on-disk shader cache (default: untouched, Mesa decides):
 /// `sdmc:/kanso/mesa_cache_off` sets `MESA_SHADER_CACHE_DISABLE=true`;
 /// `sdmc:/kanso/mesa_cache_title` sets `MESA_SHADER_CACHE_DIR=sdmc:/kanso/<tid>/mesa_cache`.
@@ -855,6 +869,7 @@ pub(crate) unsafe fn ensure_nvn_device() -> bool {
     }
     crate::splash::close();
     apply_mesa_log_locked();
+    apply_shader_cache_size_locked();
     apply_mesa_cache_flags_locked();
     apply_nvk_debug_flag_locked();
 
@@ -1160,4 +1175,25 @@ pub(crate) unsafe fn shutdown() {
     }
     kanso_shims_tls_exit(guard);
     let _ = VK_FENCE_CREATE_SIGNALED_BIT;
+}
+
+#[cfg(test)]
+mod shader_cache_tests {
+    /// The bytes Mesa reads from a `MESA_SHADER_CACHE_MAX_SIZE` value: a number with K, M or G (no suffix: G).
+    fn mesa_size_bytes(v: &str) -> u64 {
+        let digits = v.bytes().take_while(u8::is_ascii_digit).count();
+        let n: u64 = v[..digits].parse().unwrap_or(0);
+        match v.as_bytes().get(digits) {
+            Some(b'K' | b'k') => n << 10,
+            Some(b'M' | b'm') => n << 20,
+            _ => n << 30,
+        }
+    }
+
+    #[test]
+    fn the_shader_cache_may_grow_past_the_256_mib_of_the_driver_build() {
+        let limit = mesa_size_bytes(super::SHADER_CACHE_MAX_SIZE.to_str().unwrap_or(""));
+        assert!(limit > mesa_size_bytes("256M"), "Smash Ultimate filled 256 MiB");
+        assert!(limit < 4 << 30, "a FAT32 card holds no file of 4 GiB");
+    }
 }

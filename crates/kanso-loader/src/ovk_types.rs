@@ -101,6 +101,13 @@ pub struct OunceTexture {
     pub vk_created: bool,
     pub vk_storage_ok: bool,
     pub content_dirty: bool,
+    /// Why `content_dirty` was set last (`ovk_vk::upload_stats::Reason`), for the upload measurement.
+    pub dirty_by: u8,
+    /// For a linear texture that the CPU writes: the sums of the parts of its storage at its last upload, the
+    /// part checked next and the frame of the last check (`ovk_vk::cpu_linear`).
+    pub cpu_sums: Option<[u64; crate::ovk_vk::cpu_linear::PARTS]>,
+    pub cpu_sum_next: u8,
+    pub cpu_sum_frame: Option<u32>,
     pub is_swapchain_target: bool,
     /// Dynamic 3D slice views keyed by `(mip, z)` for per-slice 3D LUT rendering.
     pub slice_views: Vec<(u32, u32, VkImageView)>,
@@ -169,6 +176,10 @@ impl Default for OunceTexture {
             vk_created: false,
             vk_storage_ok: false,
             content_dirty: false,
+            dirty_by: 0,
+            cpu_sums: None,
+            cpu_sum_next: 0,
+            cpu_sum_frame: None,
             is_swapchain_target: false,
             slice_views: Vec::new(),
         }

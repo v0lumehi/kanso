@@ -141,6 +141,7 @@ pub(crate) unsafe fn vwatch_step_now() -> usize {
         let t_vend = t_vstart.saturating_add(t_sz);
         if changed.iter().any(|&(vp, cs, ce)| vp == tp && cs < t_vend && ce > t_vstart) {
             t.content_dirty = true;
+            t.dirty_by = crate::ovk_vk::upload_stats::Reason::Watch as u8;
             dirtied += 1;
         }
     }
@@ -619,6 +620,7 @@ unsafe extern "C" fn ovk_nvnPoolFlush(pool_obj: *const c_void, off: i64, sz: isi
                 let t_end = t_start.saturating_add(t_sz);
                 if f_start < t_end && f_end > t_start {
                     t.content_dirty = true;
+                    t.dirty_by = crate::ovk_vk::upload_stats::Reason::PoolFlush as u8;
                     if dirtied == 0 {
                         first_key = t.key_obj;
                     }
@@ -711,6 +713,7 @@ unsafe extern "C" fn ovk_nvnPoolMapVirtual(virt_pool: *mut c_void, n_reqs: i32, 
     for t in tbl.textures.iter_mut() {
         if t.in_use && core::ptr::eq(t.pool, vp) {
             t.content_dirty = true;
+            t.dirty_by = crate::ovk_vk::upload_stats::Reason::MapVirtual as u8;
         }
     }
     1

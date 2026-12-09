@@ -65,7 +65,20 @@ fn font(font_type: u32) -> (usize, usize) {
         g.service_rc = Some(rc);
         g.fonts[i] = Some(f);
     }
-    log_rust(format_args!("[pl] shared font {font_type}: rc=0x{got:x} address=0x{:x} size=0x{:x}", f.0, f.1));
+    // The first and last bytes tell a plain TrueType font (00 01 00 00, "OTTO", "ttcf") from an encrypted
+    // or wrapped one.
+    let (head, tail) = if f.1 >= 16 {
+        unsafe {
+            let p = f.0 as *const [u8; 16];
+            (core::ptr::read_unaligned(p), core::ptr::read_unaligned((f.0 + f.1 - 16) as *const [u8; 16]))
+        }
+    } else {
+        ([0; 16], [0; 16])
+    };
+    log_rust(format_args!(
+        "[pl] shared font {font_type}: rc=0x{got:x} address=0x{:x} size=0x{:x} head={head:02x?} tail={tail:02x?}",
+        f.0, f.1
+    ));
     unsafe { kanso_shims_tls_exit(guard) };
     f
 }

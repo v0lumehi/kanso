@@ -54,8 +54,9 @@ fn bmp_layout(fmt: VkFormat) -> Option<bool> {
 }
 
 /// Which picture present number `present` gives: `None` for no picture, 0 for one picture, `k` for the
-/// picture `k` of a series. Reads the flag file each 60 presents. The shim lock is held.
-unsafe fn wanted_locked(present: u32) -> Option<u32> {
+/// picture `k` of a series. Reads the flag file each 60 presents. The shim lock is held. The NVN present
+/// (`present.rs`) asks here too.
+pub(crate) unsafe fn wanted_locked(present: u32) -> Option<u32> {
     if crate::autotest::take_capture_request() {
         return Some(0);
     }

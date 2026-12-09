@@ -379,13 +379,12 @@ pub(crate) unsafe fn present_frame(win: *mut OunceWindow, tex_idx: i32) {
         };
 
     let mut cap_info = None;
+    // 0: `frame.bmp`; k: picture k of a series (`frame_<k>.bmp`), as for a Vulkan title.
+    let mut cap_series = 0u32;
     if !cap_disabled && can_cap {
         // Test mode asks through an atomic (its deadline thread does no file I/O).
-        let asked = crate::autotest::take_capture_request();
-        if asked || (next_frame.is_multiple_of(60) && file_exists(b"sdmc:/kanso/capture_frame\0")) {
-            if !asked {
-                let _ = unlink(c"sdmc:/kanso/capture_frame".as_ptr());
-            }
+        if let Some(series) = crate::ovk_vk::pass_capture::wanted_locked(next_frame) {
+            cap_series = series;
             cap_info = ensure_cap_buffer_locked((phys_w as usize) * (phys_h as usize) * 4);
         }
     }
@@ -574,13 +573,19 @@ pub(crate) unsafe fn present_frame(win: *mut OunceWindow, tex_idx: i32) {
     }
 
     let mut cap_saved = false;
+    let mut cap_name = alloc::string::String::new();
     if did_cap && sub_rc == VK_SUCCESS {
         if let Some((cap_ptr, _)) = cap_info {
             if vkWaitForFences(dev, 1, &pfence, VK_TRUE, 1_000_000_000) == VK_SUCCESS {
                 use crate::shims::run_logs;
+                cap_name = if cap_series == 0 {
+                    alloc::format!("{}\0", run_logs::path(run_logs::FRAME).as_str())
+                } else {
+                    alloc::format!("{}\0", run_logs::path(&alloc::format!("frame_{cap_series}.bmp")).as_str())
+                };
                 cap_saved = write_bmp24_locked(
                     run_logs::path("frame.tmp").as_bytes_with_nul(),
-                    run_logs::path(run_logs::FRAME).as_bytes_with_nul(),
+                    cap_name.as_bytes(),
                     cap_ptr,
                     src_w,
                     src_h,
@@ -602,7 +607,7 @@ pub(crate) unsafe fn present_frame(win: *mut OunceWindow, tex_idx: i32) {
         log_rust(format_args!(
             "[ouncevk] captured frame #{} -> {} ({}x{})",
             hb_count,
-            crate::shims::run_logs::path(crate::shims::run_logs::FRAME).as_str(),
+            cap_name.trim_end_matches('\0'),
             src_w,
             src_h
         ));
@@ -731,6 +736,7 @@ pub(crate) unsafe fn present_frame(win: *mut OunceWindow, tex_idx: i32) {
                 "[ouncevk] perf: fps={:.1} frames={} dt_max={:.1}ms exec={:.2}ms pres={:.2}ms acq={:.2}ms total={}",
                 fps, n, max_ms, ex_ms, pr_ms, aq_ms, hb_count
             ));
+            crate::ovk_vk::upload_stats::STATS.report_and_reset(&mut |a| log_rust(a));
         }
     }
 }

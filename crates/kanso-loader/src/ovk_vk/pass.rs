@@ -56,6 +56,7 @@ unsafe extern "C" fn pass_vkCreateInstance(
     let mesa_log = crate::shims::run_logs::path(crate::shims::run_logs::MESA_LOG);
     setenv(c"MESA_LOG_FILE".as_ptr(), mesa_log.as_ptr(), 1);
     setenv(c"MESA_LOG_LEVEL".as_ptr(), c"info".as_ptr(), 1);
+    crate::ovk_vk::init::apply_shader_cache_size_locked();
 
     let mut ecnt = 0u32;
     vkEnumerateInstanceExtensionProperties(null(), &mut ecnt, null_mut());

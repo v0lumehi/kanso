@@ -1061,7 +1061,9 @@ pub(crate) unsafe fn upload_slice_cached_locked(
     if let Some(off) = WORK_STATE.lock().slices.get(gpu_addr, copy_sz, align) {
         return Some(off);
     }
-    let off = alloc_upload_sc_locked(sc, copy_sz, align, src)?;
+    let off = crate::ovk_vk::upload_stats::with_source(crate::ovk_vk::upload_stats::Source::Slice, 0, 0, || {
+        alloc_upload_sc_locked(sc, copy_sz, align, src)
+    })?;
     WORK_STATE.lock().slices.insert(gpu_addr, copy_sz, off);
     Some(off)
 }
