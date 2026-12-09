@@ -582,6 +582,7 @@ unsafe extern "C" fn shim_ro_Initialize() -> u32 {
     }
     let guard = kanso_shims_tls_enter();
     let rc = ldrRoInitialize();
+    log_rust_locked(format_args!("nn::ro::Initialize -> ldrRoInitialize rc=0x{rc:x}"));
     kanso_shims_tls_exit(guard);
     if r_failed(rc) {
         RO_INITED.store(false, Ordering::Release);
@@ -600,6 +601,7 @@ unsafe extern "C" fn shim_ro_LoadNrr(_reg: *mut c_void, _nrr: *const c_void) -> 
     RES_OK
 }
 unsafe extern "C" fn shim_ro_RegisterModuleInfo(_reg: *mut c_void, _nrr: *const c_void) -> u32 {
+    log_rust(format_args!("nn::ro::RegisterModuleInfo (accepted, not checked)"));
     RES_OK
 }
 unsafe extern "C" fn shim_ro_UnloadNrr(_reg: *mut c_void) {}
@@ -610,9 +612,11 @@ unsafe extern "C" fn shim_ro_GetBufferSize(out_sz: *mut usize, nro_image: *const
     }
     let hdr = &*(nro_image as *const u8).add(0x10).cast::<NroHeader>();
     if hdr.magic != NROHEADER_MAGIC {
+        log_rust(format_args!("nn::ro::GetBufferSize: no NRO header at 0x{:x}", nro_image as usize));
         return RES_RO_INVALID_ARG;
     }
     *out_sz = ((hdr.bss_size as usize) + 0xFFF) & !0xFFF;
+    log_rust(format_args!("nn::ro::GetBufferSize -> 0x{:x}", *out_sz));
     RES_OK
 }
 
@@ -628,6 +632,15 @@ unsafe extern "C" fn shim_ro_LoadModuleEx(
         return RES_RO_INVALID_ARG;
     }
     let hdr = &*(nro_image as *const u8).add(0x10).cast::<NroHeader>();
+    log_rust(format_args!(
+        "nn::ro::LoadModule: image=0x{:x} magic=0x{:x} size=0x{:x} bss=0x{:x} buf=0x{:x}+0x{:x}",
+        nro_image as usize,
+        hdr.magic,
+        hdr.size,
+        hdr.bss_size,
+        bss_buf as usize,
+        bss_sz
+    ));
     if hdr.magic != NROHEADER_MAGIC || hdr.size < 0x80 {
         return RES_RO_INVALID_ARG;
     }
@@ -635,6 +648,7 @@ unsafe extern "C" fn shim_ro_LoadModuleEx(
     let nro_size = ((hdr.size as usize) + 0xFFF) & !0xFFF;
     let need_bss = ((hdr.bss_size as usize) + 0xFFF) & !0xFFF;
     if !bss_buf.is_null() && bss_sz < need_bss {
+        log_rust(format_args!("nn::ro::LoadModule: the bss buffer is too small"));
         return RES_RO_INVALID_ARG;
     }
 
@@ -648,6 +662,7 @@ unsafe extern "C" fn shim_ro_LoadModuleEx(
 
     let nro_host = aligned_alloc(0x1000, nro_size) as *mut u8;
     if nro_host.is_null() {
+        log_rust_locked(format_args!("nn::ro::LoadModule: no host memory for 0x{nro_size:x} bytes"));
         kanso_shims_tls_exit(guard);
         return RES_RO_LOAD_FAILED;
     }
@@ -670,6 +685,7 @@ unsafe extern "C" fn shim_ro_LoadModuleEx(
     };
 
     let mut mapped_addr = 0u64;
+    log_rust_locked(format_args!("nn::ro::LoadModule: ldrRoLoadNro: calling"));
     let rc = ldrRoLoadNro(
         &mut mapped_addr,
         nro_host as u64,
@@ -677,6 +693,7 @@ unsafe extern "C" fn shim_ro_LoadModuleEx(
         own_bss as u64,
         need_bss as u64,
     );
+    log_rust_locked(format_args!("nn::ro::LoadModule: ldrRoLoadNro rc=0x{rc:x} at 0x{mapped_addr:x}"));
     if r_failed(rc) || mapped_addr == 0 {
         if !own_bss.is_null() {
             free(own_bss as *mut c_void);
@@ -690,9 +707,14 @@ unsafe extern "C" fn shim_ro_LoadModuleEx(
     let sym_ok = active_linker_with_mut(|linker| {
         if let Ok(m) = ElfModule::parse("nn_ro", mapped_addr as usize, span) {
             linker.add_module(m);
-            let _ = linker.apply_relocations_with_progress(&mut |_, _, _, _| {});
+            let r = linker.link_added_module(linker.modules().len() - 1);
+            log_rust(format_args!(
+                "nn::ro::LoadModule: linked: relocs={} shims={} unresolved={} sample={:?}",
+                r.relocs_applied, r.shims_bound, r.unresolved_count, r.unresolved_sample
+            ));
             true
         } else {
+            log_rust(format_args!("nn::ro::LoadModule: no MOD0/dynamic section at 0x{mapped_addr:x}"));
             false
         }
     })

@@ -18,6 +18,16 @@ const R_AARCH64_TLS_TPREL64: u32 = 1030;
 const STB_GLOBAL: u8 = 1;
 const STB_WEAK: u8 = 2;
 
+/// Which relocations one pass over the modules applies.
+#[derive(Clone, Copy)]
+enum Pass {
+    /// Every relocation of every module: the link at boot.
+    All,
+    /// Every relocation of the module at this index (just added), and in the other modules only the
+    /// symbol references that now resolve into it.
+    Added(usize),
+}
+
 #[derive(Clone, Debug)]
 pub struct LinkReport {
     pub modules_linked: usize,
@@ -632,6 +642,27 @@ impl Linker {
         &self,
         on_progress: &mut impl FnMut(&str, usize, usize, usize),
     ) -> LinkReport {
+        self.relocate(Pass::All, on_progress)
+    }
+
+    /// Links the module at `idx`, added after the boot link (`nn::ro::LoadModule`): all of its own
+    /// relocations, and in the modules linked before only the symbol references that now resolve into it.
+    /// The earlier modules are not relocated again: `DT_RELR` adds the base to the word in place, so a second
+    /// pass breaks every such pointer, and `DT_RELA` would reset words the running game has changed. Tears
+    /// of the Kingdom died at its first `LoadModule` when the whole link ran again (run 2026-12-09-totk16).
+    ///
+    /// # Safety
+    /// Every relocation target of the module at `idx`, and every symbol reference target in the other
+    /// modules, must be mapped `RW-`.
+    pub unsafe fn link_added_module(&self, idx: usize) -> LinkReport {
+        self.relocate(Pass::Added(idx), &mut |_, _, _, _| {})
+    }
+
+    unsafe fn relocate(
+        &self,
+        pass: Pass,
+        on_progress: &mut impl FnMut(&str, usize, usize, usize),
+    ) -> LinkReport {
         let mut report = LinkReport {
             modules_linked: self.modules.len(),
             relocs_applied: 0,
@@ -648,9 +679,17 @@ impl Linker {
         for (mod_idx, m) in self.modules.iter().enumerate() {
             on_progress(&m.name, mod_idx + 1, mod_total, report.relocs_applied);
             let mem = core::slice::from_raw_parts(m.game_base as *const u8, m.mem_span);
+            let (full, bind_to) = match pass {
+                Pass::All => (true, None),
+                Pass::Added(i) if i == mod_idx => (true, None),
+                Pass::Added(i) => match self.modules.get(i) {
+                    Some(n) => (false, Some((n.game_base, n.game_base + n.mem_span))),
+                    None => continue,
+                },
+            };
 
             // 1. RELR compact relative relocations
-            if m.relr != 0 && m.relrsz != 0 && m.relr < mem.len() {
+            if full && m.relr != 0 && m.relrsz != 0 && m.relr < mem.len() {
                 let end = m.relr.saturating_add(m.relrsz).min(mem.len());
                 let mut p = m.relr;
                 let mut where_off = 0usize;
@@ -699,7 +738,7 @@ impl Linker {
                     match r_type {
                         R_AARCH64_NONE => {}
                         R_AARCH64_RELATIVE => {
-                            if r_offset + 8 <= m.mem_span {
+                            if full && r_offset + 8 <= m.mem_span {
                                 let val = (m.game_base as i64).wrapping_add(r_addend) as u64;
                                 core::ptr::write_unaligned(
                                     (m.game_base + r_offset) as *mut u64,
@@ -732,8 +771,10 @@ impl Linker {
                                     } else if (st_info >> 4) == STB_WEAK {
                                         Some((0, false))
                                     } else {
-                                        report.unresolved_count += 1;
-                                        if report.unresolved_sample.len() < 16 {
+                                        if full {
+                                            report.unresolved_count += 1;
+                                        }
+                                        if full && report.unresolved_sample.len() < 16 {
                                             report
                                                 .unresolved_sample
                                                 .push(format!("{}:{}", m.name, name));
@@ -754,6 +795,11 @@ impl Linker {
                                 None
                             };
 
+                            let resolved = match bind_to {
+                                None => resolved,
+                                Some((lo, hi)) => resolved
+                                    .filter(|&(a, shim)| !shim && a >= lo && a < hi),
+                            };
                             if let Some((sym_addr, is_shim)) = resolved {
                                 let val = (sym_addr as i64).wrapping_add(r_addend) as u64;
                                 core::ptr::write_unaligned(
@@ -767,7 +813,9 @@ impl Linker {
                             }
                         }
                         R_AARCH64_TLS_TPREL64 => {
-                            report.tls_relocs += 1;
+                            if full {
+                                report.tls_relocs += 1;
+                            }
                         }
                         _ => {}
                     }
@@ -1077,6 +1125,41 @@ mod tests {
             linker.find_module_symbol("_ZN2nn2fs8MountRomEPKcPvm"),
             Some(sdk_base + 0x900)
         );
+    }
+
+    #[test]
+    fn a_module_added_later_does_not_relocate_the_earlier_modules_again() {
+        // Run 2026-12-09-totk16: Tears of the Kingdom died at its first nn::ro::LoadModule, when the whole
+        // link ran again and added the base a second time to every DT_RELR word of main.
+        let mut main = build_dyn_module_bytes("nnMain", Some("porter_instance"));
+        // DT_RELR at 0xC00: one address entry, the word at 0xB40 (holding offset 0x40).
+        main[0xC00..0xC08].copy_from_slice(&0xB40u64.to_le_bytes());
+        main[0xB40..0xB48].copy_from_slice(&0x40u64.to_le_bytes());
+        let extra = [(36i64, 0xC00u64), (35, 8), (0, 0)];
+        for (i, (t, v)) in extra.iter().enumerate() {
+            let o = 0x120 + (6 + i) * 16;
+            main[o..o + 8].copy_from_slice(&t.to_le_bytes());
+            main[o + 8..o + 16].copy_from_slice(&v.to_le_bytes());
+        }
+        let main_base = main.as_mut_ptr() as usize;
+        let mut linker = Linker::new();
+        linker.add_module(unsafe { ElfModule::parse("main", main_base, main.len()).unwrap() });
+        let boot = unsafe { linker.apply_relocations() };
+        assert_eq!(boot.unresolved_count, 1, "porter_instance comes with the later module");
+        assert_eq!(rd64(&main, 0xB40), main_base as u64 + 0x40);
+        // The running game changes a relocated word.
+        main[0xA00..0xA08].copy_from_slice(&0x1234u64.to_le_bytes());
+
+        let mut ro = build_dyn_module_bytes("porter_instance", None);
+        let ro_base = ro.as_mut_ptr() as usize;
+        linker.add_module(unsafe { ElfModule::parse("nn_ro", ro_base, ro.len()).unwrap() });
+        let report = unsafe { linker.link_added_module(1) };
+
+        assert_eq!(rd64(&main, 0xB40), main_base as u64 + 0x40, "DT_RELR applied twice");
+        assert_eq!(rd64(&main, 0xA00), 0x1234, "DT_RELA applied again");
+        assert_eq!(rd64(&main, 0xA08), ro_base as u64 + 0x900, "main's import binds to the new module");
+        assert_eq!(rd64(&ro, 0xA00), ro_base as u64 + 0x800, "the new module is relocated");
+        assert_eq!(report.unresolved_count, 0);
     }
 
     #[test]
