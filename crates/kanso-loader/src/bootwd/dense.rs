@@ -18,6 +18,12 @@
 //! The first line of the switch file can be a text (three characters or more): the phase then starts at the
 //! first line of `loader.log` that has this text, for a game that ends late in its start.
 //!
+//! The second line can be a text too: from the first line of `loader.log` after the start of the phase that has
+//! it, the watchdog does not sleep between two steps, and each line has all general registers. The slices are
+//! then only as long as one step takes to stop and read the threads. Pokémon Brilliant Diamond ended in every
+//! run a few slices after its render thread mapped 0x1040000 bytes for the second time (runs 2026-12-09-bdsp2 to
+//! bdsp8): a second line `x1=0x1040000` gives the last of those slices at full detail.
+//!
 //! The file has raw addresses only: to name them, the module table's lock is necessary, and the stopped
 //! thread can be the one that holds it. The `mapped ...` lines of `loader.log` give the module bases.
 
@@ -62,13 +68,19 @@ static LOADER_HI: AtomicU64 = AtomicU64::new(0);
 /// initialisers are done. Written once in [`arm_from_file`], before the watchdog thread exists.
 static mut TRIGGER: [u8; 64] = [0; 64];
 static TRIGGER_LEN: AtomicUsize = AtomicUsize::new(0);
+/// Text of a log line that starts the fine part of the phase, from the second line of the switch file. Written
+/// once in [`arm_from_file`], before the watchdog thread exists.
+static mut FINE_TRIGGER: [u8; 64] = [0; 64];
+static FINE_TRIGGER_LEN: AtomicUsize = AtomicUsize::new(0);
+/// Set by the log line with the fine trigger text: no sleep between steps, all registers in each line.
+static FINE: AtomicBool = AtomicBool::new(false);
 
-/// The part of the switch file that is a trigger text: the first line without the spaces around it. A file
-/// with less than three such characters (the usual `1`) has no trigger.
-fn trigger_text(file: &[u8]) -> &[u8] {
-    let line = file.split(|&b| b == b'\n' || b == b'\r').next().unwrap_or(b"");
+/// Line `index` of the switch file (0: the trigger of the phase, 1: the trigger of its fine part) without the
+/// spaces around it. A line with less than three such characters (the usual `1`) has no trigger.
+fn switch_line(file: &[u8], index: usize) -> &[u8] {
+    let line = file.split(|&b| b == b'\n').nth(index).unwrap_or(b"");
     let line = line.trim_ascii();
-    if line.len() < 3 {
+    if line.len() < 3 || line.len() > 64 {
         b""
     } else {
         line
@@ -93,13 +105,18 @@ pub fn note_game_code(base: u64, len: u64) {
 pub unsafe fn arm_from_file() {
     let fd = open(c"sdmc:/kanso/wd_dense".as_ptr(), O_RDONLY, 0u32);
     if fd >= 0 {
-        let mut text = [0u8; 64];
+        let mut text = [0u8; 160];
         let n = read(fd, text.as_mut_ptr().cast(), text.len()).max(0) as usize;
         close(fd);
-        let trig = trigger_text(&text[..n.min(text.len())]);
+        let file = &text[..n.min(text.len())];
+        let trig = switch_line(file, 0);
         let dst = &mut *core::ptr::addr_of_mut!(TRIGGER);
         dst[..trig.len()].copy_from_slice(trig);
         TRIGGER_LEN.store(trig.len(), Ordering::Release);
+        let fine = switch_line(file, 1);
+        let dst = &mut *core::ptr::addr_of_mut!(FINE_TRIGGER);
+        dst[..fine.len()].copy_from_slice(fine);
+        FINE_TRIGGER_LEN.store(fine.len(), Ordering::Release);
         let mut mi = MemoryInfo::default();
         let mut pi = 0u32;
         if svcQueryMemory(&mut mi, &mut pi, arm_from_file as *const () as usize as u64) == 0 {
@@ -111,6 +128,12 @@ pub unsafe fn arm_from_file() {
             if trig.is_empty() { "when the initialisers are done" } else { "at the log line with" },
             core::str::from_utf8(trig).unwrap_or("?")
         ));
+        if !fine.is_empty() {
+            log_rust(format_args!(
+                "[boot-wd] dense: no sleep and all registers from the log line with '{}'",
+                core::str::from_utf8(fine).unwrap_or("?")
+            ));
+        }
         // After the line above: it has the trigger text in it and must not start the phase.
         ARMED.store(true, Ordering::Release);
     }
@@ -125,10 +148,20 @@ pub fn go() {
 }
 
 /// Called for every line of the loader log. With a trigger text in the switch file, the line that has it
-/// starts the dense phase at the watchdog's next step.
+/// starts the dense phase at the watchdog's next step. After that, the line with the fine trigger text starts
+/// the fine part.
 #[inline]
 pub fn on_log_line(line: &[u8]) {
-    if !ARMED.load(Ordering::Relaxed) || GO.load(Ordering::Relaxed) {
+    if !ARMED.load(Ordering::Relaxed) || FINE.load(Ordering::Relaxed) {
+        return;
+    }
+    if GO.load(Ordering::Relaxed) {
+        let len = FINE_TRIGGER_LEN.load(Ordering::Acquire);
+        // SAFETY: the text is written once, before `ARMED` is set, and never changes after that.
+        let trig = unsafe { &(&(*core::ptr::addr_of!(FINE_TRIGGER)))[..len] };
+        if contains(line, trig) {
+            FINE.store(true, Ordering::Release);
+        }
         return;
     }
     let len = TRIGGER_LEN.load(Ordering::Acquire);
@@ -144,14 +177,15 @@ pub fn due() -> bool {
     ARMED.load(Ordering::Acquire) && GO.load(Ordering::Acquire) && !DONE.load(Ordering::Acquire)
 }
 
-/// One line for a sample. `us` is the time since the phase started.
+/// One line for a sample. `us` is the time since the phase started. With `all_regs`, x2 to x28 follow.
 fn sample_line(
-    out: &mut StackBuf<512>,
+    out: &mut StackBuf<LINE>,
     us: u64,
     thread: u32,
     ctx: &ThreadContext,
     frames: &[u64],
     tls: Option<[u64; 4]>,
+    all_regs: bool,
 ) {
     let _ = write!(
         out,
@@ -173,8 +207,18 @@ fn sample_line(
     if let Some(w) = tls {
         let _ = write!(out, " x8=0x{:x} tls1e0=[0x{:x} 0x{:x} 0x{:x} 0x{:x}]", ctx.x[8], w[0], w[1], w[2], w[3]);
     }
+    if all_regs {
+        let _ = out.write_str(" regs=[");
+        for (k, r) in ctx.x.iter().enumerate().skip(2) {
+            let _ = write!(out, "{}0x{r:x}", if k == 2 { "" } else { " " });
+        }
+        let _ = out.write_str("]");
+    }
     let _ = out.write_str("\n");
 }
+
+/// Room for one sample line: 12 frames and 27 registers in hexadecimal fit.
+const LINE: usize = 1536;
 
 /// The four words at TLS+0x1E0 of the game's main thread, if its TLS address is known.
 unsafe fn main_tls_words() -> Option<[u64; 4]> {
@@ -239,11 +283,10 @@ impl Sink {
 
 /// Runs the dense phase on all game threads (`main` is the game's main thread).
 ///
-/// Each step stops the thread, reads its position and lets it run for one slice. A line is written to the card
-/// (with a flush) while the thread is still stopped, when it is stopped in game code or in the loader's own
-/// code: the file then has every such position up to the last slice before the end. A thread that is stopped
-/// inside the host runtime can hold a lock of the file layer: it runs again first, and its line is written then.
-/// The thread runs without samples for the time of that write (about 1 ms).
+/// Each step stops every thread, reads its position and lets it run for one slice. The lines are written to
+/// the card (with a flush) while the threads are still stopped: the file then has every position up to the last
+/// slice before the end. Only with the host's `write` (when the own fs session cannot be made) does a thread
+/// that is stopped inside the host runtime run again first, as it can hold a lock of the file layer.
 ///
 /// # Safety
 /// Call from the watchdog thread only, with the handle of the game's main thread.
@@ -287,6 +330,7 @@ pub unsafe fn run(main: u32) {
     // The stack block the main thread's last sample was in: a sample outside it gets a line with its block.
     let (mut blk_lo, mut blk_hi) = (0u64, 0u64);
     let mut steps = 0u32;
+    let mut fine = false;
     for _ in 0..STEPS {
         steps += 1;
         let ms = (arm_get_system_tick() - t0) * 1000 / freq;
@@ -314,6 +358,10 @@ pub unsafe fn run(main: u32) {
             break;
         }
         let us = (arm_get_system_tick() - t0) * 1_000_000 / freq;
+        if !fine && FINE.load(Ordering::Acquire) {
+            fine = true;
+            let _ = writeln!(pending, "{us}us fine: no sleep from here, all registers");
+        }
         for i in 0..n {
             if !have[i] {
                 continue;
@@ -344,9 +392,9 @@ pub unsafe fn run(main: u32) {
             }
             let mut frames = [0u64; 12];
             let k = frame_chain(ctx, &mut frames);
-            let mut line = StackBuf::<512>::new();
+            let mut line = StackBuf::<LINE>::new();
             let tls = if h == main { main_tls_words() } else { None };
-            sample_line(&mut line, us, h, ctx, &frames[..k], tls);
+            sample_line(&mut line, us, h, ctx, &frames[..k], tls, fine);
             pending.push_bytes(line.as_bytes());
             written += 1;
         }
@@ -364,7 +412,9 @@ pub unsafe fn run(main: u32) {
         resume(&stopped, n, |i| !safe(i));
         flush(pending);
         resume(&stopped, n, safe);
-        svcSleepThread(SLICE_NS);
+        if !fine {
+            svcSleepThread(SLICE_NS);
+        }
     }
     let _ = writeln!(pending, "end: {written} lines in {steps} steps, lowest sp=0x{min_sp:x}");
     flush(pending);
@@ -375,16 +425,27 @@ pub unsafe fn run(main: u32) {
 
 #[cfg(test)]
 mod tests {
-    use super::{contains, trigger_text};
+    use super::{contains, switch_line};
 
     #[test]
     fn the_switch_file_gives_a_trigger_text_or_none() {
-        assert_eq!(trigger_text(b"1\n"), b"");
-        assert_eq!(trigger_text(b""), b"");
-        assert_eq!(trigger_text(b"  surfaceFmts raw \r\nsecond line"), b"surfaceFmts raw");
+        assert_eq!(switch_line(b"1\n", 0), b"");
+        assert_eq!(switch_line(b"", 0), b"");
+        assert_eq!(switch_line(b"  surfaceFmts raw \r\nsecond line", 0), b"surfaceFmts raw");
         assert!(contains(b"[vk-pass] surfaceFmts raw: n=1", b"surfaceFmts raw"));
         assert!(!contains(b"[vk-pass] surfaceCaps", b"surfaceFmts raw"));
         assert!(!contains(b"any line", b""));
+    }
+
+    #[test]
+    fn the_second_line_of_the_switch_file_gives_the_fine_trigger() {
+        let file = b"implemented: nvnCommandBufferSetPointSize\r\n x1=0x1040000 \n";
+        assert_eq!(switch_line(file, 0), b"implemented: nvnCommandBufferSetPointSize");
+        assert_eq!(switch_line(file, 1), b"x1=0x1040000");
+        assert_eq!(switch_line(b"only one line\n", 1), b"");
+        assert_eq!(switch_line(b"only one line", 1), b"");
+        assert_eq!(switch_line(b"first\nx1\n", 1), b"");
+        assert!(contains(b"[svc] call MapPhysicalMemory (0x2c) x0=0x604d400000 x1=0x1040000", switch_line(file, 1)));
     }
 
     #[test]
