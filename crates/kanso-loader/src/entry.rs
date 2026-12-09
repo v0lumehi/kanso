@@ -1009,13 +1009,16 @@ unsafe fn run_main(argc: c_int, argv: *const *const c_char) -> c_int {
             unsafe extern "C" fn(),
             unsafe extern "C" fn(),
         ) = core::mem::transmute(nn_init_start5);
+        crate::shims::core::hand_main_tail_to_game();
         f(main_thread as usize, host_args_addr, on_exception_handler_ready, call_initializator, call_finalizator);
     } else if nn_init_start4 != 0 {
         log_rust(format_args!("calling nn::init::Start (4-arg)..."));
         let f: unsafe extern "C" fn(usize, usize, unsafe extern "C" fn(), unsafe extern "C" fn()) =
             core::mem::transmute(nn_init_start4);
+        crate::shims::core::hand_main_tail_to_game();
         f(main_thread as usize, host_args_addr, on_exception_handler_ready, call_initializator);
     } else {
+        crate::shims::core::hand_main_tail_to_game();
         if nn_startup != 0 {
             let f: unsafe extern "C" fn() = core::mem::transmute(nn_startup);
             f();
@@ -1026,6 +1029,8 @@ unsafe fn run_main(argc: c_int, argv: *const *const c_char) -> c_int {
         call_finalizator();
     }
 
+    // Host code from here: the main thread's host words back (`hand_main_tail_to_game` cleared them).
+    crate::shims::core::kanso_shims_force_restore_tls();
     // Test mode: the game ended by returning; end the test and restart (does not return in test mode).
     crate::autotest::main_returned();
     ovk_nvn::kanso_ouncevk_shutdown();

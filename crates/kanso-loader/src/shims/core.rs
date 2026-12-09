@@ -92,6 +92,28 @@ unsafe fn own_handle_unlocked(me: usize) -> u32 {
     }
 }
 
+/// The words the game's SDK finds at `TLS + 0x1E0` of the main thread when it starts: none, as on its console.
+///
+/// A newer SDK keeps a pointer of its C library at `+0x1E0`, and its `pthread_self` follows any value that is
+/// not 0: Super Mario Bros. Wonder read the byte at the host main thread's magic and handle there
+/// (`0x81ff21545624 + 1`) and the console closed it for a data abort (error report 2168-0002, 2026-12-09).
+/// The host words are put in place on each entry into host code, as for every thread the game creates.
+pub(crate) const GAME_START_TAIL: [u64; 4] = [0; 4];
+
+/// Hands the main thread's `TLS + 0x1E0` to the game: [`GAME_START_TAIL`]. Call it right before the game's
+/// start function; nothing of the host runtime that needs its thread variables may run on this thread after
+/// it without `kanso_shims_tls_enter` (that call puts them back for the time it holds).
+///
+/// # Safety
+/// On the main thread, without the shim lock held.
+pub(crate) unsafe fn hand_main_tail_to_game() {
+    let tls = arm_get_tls();
+    if !tls.is_null() {
+        write_tail_at(tls.add(0x1E0) as *mut u64, &GAME_START_TAIL);
+    }
+    core::sync::atomic::compiler_fence(Ordering::SeqCst);
+}
+
 /// Reads the switch for a comparison run of the shim lock and writes which mode is on.
 ///
 /// With the file `sdmc:/kanso/lock_spin` a waiter looks at the lock again every microsecond, as before
@@ -931,6 +953,22 @@ mod tests {
         }
         assert_eq!(tls[0x1E0 / 8..], GAME_WORDS);
         assert!(tls[..0x1E0 / 8].iter().all(|&w| w == 0xAAAA_AAAA_AAAA_AAAA));
+    }
+
+    #[test]
+    fn the_game_starts_without_host_words_and_gets_them_only_in_host_code() {
+        let tags = test_tags();
+        let mut tls = tls_with(GAME_START_TAIL);
+        let tail = tail_of(&mut tls);
+        // Wonder's pthread_self follows +0x1E0 when it is not 0: the game must start with 0 there.
+        assert_eq!(tls[0x1E0 / 8], 0);
+        unsafe {
+            let (saved, swap) = swap_tail_at(tail, MAIN_KEY, &tags, &HOST, || None);
+            assert_eq!(swap.who, Who::Main);
+            assert_eq!(tls[0x1E0 / 8..], HOST);
+            write_tail_at(tail, &saved);
+        }
+        assert_eq!(tls[0x1E0 / 8..], GAME_START_TAIL);
     }
 
     #[test]
