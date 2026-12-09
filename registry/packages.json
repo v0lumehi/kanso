@@ -35,6 +35,22 @@
       "default_selected": true
     },
     {
+      "id": "ouncevk",
+      "name": "OunceVK driver (tensor cores)",
+      "category": "system",
+      "version": "20261123.1-kanso1",
+      "summary": "Vulkan driver for Kanso with VK_KHR_cooperative_matrix for the tensor-core upscaler (fork of ouncebrew/ouncevk until upstream has the patch)",
+      "repo": "v0lumehi/ouncevk",
+      "url": "https://github.com/v0lumehi/ouncevk/releases/download/20261123.1-kanso1/libouncevk.so.1",
+      "archive_kind": "raw",
+      "target_path": "/switch/kanso/libouncevk.so.1",
+      "sha256": "ed4ed072439fec62a5a761a0cb854db56a28515b8e57db826094d5e53a645c74",
+      "preserve_files": [],
+      "rom_dirs": [],
+      "requires_reboot": false,
+      "default_selected": true
+    },
+    {
       "id": "hbmenu",
       "name": "nx-hbmenu (Switch 2)",
       "category": "launcher",

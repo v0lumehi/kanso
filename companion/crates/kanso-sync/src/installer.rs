@@ -177,7 +177,26 @@ pub fn inspect_preflight(backend: &mut dyn StorageBackend) -> PreflightStatus {
         }
     }
 
+    note_driver_without_record(backend, &mut installed);
+
     PreflightStatus { has_kaihen, has_kanso, has_prod_keys, has_default_hbmenu, installed }
+}
+
+/// Where Kanso's Vulkan driver lies on the card.
+const DRIVER_PATH: &str = "/switch/kanso/libouncevk.so.1";
+
+/// A driver the Companion did not install has no version it can read (the NRO module has no NACP), so it is
+/// recorded as `unknown`: that differs from every release, and the Companion offers the fork driver with the
+/// cooperative matrix patch in its place. Kanso's tensor upscaler needs that patch.
+fn note_driver_without_record(backend: &mut dyn StorageBackend, installed: &mut InstalledManifest) {
+    if backend.exists(DRIVER_PATH) && !installed.packages.iter().any(|r| r.id == "ouncevk") {
+        installed.packages.push(InstalledRecord {
+            id: String::from("ouncevk"),
+            version: String::from("unknown"),
+            nacp_version: None,
+            requires_reboot: false,
+        });
+    }
 }
 
 fn fetch_package_bytes(spec: &PackageSpec, opts: &InstallOptions) -> Result<Vec<u8>, String> {
@@ -762,6 +781,30 @@ mod tests {
             );
         }
         assert!(!pre.installed.packages.iter().any(|r| r.id == "ppsspp"));
+
+        let _ = std::fs::remove_dir_all(&sd_dir);
+    }
+
+    #[test]
+    fn a_driver_the_companion_did_not_install_is_offered_the_fork_driver() {
+        let sd_dir = temp_dir("preflight_driver");
+        std::fs::create_dir_all(sd_dir.join("switch/kanso")).unwrap();
+        std::fs::write(sd_dir.join("switch/kanso/libouncevk.so.1"), b"NRO0").unwrap();
+        let reg = load_bundled_registry().unwrap();
+        let mut backend = SdCardBackend::open(&sd_dir).unwrap();
+        let pre = inspect_preflight(&mut backend);
+        let updates = crate::registry::diff_updates(&reg, &pre.installed);
+        let driver = updates.iter().find(|u| u.spec.id == "ouncevk").unwrap();
+        assert!(driver.needs_update);
+        assert_eq!(driver.spec.repo, "v0lumehi/ouncevk");
+
+        // After the Companion installed it, the record names the release and nothing is offered.
+        let mut installed = pre.installed.clone();
+        installed.packages.iter_mut().find(|r| r.id == "ouncevk").unwrap().version = driver.spec.version.clone();
+        backend.write_file_bytes(INSTALLED_MANIFEST_PATH, &serde_json::to_vec(&installed).unwrap()).unwrap();
+        let pre = inspect_preflight(&mut backend);
+        let updates = crate::registry::diff_updates(&reg, &pre.installed);
+        assert!(!updates.iter().find(|u| u.spec.id == "ouncevk").unwrap().needs_update);
 
         let _ = std::fs::remove_dir_all(&sd_dir);
     }

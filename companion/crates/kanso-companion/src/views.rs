@@ -1464,7 +1464,7 @@ fn build_apps_view(s: &CompanionState, k: &Kit) -> El {
                 .key(format!("update-row-{}", u.spec.id))
                 .w_full()
                 .px(14.0)
-                .py(6.0)
+                .py(5.0)
                 .center_y()
                 .gap(10.0)
                 .child(
@@ -1520,7 +1520,7 @@ fn build_apps_view(s: &CompanionState, k: &Kit) -> El {
         .key("install-nro-row")
         .w_full()
         .px(14.0)
-        .py(6.0)
+        .py(5.0)
         .center_y()
         .gap(10.0)
         .child(

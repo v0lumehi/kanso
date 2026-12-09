@@ -188,8 +188,33 @@ pub fn refresh_registry_from_github(reg: &mut PackageRegistry) {
         let Some((tag, assets)) = release else {
             continue;
         };
+        let pinned = spec.sha256.is_some();
         apply_latest_release(spec, &tag, &assets);
+        if pinned && spec.sha256.is_none() {
+            spec.sha256 = release_checksum(&agent, spec, &assets);
+            if spec.sha256.is_none() {
+                // A package that ships with a checksum is never installed without one.
+                spec.unreleased = true;
+            }
+        }
     }
+}
+
+/// The SHA-256 of the file `spec.url` names, from the release's `SHA256SUMS` asset.
+fn release_checksum(agent: &ureq::Agent, spec: &PackageSpec, assets: &[(String, String)]) -> Option<String> {
+    let (_, sums_url) = assets.iter().find(|(name, _)| name == "SHA256SUMS")?;
+    let text = agent.get(sums_url).set("User-Agent", "KansoCompanion/0.2").call().ok()?.into_string().ok()?;
+    sha256_of(&text, spec.url.rsplit('/').next()?)
+}
+
+/// The checksum of `file` in a `SHA256SUMS` text (`<64 hex digits>  <name>` lines, `*` before a binary name).
+fn sha256_of(sums: &str, file: &str) -> Option<String> {
+    sums.lines().find_map(|line| {
+        let (hash, name) = line.split_once(char::is_whitespace)?;
+        let name = name.trim_start().trim_start_matches('*');
+        (name == file && hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit()))
+            .then(|| hash.to_ascii_lowercase())
+    })
 }
 
 /// Takes the newest GitHub release (`tag`, assets as name and download URL) into `spec`.
@@ -215,6 +240,8 @@ fn apply_latest_release(spec: &mut PackageSpec, tag: &str, assets: &[(String, St
     {
         if !old_ver.eq_ignore_ascii_case(tag_clean) {
             spec.nacp_versions.clear();
+            // The bundled checksum belongs to the bundled file; the newer one comes from the release's SHA256SUMS.
+            spec.sha256 = None;
         }
         spec.version = tag_clean.to_string();
         spec.url = dl_url.clone();
@@ -251,6 +278,36 @@ mod tests {
         };
         let item = diff_updates(&reg, &installed).into_iter().find(|u| u.spec.id == "ns2xusbdirect").unwrap();
         assert!(item.needs_update);
+    }
+
+    #[test]
+    fn a_newer_driver_release_drops_the_bundled_checksum_and_reads_the_one_of_its_sums() {
+        let mut reg = load_bundled_registry().unwrap();
+        let spec = reg.packages.iter_mut().find(|p| p.id == "ouncevk").unwrap();
+        assert!(spec.sha256.is_some(), "the driver ships with a checksum");
+        let assets = vec![(String::from("libouncevk.so.1"), String::from("https://example.invalid/libouncevk.so.1"))];
+        apply_latest_release(spec, "20261201-kanso1", &assets);
+        assert_eq!(spec.version, "20261201-kanso1");
+        assert_eq!(spec.sha256, None);
+
+        let sums = format!("{}  libouncevk.so.1\n{}  other.zip\n", "AB".repeat(32), "cd".repeat(32));
+        assert_eq!(sha256_of(&sums, "libouncevk.so.1"), Some("ab".repeat(32)));
+        assert_eq!(
+            sha256_of(&format!("{} *libouncevk.so.1", "ef".repeat(32)), "libouncevk.so.1"),
+            Some("ef".repeat(32))
+        );
+        assert_eq!(sha256_of("xyz  libouncevk.so.1", "libouncevk.so.1"), None);
+        assert_eq!(sha256_of(&sums, "missing"), None);
+    }
+
+    #[test]
+    fn the_same_driver_release_keeps_its_bundled_checksum() {
+        let mut reg = load_bundled_registry().unwrap();
+        let spec = reg.packages.iter_mut().find(|p| p.id == "ouncevk").unwrap();
+        let before = spec.sha256.clone();
+        let assets = vec![(String::from("libouncevk.so.1"), String::from("https://example.invalid/libouncevk.so.1"))];
+        apply_latest_release(spec, "20261123.1-kanso1", &assets);
+        assert_eq!(spec.sha256, before);
     }
 
     #[test]
