@@ -107,6 +107,11 @@ fn thread_still_runs(handle: u32) -> bool {
     rc == TIMED_OUT
 }
 
+/// The TLS address of the game's main thread (0 before it is known).
+pub fn main_tls() -> u64 {
+    TAGS.main_key() as u64
+}
+
 /// Numbers for a status line.
 pub fn stats() -> ThreadTagStats {
     TAGS.stats()

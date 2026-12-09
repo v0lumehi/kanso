@@ -1,14 +1,17 @@
-//! Dense sampling of the main thread, for a game that dies without a crash report.
+//! Dense sampling of all game threads, for a game that dies without a crash report.
 //!
 //! The kernel puts the exception record on the faulting thread's stack. A thread whose stack pointer is not
-//! good (a stack that ran over) gets no record, the process ends, and `crash.log` is not written. The normal
-//! watchdog samples each 2 ms, which is too coarse to see where such a thread was.
+//! good (a stack that ran over) gets no record, the process ends, and `crash.log` is not written. On Switch 2
+//! no fault reaches the crash entry at all. The normal watchdog samples each 2 ms, which is too coarse to see
+//! where such a thread was.
 //!
 //! With the file `sdmc:/kanso/wd_dense` the watchdog does this once, from the moment the game's
-//! initialisers are done ([`go`]): it lets the main thread run for a very short slice, stops it, and writes
-//! its position and stack pointer to `sdmc:/kanso/wd_dense.log`, flushed to the card while the thread is still
-//! stopped. The last line of that file is then at most one slice before the end of the process, also when the
-//! whole system goes down. A stop in the host runtime is written after the thread runs again (see [`run`]).
+//! initialisers are done ([`go`]): it stops every thread the game made, reads where each one is, writes a line
+//! for each thread that moved to `sdmc:/kanso/wd_dense.log`, flushed to the card while the threads are still
+//! stopped, and lets them run for a very short slice. The last lines of that file are then at most one slice
+//! before the end of the process, for the thread that faulted too (Super Mario Bros. Wonder: the main thread was
+//! in plain code when the process ended, run 2026-12-09-smbw5). A thread stopped in the host runtime runs again
+//! before the write (see [`run`]).
 //!
 //! The first line of the switch file can be a text (three characters or more): the phase then starts at the
 //! first line of `loader.log` that has this text, for a game that ends late in its start.
@@ -19,7 +22,7 @@
 use core::fmt::Write as _;
 use core::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
-use super::{frame_chain, get_thread_context3, set_thread_activity, ThreadContext};
+use super::{frame_chain, get_thread_context3, set_thread_activity, ThreadContext, MAX_THREADS};
 use crate::ffi_switch::{
     arm_get_system_tick, arm_get_system_tick_freq, close, fsync, open, read, svcQueryMemory, svcSleepThread, write,
     MemoryInfo, O_CREAT, O_RDONLY, O_TRUNC, O_WRONLY,
@@ -36,6 +39,10 @@ const MAX_MS: u64 = 40_000;
 const SLICE_NS: i64 = 20_000;
 /// The lines of one sample, until they are written. Used by the watchdog thread only.
 static mut PENDING: StackBuf<65536> = StackBuf::new();
+/// The registers of each game thread of one step (0x320 bytes each: too large for the watchdog's 64 KiB stack).
+/// Used by the watchdog thread only.
+static mut CTXS: [core::mem::MaybeUninit<ThreadContext>; MAX_THREADS] =
+    [const { core::mem::MaybeUninit::zeroed() }; MAX_THREADS];
 
 static ARMED: AtomicBool = AtomicBool::new(false);
 static GO: AtomicBool = AtomicBool::new(false);
@@ -136,10 +143,17 @@ pub fn due() -> bool {
 }
 
 /// One line for a sample. `us` is the time since the phase started.
-fn sample_line(out: &mut StackBuf<512>, us: u64, ctx: &ThreadContext, frames: &[u64]) {
+fn sample_line(
+    out: &mut StackBuf<512>,
+    us: u64,
+    thread: u32,
+    ctx: &ThreadContext,
+    frames: &[u64],
+    tls: Option<[u64; 4]>,
+) {
     let _ = write!(
         out,
-        "{us}us pc=0x{:x} lr=0x{:x} sp=0x{:x} fp=0x{:x} x0=0x{:x} x1=0x{:x} ret=[",
+        "{us}us thr=0x{thread:x} pc=0x{:x} lr=0x{:x} sp=0x{:x} fp=0x{:x} x0=0x{:x} x1=0x{:x} ret=[",
         ctx.pc,
         super::return_address(ctx.lr),
         ctx.sp,
@@ -150,10 +164,49 @@ fn sample_line(out: &mut StackBuf<512>, us: u64, ctx: &ThreadContext, frames: &[
     for (i, f) in frames.iter().enumerate() {
         let _ = write!(out, "{}0x{f:x}", if i == 0 { "" } else { " " });
     }
-    let _ = out.write_str("]\n");
+    let _ = out.write_str("]");
+    // The main thread: x8 and the four words at TLS+0x1E0 (libnx thread vars; nn::os reads its ThreadType from
+    // +0x1F8). Super Mario Bros. Wonder ended with its main thread about to load [TLS+0x1F8]+0x1B0 in
+    // nn::os IsLockedByCurrentThread (run 2026-12-09-smbw7).
+    if let Some(w) = tls {
+        let _ = write!(out, " x8=0x{:x} tls1e0=[0x{:x} 0x{:x} 0x{:x} 0x{:x}]", ctx.x[8], w[0], w[1], w[2], w[3]);
+    }
+    let _ = out.write_str("\n");
 }
 
-/// Runs the dense phase on the main thread `main`.
+/// The four words at TLS+0x1E0 of the game's main thread, if its TLS address is known.
+unsafe fn main_tls_words() -> Option<[u64; 4]> {
+    let tls = crate::shims::thread_tags::main_tls();
+    if tls == 0 {
+        return None;
+    }
+    let mut w = [0u64; 4];
+    for (k, word) in w.iter_mut().enumerate() {
+        *word = super::read_u64_checked(tls + 0x1E0 + 8 * k as u64)?;
+    }
+    Some(w)
+}
+
+/// The number of game threads in the watchdog's list (the main thread included).
+fn thread_count() -> usize {
+    super::N_THREADS.load(Ordering::Acquire).min(MAX_THREADS)
+}
+
+/// The handle of game thread `i` of the list, 0 if none.
+fn thread_handle(i: usize) -> u32 {
+    super::THREADS[i].load(Ordering::Acquire)
+}
+
+/// Lets the stopped threads `i < n` for which `pick(i)` is true run again.
+unsafe fn resume(stopped: &[bool; MAX_THREADS], n: usize, pick: impl Fn(usize) -> bool) {
+    for i in 0..n {
+        if stopped[i] && pick(i) {
+            let _ = set_thread_activity(thread_handle(i), false);
+        }
+    }
+}
+
+/// Runs the dense phase on all game threads (`main` is the game's main thread).
 ///
 /// Each step stops the thread, reads its position and lets it run for one slice. A line is written to the card
 /// (with a flush) while the thread is still stopped, when it is stopped in game code or in the loader's own
@@ -183,8 +236,10 @@ pub unsafe fn run(main: u32) {
     let (llo, lhi) = (LOADER_LO.load(Ordering::Relaxed), LOADER_HI.load(Ordering::Relaxed));
     let (t0, freq) = (arm_get_system_tick(), arm_get_system_tick_freq().max(1));
     let _ = writeln!(pending, "game code 0x{lo:x}..0x{hi:x}; loader code 0x{llo:x}..0x{lhi:x}");
-    let (mut last_pc, mut last_sp, mut min_sp, mut written) = (0u64, 0u64, u64::MAX, 0u32);
-    // The stack block the last sample was in: a sample outside it gets a line with its block.
+    let (mut min_sp, mut written) = (u64::MAX, 0u32);
+    // Per game thread: the last position written, so that a thread that did not move gets no new line.
+    let mut last = [(0u64, 0u64); MAX_THREADS];
+    // The stack block the main thread's last sample was in: a sample outside it gets a line with its block.
     let (mut blk_lo, mut blk_hi) = (0u64, 0u64);
     let mut steps = 0u32;
     for _ in 0..STEPS {
@@ -193,54 +248,75 @@ pub unsafe fn run(main: u32) {
         if written >= MAX_LINES || ms >= MAX_MS {
             break;
         }
-        let mut ctx = core::mem::MaybeUninit::<ThreadContext>::zeroed();
-        if set_thread_activity(main, true) != 0 {
+        // Stop every game thread, then read where each one is. A thread that the kernel will not stop is gone.
+        let n = thread_count();
+        let mut stopped = [false; MAX_THREADS];
+        let ctxs = &mut *core::ptr::addr_of_mut!(CTXS);
+        let mut have = [false; MAX_THREADS];
+        let mut main_gone = false;
+        for i in 0..n {
+            let h = thread_handle(i);
+            if h == 0 || set_thread_activity(h, true) != 0 {
+                main_gone |= h == main;
+                continue;
+            }
+            stopped[i] = true;
+            have[i] = get_thread_context3(ctxs[i].as_mut_ptr(), h) == 0;
+        }
+        if main_gone {
             pending.push_bytes(b"main thread cannot be stopped (gone)\n");
+            resume(&stopped, n, |_| true);
             break;
         }
-        if get_thread_context3(ctx.as_mut_ptr(), main) != 0 {
-            let _ = set_thread_activity(main, false);
-            svcSleepThread(SLICE_NS);
-            continue;
-        }
-        let ctx = ctx.assume_init();
-        let safe = (ctx.pc >= lo && ctx.pc < hi) || (ctx.pc >= llo && ctx.pc < lhi);
-        min_sp = min_sp.min(ctx.sp);
-        if ctx.pc != last_pc || ctx.sp != last_sp {
-            (last_pc, last_sp) = (ctx.pc, ctx.sp);
-            if ctx.sp < blk_lo || ctx.sp >= blk_hi {
-                let mut mi = MemoryInfo::default();
-                let mut pi = 0u32;
-                let rc = svcQueryMemory(&mut mi, &mut pi, ctx.sp);
-                (blk_lo, blk_hi) = (mi.addr, mi.addr.saturating_add(mi.size));
-                let _ = writeln!(
-                    pending,
-                    "stack block rc=0x{rc:x} addr=0x{:x} size=0x{:x} type=0x{:x} perm=0x{:x}; sp is 0x{:x} above its start",
-                    mi.addr,
-                    mi.size,
-                    mi.type_,
-                    mi.perm,
-                    ctx.sp.wrapping_sub(mi.addr)
-                );
+        let us = (arm_get_system_tick() - t0) * 1_000_000 / freq;
+        for i in 0..n {
+            if !have[i] {
+                continue;
+            }
+            let ctx = ctxs[i].assume_init_ref();
+            if (ctx.pc, ctx.sp) == last[i] {
+                continue;
+            }
+            last[i] = (ctx.pc, ctx.sp);
+            let h = thread_handle(i);
+            if h == main {
+                min_sp = min_sp.min(ctx.sp);
+                if ctx.sp < blk_lo || ctx.sp >= blk_hi {
+                    let mut mi = MemoryInfo::default();
+                    let mut pi = 0u32;
+                    let rc = svcQueryMemory(&mut mi, &mut pi, ctx.sp);
+                    (blk_lo, blk_hi) = (mi.addr, mi.addr.saturating_add(mi.size));
+                    let _ = writeln!(
+                        pending,
+                        "stack block rc=0x{rc:x} addr=0x{:x} size=0x{:x} type=0x{:x} perm=0x{:x}; sp is 0x{:x} above its start",
+                        mi.addr,
+                        mi.size,
+                        mi.type_,
+                        mi.perm,
+                        ctx.sp.wrapping_sub(mi.addr)
+                    );
+                }
             }
             let mut frames = [0u64; 12];
-            let n = frame_chain(&ctx, &mut frames);
-            let us = (arm_get_system_tick() - t0) * 1_000_000 / freq;
+            let k = frame_chain(ctx, &mut frames);
             let mut line = StackBuf::<512>::new();
-            sample_line(&mut line, us, &ctx, &frames[..n]);
+            let tls = if h == main { main_tls_words() } else { None };
+            sample_line(&mut line, us, h, ctx, &frames[..k], tls);
             pending.push_bytes(line.as_bytes());
             written += 1;
         }
-        if safe {
-            flush(pending);
-            let _ = set_thread_activity(main, false);
-        } else {
-            // In the host runtime the thread can hold a lock that the write needs: let it run first, then
-            // write. A game that takes the whole system down then leaves its last host position on the card;
-            // the cost is that the thread runs without samples for the time of the write.
-            let _ = set_thread_activity(main, false);
-            flush(pending);
-        }
+        // A thread stopped in the host runtime can hold a lock that the write needs: those run again first.
+        // The others stay stopped until the samples are on the card, so the file has every thread's position up
+        // to the last slice before the end, also when the whole system goes down.
+        let safe = |i: usize| {
+            have[i] && {
+                let c = ctxs[i].assume_init_ref();
+                (c.pc >= lo && c.pc < hi) || (c.pc >= llo && c.pc < lhi)
+            }
+        };
+        resume(&stopped, n, |i| !safe(i));
+        flush(pending);
+        resume(&stopped, n, safe);
         svcSleepThread(SLICE_NS);
     }
     let _ = writeln!(pending, "end: {written} lines in {steps} steps, lowest sp=0x{min_sp:x}");

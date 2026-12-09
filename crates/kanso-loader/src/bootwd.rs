@@ -25,7 +25,7 @@ use crate::prof::{get_last_open, PROF_FS_BYTES, PROF_FS_CALLS, PROF_LOCK_WAITS};
 use crate::shims::core::{log_rust, log_rust_nosync};
 use crate::svc::{format_backtrace, kanso_svc_get_watchdog_counts};
 
-const MAX_THREADS: usize = 64;
+pub(super) const MAX_THREADS: usize = 64;
 /// `last_pc` marker for a thread that can no longer be paused.
 const GONE: u64 = u64::MAX - 1;
 const TICK_NS: i64 = 2_000_000_000;
@@ -37,8 +37,8 @@ const BURST_STEPS: u32 = 1500;
 const FAST_MS: u32 = 100;
 const FAST_STEPS: u32 = 120;
 
-static THREADS: [AtomicU32; MAX_THREADS] = [const { AtomicU32::new(0) }; MAX_THREADS];
-static N_THREADS: AtomicUsize = AtomicUsize::new(0);
+pub(super) static THREADS: [AtomicU32; MAX_THREADS] = [const { AtomicU32::new(0) }; MAX_THREADS];
+pub(super) static N_THREADS: AtomicUsize = AtomicUsize::new(0);
 
 /// libnx `threadCreate` takes caller stack memory only when it is page-aligned (else `BadInput`).
 #[repr(C, align(4096))]
@@ -556,7 +556,7 @@ unsafe extern "C" fn heartbeat(_arg: *mut c_void) {
 
 /// Reads one u64 of this process, only when the page is mapped readable (a bad frame pointer
 /// must not fault the dump).
-unsafe fn read_u64_checked(addr: u64) -> Option<u64> {
+pub(super) unsafe fn read_u64_checked(addr: u64) -> Option<u64> {
     use crate::ffi_switch::{svcQueryMemory, MemoryInfo};
     if addr == 0 || addr & 7 != 0 {
         return None;
