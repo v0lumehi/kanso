@@ -115,6 +115,16 @@ pub struct AccountUid {
     pub uid: [u64; 2],
 }
 
+/// libounce `PlFontData`: one shared font in the font shared memory.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct PlFontData {
+    pub font_type: u32,
+    pub offset: u32,
+    pub size: u32,
+    pub address: *mut c_void,
+}
+
 #[repr(C)]
 #[derive(Clone, Copy, Default, Debug)]
 pub struct Service {
@@ -643,6 +653,8 @@ unsafe extern "C" {
     pub fn swkbdConfigSetGuideText(c: *mut c_void, s: *const c_char);
     pub fn swkbdConfigSetInitialText(c: *mut c_void, s: *const c_char);
     pub fn swkbdShow(c: *mut c_void, out_string: *mut c_char, out_string_size: usize) -> ResultCode;
+    pub fn plInitialize(service_type: u32) -> ResultCode;
+    pub fn plGetSharedFontByType(font: *mut PlFontData, font_type: u32) -> ResultCode;
 
     pub fn svcQueryMemory(meminfo_ptr: *mut MemoryInfo, pageinfo: *mut u32, addr: u64) -> ResultCode;
     pub fn svcSetHeapSize(out_addr: *mut *mut c_void, size: u64) -> ResultCode;
@@ -924,6 +936,12 @@ mod host_stubs {
     pub unsafe fn swkbdConfigSetGuideText(_c: *mut c_void, _s: *const c_char) {}
     pub unsafe fn swkbdConfigSetInitialText(_c: *mut c_void, _s: *const c_char) {}
     pub unsafe fn swkbdShow(_c: *mut c_void, _out_string: *mut c_char, _out_string_size: usize) -> ResultCode {
+        1
+    }
+    pub unsafe fn plInitialize(_service_type: u32) -> ResultCode {
+        1
+    }
+    pub unsafe fn plGetSharedFontByType(_font: *mut PlFontData, _font_type: u32) -> ResultCode {
         1
     }
 

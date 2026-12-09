@@ -8,6 +8,7 @@ pub mod err;
 pub mod fs;
 pub mod fs_dir;
 pub mod online;
+pub mod pl;
 pub mod run_logs;
 pub mod swkbd;
 pub mod sys;
@@ -549,6 +550,7 @@ pub fn register_all(linker: &mut Linker, is_switch2: bool) {
     err::register_err(linker);
     if !is_switch2 && !is_switch2_mode() {
         swkbd::register_swkbd(linker);
+        pl::register_pl(linker);
     }
 
     if !is_switch2 {

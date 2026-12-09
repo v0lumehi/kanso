@@ -390,6 +390,13 @@ unsafe extern "C" fn shim_fs_ExtendSaveData(_uid: *const AccountUid, _size: i64,
     RES_OK
 }
 
+/// `GetSaveDataSize(long*, long*, Uid const&)`: 256 MiB of data and of journal, like the cache storage. The SDK's
+/// own function asks the applet proxy that `nn::oe::Initialize` makes, which Kanso takes over, and faults on its
+/// null (Super Smash Bros. Ultimate imports it in eleven places).
+unsafe extern "C" fn shim_fs_GetSaveDataSize(size: *mut i64, journal: *mut i64, _uid: *const AccountUid) -> u32 {
+    shim_fs_GetCacheStorageSize(size, journal, 0)
+}
+
 /// `GetFreeSpaceSize(long*, char const*)`: 256 MiB for any mount (the SD directory has no limit of its own).
 unsafe extern "C" fn shim_fs_GetFreeSpaceSize(out: *mut i64, _path: *const c_char) -> u32 {
     if out.is_null() {
@@ -472,6 +479,7 @@ fn shim_table() -> Vec<(&'static str, usize)> {
         ("_ZN2nn2fs14ExtendSaveDataERKNS_7account3UidEll", shim_fs_ExtendSaveData as *const () as usize),
         ("_ZN2nn2fs16GetFreeSpaceSizeEPlPKc", shim_fs_GetFreeSpaceSize as *const () as usize),
         ("_ZN2nn2fs19GetCacheStorageSizeEPlS1_i", shim_fs_GetCacheStorageSize as *const () as usize),
+        ("_ZN2nn2fs15GetSaveDataSizeEPlS1_RKNS_7account3UidE", shim_fs_GetSaveDataSize as *const () as usize),
         ("_ZN2nn2fs9IsMountedEPKc", shim_fs_IsMounted as *const () as usize),
         ("_ZN2nn2fs15GetFileOpenModeENS0_10FileHandleE", shim_fs_GetFileOpenMode as *const () as usize),
     ]
@@ -526,6 +534,7 @@ mod tests {
         "_ZN2nn7account12AsyncContextD2Ev",
         "_ZN2nn7account34LoadNetworkServiceLicenseInfoAsyncEPNS0_37AsyncNetworkServiceLicenseInfoContextERKNS0_10UserHandleE",
         "_ZN2nn7account37AsyncNetworkServiceLicenseInfoContext28GetNetworkServiceLicenseKindEv",
+        "_ZN2nn2fs15GetSaveDataSizeEPlS1_RKNS_7account3UidE",
     ];
 
     #[test]
@@ -728,6 +737,16 @@ mod tests {
             assert_eq!((size, journal), (STORAGE_SIZE, STORAGE_SIZE));
             assert_eq!(shim_fs_GetCacheStorageSize(&mut size, core::ptr::null_mut(), 1), RES_OK);
         }
+    }
+
+    #[test]
+    fn the_save_data_size_does_not_go_through_the_applet_proxy() {
+        let mut l = Linker::new();
+        register_account(&mut l);
+        assert!(l.resolve_symbol("_ZN2nn2fs15GetSaveDataSizeEPlS1_RKNS_7account3UidE").1);
+        let (mut size, mut journal) = (0i64, 0i64);
+        assert_eq!(unsafe { shim_fs_GetSaveDataSize(&mut size, &mut journal, core::ptr::null()) }, RES_OK);
+        assert_eq!((size, journal), (STORAGE_SIZE, STORAGE_SIZE));
     }
 
     #[test]

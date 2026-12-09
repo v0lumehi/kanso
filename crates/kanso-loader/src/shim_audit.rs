@@ -42,13 +42,22 @@ pub fn library_of(sym: &str) -> Option<&str> {
 /// SDK client of that library is never set up, so its other functions cannot run natively.
 /// (Libraries with shims but a native `Initialize`, such as `nn::os`, are not included.)
 pub fn shimmed_libraries(linker: &Linker) -> BTreeSet<String> {
-    linker
+    let mut libs: BTreeSet<String> = linker
         .shim_names()
         .filter(|s| function_of(s).is_some_and(|f| f.starts_with("Initialize")))
         .filter_map(library_of)
         .map(String::from)
-        .collect()
+        .collect();
+    if libs.contains("oe") {
+        libs.extend(APPLET_PROXY_USERS.iter().map(|&l| String::from(l)));
+    }
+    libs
 }
+
+/// Libraries whose SDK code reaches the applet proxy that `nn::oe::Initialize` makes (through `nn::am`'s
+/// getters). With that shimmed, the getters give null (Super Smash Bros. Ultimate faulted in `nn::pl::IsVrMode`,
+/// run 2026-12-09-ssbu09), so their imports are suspect too, although they have no shim of their own.
+const APPLET_PROXY_USERS: [&str; 3] = ["am", "applet", "pl"];
 
 /// The first name after the library: `_ZN2nn3aoc10InitializeEv` gives `Initialize`.
 fn function_of(sym: &str) -> Option<&str> {
@@ -147,6 +156,32 @@ mod tests {
             "_ZN2nn2oe25GetProgramTotalActiveTimeEv",
             "_ZN2nn2vi16ListFrameHistoryEPNS0_9FrameInfoEiPKNS0_5LayerE",
             "_ZN2nn2vi20GetLatestFrameNumberEPmPKNS0_5LayerE",
+        ] {
+            assert!(l.resolve_symbol(s).1, "{s}");
+        }
+    }
+
+    #[test]
+    fn a_function_on_the_applet_proxy_is_suspect_when_oe_is_shimmed() {
+        let mut l = Linker::new();
+        l.register_shim("_ZN2nn2oe10InitializeEv", 0x10);
+        let libs = shimmed_libraries(&l);
+        assert_eq!(classify(&l, &libs, "_ZN2nn2pl8IsVrModeEv", true), ImportClass::Suspect);
+        assert_eq!(classify(&l, &libs, "_ZN2nn6applet19IsAutoSleepDisabledEv", true), ImportClass::Suspect);
+        let l = Linker::new();
+        let libs = shimmed_libraries(&l);
+        assert_eq!(classify(&l, &libs, "_ZN2nn2pl8IsVrModeEv", true), ImportClass::Native);
+    }
+
+    #[test]
+    fn smash_ultimate_vr_mode_query_and_screen_calls_are_shimmed_in_switch1_mode() {
+        let mut l = Linker::new();
+        crate::shims::register_all(&mut l, false);
+        for s in [
+            "_ZN2nn2pl8IsVrModeEv",
+            "_ZN2nn2oe20SwitchLcdBacklightOnEv",
+            "_ZN2nn2oe21SwitchLcdBacklightOffEv",
+            "_ZN2nn2oe27SetTvPowerStateMatchingModeENS0_24TvPowerStateMatchingModeE",
         ] {
             assert!(l.resolve_symbol(s).1, "{s}");
         }

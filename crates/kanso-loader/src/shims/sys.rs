@@ -231,6 +231,18 @@ unsafe extern "C" fn shim_oe_SetPerformanceConfiguration(_mode: c_int, _cfg: c_i
 unsafe extern "C" fn shim_oe_SetCpuBoostMode(_mode: c_int) {}
 unsafe extern "C" fn shim_oe_Noop() {}
 unsafe extern "C" fn shim_oe_NoopBool(_v: bool) {}
+unsafe extern "C" fn shim_oe_NoopU32(_v: u32) {}
+/// `nn::pl::GetCurrentIlluminance()`: lux, as float.
+unsafe extern "C" fn shim_pl_GetCurrentIlluminance() -> f32 {
+    0.0
+}
+/// `nn::pl::GetCurrentIlluminance(bool* over_limit)`.
+unsafe extern "C" fn shim_pl_GetCurrentIlluminanceOverLimit(over_limit: *mut bool) -> f32 {
+    if !over_limit.is_null() {
+        *over_limit = false;
+    }
+    0.0
+}
 unsafe extern "C" fn shim_oe_TryPopLaunchParameter(out_sz: *mut usize, _buf: *mut c_void, _cap: usize) -> bool {
     if !out_sz.is_null() {
         *out_sz = 0;
@@ -905,6 +917,22 @@ pub fn register_sys(linker: &mut Linker, is_switch2: bool) {
         reg(
             "_ZN2nn2oe38GetHealthWarningDisappearedSystemEventEv",
             shim_oe_GetHealthWarningDisappearedSystemEvent as *const () as usize,
+        );
+        // These go through the applet proxy that the SDK makes in `nn::oe::Initialize`, which Kanso takes over:
+        // the SDK's getters give null and the call faults (Super Smash Bros. Ultimate: `nn::pl::IsVrMode` after
+        // its first frame, run 2026-12-09-ssbu09). The console has no VR mode, no illuminance sensor that the
+        // game may read, and keeps its own screen and TV power state.
+        reg("_ZN2nn2pl8IsVrModeEv", shim_nifm_False as *const () as usize);
+        reg("_ZN2nn2pl11BeginVrModeEv", shim_oe_Noop as *const () as usize);
+        reg("_ZN2nn2pl9EndVrModeEv", shim_oe_Noop as *const () as usize);
+        reg("_ZN2nn2pl22IsIlluminanceAvailableEv", shim_nifm_False as *const () as usize);
+        reg("_ZN2nn2pl21GetCurrentIlluminanceEv", shim_pl_GetCurrentIlluminance as *const () as usize);
+        reg("_ZN2nn2pl21GetCurrentIlluminanceEPb", shim_pl_GetCurrentIlluminanceOverLimit as *const () as usize);
+        reg("_ZN2nn2oe20SwitchLcdBacklightOnEv", shim_oe_Noop as *const () as usize);
+        reg("_ZN2nn2oe21SwitchLcdBacklightOffEv", shim_oe_Noop as *const () as usize);
+        reg(
+            "_ZN2nn2oe27SetTvPowerStateMatchingModeENS0_24TvPowerStateMatchingModeE",
+            shim_oe_NoopU32 as *const () as usize,
         );
     }
 
