@@ -38,8 +38,8 @@ static LIVE_BASE: AtomicU64 = AtomicU64::new(0);
 static LIVE_HOST: AtomicU64 = AtomicU64::new(0);
 static GAME_HEAP_MAX: AtomicU64 = AtomicU64::new(0);
 static TOLD_HEAP_MAX: AtomicU64 = AtomicU64::new(0);
-static GAME_HEAP_NOW: AtomicU64 = AtomicU64::new(0);
-static GAME_PHYS_MAPPED: AtomicU64 = AtomicU64::new(0);
+pub(crate) static GAME_HEAP_NOW: AtomicU64 = AtomicU64::new(0);
+pub(crate) static GAME_PHYS_MAPPED: AtomicU64 = AtomicU64::new(0);
 
 pub(crate) static SVC_DISPLAY_VER: SpinLock<[u8; 16]> =
     SpinLock::new_ranked(*b"1.0.0\0\0\0\0\0\0\0\0\0\0\0", "SVC_DISPLAY_VER", 38);

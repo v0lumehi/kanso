@@ -55,6 +55,24 @@ use crate::vk_ffi::{
     VK_NULL_HANDLE,
 };
 
+/// `NVN_COPY_FLAGS_LINEAR_FILTER_BIT`: a copy that scales mixes the four nearest source texels.
+pub(crate) const NVN_COPY_LINEAR_FILTER: i32 = 1;
+/// `NVN_COPY_FLAGS_MIRROR_X_BIT` and `..._MIRROR_Y_BIT`: the source is read backwards along that axis.
+pub(crate) const NVN_COPY_MIRROR_X: i32 = 4;
+pub(crate) const NVN_COPY_MIRROR_Y: i32 = 8;
+
+/// How a copy between two textures reaches the GPU.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum CopyTexToTexMode {
+    /// `vkCmdCopyImage` of `extent` texels: both regions have that size.
+    Copy,
+    /// `vkCmdBlitImage` from `extent` texels to `dst_extent` texels: the NVN copy scales, converts the format or
+    /// mirrors.
+    Blit { linear: bool, mirror_x: bool, mirror_y: bool },
+    /// Nothing to copy: a region starts outside its mip level, or the mip level does not exist.
+    Skip,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct CopyTexToTexPlan {
     pub src_offset: [i32; 3],
@@ -62,10 +80,124 @@ pub(crate) struct CopyTexToTexPlan {
     pub src_base_layer: u32,
     pub dst_base_layer: u32,
     pub layer_count: u32,
+    /// Texels read from the source, inside its mip level.
     pub extent: [u32; 3],
+    /// Texels written to the destination, inside its mip level. Equal to `extent` unless `mode` is a blit.
+    pub dst_extent: [u32; 3],
+    pub mode: CopyTexToTexMode,
 }
 
+/// Vulkan formats with integer texels (`UINT`, `SINT`): a blit cannot mix them with other formats or filter them.
+pub(crate) fn vk_format_is_integer(f: u32) -> bool {
+    matches!(
+        f,
+        13 | 14
+            | 20
+            | 21
+            | 27
+            | 28
+            | 34
+            | 35
+            | 41
+            | 42
+            | 48
+            | 49
+            | 55
+            | 56
+            | 62
+            | 63
+            | 68
+            | 69
+            | 74
+            | 75
+            | 81
+            | 82
+            | 88
+            | 89
+            | 95
+            | 96
+            | 98
+            | 99
+            | 101
+            | 102
+            | 104
+            | 105
+            | 107
+            | 108
+            | 110
+            | 111
+            | 113
+            | 114
+            | 116
+            | 117
+            | 119
+            | 120
+            | 127
+    )
+}
+
+/// The size of a mip level of an image of `size` texels.
+fn mip_size(size: u32, mip: u32) -> u32 {
+    size.checked_shr(mip).unwrap_or(0).max(1)
+}
+
+/// The texels of a region from `offset` that fit in `size`, at most `want`; 0 when the offset is outside.
+fn fit(want: u32, offset: i32, size: u32) -> u32 {
+    size.saturating_sub(offset.max(0) as u32).min(want)
+}
+
+/// The plan of NVN `CopyTextureToTexture`: the regions in Vulkan terms, each kept inside its mip level, and a blit
+/// where the NVN copy scales (regions of different sizes), converts the format or mirrors, as the 2D engine does.
 pub(crate) fn plan_copy_tex_to_tex(
+    st: &OunceTexture,
+    dt: &OunceTexture,
+    src_reg: &kanso_vk::nvn_shadow::NvnCopyRegion,
+    dst_reg: &kanso_vk::nvn_shadow::NvnCopyRegion,
+    src_mip: u32,
+    dst_mip: u32,
+    flags: i32,
+) -> CopyTexToTexPlan {
+    let mut plan = plan_copy_regions(st, dt, src_reg, dst_reg);
+    let (sw, sh, sd, _, slevels) = vk_tex_dims(st);
+    let (dw, dh, dd, _, dlevels) = vk_tex_dims(dt);
+    if src_mip >= slevels || dst_mip >= dlevels {
+        plan.mode = CopyTexToTexMode::Skip;
+        return plan;
+    }
+    let src_size = [mip_size(sw, src_mip), mip_size(sh, src_mip), mip_size(sd, src_mip)];
+    let dst_size = [mip_size(dw, dst_mip), mip_size(dh, dst_mip), mip_size(dd, dst_mip)];
+    for a in 0..3 {
+        plan.extent[a] = fit(plan.extent[a], plan.src_offset[a], src_size[a]);
+        plan.dst_extent[a] = fit(plan.dst_extent[a], plan.dst_offset[a], dst_size[a]);
+    }
+    if plan.extent.contains(&0) || plan.dst_extent.contains(&0) {
+        plan.mode = CopyTexToTexMode::Skip;
+        return plan;
+    }
+    let mirror_x = flags & NVN_COPY_MIRROR_X != 0;
+    let mirror_y = flags & NVN_COPY_MIRROR_Y != 0;
+    let depth_like = st.is_depth || st.has_stencil || dt.is_depth || dt.has_stencil;
+    let converts = st.vk_format != dt.vk_format && !depth_like;
+    let wants_blit = plan.extent != plan.dst_extent || mirror_x || mirror_y || converts;
+    let src_int = vk_format_is_integer(st.vk_format);
+    let can_blit =
+        !depth_like && !st.is_compressed && !dt.is_compressed && src_int == vk_format_is_integer(dt.vk_format);
+    if wants_blit && can_blit {
+        plan.mode =
+            CopyTexToTexMode::Blit { linear: flags & NVN_COPY_LINEAR_FILTER != 0 && !src_int, mirror_x, mirror_y };
+    } else {
+        // A plain copy: only the texels that fit in both regions.
+        for a in 0..3 {
+            let n = plan.extent[a].min(plan.dst_extent[a]);
+            plan.extent[a] = n;
+            plan.dst_extent[a] = n;
+        }
+    }
+    plan
+}
+
+/// Offsets, layers and the region sizes as NVN gives them, before they are fitted to the mip levels.
+fn plan_copy_regions(
     st: &OunceTexture,
     dt: &OunceTexture,
     src_reg: &kanso_vk::nvn_shadow::NvnCopyRegion,
@@ -143,6 +275,18 @@ pub(crate) fn plan_copy_tex_to_tex(
         layer_count = layer_count.min(src_avail).min(dst_avail).max(1);
     }
 
+    // The destination region has its own size: NVN scales when it differs. A region without a size takes the
+    // size of the source region.
+    let dw = if dst_reg.width > 0 { dst_reg.width as u32 } else { cw };
+    let dh = if st_1d || dt_1d {
+        1
+    } else if dst_reg.height > 0 {
+        dst_reg.height as u32
+    } else {
+        ch
+    };
+    let dd = if st_3d && dt_3d && dst_reg.depth > 0 { dst_reg.depth as u32 } else { cd };
+
     CopyTexToTexPlan {
         src_offset: [
             src_reg.xoffset.max(0),
@@ -158,6 +302,8 @@ pub(crate) fn plan_copy_tex_to_tex(
         dst_base_layer,
         layer_count,
         extent: [cw.max(1), ch.max(1), cd.max(1)],
+        dst_extent: [dw.max(1), dh.max(1), dd.max(1)],
+        mode: CopyTexToTexMode::Copy,
     }
 }
 
@@ -817,13 +963,31 @@ unsafe fn replay_one_cmd_locked(sc: &mut OvkSubmitCtx, st: &mut OvkReplayState, 
         OvkCmd::CopyBufToTex { src_addr, dst_tex, reg, mip_level, row_stride, img_stride, .. } => {
             copy_buf_to_tex_locked(sc, *src_addr, *dst_tex, reg, *mip_level, *row_stride, *img_stride);
         }
-        OvkCmd::CopyTexToTex { src_tex, dst_tex, src_reg, dst_reg, src_mip, dst_mip, .. } => {
+        OvkCmd::CopyTexToTex { src_tex, dst_tex, src_reg, dst_reg, src_mip, dst_mip, flags } => {
             TOTAL_COPIES.fetch_add(1, Ordering::Relaxed);
             let stex = ovk_find_texture(*src_tex as usize as *const c_void);
             let dtex = ovk_find_texture(*dst_tex as usize as *const c_void);
             if !stex.is_null() && !dtex.is_null() {
                 end_rp_locked(sc);
-                let plan = plan_copy_tex_to_tex(&*stex, &*dtex, src_reg, dst_reg);
+                let plan = plan_copy_tex_to_tex(
+                    &*stex,
+                    &*dtex,
+                    src_reg,
+                    dst_reg,
+                    (*src_mip).max(0) as u32,
+                    (*dst_mip).max(0) as u32,
+                    *flags,
+                );
+                if crate::ovk_vk::hang_batch::enabled() {
+                    crate::ovk_vk::hang_batch::note_detail(format_args!(
+                        "copy mip {} -> mip {}: {:?} | from {} | to {}",
+                        src_mip,
+                        dst_mip,
+                        plan,
+                        crate::ovk_vk::hang_batch::texture_text(stex),
+                        crate::ovk_vk::hang_batch::texture_text(dtex)
+                    ));
+                }
                 cmd_copy_tex_to_tex_locked(sc, stex, dtex, (*src_mip).max(0) as u32, (*dst_mip).max(0) as u32, &plan);
             }
         }
@@ -1134,6 +1298,9 @@ pub(crate) unsafe fn execute_cmdbufs(handles: &[u64]) {
             progress::buffer(cmds.len());
             for c in cmds.iter() {
                 progress::command(c.name(), sc.draw_count);
+                if crate::ovk_vk::hang_batch::enabled() {
+                    crate::ovk_vk::hang_batch::note_detail(format_args!("command {}", c.name()));
+                }
                 if dump_passes {
                     crate::ovk_vk::cmd_capture::pass_dump_cmd_locked(&mut sc, &replay_state, c);
                 }
@@ -1215,7 +1382,7 @@ mod tests {
     fn plan_copy_tex_to_tex_handles_1d_array_cube_and_3d_targets() {
         // 1D (target 0) with 0-dim fallback
         let t1d = OunceTexture { target: 0, width: 128, height: 1, depth: 1, ..OunceTexture::default() };
-        let p1d = plan_copy_tex_to_tex(&t1d, &t1d, &zero_reg(), &zero_reg());
+        let p1d = plan_copy_tex_to_tex(&t1d, &t1d, &zero_reg(), &zero_reg(), 0, 0, 0);
         assert_eq!(p1d.extent, [128, 1, 1]);
         assert_eq!(p1d.src_offset, [0, 0, 0]);
         assert_eq!(p1d.src_base_layer, 0);
@@ -1227,7 +1394,7 @@ mod tests {
         sreg.yoffset = 2;
         let mut dreg = zero_reg();
         dreg.yoffset = 3;
-        let p1da = plan_copy_tex_to_tex(&t1da, &t1da, &sreg, &dreg);
+        let p1da = plan_copy_tex_to_tex(&t1da, &t1da, &sreg, &dreg, 0, 0, 0);
         assert_eq!(p1da.extent, [64, 1, 1]);
         assert_eq!(p1da.src_offset, [0, 0, 0]);
         assert_eq!(p1da.dst_offset, [0, 0, 0]);
@@ -1239,7 +1406,7 @@ mod tests {
         let t2da = OunceTexture { target: 4, width: 32, height: 16, depth: 6, ..OunceTexture::default() };
         let mut reg2da = zero_reg();
         reg2da.zoffset = 1;
-        let p2da = plan_copy_tex_to_tex(&t2da, &t2da, &reg2da, &zero_reg());
+        let p2da = plan_copy_tex_to_tex(&t2da, &t2da, &reg2da, &zero_reg(), 0, 0, 0);
         assert_eq!(p2da.extent, [32, 16, 1]);
         assert_eq!(p2da.src_offset, [0, 0, 0]);
         assert_eq!(p2da.src_base_layer, 1);
@@ -1248,13 +1415,13 @@ mod tests {
 
         // CUBE (target 8) with 0-dim fallback copies 6 faces with depth=1
         let tcube = OunceTexture { target: 8, width: 64, height: 64, depth: 1, ..OunceTexture::default() };
-        let pcube = plan_copy_tex_to_tex(&tcube, &tcube, &zero_reg(), &zero_reg());
+        let pcube = plan_copy_tex_to_tex(&tcube, &tcube, &zero_reg(), &zero_reg(), 0, 0, 0);
         assert_eq!(pcube.extent, [64, 64, 1]);
         assert_eq!(pcube.layer_count, 6);
 
         // CUBE_ARRAY (target 9) with 0-dim fallback copies all cube-faces with depth=1
         let tcubea = OunceTexture { target: 9, width: 64, height: 64, depth: 12, ..OunceTexture::default() };
-        let pcubea = plan_copy_tex_to_tex(&tcubea, &tcubea, &zero_reg(), &zero_reg());
+        let pcubea = plan_copy_tex_to_tex(&tcubea, &tcubea, &zero_reg(), &zero_reg(), 0, 0, 0);
         assert_eq!(pcubea.extent, [64, 64, 1]);
         assert_eq!(pcubea.layer_count, 12);
 
@@ -1262,8 +1429,9 @@ mod tests {
         let t3d = OunceTexture { target: 2, width: 32, height: 32, depth: 32, ..OunceTexture::default() };
         let mut reg3d = zero_reg();
         reg3d.zoffset = 4;
-        let p3d = plan_copy_tex_to_tex(&t3d, &t3d, &reg3d, &zero_reg());
-        assert_eq!(p3d.extent, [32, 32, 32]);
+        let p3d = plan_copy_tex_to_tex(&t3d, &t3d, &reg3d, &zero_reg(), 0, 0, 0);
+        // From z 4 only 28 slices are inside the source.
+        assert_eq!(p3d.extent, [32, 32, 28]);
         assert_eq!(p3d.src_offset, [0, 0, 4]);
         assert_eq!(p3d.src_base_layer, 0);
         assert_eq!(p3d.dst_base_layer, 0);

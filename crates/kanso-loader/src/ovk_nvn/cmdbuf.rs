@@ -16,7 +16,7 @@ use kanso_vk::origin::align_cmd_block_4_to_8;
 use kanso_vk::target_layers::recorded_target_layer;
 
 use crate::ovk_nvn::{ovk_find_cb, ovk_find_samp_pool, ovk_find_tex_pool, NVN_TABLES};
-use crate::ovk_types::{OunceCmdBuf, RecordedCmdBatch};
+use crate::ovk_types::{free_batches_in_chunk, CmdMemChunk, OunceCmdBuf, RecordedCmdBatch};
 use crate::shims::core::log_rust;
 
 #[repr(C)]
@@ -106,7 +106,10 @@ unsafe extern "C" fn ovk_nvnCbFinalize(cb: *mut c_void) {
     let guard = crate::shims::core::kanso_shims_tls_enter();
     {
         let mut tbl = NVN_TABLES.lock();
+        let before = tbl.recorded_batches.len();
         tbl.recorded_batches.retain(|_, b| b.owner_cb != key);
+        RECORDED_FINALIZED
+            .fetch_add((before - tbl.recorded_batches.len()) as u64, core::sync::atomic::Ordering::Relaxed);
         if let Some(c) = tbl.cmdbufs.iter_mut().find(|c| c.in_use && c.key_obj == key) {
             c.cmds.clear();
             c.in_use = false;
@@ -119,6 +122,9 @@ unsafe extern "C" fn ovk_nvnCbBegin(cb: *mut c_void) {
     let c = find_or_alloc_cb(cb);
     if !c.is_null() {
         (*c).cmds.clear();
+        (*c).rec_chunks.clear();
+        (*c).rec_chunks.extend((*c).cur_cmd_chunk);
+        (*c).rec_chunks.extend((*c).cur_ctrl_chunk);
         (*c).recording = true;
         (*c).copy_row_stride = 0;
         (*c).copy_image_stride = 0;
@@ -135,11 +141,13 @@ unsafe extern "C" fn ovk_nvnCbEnd(cb: *mut c_void) -> u64 {
     let guard = crate::shims::core::kanso_shims_tls_enter();
     let id = {
         let cmds = (*c).cmds.clone();
+        let chunks = core::mem::take(&mut (*c).rec_chunks);
         let owner_cb = (*c).key_obj;
         let mut tbl = NVN_TABLES.lock();
         let id = tbl.next_rec_id;
         tbl.next_rec_id = tbl.next_rec_id.wrapping_add(1).max(1);
-        tbl.recorded_batches.insert(id, RecordedCmdBatch { owner_cb, cmds });
+        tbl.recorded_batches.insert(id, RecordedCmdBatch { owner_cb, cmds, chunks });
+        RECORDED_MADE.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
         id
     };
     crate::shims::core::kanso_shims_tls_exit(guard);
@@ -936,7 +944,7 @@ unsafe extern "C" fn ovk_nvnCbGetMemCbData(cb: *const c_void) -> *mut c_void {
 }
 
 /// Accepts 4-byte aligned NVN command memory blocks (`sz % 4 == 0`, `align_cmd_block_4_to_8`).
-unsafe extern "C" fn ovk_nvnCbAddCmdMem(cb: *mut c_void, _pool: *const c_void, off: i64, sz: usize) {
+unsafe extern "C" fn ovk_nvnCbAddCmdMem(cb: *mut c_void, pool: *const c_void, off: i64, sz: usize) {
     if !sz.is_multiple_of(4) || (off & 3) != 0 {
         return;
     }
@@ -944,14 +952,45 @@ unsafe extern "C" fn ovk_nvnCbAddCmdMem(cb: *mut c_void, _pool: *const c_void, o
     let c = find_or_alloc_cb(cb);
     if !c.is_null() {
         (*c).cmd_mem_size = (*c).cmd_mem_size.saturating_add(aligned_len as usize);
+        let chunk = CmdMemChunk { space: pool as usize as u64, start: off as u64, len: sz as u64 };
+        cb_memory_given(c, chunk, false);
     }
 }
 
-unsafe extern "C" fn ovk_nvnCbAddCtrlMem(cb: *mut c_void, _mem: *mut c_void, sz: usize) {
+unsafe extern "C" fn ovk_nvnCbAddCtrlMem(cb: *mut c_void, mem: *mut c_void, sz: usize) {
     let c = find_or_alloc_cb(cb);
     if !c.is_null() {
         (*c).ctrl_mem_size = (*c).ctrl_mem_size.saturating_add(sz);
+        let chunk = CmdMemChunk { space: 0, start: mem as usize as u64, len: sz as u64 };
+        cb_memory_given(c, chunk, true);
     }
+}
+
+/// Recorded batches dropped because the game gave their memory to a command buffer again (boot watchdog line).
+pub(crate) static RECORDED_FREED: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+/// Recorded batches dropped by `FinalizeCommandHandle` or `CommandBufferFinalize` (boot watchdog line).
+pub(crate) static RECORDED_FINALIZED: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+/// Batches recorded (`EndRecording`) in all (boot watchdog line).
+pub(crate) static RECORDED_MADE: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+
+/// The game gives command buffer `c` a block of command or control memory. A recorded batch in that memory is no
+/// longer valid (NVN: the memory is written again), so its copy is dropped; later recordings use the block.
+unsafe fn cb_memory_given(c: *mut OunceCmdBuf, chunk: CmdMemChunk, control: bool) {
+    let guard = crate::shims::core::kanso_shims_tls_enter();
+    {
+        let mut tbl = NVN_TABLES.lock();
+        let freed = free_batches_in_chunk(&mut tbl.recorded_batches, &chunk);
+        RECORDED_FREED.fetch_add(freed as u64, core::sync::atomic::Ordering::Relaxed);
+    }
+    if control {
+        (*c).cur_ctrl_chunk = Some(chunk);
+    } else {
+        (*c).cur_cmd_chunk = Some(chunk);
+    }
+    if (*c).recording && !(*c).rec_chunks.contains(&chunk) {
+        (*c).rec_chunks.push(chunk);
+    }
+    crate::shims::core::kanso_shims_tls_exit(guard);
 }
 
 /// Deferred GPU value report: recorded in command IR and landed when `VkFence` completes.
@@ -1368,5 +1407,49 @@ mod tests {
             table.get("nvnCommandBufferSetDepthBounds").copied(),
             Some(ovk_nvnCbSetDepthBounds as *const () as usize)
         );
+    }
+
+    /// Pokemon Brilliant Diamond records command sets into a ring of command memory and never finalizes the
+    /// handles: the copies piled up on the host heap (about 30 MiB/s) until an allocation failed (run bdsp37).
+    #[test]
+    fn a_recorded_batch_is_dropped_when_its_command_memory_is_given_again() {
+        let mut cb_obj = [0u8; 64];
+        let cb = cb_obj.as_mut_ptr() as *mut c_void;
+        let pool = [0u8; 16];
+        let pool_p = pool.as_ptr() as *const c_void;
+        let mut ctrl = [0u8; 256];
+        let ctrl_p = ctrl.as_mut_ptr() as *mut c_void;
+        unsafe {
+            assert_eq!(ovk_nvnCbInit(cb, core::ptr::null_mut()), 1);
+            ovk_nvnCbAddCmdMem(cb, pool_p, 0x1000, 0x1000);
+            ovk_nvnCbAddCtrlMem(cb, ctrl_p, 256);
+
+            ovk_nvnCbBegin(cb);
+            ovk_nvnCbReportValue(cb, 1, 0x8000_0000);
+            let first = ovk_nvnCbEnd(cb);
+
+            // New memory for the next recording: the first batch stays valid.
+            ovk_nvnCbAddCmdMem(cb, pool_p, 0x2000, 0x1000);
+            ovk_nvnCbBegin(cb);
+            ovk_nvnCbReportValue(cb, 2, 0x8000_0000);
+            let second = ovk_nvnCbEnd(cb);
+            assert!(resolve_recorded_cmds(first).is_some());
+            assert!(resolve_recorded_cmds(second).is_some());
+
+            // The ring comes back to the first block: the batch recorded there is gone, the other stays.
+            ovk_nvnCbAddCmdMem(cb, pool_p, 0x1800, 0x100);
+            assert!(resolve_recorded_cmds(first).is_none());
+            assert!(resolve_recorded_cmds(second).is_some());
+
+            // The same offsets in another pool are other memory.
+            let other = [0u8; 16];
+            ovk_nvnCbAddCmdMem(cb, other.as_ptr() as *const c_void, 0x2000, 0x1000);
+            assert!(resolve_recorded_cmds(second).is_some());
+
+            // Control memory given again also ends the batches recorded with it.
+            ovk_nvnCbAddCtrlMem(cb, ctrl_p, 256);
+            assert!(resolve_recorded_cmds(second).is_none());
+            ovk_nvnCbFinalize(cb);
+        }
     }
 }

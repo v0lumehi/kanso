@@ -238,7 +238,7 @@ unsafe extern "C" fn run(_arg: *mut c_void) {
         let last = core::str::from_utf8(&lo[..lo_len]).unwrap_or("?");
         let moved = b - fs_bytes;
         log_rust(format_args!(
-            "[boot-wd] t=+{}s fs=+{}/+{}KB lk=+{} svc(slp={} pri={} ws={} cs={} al={} au={} ipc={} wk={}) last_open={}",
+            "[boot-wd] t=+{}s fs=+{}/+{}KB lk=+{} svc(slp={} pri={} ws={} cs={} al={} au={} ipc={} wk={}) heap_free={}MiB game={}MiB images={}MiB pools={}MiB rust={}MiB recorded={}/{}/{} vtx_old_gpu_data={} last_open={}",
             tick * 2,
             c - fs_calls,
             moved >> 10,
@@ -251,6 +251,15 @@ unsafe extern "C" fn run(_arg: *mut c_void) {
             d(5),
             d(6),
             d(7),
+            unsafe { crate::ffi_switch::heapGetFreeSize() } >> 20,
+            (crate::svc::GAME_HEAP_NOW.load(Ordering::Relaxed) + crate::svc::GAME_PHYS_MAPPED.load(Ordering::Relaxed)) >> 20,
+            crate::ovk_vk::mem::image_mem_bytes() >> 20,
+            crate::ovk_vk::core::POOL_VK_BYTES.load(Ordering::Relaxed) >> 20,
+            rust_heap_mib(),
+            crate::ovk_nvn::cmdbuf::RECORDED_MADE.load(Ordering::Relaxed),
+            crate::ovk_nvn::cmdbuf::RECORDED_FREED.load(Ordering::Relaxed),
+            crate::ovk_nvn::cmdbuf::RECORDED_FINALIZED.load(Ordering::Relaxed),
+            crate::ovk_vk::draw::VTX_OLD_GPU_DATA.swap(0, Ordering::Relaxed),
             last
         ));
         (fs_calls, fs_bytes, locks, svc_prev) = (c, b, l, svc);
@@ -850,4 +859,16 @@ unsafe fn dump_found_thread(h: u32, ctx: &ThreadContext, via: u32, reg: usize, v
     crate::shims::core::log_raw(format_args!("[hb] thr=0x{via:x} x19..x28={:x?}", &via_ctx.x[KEPT_REGISTERS]));
     let w = stack_words(via_ctx.sp, &mut words);
     crate::shims::core::log_raw(format_args!("[hb] thr=0x{via:x} sp=0x{:x} stack={:x?}", via_ctx.sp, &words[..w]));
+}
+
+/// MiB the loader's Rust code holds on the host heap (0 in host tests).
+fn rust_heap_mib() -> i64 {
+    #[cfg(all(not(test), target_os = "none"))]
+    {
+        crate::switch_rt::RUST_HEAP_BYTES.load(Ordering::Relaxed) >> 20
+    }
+    #[cfg(not(all(not(test), target_os = "none")))]
+    {
+        0
+    }
 }

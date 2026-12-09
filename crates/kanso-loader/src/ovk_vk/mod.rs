@@ -6,6 +6,7 @@ pub mod core;
 pub mod depth_bounds;
 pub mod diag_frame;
 pub mod draw;
+pub mod hang_batch;
 pub mod init;
 pub mod mem;
 pub mod pass;

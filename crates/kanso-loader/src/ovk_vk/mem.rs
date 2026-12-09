@@ -40,6 +40,11 @@ pub(crate) const fn refusal_is_logged(n: u32) -> bool {
     n < 8 || n.is_power_of_two()
 }
 
+/// Bytes of image memory blocks in use (for the boot watchdog line). Takes the slab lock only.
+pub(crate) fn image_mem_bytes() -> u64 {
+    SLAB_ALLOC.lock().as_ref().map_or(0, |a| a.stats().1 as u64)
+}
+
 /// Writes why an image got no memory. The caller holds the shim lock and no table lock.
 unsafe fn note_image_mem_refused(what: &str, rc: i32, req: &VkMemoryRequirements, asked: u64) {
     let n = IMAGE_MEM_REFUSED.fetch_add(1, Ordering::Relaxed);

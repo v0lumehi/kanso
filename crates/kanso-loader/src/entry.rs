@@ -930,7 +930,20 @@ unsafe fn run_main(argc: c_int, argv: *const *const c_char) -> c_int {
     let gpu_sync = crate::nso_loader::file_exists_non_dir("sdmc:/kanso/gpu_sync");
     crate::ovk_vk::core::GPU_SYNC.store(gpu_sync, core::sync::atomic::Ordering::Release);
     if gpu_sync {
-        log_rust(format_args!("[gpu-sync] on: every GPU submit is awaited and logged"));
+        let each_draw = crate::nso_loader::read_file_bytes("sdmc:/kanso/gpu_sync")
+            .is_some_and(|b| b.windows(4).any(|w| w == b"draw"));
+        let after_keyboard = crate::nso_loader::read_file_bytes("sdmc:/kanso/gpu_sync")
+            .is_some_and(|b| b.windows(8).any(|w| w == b"keyboard"));
+        crate::ovk_vk::core::GPU_SYNC_EACH_DRAW.store(each_draw, core::sync::atomic::Ordering::Release);
+        crate::ovk_vk::core::GPU_SYNC_AFTER_KEYBOARD.store(after_keyboard, core::sync::atomic::Ordering::Release);
+        log_rust(format_args!(
+            "[gpu-sync] on: every GPU submit is awaited and logged{}",
+            match (each_draw, after_keyboard) {
+                (true, true) => ", each draw on its own after the console keyboard",
+                (true, false) => ", each draw on its own",
+                _ => "",
+            }
+        ));
     }
     // Trace channels: `sdmc:/kanso/trace_channels` lists the channels to turn on (see `tracechan`).
     crate::tracechan::load_from_file(crate::tracechan::TRACE_FILE);

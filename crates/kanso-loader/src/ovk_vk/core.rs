@@ -63,6 +63,20 @@ static WORK_ERR_LOGS: AtomicU32 = AtomicU32::new(0);
 /// Debug mode (`sdmc:/kanso/gpu_sync`): wait for every work submit and log it, so the last line
 /// before a GPU fault that takes the whole system down names the submit that caused it.
 pub(crate) static GPU_SYNC: AtomicBool = AtomicBool::new(false);
+/// `GPU_SYNC` with `draw` in the file: each draw is given to the GPU and awaited on its own, so that the log names
+/// the draw that the GPU does not finish (`hang_batch`). Much slower; for one measurement.
+pub(crate) static GPU_SYNC_EACH_DRAW: AtomicBool = AtomicBool::new(false);
+/// With `keyboard` in the file as well: each draw on its own only after the game showed the console keyboard
+/// (`shims::swkbd`), so the scenes before it run at normal speed.
+pub(crate) static GPU_SYNC_AFTER_KEYBOARD: AtomicBool = AtomicBool::new(false);
+/// Set by `shims::swkbd` when the keyboard closed.
+pub(crate) static KEYBOARD_SHOWN: AtomicBool = AtomicBool::new(false);
+
+/// Whether each draw goes to the GPU on its own now.
+pub(crate) fn gpu_sync_each_draw() -> bool {
+    GPU_SYNC_EACH_DRAW.load(Ordering::Relaxed)
+        && (!GPU_SYNC_AFTER_KEYBOARD.load(Ordering::Relaxed) || KEYBOARD_SHOWN.load(Ordering::Relaxed))
+}
 static GPU_SYNC_SEQ: AtomicU32 = AtomicU32::new(0);
 
 /// In `GPU_SYNC` mode: waits for `fence` (at most 2 s) and logs the result, synced to the SD card.
@@ -77,6 +91,11 @@ pub(crate) unsafe fn gpu_sync_wait_log(dev: VkDevice, fence: crate::vk_ffi::VkFe
     let f = crate::ffi_switch::arm_get_system_tick_freq().max(1);
     let us = (arm_get_system_tick() - t0) * 1_000_000 / f;
     log_rust_locked(format_args!("[gpu-sync] submit #{n} {kind} done rc={rc} ~{us}us"));
+    if rc == VK_SUCCESS {
+        crate::ovk_vk::hang_batch::clear();
+    } else {
+        crate::ovk_vk::hang_batch::dump_locked(n, kind);
+    }
 }
 pub static DEVICE_LOST: AtomicBool = AtomicBool::new(false);
 static RES_READY: AtomicBool = AtomicBool::new(false);
@@ -286,6 +305,7 @@ pub(crate) unsafe fn ensure_pool_vk_buffer(pool: *mut OuncePool) {
             (*pool).vk_buf = buf;
             (*pool).vk_mem = mem;
             (*pool).vk_sz = (*pool).size;
+            POOL_VK_BYTES.fetch_add((*pool).size as u64, Ordering::Relaxed);
             (*pool).mapped = mapped;
             (*pool).host_visible = true;
         } else {
@@ -294,6 +314,9 @@ pub(crate) unsafe fn ensure_pool_vk_buffer(pool: *mut OuncePool) {
         }
     }
 }
+
+/// Bytes of the Vulkan buffers that mirror the game's memory pools (for the boot watchdog line).
+pub(crate) static POOL_VK_BYTES: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
 
 pub(crate) unsafe fn destroy_pool_vk_buffer(pool: *mut OuncePool) {
     if pool.is_null() {
@@ -309,6 +332,8 @@ pub(crate) unsafe fn destroy_pool_vk_buffer(pool: *mut OuncePool) {
         }
         if (*pool).vk_mem != VK_NULL_HANDLE {
             vkFreeMemory(dev, (*pool).vk_mem, null());
+            POOL_VK_BYTES
+                .fetch_sub(((*pool).vk_sz as u64).min(POOL_VK_BYTES.load(Ordering::Relaxed)), Ordering::Relaxed);
         }
     }
     (*pool).vk_buf = VK_NULL_HANDLE;

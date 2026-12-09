@@ -58,7 +58,7 @@ use romfs::{RomFsIndex, RomFsRead};
 use spvpack::{compute_nvn_stage_key, compute_shader_key, parse_switch2_pack_meta, SpvPack};
 
 #[cfg(all(not(test), target_os = "none"))]
-mod switch_rt {
+pub(crate) mod switch_rt {
     use core::alloc::{GlobalAlloc, Layout};
     use core::ffi::c_void;
     use core::panic::PanicInfo;
@@ -113,8 +113,16 @@ mod switch_rt {
 
     struct LibcAlloc;
 
+    /// Bytes the loader's Rust code holds on the host heap now (for the boot watchdog line).
+    pub static RUST_HEAP_BYTES: core::sync::atomic::AtomicI64 = core::sync::atomic::AtomicI64::new(0);
+
+    fn rust_heap_add(n: isize) {
+        RUST_HEAP_BYTES.fetch_add(n as i64, core::sync::atomic::Ordering::Relaxed);
+    }
+
     unsafe impl GlobalAlloc for LibcAlloc {
         unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+            rust_heap_add(layout.size() as isize);
             if layout.align() <= core::mem::align_of::<u128>() {
                 with_host_tls(|| malloc(layout.size().max(1))) as *mut u8
             } else {
@@ -133,6 +141,7 @@ mod switch_rt {
             if ptr.is_null() {
                 return;
             }
+            rust_heap_add(-(layout.size() as isize));
             if layout.align() <= core::mem::align_of::<u128>() {
                 with_host_tls(|| free(ptr as *mut c_void));
             } else {
@@ -143,6 +152,7 @@ mod switch_rt {
 
         unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
             if layout.align() <= core::mem::align_of::<u128>() {
+                rust_heap_add(new_size as isize - layout.size() as isize);
                 with_host_tls(|| realloc(ptr as *mut c_void, new_size.max(1))) as *mut u8
             } else {
                 let new_ptr = self.alloc(Layout::from_size_align_unchecked(new_size, layout.align()));

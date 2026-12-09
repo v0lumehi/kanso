@@ -2630,7 +2630,11 @@ mod tests {
             // A batch with no draw does not use the request up; a poll keeps the request.
             NVN_TABLES.lock().recorded_batches.insert(
                 slot,
-                RecordedCmdBatch { owner_cb: 0, cmds: alloc::vec![OvkCmd::SetRenderEnable { enable: true }] },
+                RecordedCmdBatch {
+                    owner_cb: 0,
+                    cmds: alloc::vec![OvkCmd::SetRenderEnable { enable: true }],
+                    chunks: Vec::new(),
+                },
             );
             let ctl = before_replay_locked(&[handle], &st);
             assert_eq!(ctl, ARMED | 1);

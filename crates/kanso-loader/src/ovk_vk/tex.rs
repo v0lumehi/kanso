@@ -31,16 +31,16 @@ use crate::prof::SpinLock;
 use crate::shims::core::{kanso_shims_tls_enter, kanso_shims_tls_exit, log_rust_locked};
 use crate::shims::diag::{clear_ovk_abort_ctx, set_ovk_abort_ctx, set_ovk_abort_ctx_fmt};
 use crate::vk_ffi::{
-    vkBindImageMemory, vkCmdCopyBufferToImage, vkCmdCopyImage, vkCmdCopyImageToBuffer, vkCreateBufferView,
-    vkCreateImage, vkCreateImageView, vkDestroyBufferView, vkDestroyImage, vkDestroyImageView,
+    vkBindImageMemory, vkCmdBlitImage, vkCmdCopyBufferToImage, vkCmdCopyImage, vkCmdCopyImageToBuffer,
+    vkCreateBufferView, vkCreateImage, vkCreateImageView, vkDestroyBufferView, vkDestroyImage, vkDestroyImageView,
     vkGetImageMemoryRequirements, vkGetPhysicalDeviceFormatProperties, VkBufferImageCopy, VkBufferView,
-    VkBufferViewCreateInfo, VkCommandBuffer, VkComponentMapping, VkExtent3D, VkFormat, VkFormatProperties, VkImage,
-    VkImageAspectFlags, VkImageCopy, VkImageCreateInfo, VkImageLayout, VkImageSubresourceLayers,
+    VkBufferViewCreateInfo, VkCommandBuffer, VkComponentMapping, VkExtent3D, VkFilter, VkFormat, VkFormatProperties,
+    VkImage, VkImageAspectFlags, VkImageBlit, VkImageCopy, VkImageCreateInfo, VkImageLayout, VkImageSubresourceLayers,
     VkImageSubresourceRange, VkImageUsageFlags, VkImageView, VkImageViewCreateInfo, VkImageViewUsageCreateInfo,
-    VkMemoryRequirements, VkOffset3D, VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT, VK_IMAGE_ASPECT_COLOR_BIT,
-    VK_IMAGE_ASPECT_DEPTH_BIT, VK_IMAGE_ASPECT_STENCIL_BIT, VK_IMAGE_CREATE_2D_ARRAY_COMPATIBLE_BIT,
-    VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT, VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT, VK_IMAGE_LAYOUT_GENERAL,
-    VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+    VkMemoryRequirements, VkOffset3D, VK_FILTER_LINEAR, VK_FILTER_NEAREST, VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT,
+    VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_ASPECT_DEPTH_BIT, VK_IMAGE_ASPECT_STENCIL_BIT,
+    VK_IMAGE_CREATE_2D_ARRAY_COMPATIBLE_BIT, VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT, VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT,
+    VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
     VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_TILING_OPTIMAL, VK_IMAGE_TYPE_1D,
     VK_IMAGE_TYPE_2D, VK_IMAGE_TYPE_3D, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT,
     VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT, VK_IMAGE_USAGE_SAMPLED_BIT, VK_IMAGE_USAGE_STORAGE_BIT,
@@ -1695,6 +1695,73 @@ pub(crate) unsafe fn readback_immediate_locked(
 }
 
 #[allow(clippy::too_many_arguments)]
+type BlitFn =
+    unsafe fn(VkCommandBuffer, VkImage, VkImageLayout, VkImage, VkImageLayout, u32, *const VkImageBlit, VkFilter);
+
+/// One side of a copy: image, layout, aspect and mip level.
+type CopySide = (VkImage, VkImageLayout, VkImageAspectFlags, u32);
+
+/// The `vkCmdCopyImage` or `vkCmdBlitImage` of a planned copy between textures.
+unsafe fn record_copy_or_blit(
+    cmd: VkCommandBuffer,
+    plan: &crate::ovk_vk::replay::CopyTexToTexPlan,
+    (src_img, src_layout, src_aspect, src_mip): CopySide,
+    (dst_img, dst_layout, dst_aspect, dst_mip): CopySide,
+    copy_fn: unsafe fn(VkCommandBuffer, VkImage, VkImageLayout, VkImage, VkImageLayout, u32, *const VkImageCopy),
+    blit_fn: BlitFn,
+) {
+    use crate::ovk_vk::replay::CopyTexToTexMode;
+    let src_sub = VkImageSubresourceLayers {
+        aspectMask: src_aspect,
+        mipLevel: src_mip,
+        baseArrayLayer: plan.src_base_layer,
+        layerCount: plan.layer_count,
+    };
+    let dst_sub = VkImageSubresourceLayers {
+        aspectMask: dst_aspect,
+        mipLevel: dst_mip,
+        baseArrayLayer: plan.dst_base_layer,
+        layerCount: plan.layer_count,
+    };
+    let so = VkOffset3D { x: plan.src_offset[0], y: plan.src_offset[1], z: plan.src_offset[2] };
+    let dof = VkOffset3D { x: plan.dst_offset[0], y: plan.dst_offset[1], z: plan.dst_offset[2] };
+    match plan.mode {
+        CopyTexToTexMode::Skip => {}
+        CopyTexToTexMode::Copy => {
+            let region = VkImageCopy {
+                srcSubresource: src_sub,
+                srcOffset: so,
+                dstSubresource: dst_sub,
+                dstOffset: dof,
+                extent: VkExtent3D { width: plan.extent[0], height: plan.extent[1], depth: plan.extent[2] },
+            };
+            copy_fn(cmd, src_img, src_layout, dst_img, dst_layout, 1, &region);
+        }
+        CopyTexToTexMode::Blit { linear, mirror_x, mirror_y } => {
+            let end = |o: VkOffset3D, e: [u32; 3]| VkOffset3D {
+                x: o.x + e[0] as i32,
+                y: o.y + e[1] as i32,
+                z: o.z + e[2] as i32,
+            };
+            let mut src_offsets = [so, end(so, plan.extent)];
+            if mirror_x {
+                (src_offsets[0].x, src_offsets[1].x) = (src_offsets[1].x, src_offsets[0].x);
+            }
+            if mirror_y {
+                (src_offsets[0].y, src_offsets[1].y) = (src_offsets[1].y, src_offsets[0].y);
+            }
+            let region = VkImageBlit {
+                srcSubresource: src_sub,
+                srcOffsets: src_offsets,
+                dstSubresource: dst_sub,
+                dstOffsets: [dof, end(dof, plan.dst_extent)],
+            };
+            let filter = if linear { VK_FILTER_LINEAR } else { VK_FILTER_NEAREST };
+            blit_fn(cmd, src_img, src_layout, dst_img, dst_layout, 1, &region, filter);
+        }
+    }
+}
+
 unsafe fn copy_tex_to_tex_record_ops(
     cmd: VkCommandBuffer,
     src: *mut OunceTexture,
@@ -1704,35 +1771,25 @@ unsafe fn copy_tex_to_tex_record_ops(
     plan: &crate::ovk_vk::replay::CopyTexToTexPlan,
     barrier_fn: unsafe fn(VkCommandBuffer, VkImage, VkImageAspectFlags, u32, u32, VkImageLayout, VkImageLayout),
     copy_fn: unsafe fn(VkCommandBuffer, VkImage, VkImageLayout, VkImage, VkImageLayout, u32, *const VkImageCopy),
+    blit_fn: BlitFn,
 ) {
+    if plan.mode == crate::ovk_vk::replay::CopyTexToTexMode::Skip {
+        return;
+    }
     if core::ptr::eq(src, dst) {
         let t = &mut *src;
         let layers = tex_layer_count(t);
         let prev = t.vk_layout;
         let aspect = if t.is_depth { VK_IMAGE_ASPECT_DEPTH_BIT } else { VK_IMAGE_ASPECT_COLOR_BIT };
         barrier_fn(cmd, t.vk_img, t.vk_aspect, t.levels.max(1) as u32, layers, prev, VK_IMAGE_LAYOUT_GENERAL);
-        let region = VkImageCopy {
-            srcSubresource: VkImageSubresourceLayers {
-                aspectMask: aspect,
-                mipLevel: src_mip,
-                baseArrayLayer: plan.src_base_layer,
-                layerCount: plan.layer_count,
-            },
-            srcOffset: VkOffset3D { x: plan.src_offset[0], y: plan.src_offset[1], z: plan.src_offset[2] },
-            dstSubresource: VkImageSubresourceLayers {
-                aspectMask: aspect,
-                mipLevel: dst_mip,
-                baseArrayLayer: plan.dst_base_layer,
-                layerCount: plan.layer_count,
-            },
-            dstOffset: VkOffset3D { x: plan.dst_offset[0], y: plan.dst_offset[1], z: plan.dst_offset[2] },
-            extent: VkExtent3D {
-                width: plan.extent[0].max(1),
-                height: plan.extent[1].max(1),
-                depth: plan.extent[2].max(1),
-            },
-        };
-        copy_fn(cmd, t.vk_img, VK_IMAGE_LAYOUT_GENERAL, t.vk_img, VK_IMAGE_LAYOUT_GENERAL, 1, &region);
+        record_copy_or_blit(
+            cmd,
+            plan,
+            (t.vk_img, VK_IMAGE_LAYOUT_GENERAL, aspect, src_mip),
+            (t.vk_img, VK_IMAGE_LAYOUT_GENERAL, aspect, dst_mip),
+            copy_fn,
+            blit_fn,
+        );
         let back = if t.vk_storage_ok {
             VK_IMAGE_LAYOUT_GENERAL
         } else if prev == VK_IMAGE_LAYOUT_UNDEFINED {
@@ -1771,35 +1828,23 @@ unsafe fn copy_tex_to_tex_record_ops(
         dt_prev,
         VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
     );
-    let region = VkImageCopy {
-        srcSubresource: VkImageSubresourceLayers {
-            aspectMask: if st.is_depth { VK_IMAGE_ASPECT_DEPTH_BIT } else { VK_IMAGE_ASPECT_COLOR_BIT },
-            mipLevel: src_mip,
-            baseArrayLayer: plan.src_base_layer,
-            layerCount: plan.layer_count,
-        },
-        srcOffset: VkOffset3D { x: plan.src_offset[0], y: plan.src_offset[1], z: plan.src_offset[2] },
-        dstSubresource: VkImageSubresourceLayers {
-            aspectMask: if dt.is_depth { VK_IMAGE_ASPECT_DEPTH_BIT } else { VK_IMAGE_ASPECT_COLOR_BIT },
-            mipLevel: dst_mip,
-            baseArrayLayer: plan.dst_base_layer,
-            layerCount: plan.layer_count,
-        },
-        dstOffset: VkOffset3D { x: plan.dst_offset[0], y: plan.dst_offset[1], z: plan.dst_offset[2] },
-        extent: VkExtent3D {
-            width: plan.extent[0].max(1),
-            height: plan.extent[1].max(1),
-            depth: plan.extent[2].max(1),
-        },
-    };
-    copy_fn(
+    record_copy_or_blit(
         cmd,
-        st.vk_img,
-        VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-        dt.vk_img,
-        VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-        1,
-        &region,
+        plan,
+        (
+            st.vk_img,
+            VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+            if st.is_depth { VK_IMAGE_ASPECT_DEPTH_BIT } else { VK_IMAGE_ASPECT_COLOR_BIT },
+            src_mip,
+        ),
+        (
+            dt.vk_img,
+            VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+            if dt.is_depth { VK_IMAGE_ASPECT_DEPTH_BIT } else { VK_IMAGE_ASPECT_COLOR_BIT },
+            dst_mip,
+        ),
+        copy_fn,
+        blit_fn,
     );
     let st_back = if st_prev == VK_IMAGE_LAYOUT_UNDEFINED { VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL } else { st_prev };
     let dt_back = if dt.vk_storage_ok { VK_IMAGE_LAYOUT_GENERAL } else { VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
@@ -1857,7 +1902,22 @@ pub(crate) unsafe fn cmd_copy_tex_to_tex_locked(
         vkCmdCopyImage(cmd, src_img, src_layout, dst_img, dst_layout, count, regions);
         clear_ovk_abort_ctx();
     }
-    copy_tex_to_tex_record_ops(sc.cmd, src, dst, src_mip, dst_mip, plan, cmd_barrier_image, live_copy);
+    #[allow(clippy::too_many_arguments)]
+    unsafe fn live_blit(
+        cmd: VkCommandBuffer,
+        src_img: VkImage,
+        src_layout: VkImageLayout,
+        dst_img: VkImage,
+        dst_layout: VkImageLayout,
+        count: u32,
+        regions: *const VkImageBlit,
+        filter: VkFilter,
+    ) {
+        set_ovk_abort_ctx("vkCmdBlitImage(copy)");
+        vkCmdBlitImage(cmd, src_img, src_layout, dst_img, dst_layout, count, regions, filter);
+        clear_ovk_abort_ctx();
+    }
+    copy_tex_to_tex_record_ops(sc.cmd, src, dst, src_mip, dst_mip, plan, cmd_barrier_image, live_copy, live_blit);
     let _ = (vec![0u8; 0], log_rust_locked);
 }
 
@@ -1938,8 +1998,23 @@ mod tests {
 
     #[derive(Debug, PartialEq, Eq)]
     enum CopyTraceEvent {
-        Barrier { old: VkImageLayout, new: VkImageLayout },
-        Copy { src_layout: VkImageLayout, dst_layout: VkImageLayout },
+        Barrier {
+            old: VkImageLayout,
+            new: VkImageLayout,
+        },
+        Copy {
+            src_layout: VkImageLayout,
+            dst_layout: VkImageLayout,
+        },
+        Blit {
+            src_layout: VkImageLayout,
+            dst_layout: VkImageLayout,
+            src_mip: u32,
+            dst_mip: u32,
+            src: [i32; 4],
+            dst: [i32; 4],
+            linear: bool,
+        },
     }
 
     std::thread_local! {
@@ -1973,6 +2048,120 @@ mod tests {
         COPY_TRACE.with(|c| c.borrow_mut().push(CopyTraceEvent::Copy { src_layout, dst_layout }));
     }
 
+    #[allow(clippy::too_many_arguments)]
+    unsafe fn trace_blit(
+        _cmd: VkCommandBuffer,
+        _src_img: VkImage,
+        src_layout: VkImageLayout,
+        _dst_img: VkImage,
+        dst_layout: VkImageLayout,
+        _count: u32,
+        regions: *const VkImageBlit,
+        filter: VkFilter,
+    ) {
+        let r = *regions;
+        COPY_TRACE.with(|c| {
+            c.borrow_mut().push(CopyTraceEvent::Blit {
+                src_layout,
+                dst_layout,
+                src_mip: r.srcSubresource.mipLevel,
+                dst_mip: r.dstSubresource.mipLevel,
+                src: [r.srcOffsets[0].x, r.srcOffsets[0].y, r.srcOffsets[1].x, r.srcOffsets[1].y],
+                dst: [r.dstOffsets[0].x, r.dstOffsets[0].y, r.dstOffsets[1].x, r.dstOffsets[1].y],
+                linear: filter == VK_FILTER_LINEAR,
+            })
+        });
+    }
+
+    /// Pokémon Brilliant Diamond builds the mip chain of its field scene with NVN copies from mip i to mip i + 1,
+    /// with the region of mip i as source and the region of mip i + 1 as destination: the 2D engine scales. A copy of
+    /// the source size wrote 1280x720 texels into the 640x360 mip level, past the image, and the GPU stopped (runs
+    /// 2026-12-09-bdsp26 to bdsp32). The copy must be a blit from the source region to the destination region.
+    #[test]
+    fn a_copy_into_a_smaller_mip_level_is_a_blit_inside_both_levels() {
+        let mut tex = OunceTexture {
+            width: 1280,
+            height: 720,
+            depth: 1,
+            levels: 11,
+            target: 1,
+            vk_format: 37,
+            vk_img: 0x4097,
+            vk_aspect: VK_IMAGE_ASPECT_COLOR_BIT,
+            vk_layout: VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+            ..OunceTexture::default()
+        };
+        let reg = |w, h| kanso_vk::nvn_shadow::NvnCopyRegion { width: w, height: h, depth: 1, ..Default::default() };
+        let plan = crate::ovk_vk::replay::plan_copy_tex_to_tex(&tex, &tex, &reg(1280, 720), &reg(640, 360), 0, 1, 1);
+        assert_eq!(plan.extent, [1280, 720, 1]);
+        assert_eq!(plan.dst_extent, [640, 360, 1]);
+        COPY_TRACE.with(|c| c.borrow_mut().clear());
+        unsafe {
+            let ptr = &mut tex as *mut OunceTexture;
+            copy_tex_to_tex_record_ops(
+                core::ptr::null_mut(),
+                ptr,
+                ptr,
+                0,
+                1,
+                &plan,
+                trace_barrier,
+                trace_copy,
+                trace_blit,
+            );
+        }
+        let events = COPY_TRACE.with(|c| core::mem::take(&mut *c.borrow_mut()));
+        assert_eq!(
+            events[1],
+            CopyTraceEvent::Blit {
+                src_layout: VK_IMAGE_LAYOUT_GENERAL,
+                dst_layout: VK_IMAGE_LAYOUT_GENERAL,
+                src_mip: 0,
+                dst_mip: 1,
+                src: [0, 0, 1280, 720],
+                dst: [0, 0, 640, 360],
+                linear: true,
+            }
+        );
+        assert!(!events.iter().any(|e| matches!(e, CopyTraceEvent::Copy { .. })));
+    }
+
+    /// A region larger than its mip level is cut at the edge of the level, and a copy that cannot be a blit copies
+    /// only what fits in both regions.
+    #[test]
+    fn copy_regions_stay_inside_their_mip_levels() {
+        let t = OunceTexture { width: 64, height: 64, depth: 1, levels: 3, target: 1, ..OunceTexture::default() };
+        let reg = |x, w, h| kanso_vk::nvn_shadow::NvnCopyRegion {
+            xoffset: x,
+            width: w,
+            height: h,
+            depth: 1,
+            ..Default::default()
+        };
+        let p = crate::ovk_vk::replay::plan_copy_tex_to_tex(&t, &t, &reg(0, 64, 64), &reg(8, 64, 64), 0, 1, 0);
+        assert_eq!(p.extent, [64, 64, 1]);
+        assert_eq!(p.dst_extent, [24, 32, 1]);
+        assert!(matches!(p.mode, crate::ovk_vk::replay::CopyTexToTexMode::Blit { linear: false, .. }));
+
+        let depth = OunceTexture {
+            is_depth: true,
+            width: 64,
+            height: 64,
+            depth: 1,
+            levels: 3,
+            target: 1,
+            ..OunceTexture::default()
+        };
+        let p = crate::ovk_vk::replay::plan_copy_tex_to_tex(&depth, &depth, &reg(0, 64, 64), &reg(0, 32, 32), 0, 1, 0);
+        assert_eq!(p.mode, crate::ovk_vk::replay::CopyTexToTexMode::Copy);
+        assert_eq!((p.extent, p.dst_extent), ([32, 32, 1], [32, 32, 1]));
+
+        let p = crate::ovk_vk::replay::plan_copy_tex_to_tex(&t, &t, &reg(0, 64, 64), &reg(0, 64, 64), 0, 3, 0);
+        assert_eq!(p.mode, crate::ovk_vk::replay::CopyTexToTexMode::Skip);
+        let p = crate::ovk_vk::replay::plan_copy_tex_to_tex(&t, &t, &reg(70, 4, 4), &reg(0, 4, 4), 0, 0, 0);
+        assert_eq!(p.mode, crate::ovk_vk::replay::CopyTexToTexMode::Skip);
+    }
+
     #[test]
     fn cmd_copy_tex_to_tex_self_copy_uses_single_general_roundtrip_without_aliasing() {
         let mut tex = OunceTexture {
@@ -1995,6 +2184,8 @@ mod tests {
             src_offset: [0, 0, 0],
             dst_offset: [0, 0, 0],
             extent: [32, 32, 1],
+            dst_extent: [32, 32, 1],
+            mode: crate::ovk_vk::replay::CopyTexToTexMode::Copy,
         };
         let mut sc = OvkSubmitCtx::default();
         sc.cmd = 0x1000usize as VkCommandBuffer;
@@ -2011,7 +2202,7 @@ mod tests {
         COPY_TRACE.with(|c| c.borrow_mut().clear());
         unsafe {
             let ptr = &mut tex as *mut OunceTexture;
-            copy_tex_to_tex_record_ops(sc.cmd, ptr, ptr, 0, 1, &plan, trace_barrier, trace_copy);
+            copy_tex_to_tex_record_ops(sc.cmd, ptr, ptr, 0, 1, &plan, trace_barrier, trace_copy, trace_blit);
         }
         let events = COPY_TRACE.with(|c| core::mem::take(&mut *c.borrow_mut()));
         assert_eq!(
@@ -2028,7 +2219,7 @@ mod tests {
         tex.vk_layout = VK_IMAGE_LAYOUT_UNDEFINED;
         unsafe {
             let ptr = &mut tex as *mut OunceTexture;
-            copy_tex_to_tex_record_ops(sc.cmd, ptr, ptr, 0, 1, &plan, trace_barrier, trace_copy);
+            copy_tex_to_tex_record_ops(sc.cmd, ptr, ptr, 0, 1, &plan, trace_barrier, trace_copy, trace_blit);
         }
         let events2 = COPY_TRACE.with(|c| core::mem::take(&mut *c.borrow_mut()));
         assert_eq!(

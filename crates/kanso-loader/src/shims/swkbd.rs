@@ -203,6 +203,7 @@ unsafe extern "C" fn shim_swkbd_ShowKeyboard(out: *mut u64, arg: *const u8) -> u
             None => String::from("cancel"),
         }
     ));
+    crate::ovk_vk::core::KEYBOARD_SHOWN.store(true, core::sync::atomic::Ordering::Relaxed);
     kanso_shims_tls_exit(guard);
     res
 }

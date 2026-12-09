@@ -595,6 +595,9 @@ pub(crate) fn tex_sync_target_layout(
 }
 
 static SHADER_WRITES_FULL: AtomicBool = AtomicBool::new(false);
+/// Measurement (run 2026-12-09-bdsp33, flickering characters): vertex binds that read the game's memory although a
+/// shader of an earlier batch wrote that range on the GPU. Read and reset by the boot watchdog line.
+pub(crate) static VTX_OLD_GPU_DATA: AtomicU32 = AtomicU32::new(0);
 
 /// The pool buffer and offset to draw the vertices at `addr` from when a shader of this batch writes them (see
 /// `shader_writes`). The parts of the range that no shader writes are copied from the game's memory into the pool's
@@ -1045,6 +1048,17 @@ unsafe fn bind_shader_descriptor_set_locked(
                             }
                         }
                     }
+                    if crate::ovk_vk::hang_batch::enabled() {
+                        crate::ovk_vk::hang_batch::note_detail(format_args!(
+                            "stage {} binding {} slot {} samples {} ({}): {}",
+                            cs_ref.stage,
+                            b.binding,
+                            b.nvn_slot,
+                            crate::ovk_vk::hang_batch::texture_text(stex),
+                            if why.is_empty() { "its own view" } else { why },
+                            if iinfos[n_writes].imageView == dummy_view { "stand-in view" } else { "real view" }
+                        ));
+                    }
                     // In a batch that is captured, each sampled binding of each draw gets a trace line.
                     if crate::ovk_vk::cmd_capture::pass_dump_active() {
                         let (key, layout, created) = if stex.is_null() {
@@ -1220,6 +1234,34 @@ unsafe fn bind_and_draw_one_locked(
     } else {
         (0, 0)
     };
+    if crate::ovk_vk::hang_batch::enabled() {
+        for (i, &c) in sc.cur_rt_colors.iter().take(sc.cur_num_colors).enumerate() {
+            crate::ovk_vk::hang_batch::note_detail(format_args!(
+                "colour target {i}: {}",
+                crate::ovk_vk::hang_batch::texture_text(c)
+            ));
+        }
+        if sc.cur_has_depth {
+            crate::ovk_vk::hang_batch::note_detail(format_args!(
+                "depth target: {} pass layout={}",
+                crate::ovk_vk::hang_batch::texture_text(sc.cur_rt_depth),
+                sc.cur_depth_layout
+            ));
+        }
+        crate::ovk_vk::hang_batch::note_draw(crate::ovk_vk::hang_batch::HangDraw {
+            vs: (*vs).hash,
+            fs: if fs.is_null() { [0; 8] } else { (*fs).hash },
+            gs: if gs.is_null() { [0; 8] } else { (*gs).hash },
+            mode,
+            indexed: is_indexed,
+            count,
+            instances: inst_cnt,
+            rt_w: sc.cur_rt_w,
+            rt_h: sc.cur_rt_h,
+            colors: sc.cur_num_colors as u32,
+            depth: sc.cur_has_depth,
+        });
+    }
     if crate::ovk_vk::diag_frame::is_capturing() {
         let c0_fmt = if !sc.cur_rt_colors[0].is_null() { (*sc.cur_rt_colors[0]).vk_format } else { 0 };
         let gs_hash = if !gs.is_null() { (*gs).hash } else { [0; 8] };
@@ -1263,6 +1305,13 @@ unsafe fn bind_and_draw_one_locked(
             if let Some((buf, off)) = shader_written_vertex_buffer(sc, st.vb_addr[s], st.vb_size[s]) {
                 vkCmdBindVertexBuffers(sc.cmd, s as u32, 1, &buf, &off);
                 continue;
+            }
+            {
+                let (a, n) = (st.vb_addr[s], st.vb_size[s].max(1));
+                let vk = OVK_VK.lock();
+                if vk.gpu_written_ssbos.iter().any(|&(wa, ws)| a < wa.saturating_add(ws) && a.saturating_add(n) > wa) {
+                    VTX_OLD_GPU_DATA.fetch_add(1, Ordering::Relaxed);
+                }
             }
             let uoff = upload_slice_cached_locked(Some(sc), st.vb_addr[s], st.vb_size[s] as usize, 256);
             if !sc.rp_active {
@@ -1396,6 +1445,9 @@ unsafe fn bind_and_draw_one_locked(
     }
 
     sc.draw_count += 1;
+    if crate::ovk_vk::core::gpu_sync_each_draw() {
+        flush_work_cmd_locked(sc, false);
+    }
     true
 }
 

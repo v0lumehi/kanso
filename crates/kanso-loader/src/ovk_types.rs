@@ -328,6 +328,11 @@ pub struct OunceCmdBuf {
     pub copy_image_stride: u32,
     pub has_clear: bool,
     pub clear_rgba: [f32; 4],
+    /// The last command and control memory blocks the game gave, which later recordings write to.
+    pub cur_cmd_chunk: Option<CmdMemChunk>,
+    pub cur_ctrl_chunk: Option<CmdMemChunk>,
+    /// The memory blocks of the recording in progress.
+    pub rec_chunks: Vec<CmdMemChunk>,
 }
 
 impl Default for OunceCmdBuf {
@@ -347,6 +352,9 @@ impl Default for OunceCmdBuf {
             copy_image_stride: 0,
             has_clear: false,
             clear_rgba: [0.0; 4],
+            cur_cmd_chunk: None,
+            cur_ctrl_chunk: None,
+            rec_chunks: Vec::new(),
         }
     }
 }
@@ -354,6 +362,34 @@ impl Default for OunceCmdBuf {
 pub struct RecordedCmdBatch {
     pub owner_cb: u64,
     pub cmds: Vec<OvkCmd>,
+    /// The command and control memory the game gave the command buffer while this was recorded. NVN commands
+    /// live there: when the game gives one of these blocks to a command buffer again, the handle is no longer valid.
+    pub chunks: Vec<CmdMemChunk>,
+}
+
+/// A block of NVN command memory (`space` = the memory pool) or control memory (`space` = 0) given to a command
+/// buffer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CmdMemChunk {
+    pub space: u64,
+    pub start: u64,
+    pub len: u64,
+}
+
+impl CmdMemChunk {
+    pub fn overlaps(&self, other: &CmdMemChunk) -> bool {
+        self.space == other.space
+            && self.start < other.start.saturating_add(other.len)
+            && other.start < self.start.saturating_add(self.len)
+    }
+}
+
+/// Removes the recorded batches whose memory overlaps `chunk`, which the game gives to a command buffer again.
+/// Batches without known memory stay. Returns how many were removed.
+pub fn free_batches_in_chunk(batches: &mut BTreeMap<u32, RecordedCmdBatch>, chunk: &CmdMemChunk) -> usize {
+    let before = batches.len();
+    batches.retain(|_, b| !b.chunks.iter().any(|c| c.overlaps(chunk)));
+    before - batches.len()
 }
 
 #[derive(Clone, Copy, Debug)]
