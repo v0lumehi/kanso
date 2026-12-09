@@ -23,7 +23,11 @@ use crate::prof::SpinLock;
 use crate::shims::core::{kanso_shims_tls_enter, kanso_shims_tls_exit, log_rust};
 use crate::vk_ffi::VK_NULL_HANDLE;
 
-const NVN_MEMORY_POOL_FLAGS_VIRTUAL: i32 = 0x10;
+/// `NVN_MEMORY_POOL_FLAGS_VIRTUAL_BIT`. 0x10 is `GPU_UNCACHED`: a pool with storage of its own.
+const NVN_MEMORY_POOL_FLAGS_VIRTUAL: i32 = 0x200;
+/// `NVN_MEMORY_POOL_FLAGS_CPU_CACHED_BIT | NVN_MEMORY_POOL_FLAGS_GPU_UNCACHED_BIT`.
+#[cfg(test)]
+const NVN_MEMORY_POOL_FLAGS_CPU_CACHED_GPU_UNCACHED: i32 = 0x4 | 0x10;
 const NVN_SYNC_MAGIC: u32 = 0x5359_4E43; // "SYNC"
 
 const VWATCH_QUIET_STEPS: u32 = 120;
@@ -1476,6 +1480,37 @@ mod tests {
         assert_ne!(table.get("nvnQueueFlush").copied().unwrap_or(0), noop_addr);
         assert_ne!(table.get("nvnQueueFinish").copied().unwrap_or(0), 0);
         assert_ne!(table.get("nvnQueueFinish").copied().unwrap_or(0), noop_addr);
+    }
+
+    #[test]
+    fn a_gpu_uncached_pool_with_storage_is_not_virtual() {
+        // Pokémon Brilliant Diamond makes a 16 MiB pool with CPU_CACHED | GPU_UNCACHED (flags 0x14) and ends
+        // right after it (run 2026-12-09-bdsp10). 0x10 was taken for the virtual bit, so that pool had no
+        // storage for the GPU side.
+        let mut obj = [0u8; 64];
+        let mut virt_obj = [0u8; 64];
+        let mut mem = [0u8; 4096];
+        let mut pb = NvnPoolBuilderShadow::default();
+        unsafe {
+            ovk_nvnPoolBuilderSetDefaults(&mut pb);
+            ovk_nvnPoolBuilderSetFlags(&mut pb, NVN_MEMORY_POOL_FLAGS_CPU_CACHED_GPU_UNCACHED);
+            ovk_nvnPoolBuilderSetStorage(&mut pb, mem.as_mut_ptr(), mem.len());
+            assert_eq!(ovk_nvnPoolInitialize(obj.as_mut_ptr() as *mut c_void, &pb), 1);
+            let p = ovk_find_pool(obj.as_ptr() as *const c_void);
+            assert!(!p.is_null());
+            assert!(!(*p).is_virtual);
+            assert_eq!((*p).cpu, mem.as_mut_ptr());
+
+            ovk_nvnPoolBuilderSetDefaults(&mut pb);
+            ovk_nvnPoolBuilderSetFlags(&mut pb, NVN_MEMORY_POOL_FLAGS_VIRTUAL | 0x10);
+            ovk_nvnPoolBuilderSetStorage(&mut pb, null_mut(), 0x1_0000);
+            assert_eq!(ovk_nvnPoolInitialize(virt_obj.as_mut_ptr() as *mut c_void, &pb), 1);
+            let vp = ovk_find_pool(virt_obj.as_ptr() as *const c_void);
+            assert!(!vp.is_null());
+            assert!((*vp).is_virtual);
+            ovk_nvnPoolFinalize(obj.as_mut_ptr() as *mut c_void);
+            ovk_nvnPoolFinalize(virt_obj.as_mut_ptr() as *mut c_void);
+        }
     }
 
     #[test]
