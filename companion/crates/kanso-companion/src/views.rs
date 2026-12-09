@@ -127,6 +127,10 @@ pub struct CompanionState {
     pub progress_frac: f32,
     pub progress_label: String,
     pub status_banner: Option<(CalloutVariant, String, String)>,
+    /// Worker jobs that "Update all" queued after the running one. The window stays busy until they finish.
+    pub jobs_left: u32,
+    /// True while the jobs of one "Update all" run.
+    pub in_batch: bool,
     pub report_zip: Option<ReportZip>,
     pub requires_reboot: bool,
     pub companion_update: Option<CompanionUpdateInfo>,
@@ -1371,7 +1375,7 @@ fn nxb_release_row(s: &CompanionState, k: &Kit) -> Option<El> {
     let latest = b.nxb_latest.as_ref()?;
     let installed = b.nxb_installed.as_ref().map(|r| r.version.as_str());
     let in_use = b.nxb_choice.as_ref().map(|ch| ch.source);
-    let (message, button) = match (latest, release_to_offer(installed, latest)) {
+    let (message, button) = match (latest, nxb_release_offer(b)) {
         (_, Some(rel)) => {
             let (msg, label) = match installed {
                 None => (
@@ -1433,10 +1437,18 @@ fn nxb_release_row(s: &CompanionState, k: &Kit) -> Option<El> {
     Some(row)
 }
 
+/// Vertical padding of an Apps grid row. With six rows in a column the grid fits the smallest window (800 × 640)
+/// next to the reboot callout without scrolling.
+const APP_ROW_PY: f32 = 5.0;
+
 fn build_apps_view(s: &CompanionState, k: &Kit) -> El {
     let c = &k.c;
     let updates = diff_updates(&s.registry, &s.preflight.installed);
     let outdated_ids: Vec<String> = updates.iter().filter(|u| u.needs_update).map(|u| u.spec.id.clone()).collect();
+    let nxb_offer = nxb_release_offer(&s.build).cloned();
+    let connected = s.target != DeviceTarget::None;
+    let update_count = outdated_ids.len() + usize::from(nxb_offer.is_some());
+    let can_update_all = !s.busy && ((connected && !outdated_ids.is_empty()) || nxb_offer.is_some());
 
     let install_nro_btn = Button::new("Choose…")
         .variant(ButtonVariant::Neutral)
@@ -1467,31 +1479,38 @@ fn build_apps_view(s: &CompanionState, k: &Kit) -> El {
         .build(k)
         .key("install-nro-btn");
 
-    let update_button = Button::new(format!("Update all ({})", outdated_ids.len()))
+    let update_button = Button::new(format!("Update all ({update_count})"))
         .variant(ButtonVariant::Contrast)
         .control_size(ControlSize::Regular)
-        .state(if outdated_ids.is_empty() || s.busy || s.target == DeviceTarget::None {
-            rune_kit::State::Disabled
-        } else {
-            rune_kit::State::Rest
-        })
+        .state(if can_update_all { rune_kit::State::Rest } else { rune_kit::State::Disabled })
         .on_press(move |st: &mut CompanionState| {
+            // The Switch apps need the console; nxb is for this computer and updates without it.
+            let mut jobs = Vec::new();
+            if st.target != DeviceTarget::None && !outdated_ids.is_empty() {
+                jobs.push(WorkerCmd::Install {
+                    target: st.target.clone(),
+                    registry: Some(st.registry.clone()),
+                    selected_ids: outdated_ids.clone(),
+                    set_default_launcher: st.preflight.has_default_hbmenu,
+                    kaihen_entrypoint: st.kaihen_entrypoint,
+                    local_kanso_nro: detect_local_kanso_nro(),
+                });
+            }
+            if let Some(rel) = &nxb_offer {
+                jobs.push(WorkerCmd::InstallNxb(rel.clone()));
+            }
+            if jobs.is_empty() {
+                return;
+            }
             st.busy = true;
             st.progress_frac = 0.05;
             st.progress_label = String::from("Updating outdated packages...");
-            let ids = outdated_ids.clone();
-            let local_nro = detect_local_kanso_nro();
-            send_cmd(
-                &st.cmd_tx,
-                WorkerCmd::Install {
-                    target: st.target.clone(),
-                    registry: Some(st.registry.clone()),
-                    selected_ids: ids,
-                    set_default_launcher: st.preflight.has_default_hbmenu,
-                    kaihen_entrypoint: st.kaihen_entrypoint,
-                    local_kanso_nro: local_nro,
-                },
-            );
+            st.status_banner = None;
+            st.jobs_left = jobs.len() as u32 - 1;
+            st.in_batch = jobs.len() > 1;
+            for job in jobs {
+                send_cmd(&st.cmd_tx, job);
+            }
         })
         .build(k)
         .key("update-all-btn");
@@ -1507,16 +1526,16 @@ fn build_apps_view(s: &CompanionState, k: &Kit) -> El {
 
     // One list in two columns, split by count and not by category, so at most one cell stays
     // empty: system and tools first, then emulators, then the row for any other .nro.
-    let mut ordered = Vec::new();
+    // nxb runs on this computer, so it closes the tools, before the emulators.
+    let mut tools = Vec::new();
     let mut emulators = Vec::new();
     for u in updates {
         if matches!(u.spec.category, PackageCategory::Emulator) {
             emulators.push(u);
         } else {
-            ordered.push(u);
+            tools.push(u);
         }
     }
-    ordered.extend(emulators);
 
     let has_local_kanso = detect_local_kanso_nro().is_some();
     let package_rows = |items: Vec<kanso_sync::UpdateItem>| {
@@ -1573,7 +1592,7 @@ fn build_apps_view(s: &CompanionState, k: &Kit) -> El {
                 .key(format!("update-row-{}", u.spec.id))
                 .w_full()
                 .px(14.0)
-                .py(5.0)
+                .py(APP_ROW_PY)
                 .center_y()
                 .gap(10.0)
                 .child(
@@ -1629,7 +1648,7 @@ fn build_apps_view(s: &CompanionState, k: &Kit) -> El {
         .key("install-nro-row")
         .w_full()
         .px(14.0)
-        .py(5.0)
+        .py(APP_ROW_PY)
         .center_y()
         .gap(10.0)
         .child(
@@ -1644,9 +1663,11 @@ fn build_apps_view(s: &CompanionState, k: &Kit) -> El {
         )
         .child(install_nro_btn);
 
-    let mut left_rows = package_rows(ordered);
+    let mut left_rows = package_rows(tools);
+    left_rows.push(nxb_app_row(s, k));
+    left_rows.extend(package_rows(emulators));
     left_rows.push(install_nro_row);
-    let right_rows = left_rows.split_off(left_rows.len().div_ceil(2));
+    let right_rows = left_rows.split_off(left_column_len(left_rows.len()));
     let column = |rows: Vec<El>| {
         let mut out = col().w(0.0).grow(1.0).min_w(0.0);
         for (index, package_row) in rows.into_iter().enumerate() {
@@ -1691,6 +1712,112 @@ fn build_apps_view(s: &CompanionState, k: &Kit) -> El {
         out = out.child(banner);
     }
     out
+}
+
+/// How many of `rows` grid rows go to the left column: the left one takes the odd row, so the columns differ by
+/// one row at most. "Other homebrew" is the last row, so it ends the right column.
+pub(crate) fn left_column_len(rows: usize) -> usize {
+    rows.div_ceil(2)
+}
+
+/// The newest nxkit release when it is newer than the downloaded nxb, or nothing is downloaded yet.
+fn nxb_release_offer(b: &Switch2BuildState) -> Option<&kanso_sync::NxbRelease> {
+    release_to_offer(b.nxb_installed.as_ref().map(|r| r.version.as_str()), b.nxb_latest.as_ref()?)
+}
+
+/// The short source name for the nxb row in the Apps tab.
+fn nxb_source_short(source: NxbSource) -> &'static str {
+    match source {
+        NxbSource::Release => "download",
+        NxbSource::DeveloperBuild => "local build",
+        NxbSource::EnvVar => "KANSO_NXB_BIN",
+        NxbSource::Path => "PATH",
+        NxbSource::NextToApp => "app folder",
+        NxbSource::Picked => "picked file",
+    }
+}
+
+/// The row for nxb in the Apps tab: the version and source in use, and Install, Update or Reinstall of the
+/// nxkit release. It needs no console.
+fn nxb_app_row(s: &CompanionState, k: &Kit) -> El {
+    let c = &k.c;
+    let b = &s.build;
+    let offer = nxb_release_offer(b);
+    let in_use = b.nxb_choice.as_ref().filter(|ch| b.nxb_path.as_ref() == Some(&ch.path));
+    let badge = match (in_use, offer) {
+        (Some(ch), Some(rel)) if ch.source == NxbSource::Release => package_status(
+            &format!("v{} → v{} · download", ch.version.as_deref().unwrap_or("?"), rel.version),
+            c.warning.fg,
+            k,
+        ),
+        (Some(ch), _) => {
+            let ver = ch.version.as_deref().map(|v| format!("v{v} · ")).unwrap_or_default();
+            package_status(&format!("{ver}{}", nxb_source_short(ch.source)), c.success.fg, k)
+        }
+        (None, _) if b.nxb_path.is_some() => package_status("picked file", c.success.fg, k),
+        (None, Some(rel)) => tag(&format!("v{}", rel.version), k),
+        (None, None) if b.nxb_detecting => tag("Looking…", k),
+        (None, None) => tag("Not found", k),
+    };
+    let badge = match &b.nxb_path {
+        Some(p) => badge.help(p.display().to_string()),
+        None => badge,
+    };
+    let release = match b.nxb_latest.as_ref() {
+        Some(NxbReleaseStatus::Available(rel)) => Some(rel.clone()),
+        _ => None,
+    };
+    let label = match (offer, b.nxb_installed.is_some()) {
+        (Some(_), true) => "Update",
+        (Some(_), false) => "Install",
+        (None, _) => "Reinstall",
+    };
+    let help = match b.nxb_latest.as_ref() {
+        None => String::from("The nxkit release check has not answered yet."),
+        Some(NxbReleaseStatus::NoBuildForPlatform { version, platform }) => {
+            format!("nxkit {version} has no nxb for {platform}. Build nxkit or locate nxb in the Build tab.")
+        }
+        Some(NxbReleaseStatus::Unsigned { version }) => format!("nxkit {version} has no signed checksums."),
+        Some(NxbReleaseStatus::Available(rel)) => {
+            format!("Downloads nxkit {} and checks its signature and checksums.", rel.version)
+        }
+    };
+    let enabled = release.is_some() && !s.busy;
+    let button = Button::new(label)
+        .variant(if label == "Reinstall" { ButtonVariant::Ghost } else { ButtonVariant::Neutral })
+        .control_size(ControlSize::Regular)
+        .state(if enabled { rune_kit::State::Rest } else { rune_kit::State::Disabled })
+        .on_press(move |st: &mut CompanionState| {
+            let Some(rel) = release.clone() else {
+                return;
+            };
+            st.busy = true;
+            st.progress_frac = 0.05;
+            st.progress_label = format!("Downloading nxb {}…", rel.version);
+            st.status_banner = None;
+            send_cmd(&st.cmd_tx, WorkerCmd::InstallNxb(rel));
+        })
+        .build(k)
+        .key("update-nxb")
+        .help(help);
+    row()
+        .key("update-row-nxb")
+        .w_full()
+        .px(14.0)
+        .py(APP_ROW_PY)
+        .center_y()
+        .gap(10.0)
+        .child(
+            row()
+                .grow(1.0)
+                .shrink()
+                .min_w(0.0)
+                .center_y()
+                .gap(8.0)
+                .child(text("nxb").font(BODY_STRONG).color(c.std_text).shrink().min_w(0.0).truncate())
+                .child(badge),
+        )
+        .child(button)
 }
 
 fn version_badge_for_setup(s: &CompanionState, spec: &kanso_sync::PackageSpec, k: &Kit) -> El {

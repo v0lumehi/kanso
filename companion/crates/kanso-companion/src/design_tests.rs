@@ -375,3 +375,126 @@ fn a_picked_nxb_stays_when_the_search_finishes_later() {
     assert_eq!(rt.state.build.nxb_path, Some(picked));
     assert!(!rt.state.build.nxb_detecting);
 }
+
+fn nxb_release(version: &str) -> kanso_sync::NxbRelease {
+    kanso_sync::NxbRelease {
+        version: String::from(version),
+        tag: format!("v{version}"),
+        asset_name: format!("nxb-v{version}-macos-arm64.zip"),
+        zip_url: String::from("https://example.invalid/nxb.zip"),
+        sums_url: String::from("https://example.invalid/SHA256SUMS"),
+        sig_url: String::from("https://example.invalid/SHA256SUMS.sig"),
+    }
+}
+
+/// The Apps scene with a downloaded nxb 0.18.0 in use and nxkit 0.18.1 on GitHub.
+fn scene_apps_nxb_update(s: &mut CompanionState) {
+    scene_apps(s);
+    let nxb = PathBuf::from("/tmp/kanso-nxb/v0.18.0/nxb");
+    s.build.nxb_installed = Some(kanso_sync::InstalledNxb {
+        version: String::from("0.18.0"),
+        tag: String::from("v0.18.0"),
+        nxb: nxb.clone(),
+    });
+    s.build.nxb_choice = Some(kanso_sync::NxbChoice {
+        path: nxb.clone(),
+        source: kanso_sync::NxbSource::Release,
+        version: Some(String::from("0.18.0")),
+    });
+    s.build.nxb_path = Some(nxb);
+    s.build.nxb_latest = Some(kanso_sync::NxbReleaseStatus::Available(nxb_release("0.18.1")));
+}
+
+#[test]
+fn grid_columns_split_by_count_with_the_odd_row_on_the_left() {
+    for (rows, left) in [(0, 0), (1, 1), (2, 1), (10, 5), (11, 6), (12, 6), (13, 7)] {
+        assert_eq!(views::left_column_len(rows), left, "{rows} rows");
+    }
+}
+
+#[test]
+fn apps_grid_has_an_nxb_row_and_balanced_columns() {
+    let rt = runtime((1080.0, 760.0), scene_apps);
+    let row_ids: Vec<String> = rt
+        .elements()
+        .iter()
+        .filter_map(|e| e.key.as_deref())
+        .filter(|k| k.starts_with("update-row-") || *k == "install-nro-row")
+        .map(String::from)
+        .collect();
+    assert_eq!(row_ids.len(), 12, "{row_ids:?}");
+    let (grid, _) = rt.presented("apps-packages").unwrap();
+    let mid = grid[0] + grid[2] / 2.0;
+    let mut left = Vec::new();
+    let mut right = Vec::new();
+    for id in &row_ids {
+        let (r, _) = rt.presented(id).unwrap();
+        if r[0] < mid { left.push((r[1], id.clone())) } else { right.push((r[1], id.clone())) }
+    }
+    left.sort_by(|a, b| a.0.total_cmp(&b.0));
+    right.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let names = |col: &[(f32, String)]| col.iter().map(|(_, id)| id.clone()).collect::<Vec<_>>();
+    assert_eq!(
+        names(&left),
+        ["kaihen", "kanso", "ouncevk", "hbmenu", "ns2xusbdirect", "nxb"].map(|id| format!("update-row-{id}"))
+    );
+    assert_eq!(
+        names(&right),
+        [
+            "update-row-mgba",
+            "update-row-melonds",
+            "update-row-ppsspp",
+            "update-row-dolphin",
+            "update-row-retroarch",
+            "install-nro-row"
+        ]
+    );
+}
+
+#[test]
+fn update_all_counts_nxb_and_runs_both_jobs_before_the_window_is_free() {
+    let mut rt = runtime((1080.0, 760.0), scene_apps_nxb_update);
+    let (tx, rx) = mpsc::channel();
+    rt.update(|s, _| s.cmd_tx = Some(tx));
+    rt.click("update-all-btn");
+    assert!(rt.state.busy);
+    assert!(matches!(rx.try_recv().unwrap(), WorkerCmd::Install { .. }));
+    let WorkerCmd::InstallNxb(rel) = rx.try_recv().unwrap() else {
+        panic!("Update all must also update nxb");
+    };
+    assert_eq!(rel.version, "0.18.1");
+
+    rt.update(|s, _| {
+        apply_worker_msg(s, WorkerMsg::InstallFinished(Err(String::from("USB went away."))));
+    });
+    assert!(rt.state.busy, "the nxb download still runs");
+    let rec = kanso_sync::InstalledNxb {
+        version: String::from("0.18.1"),
+        tag: String::from("v0.18.1"),
+        nxb: PathBuf::from("/tmp/kanso-nxb/v0.18.1/nxb"),
+    };
+    rt.update(move |s, _| apply_worker_msg(s, WorkerMsg::NxbInstallFinished(Ok((rec, None)))));
+    assert!(!rt.state.busy);
+    let (variant, title, desc) = rt.state.status_banner.clone().unwrap();
+    assert_eq!((variant, title.as_str()), (CalloutVariant::Danger, "Installation Failed"));
+    assert!(desc.contains("USB went away.") && desc.contains("nxkit 0.18.1"), "{desc}");
+}
+
+#[test]
+fn update_all_updates_nxb_without_a_console() {
+    fn offline(s: &mut CompanionState) {
+        scene_apps_nxb_update(s);
+        s.target = DeviceTarget::None;
+    }
+    let mut rt = runtime((1080.0, 760.0), offline);
+    let (tx, rx) = mpsc::channel();
+    rt.update(|s, _| s.cmd_tx = Some(tx));
+    rt.click("update-all-btn");
+    assert!(matches!(rx.try_recv().unwrap(), WorkerCmd::InstallNxb(_)));
+    assert!(rx.try_recv().is_err(), "the Switch apps need the console");
+    assert_eq!(rt.state.jobs_left, 0);
+
+    rt.update(|s, _| s.busy = false);
+    rt.click("update-nxb");
+    assert!(matches!(rx.try_recv().unwrap(), WorkerCmd::InstallNxb(_)));
+}

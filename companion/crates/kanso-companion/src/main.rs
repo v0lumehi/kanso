@@ -52,11 +52,50 @@ fn init_state() -> CompanionState {
         progress_frac: 0.0,
         progress_label: String::from("Ready."),
         status_banner: None,
+        jobs_left: 0,
+        in_batch: false,
         report_zip: None,
         requires_reboot: false,
         companion_update: None,
         cmd_tx: None,
     }
+}
+
+/// Ends one worker job. When "Update all" queued more jobs the window stays busy. Inside such a run the job
+/// hands back the banner of the job before it, so `merge_batch_banner` can show both.
+fn finish_job(s: &mut CompanionState) -> Option<(CalloutVariant, String, String)> {
+    let in_batch = s.in_batch;
+    if s.jobs_left > 0 {
+        s.jobs_left -= 1;
+        s.busy = true;
+    } else {
+        s.busy = false;
+        s.in_batch = false;
+    }
+    if in_batch { s.status_banner.take() } else { None }
+}
+
+fn banner_rank(v: CalloutVariant) -> u8 {
+    match v {
+        CalloutVariant::Danger => 3,
+        CalloutVariant::Warning => 2,
+        _ => 1,
+    }
+}
+
+/// Joins the banner of an earlier "Update all" job with the one just set. The more severe one gives the title.
+fn merge_batch_banner(s: &mut CompanionState, earlier: Option<(CalloutVariant, String, String)>) {
+    let Some(first) = earlier else {
+        return;
+    };
+    s.status_banner = Some(match s.status_banner.take() {
+        None => first,
+        Some(second) => {
+            let desc = format!("{} {}", first.2, second.2);
+            let lead = if banner_rank(second.0) > banner_rank(first.0) { second } else { first };
+            (lead.0, lead.1, desc)
+        }
+    });
 }
 
 fn apply_worker_msg(s: &mut CompanionState, msg: WorkerMsg) {
@@ -88,7 +127,7 @@ fn apply_worker_msg(s: &mut CompanionState, msg: WorkerMsg) {
             s.build.log_lines.push(line);
         }
         WorkerMsg::InstallFinished(res) => {
-            s.busy = false;
+            let earlier = finish_job(s);
             match res {
                 Ok(report) => {
                     s.progress_frac = 1.0;
@@ -119,6 +158,7 @@ fn apply_worker_msg(s: &mut CompanionState, msg: WorkerMsg) {
                     s.progress_label = String::from("Ready.");
                 }
             }
+            merge_batch_banner(s, earlier);
         }
         WorkerMsg::TransferFinished(res) => {
             s.busy = false;
@@ -235,7 +275,7 @@ fn apply_worker_msg(s: &mut CompanionState, msg: WorkerMsg) {
             s.build.nxb_latest = Some(status);
         }
         WorkerMsg::NxbInstallFinished(res) => {
-            s.busy = false;
+            let earlier = finish_job(s);
             s.progress_label = String::from("Ready.");
             match res {
                 Ok((rec, choice)) => {
@@ -258,6 +298,7 @@ fn apply_worker_msg(s: &mut CompanionState, msg: WorkerMsg) {
                     s.status_banner = Some((CalloutVariant::Danger, String::from("nxb Download Failed"), err));
                 }
             }
+            merge_batch_banner(s, earlier);
         }
         WorkerMsg::ReportIssueFinished(res) => {
             s.busy = false;
@@ -381,6 +422,11 @@ fn scene_apps(s: &mut CompanionState) {
     s.setup_wizard = None;
     s.tab = NavTab::Apps;
     s.requires_reboot = true;
+    let nxb = PathBuf::from("/Users/player/repos/nxkit/target/release/nxb");
+    s.build.nxb_detecting = false;
+    s.build.nxb_choice =
+        Some(NxbChoice { path: nxb.clone(), source: NxbSource::DeveloperBuild, version: Some(String::from("0.18.1")) });
+    s.build.nxb_path = Some(nxb);
     s.preflight.installed = InstalledManifest {
         packages: vec![
             InstalledRecord {
