@@ -487,6 +487,8 @@ pub struct OvkSubmitCtx {
     /// `flush_work_cmd_locked` can record it again into the next command buffer. `None` until the
     /// first draw of the submit records it.
     pub depth_bounds: Option<crate::ovk_vk::depth_bounds::DepthBounds>,
+    /// The pool ranges bound as writable storage buffers in this submit (see `ovk_vk::shader_writes`).
+    pub shader_writes: Vec<(u64, u64)>,
 }
 
 unsafe impl Send for OvkSubmitCtx {}
@@ -532,6 +534,7 @@ impl Default for OvkSubmitCtx {
             cleanup_mems: Vec::new(),
             flush_count: 0,
             depth_bounds: None,
+            shader_writes: Vec::new(),
         }
     }
 }

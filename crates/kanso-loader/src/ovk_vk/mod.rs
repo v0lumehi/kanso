@@ -18,6 +18,7 @@ pub mod present;
 pub mod progress;
 pub mod replay;
 pub mod shader;
+pub mod shader_writes;
 pub mod tensor;
 pub mod tex;
 pub mod toast;

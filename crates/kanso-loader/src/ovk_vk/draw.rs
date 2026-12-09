@@ -4,7 +4,9 @@ use alloc::vec;
 use alloc::vec::Vec;
 use core::ffi::c_void;
 use core::ptr::{null, null_mut};
-use core::sync::atomic::{AtomicU32, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+
+use crate::ovk_vk::shader_writes;
 
 use kanso_vk::bitpack::ovk_unpack32;
 use kanso_vk::cmd_ir::{
@@ -49,14 +51,14 @@ use crate::vk_ffi::{
     vkAllocateDescriptorSets, vkCmdBeginRenderPass, vkCmdBindDescriptorSets, vkCmdBindIndexBuffer, vkCmdBindPipeline,
     vkCmdBindVertexBuffers, vkCmdBlitImage, vkCmdDispatch, vkCmdDraw, vkCmdDrawIndexed, vkCmdEndRenderPass,
     vkCmdPipelineBarrier, vkCmdSetBlendConstants, vkCmdSetScissor, vkCmdSetStencilCompareMask,
-    vkCmdSetStencilReference, vkCmdSetStencilWriteMask, vkCmdSetViewport, vkUpdateDescriptorSets, VkBufferView,
-    VkClearValue, VkDescriptorBufferInfo, VkDescriptorImageInfo, VkDescriptorSet, VkDescriptorSetAllocateInfo,
-    VkExtent2D, VkImageBlit, VkImageSubresourceLayers, VkMemoryBarrier, VkOffset2D, VkOffset3D, VkPipeline,
-    VkPipelineLayout, VkRect2D, VkRenderPassBeginInfo, VkSampler, VkViewport, VkWriteDescriptorSet,
-    VK_ACCESS_SHADER_READ_BIT, VK_ACCESS_SHADER_WRITE_BIT, VK_ATTACHMENT_LOAD_OP_LOAD, VK_FILTER_LINEAR,
-    VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-    VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_GENERAL,
-    VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+    vkCmdSetStencilReference, vkCmdSetStencilWriteMask, vkCmdSetViewport, vkUpdateDescriptorSets, VkBuffer,
+    VkBufferView, VkClearValue, VkDescriptorBufferInfo, VkDescriptorImageInfo, VkDescriptorSet,
+    VkDescriptorSetAllocateInfo, VkExtent2D, VkImageBlit, VkImageSubresourceLayers, VkMemoryBarrier, VkOffset2D,
+    VkOffset3D, VkPipeline, VkPipelineLayout, VkRect2D, VkRenderPassBeginInfo, VkSampler, VkViewport,
+    VkWriteDescriptorSet, VK_ACCESS_INDEX_READ_BIT, VK_ACCESS_SHADER_READ_BIT, VK_ACCESS_SHADER_WRITE_BIT,
+    VK_ACCESS_VERTEX_ATTRIBUTE_READ_BIT, VK_ATTACHMENT_LOAD_OP_LOAD, VK_FILTER_LINEAR, VK_IMAGE_ASPECT_COLOR_BIT,
+    VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
+    VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
     VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_UNDEFINED, VK_INDEX_TYPE_UINT16, VK_INDEX_TYPE_UINT32,
     VK_NULL_HANDLE, VK_PIPELINE_BIND_POINT_COMPUTE, VK_PIPELINE_BIND_POINT_GRAPHICS,
     VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_STENCIL_FACE_BACK_BIT,
@@ -592,6 +594,30 @@ pub(crate) fn tex_sync_target_layout(
     }
 }
 
+static SHADER_WRITES_FULL: AtomicBool = AtomicBool::new(false);
+
+/// The pool buffer and offset to draw the vertices at `addr` from when a shader of this batch writes them (see
+/// `shader_writes`). The parts of the range that no shader writes are copied from the game's memory into the pool's
+/// buffer first. `None`: the draw copies the vertices from the game's memory.
+unsafe fn shader_written_vertex_buffer(sc: &OvkSubmitCtx, addr: u64, size: u64) -> Option<(VkBuffer, u64)> {
+    if sc.shader_writes.is_empty() {
+        return None;
+    }
+    let (pool, poff, pavail) = find_pool_range_for_gpu(addr)?;
+    if (*pool).vk_buf == VK_NULL_HANDLE || (*pool).mapped.is_null() {
+        return None;
+    }
+    let len = if size == 0 { pavail as u64 } else { size.min(pavail as u64) };
+    let gaps = shader_writes::pool_gaps(&sc.shader_writes, addr, len)?;
+    if !(*pool).cpu.is_null() {
+        for (ga, gl) in gaps {
+            let at = poff + (ga - addr) as usize;
+            core::ptr::copy_nonoverlapping((*pool).cpu.add(at), ((*pool).mapped as *mut u8).add(at), gl as usize);
+        }
+    }
+    Some(((*pool).vk_buf, poff as u64))
+}
+
 unsafe fn sync_pool_textures_for_draw_locked(
     sc: &mut OvkSubmitCtx,
     st: &OvkReplayState,
@@ -802,6 +828,15 @@ unsafe fn bind_shader_descriptor_set_locked(
                                         })
                                     };
                                     if b.writable != 0 || is_gpu_written {
+                                        if b.writable != 0
+                                            && !shader_writes::record(&mut sc.shader_writes, addr, range_bytes as u64)
+                                            && !SHADER_WRITES_FULL.swap(true, Ordering::Relaxed)
+                                        {
+                                            log_rust_locked(format_args!(
+                                                "[ouncevk] more than {} shader-written ranges in one batch: a draw can read vertices from before the write",
+                                                shader_writes::SHADER_WRITES_CAP
+                                            ));
+                                        }
                                         if !is_gpu_written {
                                             if !(*pool).cpu.is_null() {
                                                 core::ptr::copy_nonoverlapping(
@@ -1225,6 +1260,10 @@ unsafe fn bind_and_draw_one_locked(
         let mut vbuf = dummy_buf;
         let mut voff = 0u64;
         if st.vb_addr[s] != 0 {
+            if let Some((buf, off)) = shader_written_vertex_buffer(sc, st.vb_addr[s], st.vb_size[s]) {
+                vkCmdBindVertexBuffers(sc.cmd, s as u32, 1, &buf, &off);
+                continue;
+            }
             let uoff = upload_slice_cached_locked(Some(sc), st.vb_addr[s], st.vb_size[s] as usize, 256);
             if !sc.rp_active {
                 return false;
@@ -1662,7 +1701,11 @@ pub(crate) unsafe fn dispatch_compute_locked(sc: &mut OvkSubmitCtx, st: &OvkRepl
         sType: VK_STRUCTURE_TYPE_MEMORY_BARRIER,
         pNext: null(),
         srcAccessMask: VK_ACCESS_SHADER_WRITE_BIT,
-        dstAccessMask: VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT,
+        // A draw of the batch can read what the dispatch wrote as its vertices or indexes (`shader_writes`).
+        dstAccessMask: VK_ACCESS_SHADER_READ_BIT
+            | VK_ACCESS_SHADER_WRITE_BIT
+            | VK_ACCESS_VERTEX_ATTRIBUTE_READ_BIT
+            | VK_ACCESS_INDEX_READ_BIT,
     };
     vkCmdPipelineBarrier(
         sc.cmd,
