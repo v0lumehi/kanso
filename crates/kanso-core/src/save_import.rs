@@ -657,7 +657,7 @@ mod tests {
     /// then finds the nx2-flow save in its own save folder, named by the program id of the game's `main.npdm`.
     #[test]
     fn a_direct_launch_takes_the_nx2_flow_save_into_the_folder_the_loader_reads() {
-        use crate::layeredfs::{launch_game, LaunchMode};
+        use crate::launch::{launch_game, RomEmulator};
         let fs = TreeFs::default();
         fs.add_file("/switch/kanso/kanso-loader.nro", b"NRO");
         let game_dir = "/games/switch1/Octopath";
@@ -668,7 +668,7 @@ mod tests {
         let sys = LaunchSys { launched: RefCell::new(None) };
 
         // The library's title id may be a different one (an update's, say): the npdm's is what the loader uses.
-        launch_game(&fs, &sys, &game_folder(game_dir, TID | 0x800), "", LaunchMode::DirectNupLoader).unwrap();
+        launch_game(&fs, &sys, &game_folder(game_dir, TID | 0x800), RomEmulator::default()).unwrap();
 
         assert_eq!(sys.launched.borrow().as_deref(), Some("/switch/kanso/kanso-loader.nro"));
         assert_eq!(fs.file("/kanso/010057d006492000/save/system.sav").unwrap(), b"PROGRESS");
@@ -676,7 +676,7 @@ mod tests {
 
     #[test]
     fn a_direct_launch_does_not_start_the_game_when_the_save_copy_fails() {
-        use crate::layeredfs::{launch_game, LaunchMode};
+        use crate::launch::{launch_game, RomEmulator};
         let fs =
             TreeFs { fail_write: Some(format!("{}.import/system.sav", kanso_save_dir(TID))), ..Default::default() };
         fs.add_file("/switch/kanso/kanso-loader.nro", b"NRO");
@@ -686,7 +686,7 @@ mod tests {
         fs.add_file(&format!("/kanso/{TID:016x}/switch2/shaders.spvpack"), b"SPVPACK");
         let sys = LaunchSys { launched: RefCell::new(None) };
 
-        let err = launch_game(&fs, &sys, &game_folder(game_dir, TID), "", LaunchMode::DirectNupLoader).unwrap_err();
+        let err = launch_game(&fs, &sys, &game_folder(game_dir, TID), RomEmulator::default()).unwrap_err();
 
         assert!(err.contains("nx2-flow"), "{err}");
         assert_eq!(*sys.launched.borrow(), None);
@@ -699,14 +699,14 @@ mod tests {
 
     fn app_on_launch_tab(fs: &TreeFs, sys: &LaunchSys, game_dir: &str) -> crate::app::KansoApp {
         use crate::app::{KansoApp, Screen};
-        use crate::views::game_page::GameTab;
+        use crate::views::game_page::{GameTab, LaunchRow};
         let mut app = KansoApp::new(fs, sys, false);
         app.modal = None;
         app.games = vec![game_folder(game_dir, TID)];
         app.selected = 0;
         app.screen = Screen::GamePage;
         app.game_tab = GameTab::Launch;
-        app.game_row = crate::views::game_page::LAUNCH_TAB_SAVE_ROW;
+        app.game_row = crate::views::game_page::launch_row_index(&app.games[0], LaunchRow::ImportSave).unwrap_or(0);
         app
     }
 

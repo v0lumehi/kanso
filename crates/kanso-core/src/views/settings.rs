@@ -4,7 +4,7 @@ use alloc::vec::Vec;
 
 use crate::draw::{DrawCmd, DrawList, Rect, TextAlign, TextureId};
 use crate::font::FontAtlas;
-use crate::layeredfs::GameSortOrder;
+use crate::menu_settings::GameSortOrder;
 use crate::platform::{UsbMtpState, UsbMtpStatus};
 use crate::tokens::{color, console, space};
 use crate::views::common::{draw_grouped_row, draw_hint_bar, draw_stats_card, HintItem, HomeMode};
@@ -14,7 +14,7 @@ pub struct SettingsHits {
 }
 
 /// The rows of the settings page.
-const SETTINGS_ROWS: usize = 11;
+const SETTINGS_ROWS: usize = 9;
 
 #[allow(clippy::too_many_arguments)]
 pub fn draw_settings_page(
@@ -25,7 +25,6 @@ pub fn draw_settings_page(
     home_mode: HomeMode,
     sort_order: GameSortOrder,
     games_root: &str,
-    donor_tid: &str,
     show_fps: bool,
     show_log: bool,
     kanso_is_default: bool,
@@ -70,7 +69,7 @@ pub fn draw_settings_page(
         TextAlign::Left,
     );
     dl.text_box(
-        "Configure library scanning, default home presentation, and kaiHEN LayeredFS recovery.",
+        "Configure library scanning, home presentation, and the default launcher.",
         gutter,
         186.0,
         console::CALLOUT_SIZE,
@@ -141,22 +140,10 @@ pub fn draw_settings_page(
         dl,
         fonts,
         Rect::new(right_x, cy, right_w, row_h),
-        "Default Donor Title ID",
-        "Installed title used by kaiHEN LayeredFS (or hold R on tile)",
-        Some(donor_tid),
-        focused_row == 3,
-        false,
-    ));
-    cy += row_h + row_gap;
-
-    rows.push(draw_grouped_row(
-        dl,
-        fonts,
-        Rect::new(right_x, cy, right_w, row_h),
         "Frame Rate Counter",
         "Show live render cadence in the top corner",
         Some(if show_fps { "On" } else { "Off" }),
-        focused_row == 4,
+        focused_row == 3,
         false,
     ));
     cy += row_h + row_gap;
@@ -168,7 +155,7 @@ pub fn draw_settings_page(
         "On-Screen Debug Log",
         "Show live loader log overlay during boot and gameplay",
         Some(if show_log { "On" } else { "Off" }),
-        focused_row == 5,
+        focused_row == 4,
         false,
     ));
     cy += row_h + row_gap;
@@ -180,7 +167,7 @@ pub fn draw_settings_page(
         "Default Launcher",
         "Replace /hbmenu.nro with Kanso (reversible any time; hbmenu stays in Apps)",
         Some(if kanso_is_default { "Kanso" } else { "hbmenu" }),
-        focused_row == 6,
+        focused_row == 5,
         false,
     ));
     cy += row_h + row_gap;
@@ -210,7 +197,7 @@ pub fn draw_settings_page(
         "USB File Transfer (MTP)",
         "Mount SD card over USB 3.0 SuperSpeed (Windows, macOS, Linux)",
         Some(usb_label),
-        focused_row == 7,
+        focused_row == 6,
         false,
     ));
     cy += row_h + row_gap;
@@ -222,20 +209,8 @@ pub fn draw_settings_page(
         "Rescan Library",
         "Refresh games, NACP metadata, covers, and mods on SD card",
         Some("Scan"),
-        focused_row == 8,
+        focused_row == 7,
         false,
-    ));
-    cy += row_h + row_gap;
-
-    rows.push(draw_grouped_row(
-        dl,
-        fonts,
-        Rect::new(right_x, cy, right_w, row_h),
-        "Restore Staged LayeredFS Files",
-        "Undo active /kaihen/contents/ redirection safely",
-        Some("Restore"),
-        focused_row == 9,
-        true,
     ));
     cy += row_h + row_gap;
 
@@ -246,7 +221,7 @@ pub fn draw_settings_page(
         "SD Card Files",
         "Browse the SD card and delete files or folders on the console",
         Some("Open"),
-        focused_row == 10,
+        focused_row == 8,
         false,
     ));
 

@@ -6,8 +6,9 @@ use alloc::vec::Vec;
 
 use crate::draw::{DrawCmd, DrawList, Rect, TextAlign, TextureId};
 use crate::font::{FontAtlas, FontWeight};
-use crate::layeredfs::{GameDisplayMode, GameFpsCaps, GameFpsMode, GameGraphicsPreset, GameUpscaler, LaunchMode};
-use crate::library::{GameEntry, GameStatus};
+use crate::game_settings::{GameDisplayMode, GameFpsCaps, GameFpsMode, GameGraphicsPreset, GameUpscaler};
+use crate::launch::RomEmulator;
+use crate::library::{GameEntry, GameFormat, GameStatus};
 use crate::tokens::{color, console, radius, space, Color};
 use crate::views::common::{
     draw_grouped_row, draw_grouped_row_with_tone, draw_hint_bar, draw_stats_card, draw_tag_pill, HintItem, RowTone,
@@ -54,17 +55,61 @@ pub fn launch_tab_shows_fps(game: &GameEntry) -> bool {
         && game.format != crate::library::GameFormat::Nro
 }
 
-/// The Launch tab row that imports a save: Switch 1 games only, after the four per-game runtime rows.
-pub const LAUNCH_TAB_SAVE_ROW: usize = 5;
-
-/// True when the Launch tab has the "Import Save" row (the same games that run with the direct loader's runtime rows).
-pub fn launch_tab_shows_save(game: &GameEntry) -> bool {
-    launch_tab_shows_fps(game)
+/// A row of the Overview tab.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum OverviewRow {
+    Play,
+    /// The emulator preference of a ROM.
+    Emulator,
+    Mods,
 }
 
-pub fn launch_tab_row_count(game: &GameEntry) -> usize {
-    let fps_rows = if launch_tab_shows_fps(game) { 4 } else { 0 } + usize::from(launch_tab_shows_save(game));
-    1 + fps_rows + 2 + usize::from(!game.redundant_packages.is_empty())
+/// The rows of the Overview tab, top to bottom.
+pub fn overview_rows(game: &GameEntry) -> &'static [OverviewRow] {
+    if game.format == GameFormat::Rom {
+        &[OverviewRow::Play, OverviewRow::Emulator, OverviewRow::Mods]
+    } else {
+        &[OverviewRow::Play, OverviewRow::Mods]
+    }
+}
+
+/// A row of the Launch tab.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum LaunchRow {
+    /// The emulator preference of a ROM.
+    Emulator,
+    FrameRate,
+    Graphics,
+    Upscaler,
+    Display,
+    ImportSave,
+    DeletePackages,
+}
+
+/// The rows of the Launch tab, top to bottom. The runtime rows and "Import Save" are for Switch 1 game folders.
+pub fn launch_rows(game: &GameEntry) -> Vec<LaunchRow> {
+    let mut rows = Vec::new();
+    if game.format == GameFormat::Rom {
+        rows.push(LaunchRow::Emulator);
+    }
+    if launch_tab_shows_fps(game) {
+        rows.extend([
+            LaunchRow::FrameRate,
+            LaunchRow::Graphics,
+            LaunchRow::Upscaler,
+            LaunchRow::Display,
+            LaunchRow::ImportSave,
+        ]);
+    }
+    if !game.redundant_packages.is_empty() {
+        rows.push(LaunchRow::DeletePackages);
+    }
+    rows
+}
+
+/// Where a row is on the Launch tab of a game, if the game has it.
+pub fn launch_row_index(game: &GameEntry, row: LaunchRow) -> Option<usize> {
+    launch_rows(game).iter().position(|r| *r == row)
 }
 
 pub struct GamePageHits {
@@ -88,13 +133,12 @@ pub fn draw_game_page(
     texture: Option<TextureId>,
     tab: GameTab,
     focused_row: usize,
-    launch_mode: LaunchMode,
+    rom_emulator: RomEmulator,
     game_fps_mode: GameFpsMode,
     game_fps_caps: GameFpsCaps,
     game_display_mode: GameDisplayMode,
     game_graphics_preset: GameGraphicsPreset,
     game_upscaler: GameUpscaler,
-    donor_tid: &str,
 ) -> GamePageHits {
     let w = dl.width;
     let h = dl.height;
@@ -239,79 +283,50 @@ pub fn draw_game_page(
             let (play_title, play_sub) = if game.status == GameStatus::NeedsExtract {
                 (
                     "Unpack Package",
-                    if game.format == crate::library::GameFormat::Nup {
+                    if game.format == GameFormat::Nup {
                         "Unpacks the .nup once into a game folder"
                     } else {
                         "Opens unpack options for encrypted .nsp/.nsz packages"
                     },
                 )
-            } else if game.format == crate::library::GameFormat::Rom {
+            } else if game.format == GameFormat::Rom {
                 ("Play ROM", game.last_played.as_str())
-            } else if game.format == crate::library::GameFormat::GameFolder {
-                ("Play Game", "Stages exefs + romfs via kaiHEN LayeredFS")
+            } else if game.format == GameFormat::GameFolder {
+                ("Play Game", "Starts the game folder with Kanso Direct")
             } else {
                 ("Play Game", "Direct homebrew / package action")
             };
-            row_hits.push((
-                0,
-                draw_grouped_row(
-                    dl,
-                    fonts,
-                    Rect::new(right_x, cy, right_w, console::ROW_HEIGHT),
-                    play_title,
-                    play_sub,
-                    Some("A"),
-                    focused_row == 0,
-                    false,
-                ),
-            ));
-            cy += console::ROW_HEIGHT + space::S;
-
-            let (mode_title, mode_sub, mode_val) = if game.format == crate::library::GameFormat::Rom {
-                ("Emulator Core", "Cycle Auto / Standalone / RetroArch core", launch_mode.rom_label())
-            } else {
-                ("Launch Mode", "Switch between direct NUP loader and kaiHEN LayeredFS", launch_mode.label())
-            };
-            row_hits.push((
-                1,
-                draw_grouped_row(
-                    dl,
-                    fonts,
-                    Rect::new(right_x, cy, right_w, console::ROW_HEIGHT),
-                    mode_title,
-                    mode_sub,
-                    Some(mode_val),
-                    focused_row == 1,
-                    false,
-                ),
-            ));
-            cy += console::ROW_HEIGHT + space::S;
-
             let mod_summary = match &game.mods {
-                Some(m) => {
-                    let en = m.enabled_count();
-                    let tot = m.items.len();
-                    if en == 0 {
-                        format!("Disabled ({tot} installed)")
-                    } else {
-                        format!("{en} of {tot} active")
-                    }
-                }
+                Some(m) => format!("{} installed", m.items.len()),
                 None => String::from("None detected"),
             };
-            row_hits.push((
-                2,
-                draw_grouped_row(
-                    dl,
-                    fonts,
-                    Rect::new(right_x, cy, right_w, console::ROW_HEIGHT),
-                    "Mods & Patches",
-                    game.mods.as_ref().map(|m| m.mod_dir.as_str()).unwrap_or("Place mods in /kanso/<tid>/mods/"),
-                    Some(mod_summary.as_str()),
-                    focused_row == 2,
-                    false,
-                ),
-            ));
+            for (row_idx, row) in overview_rows(game).iter().enumerate() {
+                let (title, sub, val) = match row {
+                    OverviewRow::Play => (play_title, play_sub, "A"),
+                    OverviewRow::Emulator => {
+                        ("Emulator Core", "Standalone emulator or RetroArch core first", rom_emulator.label())
+                    }
+                    OverviewRow::Mods => (
+                        "Mods & Patches",
+                        game.mods.as_ref().map(|m| m.mod_dir.as_str()).unwrap_or("Place mods in /kanso/<tid>/mods/"),
+                        mod_summary.as_str(),
+                    ),
+                };
+                row_hits.push((
+                    row_idx,
+                    draw_grouped_row(
+                        dl,
+                        fonts,
+                        Rect::new(right_x, cy, right_w, console::ROW_HEIGHT),
+                        title,
+                        sub,
+                        Some(val),
+                        focused_row == row_idx,
+                        false,
+                    ),
+                ));
+                cy += console::ROW_HEIGHT + space::S;
+            }
         }
         GameTab::Mods => {
             if let Some(mods) = &game.mods {
@@ -329,16 +344,9 @@ pub fn draw_game_page(
                 for row_idx in start..end {
                     let r = Rect::new(right_x, cy, right_w, console::ROW_HEIGHT);
                     if row_idx == 0 {
-                        let enabled = mods.enabled_count();
                         let total = mods.items.len();
-                        let status_val = if enabled == 0 {
-                            String::from("OFF")
-                        } else if enabled == total {
-                            String::from("ON")
-                        } else {
-                            format!("{enabled}/{total} ON")
-                        };
-                        let sub = format!("{}  ·  {} of {} active", mods.mod_dir, enabled, total);
+                        let status_val = format!("{total}");
+                        let sub = format!("{}  ·  {} installed", mods.mod_dir, total);
                         row_hits.push((
                             0,
                             draw_grouped_row(
@@ -353,7 +361,6 @@ pub fn draw_game_page(
                             ),
                         ));
                     } else if let Some(item) = mods.items.get(row_idx - 1) {
-                        let val = if item.enabled { "ON" } else { "OFF" };
                         row_hits.push((
                             row_idx,
                             draw_grouped_row(
@@ -362,7 +369,7 @@ pub fn draw_game_page(
                                 r,
                                 &item.name,
                                 &item.subtitle,
-                                Some(val),
+                                None,
                                 focused_row == row_idx,
                                 false,
                             ),
@@ -387,80 +394,66 @@ pub fn draw_game_page(
             }
         }
         GameTab::Launch => {
-            let is_rom = game.format == crate::library::GameFormat::Rom;
-            let show_fps = launch_tab_shows_fps(game);
-            struct LaunchRow<'a> {
+            struct RowView<'a> {
                 title: &'a str,
                 sub: String,
                 val: String,
                 tone: RowTone,
             }
-            let mut rows: Vec<LaunchRow<'_>> = Vec::new();
-            rows.push(LaunchRow {
-                title: if is_rom { "Emulator Preference" } else { "Launch Mode" },
-                sub: String::from(if is_rom {
-                    "Cycle Auto / Standalone Emulator / RetroArch Core"
-                } else {
-                    "Cycle Auto / Direct NUP Loader / kaiHEN LayeredFS"
-                }),
-                val: String::from(if is_rom { launch_mode.rom_label() } else { launch_mode.label() }),
-                tone: RowTone::Normal,
-            });
-            if show_fps {
-                rows.push(LaunchRow {
-                    title: "Frame Rate Target",
-                    sub: String::from(game_fps_caps.subtitle()),
-                    val: String::from(game_fps_caps.label_for(game_fps_mode)),
-                    tone: RowTone::Normal,
-                });
-                rows.push(LaunchRow {
-                    title: "Graphics",
-                    sub: String::from("Auto: Tensor AI · Quality: 4K · Performance · Pixel-Art · Off"),
-                    val: String::from(game_graphics_preset.label()),
-                    tone: RowTone::Normal,
-                });
-                let (upscaler_sub, upscaler_val, upscaler_tone) =
-                    upscaler_row_display(game_graphics_preset, game_upscaler);
-                rows.push(LaunchRow {
-                    title: "Upscaler",
-                    sub: String::from(upscaler_sub),
-                    val: String::from(upscaler_val),
-                    tone: upscaler_tone,
-                });
-                rows.push(LaunchRow {
-                    title: "Display Profile",
-                    sub: String::from("Simulate Docked for native 1080p · Switch to Handheld if Touch is needed"),
-                    val: String::from(game_display_mode.label()),
-                    tone: RowTone::Normal,
+            let mut rows: Vec<RowView<'_>> = Vec::new();
+            for row in launch_rows(game) {
+                rows.push(match row {
+                    LaunchRow::Emulator => RowView {
+                        title: "Emulator Preference",
+                        sub: String::from("Standalone emulator or RetroArch core first"),
+                        val: String::from(rom_emulator.label()),
+                        tone: RowTone::Normal,
+                    },
+                    LaunchRow::FrameRate => RowView {
+                        title: "Frame Rate Target",
+                        sub: String::from(game_fps_caps.subtitle()),
+                        val: String::from(game_fps_caps.label_for(game_fps_mode)),
+                        tone: RowTone::Normal,
+                    },
+                    LaunchRow::Graphics => RowView {
+                        title: "Graphics",
+                        sub: String::from("Auto: Tensor AI · Quality: 4K · Performance · Pixel-Art · Off"),
+                        val: String::from(game_graphics_preset.label()),
+                        tone: RowTone::Normal,
+                    },
+                    LaunchRow::Upscaler => {
+                        let (sub, val, tone) = upscaler_row_display(game_graphics_preset, game_upscaler);
+                        RowView { title: "Upscaler", sub: String::from(sub), val: String::from(val), tone }
+                    }
+                    LaunchRow::Display => RowView {
+                        title: "Display Profile",
+                        sub: String::from("Simulate Docked for native 1080p · Switch to Handheld if Touch is needed"),
+                        val: String::from(game_display_mode.label()),
+                        tone: RowTone::Normal,
+                    },
+                    LaunchRow::ImportSave => RowView {
+                        title: "Import Save",
+                        sub: String::from("Pick a save folder on the SD card: nx2-flow, JKSV, Checkpoint …"),
+                        val: String::from("Browse"),
+                        tone: RowTone::Normal,
+                    },
+                    LaunchRow::DeletePackages => RowView {
+                        title: "Delete Source Packages",
+                        sub: format!(
+                            "{} redundant archive(s) — game is already unpacked",
+                            game.redundant_packages.len()
+                        ),
+                        val: String::from("Free Space"),
+                        tone: RowTone::Destructive,
+                    },
                 });
             }
-            if launch_tab_shows_save(game) {
-                debug_assert_eq!(rows.len(), LAUNCH_TAB_SAVE_ROW);
-                rows.push(LaunchRow {
-                    title: "Import Save",
-                    sub: String::from("Pick a save folder on the SD card: nx2-flow, JKSV, Checkpoint …"),
-                    val: String::from("Browse"),
-                    tone: RowTone::Normal,
-                });
-            }
-            rows.push(LaunchRow {
-                title: "Donor Title ID",
-                sub: String::from("Target installed title replaced via kaiHEN LayeredFS"),
-                val: String::from(donor_tid),
-                tone: RowTone::Normal,
-            });
-            rows.push(LaunchRow {
-                title: "Restore Previous LayeredFS State",
-                sub: String::from("Moves staged files back from /kaihen/contents/ safely"),
-                val: String::from("Run"),
-                tone: RowTone::Normal,
-            });
-            if !game.redundant_packages.is_empty() {
-                rows.push(LaunchRow {
-                    title: "Delete Source Packages",
-                    sub: format!("{} redundant archive(s) — game is already unpacked", game.redundant_packages.len()),
-                    val: String::from("Free Space"),
-                    tone: RowTone::Destructive,
+            if rows.is_empty() {
+                rows.push(RowView {
+                    title: "No Launch Options",
+                    sub: String::from("This title has no per-game settings"),
+                    val: String::new(),
+                    tone: RowTone::Inactive,
                 });
             }
 
@@ -484,7 +477,7 @@ pub fn draw_game_page(
                         r,
                         row.title,
                         row.sub.as_str(),
-                        Some(row.val.as_str()),
+                        (!row.val.is_empty()).then_some(row.val.as_str()),
                         focused_row == row_idx,
                         row.tone,
                     ),
@@ -494,19 +487,14 @@ pub fn draw_game_page(
         }
     }
 
-    // 5. Hint Bar
-    draw_hint_bar(
-        dl,
-        fonts,
-        hint_y,
-        gutter,
-        &[
-            HintItem { key: "X", label: "Play", primary: true },
-            HintItem { key: "A", label: if tab == GameTab::Mods { "Toggle" } else { "Select" }, primary: false },
-            HintItem { key: "L/R", label: "Switch Tab", primary: false },
-        ],
-        &[HintItem { key: "B", label: "Back", primary: false }],
-    );
+    // 5. Hint Bar. The Mods tab is a list to read: A does nothing there.
+    let mut hints = Vec::new();
+    hints.push(HintItem { key: "X", label: "Play", primary: true });
+    if tab != GameTab::Mods {
+        hints.push(HintItem { key: "A", label: "Select", primary: false });
+    }
+    hints.push(HintItem { key: "L/R", label: "Switch Tab", primary: false });
+    draw_hint_bar(dl, fonts, hint_y, gutter, &hints, &[HintItem { key: "B", label: "Back", primary: false }]);
 
     GamePageHits { tabs: tab_rects, rows: row_hits }
 }
@@ -528,14 +516,13 @@ mod tests {
             game,
             None,
             GameTab::Launch,
-            3,
-            LaunchMode::Auto,
+            2,
+            RomEmulator::default(),
             GameFpsMode::Fps60,
             GameFpsCaps::default(),
             GameDisplayMode::Docked,
             preset,
             upscaler,
-            "0100000000001000",
         );
         dl
     }
@@ -545,6 +532,44 @@ mod tests {
             DrawCmd::Text { text, color, .. } if text == needle => Some(*color),
             _ => None,
         })
+    }
+
+    /// The launch through a donor title is gone: no tab of any game offers a launch mode or names a donor.
+    #[test]
+    fn no_tab_offers_a_launch_mode_or_a_donor() {
+        let mut fonts = FontAtlas::new();
+        for game in &preview_sample_library() {
+            for tab in GameTab::ALL {
+                let mut dl = DrawList::default();
+                dl.clear(1920.0, 1080.0);
+                draw_game_page(
+                    &mut dl,
+                    &mut fonts,
+                    game,
+                    None,
+                    tab,
+                    0,
+                    RomEmulator::default(),
+                    GameFpsMode::Fps60,
+                    GameFpsCaps::default(),
+                    GameDisplayMode::Docked,
+                    GameGraphicsPreset::Auto,
+                    GameUpscaler::Auto,
+                );
+                for cmd in &dl.cmds {
+                    if let DrawCmd::Text { text, .. } = cmd {
+                        let lower = text.to_ascii_lowercase();
+                        assert!(
+                            !lower.contains("donor") && !lower.contains("layeredfs") && !lower.contains("launch mode"),
+                            "{}: {text}",
+                            game.title
+                        );
+                    }
+                }
+            }
+            let emulator_rows = launch_rows(game).iter().filter(|r| **r == LaunchRow::Emulator).count();
+            assert_eq!(emulator_rows, usize::from(game.format == GameFormat::Rom), "{}", game.title);
+        }
     }
 
     #[test]

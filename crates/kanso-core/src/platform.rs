@@ -201,12 +201,6 @@ pub trait PlatformSys {
         None
     }
     fn cancel_unpack(&self) {}
-    /// Picks a compatible installed donor Title ID (`0x01...` for Switch 1, `0x04...` for Switch 2).
-    /// Returns `None` on desktop/test hosts (fall back to `donor_tid_hex`),
-    /// `Some(Ok(tid))` when a compatible installed donor is found, or `Some(Err(msg))` if none is installed.
-    fn pick_donor_tid(&self, _game_tid: u64, _is_switch2: bool) -> Option<Result<u64, String>> {
-        None
-    }
     fn supports_async_cover_decode(&self) -> bool {
         false
     }
@@ -219,9 +213,5 @@ pub trait PlatformSys {
     fn set_usb_mtp_enabled(&self, _enabled: bool) {}
     fn poll_usb_mtp(&self) -> UsbMtpStatus {
         UsbMtpStatus::default()
-    }
-    /// Reads the clean signed `main.npdm` of an installed donor Title ID (`0x01...` / `0x04...`).
-    fn read_donor_npdm(&self, _donor_tid: u64) -> Option<Vec<u8>> {
-        None
     }
 }

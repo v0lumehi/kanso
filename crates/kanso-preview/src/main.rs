@@ -68,7 +68,7 @@ impl PlatformSys for HostSys {
         eprintln!("[kanso] {msg}");
     }
     fn launch_application(&self, tid: u64) -> Result<(), String> {
-        Err(format!("Preview mode: would launch donor {tid:016x} via kaiHEN LayeredFS"))
+        Err(format!("Preview mode: would launch application {tid:016x}"))
     }
     fn launch_homebrew(&self, path: &str, _argv: &str) -> Result<(), String> {
         Err(format!("Preview mode: would run {path}"))
@@ -169,6 +169,12 @@ extern "C" fn cb_tick(ctx: *mut c_void, w: i32, h: i32, keys: *const i32, klen: 
             r.render(&host.app.draw_list, &mut host.app.fonts, w, h, 0);
         }
     }
+}
+
+/// The Launch tab row of "Import Save" for the selected game (row 0 when the game has none).
+fn import_save_row(app: &KansoApp, select: usize) -> usize {
+    use kanso_core::views::game_page::{launch_row_index, LaunchRow};
+    app.games.get(select).and_then(|g| launch_row_index(g, LaunchRow::ImportSave)).unwrap_or(0)
 }
 
 fn render_snapshot(out_path: &str, view: &str, select: usize, is_handheld: bool) {
@@ -273,13 +279,13 @@ fn render_snapshot(out_path: &str, view: &str, select: usize, is_handheld: bool)
         "launchtab" => {
             app.screen = Screen::GamePage;
             app.game_tab = kanso_core::views::game_page::GameTab::Launch;
-            app.game_row = kanso_core::views::game_page::LAUNCH_TAB_SAVE_ROW;
+            app.game_row = import_save_row(&app, select);
         }
         // The file browser picking a save for the selected game ("Import Save" on the Launch tab).
         "savepick" => {
             app.screen = Screen::GamePage;
             app.game_tab = kanso_core::views::game_page::GameTab::Launch;
-            app.game_row = kanso_core::views::game_page::LAUNCH_TAB_SAVE_ROW;
+            app.game_row = import_save_row(&app, select);
             events.push(InputAction::Activate);
         }
         other => panic!("Unknown view: {other}"),

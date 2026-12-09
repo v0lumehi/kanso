@@ -429,7 +429,7 @@ fn settings_opens_files_and_delete_shows_a_toast() {
     app.screen = Screen::Settings;
     app.settings_row = 0;
     press(&mut app, &fs, &[InputAction::Down; 12]);
-    assert_eq!(app.settings_row, 10);
+    assert_eq!(app.settings_row, 8);
     press(&mut app, &fs, &[InputAction::Activate]);
     assert_eq!(app.screen, Screen::Files);
     assert_eq!(app.files.dir, "/");
@@ -466,9 +466,8 @@ fn settings_files_row_fits_on_the_handheld_canvas() {
         None,
         0,
         crate::views::common::HomeMode::ConsoleHome,
-        crate::layeredfs::GameSortOrder::Alphabetical,
+        crate::menu_settings::GameSortOrder::Alphabetical,
         "/games",
-        "0100000000010000",
         false,
         false,
         false,
@@ -477,10 +476,10 @@ fn settings_files_row_fits_on_the_handheld_canvas() {
         1280,
         720,
         true,
-        10,
+        8,
     );
-    assert_eq!(hits.rows.len(), 11);
-    assert!(hits.rows[10].y + hits.rows[10].h < h - 76.0);
+    assert_eq!(hits.rows.len(), 9);
+    assert!(hits.rows[8].y + hits.rows[8].h < h - 76.0);
 }
 
 #[test]

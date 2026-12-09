@@ -8,18 +8,22 @@ use alloc::vec::Vec;
 use crate::draw::{DrawList, Rect, TextAlign, TextureId};
 use crate::file_browser::{protected_paths, FileBrowser, FilesDialog, FilesOutcome};
 use crate::font::FontAtlas;
-use crate::image::RgbaImage;
-use crate::layeredfs::{
-    find_emulator_for_rom, game_history_key, is_kanso_default_launcher, launch_game, load_game_display_mode,
-    load_game_fps_caps, load_game_fps_mode, load_game_graphics_preset, load_game_upscaler, load_play_history,
-    load_settings, record_play_history, restore_hbmenu_default, restore_previous, save_disabled_mods,
-    save_game_display_mode, save_game_fps_mode, save_game_graphics_preset, save_game_upscaler, save_settings,
-    set_kanso_as_default, sync_default_launcher_if_needed, GameDisplayMode, GameFpsCaps, GameFpsMode,
-    GameGraphicsPreset, GameSortOrder, GameUpscaler, KansoSettings, LaunchMode,
+use crate::game_settings::{
+    load_game_display_mode, load_game_fps_caps, load_game_fps_mode, load_game_graphics_preset, load_game_upscaler,
+    save_game_display_mode, save_game_fps_mode, save_game_graphics_preset, save_game_upscaler, GameDisplayMode,
+    GameFpsCaps, GameFpsMode, GameGraphicsPreset, GameUpscaler,
 };
+use crate::image::RgbaImage;
+use crate::launch::{find_emulator_for_rom, launch_game, RomEmulator};
+use crate::legacy_staging::revert_legacy_staging;
 use crate::library::{
     is_emulator_tool, load_cover_or_placeholder, preview_sample_library, preview_sample_tools, scan_library,
     scan_tools, GameEntry, GameFormat, GameKind, GameStatus,
+};
+use crate::menu_settings::{
+    game_history_key, is_kanso_default_launcher, load_play_history, load_settings, record_play_history,
+    restore_hbmenu_default, save_settings, set_kanso_as_default, sync_default_launcher_if_needed, GameSortOrder,
+    KansoSettings,
 };
 use crate::motion::{AnimValue, SpringValue};
 use crate::platform::{FrameInput, InputAction, PlatformFs, PlatformSys, UnpackState, UsbMtpState, UsbMtpStatus};
@@ -33,9 +37,7 @@ use crate::views::common::{
 use crate::views::console_home::draw_console_home;
 use crate::views::cover_flow::draw_cover_flow;
 use crate::views::files::draw_files_page;
-use crate::views::game_page::{
-    draw_game_page, launch_tab_row_count, launch_tab_shows_fps, GameTab, LAUNCH_TAB_SAVE_ROW,
-};
+use crate::views::game_page::{draw_game_page, launch_rows, overview_rows, GameTab, LaunchRow, OverviewRow};
 use crate::views::settings::draw_settings_page;
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -241,14 +243,14 @@ pub struct KansoApp {
     pub game_row: usize,
     pub settings_row: usize,
     pub files: FileBrowser,
-    pub launch_mode: LaunchMode,
+    /// Which kind of emulator a ROM starts with.
+    pub rom_emulator: RomEmulator,
     pub game_fps_mode: GameFpsMode,
     pub game_fps_caps: GameFpsCaps,
     pub game_display_mode: GameDisplayMode,
     pub game_graphics_preset: GameGraphicsPreset,
     pub game_upscaler: GameUpscaler,
     pub games_root: String,
-    pub donor_tid: String,
     pub show_fps: bool,
     pub show_log: bool,
     pub kanso_is_default: bool,
@@ -283,11 +285,8 @@ pub struct KansoApp {
 impl KansoApp {
     pub fn new(fs: &dyn PlatformFs, sys: &dyn PlatformSys, sample_fallback: bool) -> Self {
         let games_root = String::from("/games");
-        let host_pid = sys.current_program_id();
-        let donor_tid = if host_pid != 0 { format!("{host_pid:016x}") } else { String::from("0100000000010000") };
-
-        // Automatically return any active LayeredFS game back to its folder on startup.
-        let _ = restore_previous(fs);
+        // A game that an older Kanso staged into kaiHEN's contents goes back to its folder.
+        revert_legacy_staging(fs);
 
         let settings = load_settings(fs);
         let play_history = load_play_history(fs);
@@ -347,14 +346,13 @@ impl KansoApp {
             game_row: 0,
             settings_row: 0,
             files: FileBrowser::new(),
-            launch_mode: settings.launch_mode,
+            rom_emulator: settings.rom_emulator,
             game_fps_mode: GameFpsMode::Fps60,
             game_fps_caps: GameFpsCaps::default(),
             game_display_mode: GameDisplayMode::Docked,
             game_graphics_preset: GameGraphicsPreset::Auto,
             game_upscaler: GameUpscaler::Auto,
             games_root,
-            donor_tid,
             show_fps: settings.show_fps,
             show_log: settings.show_log,
             kanso_is_default,
@@ -386,11 +384,8 @@ impl KansoApp {
 
     /// Lightweight constructor for Switch 2: shows the startup screen on Frame 0
     /// and incrementally scans + decodes covers before uploading GPU textures.
-    pub fn new_deferred(sys: &dyn PlatformSys, sample_fallback: bool) -> Self {
+    pub fn new_deferred(_sys: &dyn PlatformSys, sample_fallback: bool) -> Self {
         let games_root = String::from("/games");
-        let host_pid = sys.current_program_id();
-        let donor_tid = if host_pid != 0 { format!("{host_pid:016x}") } else { String::from("0100000000010000") };
-
         Self {
             games: Vec::new(),
             tools: Vec::new(),
@@ -423,14 +418,13 @@ impl KansoApp {
             game_row: 0,
             settings_row: 0,
             files: FileBrowser::new(),
-            launch_mode: LaunchMode::Auto,
+            rom_emulator: RomEmulator::Standalone,
             game_fps_mode: GameFpsMode::Fps60,
             game_fps_caps: GameFpsCaps::default(),
             game_display_mode: GameDisplayMode::Docked,
             game_graphics_preset: GameGraphicsPreset::Auto,
             game_upscaler: GameUpscaler::Auto,
             games_root,
-            donor_tid,
             show_fps: false,
             show_log: false,
             kanso_is_default: false,
@@ -518,7 +512,7 @@ impl KansoApp {
                 show_log: self.show_log,
                 delete_after_unpack: self.delete_after_unpack,
                 usb_mtp_enabled: self.usb_mtp_enabled,
-                launch_mode: self.launch_mode,
+                rom_emulator: self.rom_emulator,
             },
         );
     }
@@ -757,7 +751,7 @@ impl KansoApp {
                     self.startup_stage = StartupStage::ScanLibrary;
                 }
                 StartupStage::ScanLibrary => {
-                    let _ = restore_previous(fs);
+                    revert_legacy_staging(fs);
                     let settings = load_settings(fs);
                     let play_history = load_play_history(fs);
                     sync_default_launcher_if_needed(fs);
@@ -771,7 +765,7 @@ impl KansoApp {
                     self.default_prompted = settings.default_prompted;
                     self.delete_after_unpack = settings.delete_after_unpack;
                     self.usb_mtp_enabled = settings.usb_mtp_enabled;
-                    self.launch_mode = settings.launch_mode;
+                    self.rom_emulator = settings.rom_emulator;
                     sys.set_usb_mtp_enabled(self.usb_mtp_enabled);
                     self.modal =
                         if fs.exists("/switch/kanso/kanso.nro") && !settings.default_prompted && !kanso_is_default {
@@ -872,7 +866,7 @@ impl KansoApp {
                     PendingLaunchKind::Game(idx) => {
                         if let Some(game) = self.games.get(idx).cloned() {
                             self.play_history = record_play_history(fs, &game_history_key(&game));
-                            launch_game(fs, sys, &game, &self.donor_tid, self.launch_mode)
+                            launch_game(fs, sys, &game, self.rom_emulator)
                         } else {
                             Err(String::from("Game entry missing"))
                         }
@@ -1215,13 +1209,12 @@ impl KansoApp {
                         tex,
                         self.game_tab,
                         self.game_row,
-                        self.launch_mode,
+                        self.rom_emulator,
                         self.game_fps_mode,
                         self.game_fps_caps,
                         self.game_display_mode,
                         self.game_graphics_preset,
                         self.game_upscaler,
-                        &self.donor_tid,
                     ));
                 }
             }
@@ -1235,7 +1228,6 @@ impl KansoApp {
                     self.home_mode,
                     self.sort_order,
                     &self.games_root,
-                    &self.donor_tid,
                     self.show_fps,
                     self.show_log,
                     self.kanso_is_default,
@@ -1284,7 +1276,7 @@ impl KansoApp {
                     )
                 } else {
                     format!(
-                        "\"{}\" is an encrypted {} package. Unpack directly on console using prod.keys into exefs/ + romfs.bin for kaiHEN LayeredFS.",
+                        "\"{}\" is an encrypted {} package. Unpack it once on the console with prod.keys into exefs/ + romfs.bin. Kanso then starts the game folder directly.",
                         game.title,
                         game.format.label()
                     )
@@ -1384,7 +1376,7 @@ impl KansoApp {
                 let game = self.games.get(*game_idx)?;
                 let sub = format!("{} redundant file(s)", game.redundant_packages.len());
                 let body = format!(
-                    "\"{}\" is already unpacked as a LayeredFS GameFolder. Delete the redundant source archive(s) to reclaim SD space?",
+                    "\"{}\" is already unpacked as a game folder. Delete the redundant source archive(s) to reclaim SD space?",
                     game.title
                 );
                 Some(draw_modal_dialog(
@@ -1769,19 +1761,11 @@ impl KansoApp {
                     self.game_row = self.game_row.saturating_sub(1);
                 }
                 InputAction::Down => {
+                    let game = self.games.get(self.selected);
                     let max_row = match self.game_tab {
-                        GameTab::Overview => 2,
-                        GameTab::Mods => self
-                            .games
-                            .get(self.selected)
-                            .and_then(|g| g.mods.as_ref())
-                            .map(|m| m.items.len())
-                            .unwrap_or(0),
-                        GameTab::Launch => self
-                            .games
-                            .get(self.selected)
-                            .map(|g| launch_tab_row_count(g).saturating_sub(1))
-                            .unwrap_or(2),
+                        GameTab::Overview => game.map(|g| overview_rows(g).len().saturating_sub(1)).unwrap_or(0),
+                        GameTab::Mods => game.and_then(|g| g.mods.as_ref()).map(|m| m.items.len()).unwrap_or(0),
+                        GameTab::Launch => game.map(|g| launch_rows(g).len().saturating_sub(1)).unwrap_or(0),
                     };
                     self.game_row = (self.game_row + 1).min(max_row);
                 }
@@ -1807,18 +1791,18 @@ impl KansoApp {
                 InputAction::Left | InputAction::Right if self.settings_row == 1 => {
                     self.toggle_sort_order(fs);
                 }
-                InputAction::Left | InputAction::Right if self.settings_row == 4 => {
+                InputAction::Left | InputAction::Right if self.settings_row == 3 => {
                     self.show_fps = !self.show_fps;
                     self.persist_settings(fs);
                 }
-                InputAction::Left | InputAction::Right if self.settings_row == 5 => {
+                InputAction::Left | InputAction::Right if self.settings_row == 4 => {
                     self.show_log = !self.show_log;
                     self.persist_settings(fs);
                 }
-                InputAction::Left | InputAction::Right if self.settings_row == 6 => {
+                InputAction::Left | InputAction::Right if self.settings_row == 5 => {
                     self.toggle_default_launcher(fs);
                 }
-                InputAction::Left | InputAction::Right if self.settings_row == 7 => {
+                InputAction::Left | InputAction::Right if self.settings_row == 6 => {
                     self.toggle_usb_mtp(fs, sys);
                 }
                 InputAction::Activate => self.activate_settings_row(fs, sys),
@@ -2294,7 +2278,7 @@ impl KansoApp {
             return;
         }
         let subtitle = if game.format == GameFormat::Rom {
-            if let Some((_, emu_name)) = find_emulator_for_rom(fs, game.kind, self.launch_mode) {
+            if let Some((_, emu_name)) = find_emulator_for_rom(fs, game.kind, self.rom_emulator) {
                 format!("Launching with {emu_name}…")
             } else {
                 String::from("Launching…")
@@ -2338,118 +2322,89 @@ impl KansoApp {
     }
 
     fn activate_game_page_row(&mut self, fs: &dyn PlatformFs, sys: &dyn PlatformSys) {
-        match (self.game_tab, self.game_row) {
-            (GameTab::Overview, 0) => self.trigger_primary(fs, sys),
-            (GameTab::Overview, 1) => {
-                self.launch_mode = self.launch_mode.next();
-                self.persist_settings(fs);
-            }
-            (GameTab::Overview, 2) => {
-                self.game_tab = GameTab::Mods;
-                self.game_row = 0;
-            }
-            (GameTab::Mods, row) => self.toggle_game_mod_row(fs, row),
-            (GameTab::Launch, 0) => {
-                self.launch_mode = self.launch_mode.next();
-                self.persist_settings(fs);
-            }
-            (GameTab::Launch, row) => {
-                let show_fps = self.games.get(self.selected).is_some_and(launch_tab_shows_fps);
-                let graphics_row = 2;
-                let upscaler_row = 3;
-                let display_row = 4;
-                let restore_row = if show_fps { 7 } else { 2 };
-                let delete_row = restore_row + 1;
-
-                if show_fps && row == 1 {
-                    let next = self.game_fps_caps.next_mode(self.game_fps_mode);
-                    if next == self.game_fps_mode {
-                        let msg = if self.game_fps_caps.hw_120 == Some(false) {
-                            "Locked to 60 FPS (60 Hz display/NVK)"
-                        } else {
-                            "Locked to 60 FPS (verified game cap)"
-                        };
-                        self.set_toast(msg);
-                    } else {
-                        self.game_fps_mode = next;
-                        if let Some(tid) = self.selected_title_id_hex() {
-                            save_game_fps_mode(fs, &tid, next);
-                        }
-                        self.set_toast(format!("Frame rate target: {}", self.game_fps_caps.label_for(next)));
-                    }
-                } else if show_fps && row == graphics_row {
-                    let next = self.game_graphics_preset.next();
-                    self.game_graphics_preset = next;
-                    if let Some(tid) = self.selected_title_id_hex() {
-                        save_game_graphics_preset(fs, &tid, next);
-                    }
-                    self.set_toast(format!("Graphics: {}", next.label()));
-                } else if show_fps && row == upscaler_row {
-                    if self.game_graphics_preset.bypasses_upscaler() {
-                        self.set_toast("Upscaler bypassed in Quality (2× Native)");
-                    } else {
-                        let next = self.game_upscaler.next();
-                        self.game_upscaler = next;
-                        if let Some(tid) = self.selected_title_id_hex() {
-                            save_game_upscaler(fs, &tid, next);
-                        }
-                        self.set_toast(format!("Upscaler: {}", next.label()));
-                    }
-                } else if show_fps && row == display_row {
-                    let next = self.game_display_mode.toggle();
-                    self.game_display_mode = next;
-                    if let Some(tid) = self.selected_title_id_hex() {
-                        save_game_display_mode(fs, &tid, next);
-                    }
-                    self.set_toast(format!("Display profile: {}", next.label()));
-                } else if show_fps && row == LAUNCH_TAB_SAVE_ROW {
-                    self.open_save_picker(fs);
-                } else if row == restore_row {
-                    match restore_previous(fs) {
-                        Ok(true) => self.set_toast("Restored previous LayeredFS game files"),
-                        Ok(false) => self.set_toast("No active LayeredFS staging found"),
-                        Err(e) => self.set_toast(e),
-                    }
-                } else if row == delete_row
-                    && self.games.get(self.selected).is_some_and(|g| !g.redundant_packages.is_empty())
-                {
-                    self.modal = Some(ModalState::DeletePackagesConfirm { game_idx: self.selected, focused: 1 });
+        let Some(game) = self.games.get(self.selected) else {
+            return;
+        };
+        match self.game_tab {
+            GameTab::Overview => match overview_rows(game).get(self.game_row) {
+                Some(OverviewRow::Play) => self.trigger_primary(fs, sys),
+                Some(OverviewRow::Emulator) => self.toggle_rom_emulator(fs),
+                Some(OverviewRow::Mods) => {
+                    self.game_tab = GameTab::Mods;
+                    self.game_row = 0;
                 }
+                None => {}
+            },
+            // The Mods tab lists what is installed; the loader takes every mod it finds.
+            GameTab::Mods => {}
+            GameTab::Launch => {
+                let Some(row) = launch_rows(game).get(self.game_row).copied() else {
+                    return;
+                };
+                self.activate_launch_row(fs, row);
             }
-            _ => {}
         }
     }
 
-    fn toggle_game_mod_row(&mut self, fs: &dyn PlatformFs, row: usize) {
-        let Some(game) = self.games.get_mut(self.selected) else {
-            return;
-        };
-        let tid_hex = game.title_id_hex();
-        let Some(mods) = &mut game.mods else {
-            return;
-        };
-        if mods.items.is_empty() {
-            return;
+    fn toggle_rom_emulator(&mut self, fs: &dyn PlatformFs) {
+        self.rom_emulator = self.rom_emulator.toggle();
+        self.persist_settings(fs);
+        self.set_toast(format!("ROMs start with: {}", self.rom_emulator.label()));
+    }
+
+    fn activate_launch_row(&mut self, fs: &dyn PlatformFs, row: LaunchRow) {
+        match row {
+            LaunchRow::Emulator => self.toggle_rom_emulator(fs),
+            LaunchRow::FrameRate => {
+                let next = self.game_fps_caps.next_mode(self.game_fps_mode);
+                if next == self.game_fps_mode {
+                    let msg = if self.game_fps_caps.hw_120 == Some(false) {
+                        "Locked to 60 FPS (60 Hz display/NVK)"
+                    } else {
+                        "Locked to 60 FPS (verified game cap)"
+                    };
+                    self.set_toast(msg);
+                } else {
+                    self.game_fps_mode = next;
+                    if let Some(tid) = self.selected_title_id_hex() {
+                        save_game_fps_mode(fs, &tid, next);
+                    }
+                    self.set_toast(format!("Frame rate target: {}", self.game_fps_caps.label_for(next)));
+                }
+            }
+            LaunchRow::Graphics => {
+                let next = self.game_graphics_preset.next();
+                self.game_graphics_preset = next;
+                if let Some(tid) = self.selected_title_id_hex() {
+                    save_game_graphics_preset(fs, &tid, next);
+                }
+                self.set_toast(format!("Graphics: {}", next.label()));
+            }
+            LaunchRow::Upscaler => {
+                if self.game_graphics_preset.bypasses_upscaler() {
+                    self.set_toast("Upscaler bypassed in Quality (2× Native)");
+                } else {
+                    let next = self.game_upscaler.next();
+                    self.game_upscaler = next;
+                    if let Some(tid) = self.selected_title_id_hex() {
+                        save_game_upscaler(fs, &tid, next);
+                    }
+                    self.set_toast(format!("Upscaler: {}", next.label()));
+                }
+            }
+            LaunchRow::Display => {
+                let next = self.game_display_mode.toggle();
+                self.game_display_mode = next;
+                if let Some(tid) = self.selected_title_id_hex() {
+                    save_game_display_mode(fs, &tid, next);
+                }
+                self.set_toast(format!("Display profile: {}", next.label()));
+            }
+            LaunchRow::ImportSave => self.open_save_picker(fs),
+            LaunchRow::DeletePackages => {
+                self.modal = Some(ModalState::DeletePackagesConfirm { game_idx: self.selected, focused: 1 });
+            }
         }
-        let msg = if row == 0 {
-            let enable = mods.enabled_count() == 0;
-            for item in &mut mods.items {
-                item.enabled = enable;
-            }
-            if enable {
-                String::from("Enabled all mods")
-            } else {
-                String::from("Disabled all mods")
-            }
-        } else if let Some(item) = mods.items.get_mut(row - 1) {
-            item.enabled = !item.enabled;
-            format!("{} {}", if item.enabled { "Enabled" } else { "Disabled" }, item.name)
-        } else {
-            return;
-        };
-        let disabled: Vec<String> = mods.items.iter().filter(|m| !m.enabled).map(|m| m.id.clone()).collect();
-        save_disabled_mods(fs, &tid_hex, &disabled);
-        self.set_toast(msg);
     }
 
     fn toggle_usb_mtp(&mut self, fs: &dyn PlatformFs, sys: &dyn PlatformSys) {
@@ -2472,22 +2427,17 @@ impl KansoApp {
                 self.games_root =
                     if self.games_root == "/games" { String::from("/kanso/games") } else { String::from("/games") };
             }
-            4 => {
+            3 => {
                 self.show_fps = !self.show_fps;
                 self.persist_settings(fs);
             }
-            5 => {
+            4 => {
                 self.show_log = !self.show_log;
                 self.persist_settings(fs);
             }
-            6 => self.toggle_default_launcher(fs),
-            7 => self.toggle_usb_mtp(fs, sys),
-            8 => self.rescan(fs, self.sample_fallback),
-            9 => match restore_previous(fs) {
-                Ok(true) => self.set_toast("Restored active kaiHEN LayeredFS files"),
-                Ok(false) => self.set_toast("Nothing to restore"),
-                Err(e) => self.set_toast(e),
-            },
+            5 => self.toggle_default_launcher(fs),
+            6 => self.toggle_usb_mtp(fs, sys),
+            7 => self.rescan(fs, self.sample_fallback),
             SETTINGS_FILES_ROW => self.open_files(fs),
             _ => {}
         }
@@ -2495,7 +2445,7 @@ impl KansoApp {
 }
 
 /// Settings row that opens the SD card file browser. It is the last row.
-const SETTINGS_FILES_ROW: usize = 10;
+const SETTINGS_FILES_ROW: usize = 8;
 
 fn history_rank(game: &GameEntry, history: &[String]) -> Option<usize> {
     let key = game_history_key(game);
@@ -2746,10 +2696,15 @@ mod tests {
     struct DummySys {
         poll_state: core::cell::Cell<u8>, // 0=none, 1=running, 2=done, 3=failed
         launched_app: core::cell::RefCell<Option<u64>>,
+        launched_homebrew: core::cell::RefCell<Option<String>>,
     }
     impl DummySys {
         fn new() -> Self {
-            Self { poll_state: core::cell::Cell::new(0), launched_app: core::cell::RefCell::new(None) }
+            Self {
+                poll_state: core::cell::Cell::new(0),
+                launched_app: core::cell::RefCell::new(None),
+                launched_homebrew: core::cell::RefCell::new(None),
+            }
         }
     }
     impl PlatformSys for DummySys {
@@ -2758,7 +2713,8 @@ mod tests {
             *self.launched_app.borrow_mut() = Some(title_id);
             Ok(())
         }
-        fn launch_homebrew(&self, _path: &str, _argv: &str) -> Result<(), String> {
+        fn launch_homebrew(&self, path: &str, _argv: &str) -> Result<(), String> {
+            *self.launched_homebrew.borrow_mut() = Some(String::from(path));
             Ok(())
         }
         fn request_exit(&self) {}
@@ -3237,8 +3193,8 @@ mod tests {
     fn launching_game_renders_launch_screen_before_executing_handoff() {
         struct LaunchFs;
         impl PlatformFs for LaunchFs {
-            fn exists(&self, _path: &str) -> bool {
-                false
+            fn exists(&self, path: &str) -> bool {
+                path == "/switch/kanso/kanso-loader.nro" || path.ends_with("/shaders.spvpack")
             }
             fn is_dir(&self, path: &str) -> bool {
                 path.ends_with("/exefs")
@@ -3278,25 +3234,27 @@ mod tests {
         input.events = alloc::vec![InputAction::Activate];
         app.update(&input, &fs, &sys);
         assert!(app.pending_launch.is_some());
-        assert!(sys.launched_app.borrow().is_none());
+        assert!(sys.launched_homebrew.borrow().is_none());
 
         // Frame 1: renders 2nd frame of launch screen (frames_left 1 -> 0)
         input.events.clear();
         app.update(&input, &fs, &sys);
         assert!(app.pending_launch.is_some());
-        assert!(sys.launched_app.borrow().is_none());
+        assert!(sys.launched_homebrew.borrow().is_none());
 
         // The handoff comes when the launch screen of a Switch title has faded in, not before.
         let fade_frames = (crate::tokens::launch::HOLD_TITLE / input.dt) as usize;
         for _ in 2..fade_frames {
             app.update(&input, &fs, &sys);
-            assert!(sys.launched_app.borrow().is_none());
+            assert!(sys.launched_homebrew.borrow().is_none());
         }
         for _ in 0..3 {
             app.update(&input, &fs, &sys);
         }
         assert!(app.pending_launch.is_none());
-        assert_eq!(*sys.launched_app.borrow(), Some(0x0100000000010000));
+        // A game folder starts through the loader, never through an installed title.
+        assert_eq!(sys.launched_homebrew.borrow().as_deref(), Some("/switch/kanso/kanso-loader.nro"));
+        assert!(sys.launched_app.borrow().is_none());
     }
 
     fn pending(hold: f32, fade_out: bool, elapsed: f32) -> PendingLaunch {
@@ -3364,7 +3322,7 @@ mod tests {
     }
 
     #[test]
-    fn mods_tab_lists_and_toggles_individual_and_all_mods() {
+    fn mods_tab_lists_installed_mods_and_stores_no_mod_state() {
         use core::cell::RefCell;
 
         struct ModToggleFs {
@@ -3424,30 +3382,20 @@ mod tests {
         app.game_tab = GameTab::Mods;
         app.game_row = 0;
 
+        // The loader takes every mod it finds, so the tab is a list: the rows can be walked, A changes nothing.
         let mut input = FrameInput::default();
-        // Down to row 1 (first individual mod) and toggle OFF
         input.events = alloc::vec![InputAction::Down, InputAction::Activate];
         app.update(&input, &fs, &sys);
         assert_eq!(app.game_row, 1);
-        let m = app.games[ot2_idx].mods.as_ref().unwrap();
-        assert!(!m.items[0].enabled);
-        assert!(m.items[1].enabled);
-        assert!(m.items[2].enabled);
-        let saved = crate::layeredfs::load_disabled_mods(&fs, "0100a3501946e000");
-        assert_eq!(saved, alloc::vec![m.items[0].id.clone()]);
-
-        // Up to row 0 (master toggle): since some mods are still enabled, toggles ALL OFF
-        input.events = alloc::vec![InputAction::Up, InputAction::Activate];
+        input.events = alloc::vec![InputAction::Down, InputAction::Down, InputAction::Down, InputAction::Down];
         app.update(&input, &fs, &sys);
-        assert!(!app.games[ot2_idx].has_active_mods());
-        assert_eq!(app.games[ot2_idx].mods.as_ref().unwrap().enabled_count(), 0);
-
-        // Toggle master again -> ALL ON and persists removal of disabled file
-        input.events = alloc::vec![InputAction::Activate];
-        app.update(&input, &fs, &sys);
-        assert!(app.games[ot2_idx].has_active_mods());
-        assert_eq!(app.games[ot2_idx].mods.as_ref().unwrap().enabled_count(), 3);
-        assert!(crate::layeredfs::load_disabled_mods(&fs, "0100a3501946e000").is_empty());
+        assert_eq!(app.game_row, 3, "the summary row and the three mods");
+        assert_eq!(app.games[ot2_idx].mods.as_ref().unwrap().items.len(), 3);
+        assert!(fs.files.borrow().iter().all(|(p, _)| !p.starts_with("/kanso/mods_state")));
+        assert!(app.draw_list.cmds.iter().any(|cmd| matches!(
+            cmd,
+            crate::draw::DrawCmd::Text { text, .. } if text.contains("3 installed")
+        )));
     }
 
     #[test]
@@ -3511,27 +3459,27 @@ mod tests {
         assert_eq!(app.game_fps_mode, GameFpsMode::Fps60);
 
         let mut input = FrameInput::default();
-        // Move to row 1 ("Frame Rate Target") and cycle 60 -> 120
-        input.events = alloc::vec![InputAction::Down, InputAction::Activate];
+        // Row 0 ("Frame Rate Target"): cycle 60 -> 120
+        input.events = alloc::vec![InputAction::Activate];
         app.update(&input, &fs, &sys);
-        assert_eq!(app.game_row, 1);
+        assert_eq!(app.game_row, 0);
         assert_eq!(app.game_fps_mode, GameFpsMode::Fps120);
-        assert_eq!(crate::layeredfs::load_game_fps_mode(&fs, &tid), GameFpsMode::Fps120);
+        assert_eq!(crate::game_settings::load_game_fps_mode(&fs, &tid), GameFpsMode::Fps120);
 
         // Cycle 120 -> Stock (30 FPS)
         input.events = alloc::vec![InputAction::Activate];
         app.update(&input, &fs, &sys);
         assert_eq!(app.game_fps_mode, GameFpsMode::Stock);
-        assert_eq!(crate::layeredfs::load_game_fps_mode(&fs, &tid), GameFpsMode::Stock);
+        assert_eq!(crate::game_settings::load_game_fps_mode(&fs, &tid), GameFpsMode::Stock);
 
         // Cycle Stock -> 60
         input.events = alloc::vec![InputAction::Activate];
         app.update(&input, &fs, &sys);
         assert_eq!(app.game_fps_mode, GameFpsMode::Fps60);
-        assert_eq!(crate::layeredfs::load_game_fps_mode(&fs, &tid), GameFpsMode::Fps60);
+        assert_eq!(crate::game_settings::load_game_fps_mode(&fs, &tid), GameFpsMode::Fps60);
 
-        // Move to row 3 ("Upscaler") and cycle all modes
-        app.game_row = 3;
+        // Move to row 2 ("Upscaler") and cycle all modes
+        app.game_row = 2;
         for (expected, expected_ini) in [
             (GameUpscaler::Tensor3D, Some("upscaler=tensor_3d")),
             (GameUpscaler::Tensor2D, Some("upscaler=tensor_2d")),
@@ -3543,7 +3491,7 @@ mod tests {
             input.events = alloc::vec![InputAction::Activate];
             app.update(&input, &fs, &sys);
             assert_eq!(app.game_upscaler, expected);
-            assert_eq!(crate::layeredfs::load_game_upscaler(&fs, &tid), expected);
+            assert_eq!(crate::game_settings::load_game_upscaler(&fs, &tid), expected);
             let ini_path = alloc::format!("/kanso/{tid}/switch2/runtime.ini");
             let ini_bytes = fs.read_file(&ini_path).unwrap();
             let ini_str = core::str::from_utf8(&ini_bytes).unwrap();
@@ -3614,7 +3562,7 @@ mod tests {
         app.game_tab = GameTab::Launch;
 
         // Pick an explicit upscaler first: Auto -> Tensor3D -> Tensor2D -> Fsr1
-        app.game_row = 3;
+        app.game_row = 2;
         let mut input = FrameInput::default();
         for expected in [GameUpscaler::Tensor3D, GameUpscaler::Tensor2D, GameUpscaler::Fsr1] {
             input.events = alloc::vec![InputAction::Activate];
@@ -3622,13 +3570,13 @@ mod tests {
             assert_eq!(app.game_upscaler, expected);
         }
 
-        // Switch Graphics preset (row 2) Auto -> Quality (Native 4K)
-        app.game_row = 2;
+        // Switch Graphics preset (row 1) Auto -> Quality (Native 4K)
+        app.game_row = 1;
         input.events = alloc::vec![InputAction::Activate];
         app.update(&input, &fs, &sys);
         assert_eq!(app.game_graphics_preset, GameGraphicsPreset::Quality);
         assert_eq!(app.game_upscaler, GameUpscaler::Fsr1);
-        assert_eq!(crate::layeredfs::load_game_upscaler(&fs, &tid), GameUpscaler::Fsr1);
+        assert_eq!(crate::game_settings::load_game_upscaler(&fs, &tid), GameUpscaler::Fsr1);
 
         // UI renders "Bypassed (2× Native)" instead of the upscaler label
         input.events.clear();
@@ -3638,18 +3586,18 @@ mod tests {
             crate::draw::DrawCmd::Text { text, .. } if text == "Bypassed (2× Native)"
         )));
 
-        // Pressing Activate on Upscaler row (row 3) while Quality is active does NOT mutate game_upscaler
-        app.game_row = 3;
+        // Pressing Activate on Upscaler row (row 2) while Quality is active does NOT mutate game_upscaler
+        app.game_row = 2;
         for _ in 0..3 {
             input.events = alloc::vec![InputAction::Activate];
             app.update(&input, &fs, &sys);
             assert_eq!(app.game_upscaler, GameUpscaler::Fsr1);
-            assert_eq!(crate::layeredfs::load_game_upscaler(&fs, &tid), GameUpscaler::Fsr1);
+            assert_eq!(crate::game_settings::load_game_upscaler(&fs, &tid), GameUpscaler::Fsr1);
             assert_eq!(app.toast_msg.as_str(), "Upscaler bypassed in Quality (2× Native)");
         }
 
         // Switching Graphics preset Quality -> Performance restores normal Upscaler selection
-        app.game_row = 2;
+        app.game_row = 1;
         input.events = alloc::vec![InputAction::Activate];
         app.update(&input, &fs, &sys);
         assert_eq!(app.game_graphics_preset, GameGraphicsPreset::Performance);
@@ -3660,14 +3608,14 @@ mod tests {
         )));
 
         // Cycling Upscaler in Performance advances Fsr1 -> PixelSharp
-        app.game_row = 3;
+        app.game_row = 2;
         input.events = alloc::vec![InputAction::Activate];
         app.update(&input, &fs, &sys);
         assert_eq!(app.game_upscaler, GameUpscaler::PixelSharp);
-        assert_eq!(crate::layeredfs::load_game_upscaler(&fs, &tid), GameUpscaler::PixelSharp);
+        assert_eq!(crate::game_settings::load_game_upscaler(&fs, &tid), GameUpscaler::PixelSharp);
 
         // Switching to Off (Native) (Performance -> PixelArt -> Off) keeps Upscaler selectable
-        app.game_row = 2;
+        app.game_row = 1;
         input.events = alloc::vec![InputAction::Activate];
         app.update(&input, &fs, &sys);
         assert_eq!(app.game_graphics_preset, GameGraphicsPreset::PixelArt);
@@ -3675,11 +3623,11 @@ mod tests {
         app.update(&input, &fs, &sys);
         assert_eq!(app.game_graphics_preset, GameGraphicsPreset::Off);
 
-        app.game_row = 3;
+        app.game_row = 2;
         input.events = alloc::vec![InputAction::Activate];
         app.update(&input, &fs, &sys);
         assert_eq!(app.game_upscaler, GameUpscaler::Off);
-        assert_eq!(crate::layeredfs::load_game_upscaler(&fs, &tid), GameUpscaler::Off);
+        assert_eq!(crate::game_settings::load_game_upscaler(&fs, &tid), GameUpscaler::Off);
     }
 
     #[test]
@@ -3832,9 +3780,9 @@ mod tests {
         app.update(&input, &fs, &sys);
         assert!(app.toast_msg.contains("SD card changed over USB"), "{}", app.toast_msg);
 
-        // Navigate to Settings row 7 (USB File Transfer) and toggle OFF
+        // Navigate to Settings row 6 (USB File Transfer) and toggle OFF
         app.screen = Screen::Settings;
-        app.settings_row = 7;
+        app.settings_row = 6;
         input.events = alloc::vec![InputAction::Activate];
         app.update(&input, &fs, &sys);
         assert!(!app.usb_mtp_enabled);
@@ -3966,7 +3914,7 @@ mod tests {
     }
 
     #[test]
-    fn settings_row_5_toggles_on_screen_debug_log_and_persists_ini() {
+    fn settings_row_4_toggles_on_screen_debug_log_and_persists_ini() {
         use core::cell::RefCell;
 
         struct SettingsMemFs {
@@ -4013,7 +3961,7 @@ mod tests {
         let mut app = KansoApp::new(&fs, &sys, true);
         assert!(!app.show_log);
         app.screen = Screen::Settings;
-        app.settings_row = 5;
+        app.settings_row = 4;
 
         let mut input = FrameInput::default();
         input.events = alloc::vec![InputAction::Activate];
@@ -4034,7 +3982,6 @@ mod tests {
             app.home_mode,
             app.sort_order,
             &app.games_root,
-            &app.donor_tid,
             app.show_fps,
             app.show_log,
             app.kanso_is_default,
@@ -4043,9 +3990,9 @@ mod tests {
             1280,
             720,
             true,
-            5,
+            4,
         );
-        assert_eq!(hits.rows.len(), 11);
-        assert!(hits.rows[10].y + hits.rows[10].h < 720.0 - 76.0);
+        assert_eq!(hits.rows.len(), 9);
+        assert!(hits.rows[8].y + hits.rows[8].h < 720.0 - 76.0);
     }
 }

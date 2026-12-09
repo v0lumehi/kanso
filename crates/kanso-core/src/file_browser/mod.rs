@@ -36,17 +36,17 @@ const fn file(path: &'static str) -> ProtectedPath {
 
 /// Everything the console and Kanso need to start homebrew. Add a path in one line.
 pub const PROTECTED_PATHS: &[ProtectedPath] = &[
-    // kaiHEN: the environment homebrew starts from, and its LayeredFS contents.
+    // kaiHEN: the environment homebrew starts from.
     tree("/kaihen"),
     // The menu and the loaders: kanso.nro, kanso-loader.nro, nx2-game.nro.
     tree("/switch/kanso"),
-    // Backup of hbmenu, used to restore the default launcher (HBMENU_BACKUP_PATH in layeredfs.rs).
+    // Backup of hbmenu, used to restore the default launcher (HBMENU_BACKUP_PATH in menu_settings.rs).
     tree("/switch/hbmenu"),
     // The program the console starts (hbmenu or Kanso as default launcher).
     file("/hbmenu.nro"),
     // The hbloader image that kanso-loader writes (bootwd.rs).
     file("/kanso/hbl.bin"),
-    // Marks Kanso as the default launcher (DEFAULT_MARKER_PATH in layeredfs.rs).
+    // Marks Kanso as the default launcher (DEFAULT_MARKER_PATH in menu_settings.rs).
     file("/kanso/.default_launcher"),
 ];
 

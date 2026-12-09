@@ -578,7 +578,7 @@ unsafe fn run_main(argc: c_int, argv: *const *const c_char) -> c_int {
 
     if game_dir_s.is_empty() {
         kanso_shims_init(&cfg);
-        show_fatal_error("Missing game folder argument", "Launch a game from Kanso using Direct (No Donor) mode.");
+        show_fatal_error("Missing game folder argument", "Start the game from the Kanso menu.");
         kanso_shims_shutdown();
         return 1;
     }
@@ -747,7 +747,7 @@ unsafe fn run_main(argc: c_int, argv: *const *const c_char) -> c_int {
     crate::svc::set_thread_core_policy(kanso_svc::ThreadCorePolicy::from_profile(&prof, is_switch2));
     log_rust(format_args!(
         "runtime mode: {} [family={} api={}] (live_host={} MiB game_heap_max={} MiB told_max={} MiB)",
-        if is_switch2 { "Switch 2 native (GSV1/VI2/aud:u/SVC)" } else { "Switch 1 compat (recommend LayeredFS donor)" },
+        if is_switch2 { "Switch 2 native (GSV1/VI2/aud:u/SVC)" } else { "Switch 1 compat" },
         kanso_titles::family_name(prof.engine_family),
         kanso_titles::api_name(prof.graphics_api),
         live_host >> 20,
@@ -758,7 +758,7 @@ unsafe fn run_main(argc: c_int, argv: *const *const c_char) -> c_int {
     if is_switch2 {
         if total_mem_bytes > 0 && total_mem_bytes < (7800u64 << 20) {
             log_rust(format_args!(
-                "note: donor CPU RAM is {} MiB (< 7800 MiB); large 9 GiB Switch 2 titles need a 9 GiB Switch 2 donor",
+                "note: process CPU RAM is {} MiB (< 7800 MiB); large 9 GiB Switch 2 titles may not fit",
                 total_mem_bytes >> 20
             ));
         }

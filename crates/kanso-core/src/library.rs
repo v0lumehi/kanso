@@ -74,7 +74,7 @@ pub enum GameFormat {
 impl GameFormat {
     pub fn label(self) -> &'static str {
         match self {
-            GameFormat::GameFolder => "LayeredFS",
+            GameFormat::GameFolder => "Game Folder",
             GameFormat::Nup => "NUP",
             GameFormat::Nsp => "NSP",
             GameFormat::Nsz => "NSZ",
@@ -97,7 +97,8 @@ impl GameFormat {
 pub enum GameStatus {
     Ready,
     NeedsExtract,
-    NeedsDonor,
+    /// A ROM whose emulator `.nro` is not on the card.
+    NeedsEmulator,
 }
 
 impl GameStatus {
@@ -105,7 +106,7 @@ impl GameStatus {
         match self {
             GameStatus::Ready => "READY TO PLAY",
             GameStatus::NeedsExtract => "UNPACK NEEDED",
-            GameStatus::NeedsDonor => "CHOOSE DONOR",
+            GameStatus::NeedsEmulator => "EMULATOR MISSING",
         }
     }
 }
@@ -128,7 +129,6 @@ pub struct ModItem {
     pub kind: ModItemKind,
     pub source_path: String,
     pub rel_path: String,
-    pub enabled: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -137,37 +137,6 @@ pub struct ModInfo {
     pub romfs_files: usize,
     pub exefs_patches: usize,
     pub items: Vec<ModItem>,
-}
-
-impl ModInfo {
-    pub fn enabled_count(&self) -> usize {
-        self.items.iter().filter(|m| m.enabled).count()
-    }
-
-    pub fn enabled_romfs_count(&self) -> usize {
-        self.items
-            .iter()
-            .filter(|m| {
-                m.enabled && matches!(m.kind, ModItemKind::RomFsFile | ModItemKind::RomFsDir | ModItemKind::ModPack)
-            })
-            .count()
-    }
-
-    pub fn enabled_exefs_count(&self) -> usize {
-        self.items
-            .iter()
-            .filter(|m| {
-                m.enabled
-                    && matches!(
-                        m.kind,
-                        ModItemKind::ExeFsPatchFile
-                            | ModItemKind::ExeFsPatchDir
-                            | ModItemKind::ExeFsModule
-                            | ModItemKind::ModPack
-                    )
-            })
-            .count()
-    }
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -209,10 +178,6 @@ impl GameEntry {
 
     pub fn has_artwork(&self) -> bool {
         self.cover_path.is_some() || self.embedded_icon.is_some()
-    }
-
-    pub fn has_active_mods(&self) -> bool {
-        self.mods.as_ref().is_some_and(|m| m.enabled_count() > 0)
     }
 }
 
@@ -270,7 +235,7 @@ impl ScanCache {
         if let Some(&cached) = self.emu_cache.get(&key) {
             return cached;
         }
-        let found = crate::layeredfs::find_emulator_for_rom(fs, kind, crate::layeredfs::LaunchMode::Auto);
+        let found = crate::launch::find_emulator_for_rom(fs, kind, crate::launch::RomEmulator::Standalone);
         self.emu_cache.insert(key, found);
         found
     }
@@ -612,7 +577,7 @@ fn scan_dir(fs: &dyn PlatformFs, cache: &ScanCache, dir: &str, depth: usize, out
         return;
     }
     let items = fs.read_dir(dir);
-    // Check if this directory itself is a LayeredFS-ready game folder (exefs/ or info.txt)
+    // Check if this directory itself is an unpacked game folder (exefs/ or info.txt)
     let looks_like_game_folder =
         depth > 0 && items.iter().any(|e| (e.is_dir && e.name == "exefs") || (!e.is_dir && e.name == "info.txt"));
     if looks_like_game_folder {
@@ -713,7 +678,7 @@ pub fn scan_tools(fs: &dyn PlatformFs) -> Vec<GameEntry> {
         }
         seen_paths.push(hb.path.to_ascii_lowercase());
         out.push(hb);
-    } else if fs.exists("/hbmenu.nro") && !crate::layeredfs::is_kanso_default_launcher(fs) {
+    } else if fs.exists("/hbmenu.nro") && !crate::menu_settings::is_kanso_default_launcher(fs) {
         let mut hb = entry_from_nro(fs, Some(&cache), None, "/hbmenu.nro", "hbmenu.nro");
         hb.title = String::from("hbmenu (Original)");
         if hb.publisher == "Homebrew" || hb.publisher.is_empty() {
@@ -786,7 +751,7 @@ fn scan_roms(fs: &dyn PlatformFs, cache: &mut ScanCache, out: &mut Vec<GameEntry
             let cover_path =
                 find_cover_path_cached(fs, Some(cache), Some(dir), Some(&dir_items), "", &title, Some(&stem));
             let emu = cache.emulator_for_rom(fs, kind);
-            let status = if emu.is_some() { GameStatus::Ready } else { GameStatus::NeedsDonor };
+            let status = if emu.is_some() { GameStatus::Ready } else { GameStatus::NeedsEmulator };
             let emu_note =
                 emu.map(|(_, label)| format!("Via {label}")).unwrap_or_else(|| String::from("Emulator .nro missing"));
             out.push(GameEntry {
@@ -1308,7 +1273,6 @@ fn detect_mods_cached(
         Some(c) => [("/kanso", Some(&c.kanso_dirs)), ("/nx2-flow", Some(&c.nx2flow_dirs))],
         None => [("/kanso", None), ("/nx2-flow", None)],
     };
-    let disabled = crate::layeredfs::load_disabled_mods(fs, &tid_lower);
 
     for (root, maybe_map) in sources {
         let base = if let Some(map) = maybe_map {
@@ -1343,7 +1307,6 @@ fn detect_mods_cached(
                         for (rel, full) in collected {
                             let id = format!("romfs:{rel}");
                             let fname = rel.rsplit('/').next().unwrap_or(&rel).to_string();
-                            let enabled = !disabled.contains(&id);
                             items.push(ModItem {
                                 id,
                                 name: fname,
@@ -1351,12 +1314,10 @@ fn detect_mods_cached(
                                 kind: ModItemKind::RomFsFile,
                                 source_path: full,
                                 rel_path: rel,
-                                enabled,
                             });
                         }
                     } else {
                         let id = String::from("romfs:all");
-                        let enabled = !disabled.contains(&id);
                         items.push(ModItem {
                             id,
                             name: String::from("RomFS Overlay"),
@@ -1364,7 +1325,6 @@ fn detect_mods_cached(
                             kind: ModItemKind::RomFsDir,
                             source_path: romfs_dir,
                             rel_path: String::new(),
-                            enabled,
                         });
                     }
                 } else if !e.name.eq_ignore_ascii_case("exefs_patches") {
@@ -1381,7 +1341,6 @@ fn detect_mods_cached(
                         romfs_files += pack_rom;
                         exefs_patches += pack_code;
                         let id = format!("pack:{}", e.name);
-                        let enabled = !disabled.contains(&id);
                         items.push(ModItem {
                             id,
                             name: e.name.clone(),
@@ -1389,7 +1348,6 @@ fn detect_mods_cached(
                             kind: ModItemKind::ModPack,
                             source_path: pack_dir,
                             rel_path: String::new(),
-                            enabled,
                         });
                     }
                 }
@@ -1421,7 +1379,6 @@ fn detect_mods_cached(
                     (e.name.clone(), String::from("ExeFS IPS Patch"))
                 };
                 let id = format!("exefs_ips:{}", e.name);
-                let enabled = !disabled.contains(&id);
                 items.push(ModItem {
                     id,
                     name: title,
@@ -1429,11 +1386,9 @@ fn detect_mods_cached(
                     kind: ModItemKind::ExeFsPatchFile,
                     source_path: full,
                     rel_path: String::new(),
-                    enabled,
                 });
             } else {
                 let id = format!("exefs_mod:{}", e.name);
-                let enabled = !disabled.contains(&id);
                 items.push(ModItem {
                     id,
                     name: format!("{} (ExeFS Module)", e.name),
@@ -1441,7 +1396,6 @@ fn detect_mods_cached(
                     kind: ModItemKind::ExeFsModule,
                     source_path: full,
                     rel_path: String::new(),
-                    enabled,
                 });
             }
         }
@@ -1467,7 +1421,6 @@ fn detect_mods_cached(
                         (e.name.clone(), String::from("ExeFS IPS Patch"))
                     };
                     let id = format!("ips:{}", e.name);
-                    let enabled = !disabled.contains(&id);
                     items.push(ModItem {
                         id,
                         name: title,
@@ -1475,7 +1428,6 @@ fn detect_mods_cached(
                         kind: ModItemKind::ExeFsPatchFile,
                         source_path: full,
                         rel_path: String::new(),
-                        enabled,
                     });
                 } else {
                     let mut dir_ips = Vec::new();
@@ -1499,7 +1451,6 @@ fn detect_mods_cached(
                             format!("ExeFS IPS ({})  ·  {} file(s)", mods_matched.join(", "), dir_ips.len())
                         };
                         let id = format!("ipsdir:{}", e.name);
-                        let enabled = !disabled.contains(&id);
                         items.push(ModItem {
                             id,
                             name: e.name.clone(),
@@ -1507,7 +1458,6 @@ fn detect_mods_cached(
                             kind: ModItemKind::ExeFsPatchDir,
                             source_path: full,
                             rel_path: String::new(),
-                            enabled,
                         });
                     }
                 }
@@ -1707,7 +1657,6 @@ pub fn preview_sample_library() -> Vec<GameEntry> {
                         kind: ModItemKind::RomFsDir,
                         source_path: String::from("/kanso/01007ef00011e000/mods/romfs"),
                         rel_path: String::new(),
-                        enabled: true,
                     },
                     ModItem {
                         id: String::from("ips:botw60.ips"),
@@ -1716,7 +1665,6 @@ pub fn preview_sample_library() -> Vec<GameEntry> {
                         kind: ModItemKind::ExeFsPatchFile,
                         source_path: String::from("/kanso/01007ef00011e000/exefs_patches/botw60.ips"),
                         rel_path: String::new(),
-                        enabled: true,
                     },
                 ],
             }),
@@ -1752,7 +1700,6 @@ pub fn preview_sample_library() -> Vec<GameEntry> {
                             "/nx2-flow/0100a3501946e000/mods/romfs/Majesty/Content/Paks/Majesty-Switch_P.pak",
                         ),
                         rel_path: String::from("Majesty/Content/Paks/Majesty-Switch_P.pak"),
-                        enabled: true,
                     },
                     ModItem {
                         id: String::from("ips:0D9649011312F62E93F6A5673A09D7E9.ips"),
@@ -1763,7 +1710,6 @@ pub fn preview_sample_library() -> Vec<GameEntry> {
                             "/nx2-flow/0100a3501946e000/exefs_patches/0D9649011312F62E93F6A5673A09D7E9.ips",
                         ),
                         rel_path: String::new(),
-                        enabled: true,
                     },
                     ModItem {
                         id: String::from("ips:5BCF525F24EB28658A8D67AC27800D9B0EE9BDD5.ips"),
@@ -1774,7 +1720,6 @@ pub fn preview_sample_library() -> Vec<GameEntry> {
                             "/nx2-flow/0100a3501946e000/exefs_patches/5BCF525F24EB28658A8D67AC27800D9B0EE9BDD5.ips",
                         ),
                         rel_path: String::new(),
-                        enabled: true,
                     },
                 ],
             }),
@@ -1848,7 +1793,6 @@ pub fn preview_sample_library() -> Vec<GameEntry> {
                             "/nx2-flow/010057d006492000/mods/romfs/Kingship/Content/Paks/Kingship-Switch_P.pak",
                         ),
                         rel_path: String::from("Kingship/Content/Paks/Kingship-Switch_P.pak"),
-                        enabled: true,
                     },
                     ModItem {
                         id: String::from("ips:67DACC049CEEE8585B1583336C565B43.ips"),
@@ -1859,7 +1803,6 @@ pub fn preview_sample_library() -> Vec<GameEntry> {
                             "/nx2-flow/010057d006492000/exefs_patches/67DACC049CEEE8585B1583336C565B43.ips",
                         ),
                         rel_path: String::new(),
-                        enabled: true,
                     },
                     ModItem {
                         id: String::from("ips:AE34E75D02925F4417B24499AD80C39412FC76DB.ips"),
@@ -1870,7 +1813,6 @@ pub fn preview_sample_library() -> Vec<GameEntry> {
                             "/nx2-flow/010057d006492000/exefs_patches/AE34E75D02925F4417B24499AD80C39412FC76DB.ips",
                         ),
                         rel_path: String::new(),
-                        enabled: true,
                     },
                 ],
             }),
@@ -2182,7 +2124,7 @@ mod tests {
 
         let games = scan_library(&fs, "/games", false);
         assert_eq!(games.len(), 1);
-        assert_eq!(games[0].status, GameStatus::NeedsDonor);
+        assert_eq!(games[0].status, GameStatus::NeedsEmulator);
     }
 
     #[test]

@@ -397,7 +397,7 @@ pub fn draw_status_chip(dl: &mut DrawList, fonts: &mut FontAtlas, x: f32, y: f32
     let dot_col = match game.status {
         GameStatus::Ready => color::STATUS_READY,
         GameStatus::NeedsExtract => color::STATUS_WARNING,
-        GameStatus::NeedsDonor => color::STATUS_WARNING,
+        GameStatus::NeedsEmulator => color::STATUS_WARNING,
     };
 
     if dot_only {
