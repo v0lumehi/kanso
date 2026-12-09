@@ -4,7 +4,7 @@ use alloc::boxed::Box;
 use alloc::vec::Vec;
 use core::ffi::{c_char, c_int, c_void};
 use core::fmt::Write as _;
-use core::sync::atomic::{AtomicBool, Ordering};
+use core::sync::atomic::Ordering;
 
 use crate::elf_link::Linker;
 use crate::ffi_switch::{
@@ -160,7 +160,6 @@ pub fn is_rom_mount(mount: &[u8]) -> bool {
 static ROMFS_STATE: SpinLock<Option<RomFsState>> = SpinLock::new_ranked(None, "ROMFS_STATE", 35);
 static FILES: SpinLock<Vec<FileSlot>> = SpinLock::new_ranked(Vec::new(), "FILES", 35);
 pub static MOUNTS: SpinLock<MountState> = SpinLock::new_ranked(MountState::new(), "MOUNTS", 35);
-static AOC_MOUNT_LOGGED: AtomicBool = AtomicBool::new(false);
 
 fn write_tid_subdir(dst: &mut [u8; 512], title_id: u64, sub: &str) -> usize {
     let mut sb = StackBuf::<512>::new();
@@ -171,8 +170,8 @@ fn write_tid_subdir(dst: &mut [u8; 512], title_id: u64, sub: &str) -> usize {
     n
 }
 
-struct FdReader {
-    fd: c_int,
+pub(crate) struct FdReader {
+    pub(crate) fd: c_int,
 }
 
 impl RomFsRead for FdReader {
@@ -713,6 +712,9 @@ unsafe extern "C" fn shim_fs_Unmount(name: *const c_char) {
         return;
     }
     let name_b = cstr_bytes(name, ROM_NAME_CAP + 1);
+    if crate::shims::aoc_mount::unmount(cstr_bytes(name, 64)) {
+        return;
+    }
     let _ = MOUNTS.lock().remove_rom_name(name_b);
 }
 unsafe extern "C" fn shim_fs_Commit(_name: *const c_char) -> u32 {
@@ -743,6 +745,18 @@ unsafe extern "C" fn shim_fs_OpenFile(out_handle: *mut u64, path: *const c_char,
     );
 
     if let Some((mount, rel)) = split_vfs_path(path_b) {
+        if crate::shims::aoc_mount::is_mount(mount) {
+            let r = if (mode & 2) != 0 {
+                RES_FS_ACCESS_DENIED
+            } else if let Some(slot) = crate::shims::aoc_mount::open_file(mount, rel) {
+                *out_handle = alloc_file_slot(slot);
+                RES_OK
+            } else {
+                RES_FS_NOT_FOUND
+            };
+            kanso_shims_tls_exit(guard);
+            return r;
+        }
         if is_rom_mount(mount) {
             if (mode & 2) != 0 {
                 kanso_shims_tls_exit(guard);
@@ -874,7 +888,7 @@ unsafe extern "C" fn shim_fs_ReadFile_6_opt(
             } else {
                 -1
             }
-        } else if lseek(slot.fd, off as i64, SEEK_SET) < 0 {
+        } else if lseek(slot.fd, (slot.data_offset + off) as i64, SEEK_SET) < 0 {
             -1
         } else {
             read(slot.fd, piece.as_mut_ptr() as *mut c_void, n)
@@ -1195,15 +1209,17 @@ unsafe extern "C" fn shim_fs_QueryMountAddOnContentCacheSize_3(out_sz: *mut usiz
 
 unsafe extern "C" fn shim_fs_MountAddOnContent(
     name: *const c_char,
-    _idx: c_int,
+    idx: c_int,
     _cache: *mut c_void,
     _sz: usize,
 ) -> u32 {
-    if !AOC_MOUNT_LOGGED.swap(true, Ordering::Relaxed) {
-        let name_s = core::str::from_utf8(cstr_bytes(name, 64)).unwrap_or("");
-        log_rust(format_args!("nn::fs::MountAddOnContent({}) -> RES_FS_NOT_FOUND", name_s));
+    if name.is_null() || idx <= 0 {
+        return RES_FS_NOT_FOUND;
     }
-    RES_FS_NOT_FOUND
+    let guard = kanso_shims_tls_enter();
+    let r = crate::shims::aoc_mount::mount(cstr_bytes(name, 64), idx as u32);
+    kanso_shims_tls_exit(guard);
+    r
 }
 
 unsafe extern "C" fn shim_fs_MountAddOnContent_5(

@@ -75,22 +75,39 @@ pub unsafe fn sys_shutdown_locked() {
 unsafe extern "C" fn shim_diag_InitializeApplicationAbortObserver() {}
 unsafe extern "C" fn shim_diag_Startup() {}
 unsafe extern "C" fn shim_aoc_Initialize() {}
+/// The add-on indices whose images the game folder has (see `aoc_mount`).
+unsafe fn aoc_installed() -> alloc::vec::Vec<u32> {
+    let guard = kanso_shims_tls_enter();
+    let list = crate::shims::aoc_mount::installed();
+    kanso_shims_tls_exit(guard);
+    list
+}
 unsafe extern "C" fn shim_aoc_CountAddOnContent() -> c_int {
-    0
+    aoc_installed().len() as c_int
 }
 unsafe extern "C" fn shim_aoc_CountAddOnContentByApplicationId(_app_id: u64) -> c_int {
-    0
+    shim_aoc_CountAddOnContent()
 }
-unsafe extern "C" fn shim_aoc_ListAddOnContent(_out: *mut c_int, _off: c_int, _cnt: c_int) -> c_int {
-    0
+/// Writes at most `cnt` indices, starting at the `off`-th, to `out`; returns how many.
+unsafe extern "C" fn shim_aoc_ListAddOnContent(out: *mut c_int, off: c_int, cnt: c_int) -> c_int {
+    if out.is_null() || off < 0 || cnt <= 0 {
+        return 0;
+    }
+    let list = aoc_installed();
+    let mut n = 0usize;
+    for (k, &index) in list.iter().skip(off as usize).take(cnt as usize).enumerate() {
+        *out.add(k) = index as c_int;
+        n = k + 1;
+    }
+    n as c_int
 }
 unsafe extern "C" fn shim_aoc_ListAddOnContentByApplicationId(
-    _out: *mut c_int,
-    _off: c_int,
-    _cnt: c_int,
+    out: *mut c_int,
+    off: c_int,
+    cnt: c_int,
     _app_id: u64,
 ) -> c_int {
-    0
+    shim_aoc_ListAddOnContent(out, off, cnt)
 }
 unsafe extern "C" fn shim_aoc_CheckAddOnContentMountStatusChange() -> bool {
     false

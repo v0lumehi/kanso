@@ -58,7 +58,7 @@ fn alloc_dir_slot(entries: Vec<RomFsDirChild>) -> u64 {
     dirs.len() as u64
 }
 
-unsafe fn collect_sd_dir_entries(sd_path: &[u8], out: &mut Vec<RomFsDirChild>, dedup: bool) -> bool {
+pub(crate) unsafe fn collect_sd_dir_entries(sd_path: &[u8], out: &mut Vec<RomFsDirChild>, dedup: bool) -> bool {
     let mut zpath = [0u8; 768];
     let n = sd_path.len().min(zpath.len() - 1);
     zpath[..n].copy_from_slice(&sd_path[..n]);
@@ -180,6 +180,17 @@ unsafe extern "C" fn shim_fs_GetEntryType(out_type: *mut c_int, path: *const c_c
     crate::trace_locked!(Channel::Fs, "GetEntryType {}", core::str::from_utf8(path_b).unwrap_or("?"));
 
     if let Some((mount, rel)) = split_vfs_path(path_b) {
+        if crate::shims::aoc_mount::is_mount(mount) {
+            let r = match crate::shims::aoc_mount::entry_type(mount, rel) {
+                Some(t) => {
+                    *out_type = t;
+                    RES_OK
+                }
+                None => RES_FS_NOT_FOUND,
+            };
+            kanso_shims_tls_exit(guard);
+            return r;
+        }
         if crate::shims::fs::is_rom_mount(mount) {
             // Check mod_romfs_dir first
             if let Some(mdir) = runtime_cfg_mod_romfs_dir() {
@@ -275,6 +286,21 @@ unsafe extern "C" fn shim_fs_OpenDirectory(out_handle: *mut u64, path: *const c_
     let mut ok = false;
 
     if let Some((mount, rel)) = split_vfs_path(path_b) {
+        if crate::shims::aoc_mount::is_mount(mount) {
+            let Some(list) = crate::shims::aoc_mount::list_dir(mount, rel) else {
+                kanso_shims_tls_exit(guard);
+                return RES_FS_NOT_FOUND;
+            };
+            entries = list;
+            entries.retain(|e| {
+                let show_dir = (mode & 1) != 0;
+                let show_file = (mode & 2) != 0 || mode == 0;
+                (e.is_dir && show_dir) || (!e.is_dir && show_file) || mode == 3 || mode == 0
+            });
+            *out_handle = alloc_dir_slot(entries);
+            kanso_shims_tls_exit(guard);
+            return RES_OK;
+        }
         if crate::shims::fs::is_rom_mount(mount) {
             if let Some(mdir) = runtime_cfg_mod_romfs_dir() {
                 let mut sd = [0u8; 768];

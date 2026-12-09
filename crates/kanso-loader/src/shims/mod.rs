@@ -1,6 +1,7 @@
 #![allow(dead_code, non_snake_case)]
 
 pub mod account;
+pub mod aoc_mount;
 pub mod core;
 pub mod diag;
 pub mod err;
