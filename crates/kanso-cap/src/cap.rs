@@ -1,4 +1,4 @@
-//! `xtask cap <folder> [--cmds] [--no-images] [--mem=<address>:<bytes>] [--spirv=<folder>] [--layers=<out.bmp>]
+//! `kanso-cap <folder> [--cmds] [--no-images] [--mem=<address>:<bytes>] [--spirv=<folder>] [--layers=<out.bmp>]
 //! [--layers-from=<depth>]`: reads the files of one batch capture that the loader wrote
 //! (`sdmc:/kanso/<title id>/cap<n>`): each `cmds*.ovkcap` and the pictures of the passes (`pass_*.raw`,
 //! `texgpu_*.raw`).
@@ -39,7 +39,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
         }
     }
     let dir = dir.ok_or(
-        "usage: cargo run -p xtask -- cap <folder> [--cmds] [--no-images] [--mem=<address>:<bytes>] \
+        "usage: cargo run -p kanso-cap -- <folder> [--cmds] [--no-images] [--mem=<address>:<bytes>] \
          [--spirv=<folder>] [--layers=<out.bmp>] [--layers-from=<depth>]",
     )?;
     if let Some(out) = layers_out {

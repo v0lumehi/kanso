@@ -15,6 +15,7 @@ members = [
     "crates/kanso-unpack",
     "crates/kanso-usbmtp",
     "crates/kanso-vk",
+    "crates/kanso-cap",
     "crates/xtask",
 ]
 default-members = [
@@ -31,6 +32,7 @@ default-members = [
     "crates/kanso-unpack",
     "crates/kanso-usbmtp",
     "crates/kanso-vk",
+    "crates/kanso-cap",
     "crates/xtask",
 ]
 

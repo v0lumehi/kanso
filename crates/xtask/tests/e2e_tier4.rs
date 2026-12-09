@@ -4,7 +4,7 @@ use e2e_common::{
     audit_switch_and_loader_staticlibs, collect_non_test_rust, compile_xtask_binary, copy_dir_recursive, docker_run,
     ensure_switch2_nro_built_fresh, has_host_aarch64_target, parse_and_validate_nro, parse_cargo_test_passed_count,
     read_str, rel_path, repo_root, run_cmd, run_companion_tests, skip_docker, verify_runtime_guards, walk_files,
-    xtask_bin_real, TempDirGuard, TempWorkspace, XTASK_ROOT_ENV,
+    xtask_bin_real, TempDirGuard, TempWorkspace,
 };
 use std::collections::BTreeMap;
 use std::env;
@@ -282,7 +282,7 @@ fn tier4_scenario6_xtask_gen_shaders_consistency() {
         xtask_iso.to_str().expect("utf8"),
         &["gen-shaders"],
         &ws.root,
-        &[("PATH", &new_path), (XTASK_ROOT_ENV, ws.root.to_str().expect("utf8"))],
+        &[("PATH", &new_path)],
         &["CARGO_MANIFEST_DIR"],
     );
     assert_eq!(code, 0, "isolated xtask gen-shaders failed:\n{stdout}\n{stderr}");

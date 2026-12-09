@@ -118,6 +118,13 @@ name = "kanso-abi"
 version = "0.1.0"
 
 [[package]]
+name = "kanso-cap"
+version = "0.1.0"
+dependencies = [
+ "kanso-vk",
+]
+
+[[package]]
 name = "kanso-core"
 version = "0.1.0"
 dependencies = [
@@ -283,9 +290,6 @@ dependencies = [
 [[package]]
 name = "xtask"
 version = "0.1.0"
-dependencies = [
- "kanso-vk",
-]
 
 [[package]]
 name = "zlib-rs"

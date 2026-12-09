@@ -1,4 +1,4 @@
-//! `xtask cap <folder> --layers=<out.bmp> [--layers-from=<depth>]`: the depth textures with layers of a
+//! `kanso-cap <folder> --layers=<out.bmp> [--layers-from=<depth>]`: the depth textures with layers of a
 //! capture (or of a watch of the loader), one line of numbers for each layer and all layers in one picture.
 //!
 //! The loader writes a texture with layers as `texgpu_<key>.raw` (layer 0) and `texgpu_<key>_l<n>.raw`

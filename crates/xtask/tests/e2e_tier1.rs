@@ -36,8 +36,7 @@ fn tier1_always_on_suite_self_invariants() {
 
     let (layer, deps) = read_crate_layer_and_deps(&root.join("crates/xtask/Cargo.toml"));
     assert_eq!(layer.as_deref(), Some("tooling"));
-    // `xtask cap` reads a batch capture of the loader with the decoder of `kanso-vk` (commit b9227a8).
-    assert_eq!(deps, ["kanso-vk"], "xtask may depend only on kanso-vk, got {deps:?}");
+    assert!(deps.is_empty(), "xtask must stay zero-dependency, got {deps:?}");
 
     let (code, stdout, stderr) = run_cmd(xtask_bin_real(), &["check"], &root, &[], &[]);
     assert_eq!(code, 0, "xtask check failed:\n{stdout}\n{stderr}");

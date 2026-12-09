@@ -4,7 +4,7 @@ use e2e_common::{
     collect_non_test_rust, compile_xtask_binary, contains_call_at_ident_boundary, count_lines,
     find_unguarded_newlib_fns, parse_and_validate_nro, read_crate_layer_and_deps, read_str, rel_path, repo_root,
     run_cmd, strip_rust_comments_and_cfg_test, strip_toml_comments, verify_runtime_guards, walk_files, TempDirGuard,
-    TempWorkspace, FORBIDDEN_NEWLIB_CALLS, XTASK_ROOT_ENV,
+    TempWorkspace, FORBIDDEN_NEWLIB_CALLS,
 };
 
 fn n_lines(n: usize) -> String {
@@ -12,8 +12,7 @@ fn n_lines(n: usize) -> String {
 }
 
 fn run_synth_check(xtask_bin: &std::path::Path, ws: &TempWorkspace) -> (i32, String, String) {
-    let root = ws.root.to_str().expect("utf8");
-    run_cmd(xtask_bin.to_str().expect("utf8"), &["check"], &ws.root, &[(XTASK_ROOT_ENV, root)], &[])
+    run_cmd(xtask_bin.to_str().expect("utf8"), &["check"], &ws.root, &[], &[])
 }
 
 fn build_synthetic_nro(nacp_size: u64, mod0_off: u32, aset_magic: &[u8; 4]) -> Vec<u8> {

@@ -167,15 +167,19 @@ pub fn copy_dir_recursive(src: &Path, dst: &Path, skip_dirs: &[&str]) {
     }
 }
 
-/// The xtask binary to run on a synthetic workspace: the real one, pointed at the workspace with
-/// `KANSO_XTASK_ROOT` ([`XTASK_ROOT_ENV`]). xtask has a dependency (`kanso-vk`), so a plain `rustc` build of
-/// its `main.rs` no longer works.
-pub fn compile_xtask_binary(_repo: &Path, _bin_dir: &Path) -> PathBuf {
-    PathBuf::from(xtask_bin_real())
+pub fn compile_xtask_binary(repo: &Path, bin_dir: &Path) -> PathBuf {
+    let bin = bin_dir.join("xtask_synth");
+    let main_rs = repo.join("crates/xtask/src/main.rs");
+    let (code, stdout, stderr) = run_cmd(
+        "rustc",
+        &["--edition", "2021", main_rs.to_str().expect("utf8"), "-o", bin.to_str().expect("utf8")],
+        repo,
+        &[],
+        &["CARGO_MANIFEST_DIR"],
+    );
+    assert_eq!(code, 0, "rustc failed compiling xtask:\n{stdout}\n{stderr}");
+    bin
 }
-
-/// The variable that points the xtask binary at a workspace.
-pub const XTASK_ROOT_ENV: &str = "KANSO_XTASK_ROOT";
 
 pub fn walk_files(dir: &Path, skip_dirs: &[&str]) -> Vec<PathBuf> {
     let mut out = Vec::new();

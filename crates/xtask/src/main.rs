@@ -1,7 +1,5 @@
-//! Kanso repository invariant checker and tooling (`cargo run -p xtask -- check|gen-shaders|gen-titles|shim-audit|cap`).
+//! Kanso repository invariant checker and tooling (`cargo run -p xtask -- check|gen-shaders|gen-titles|shim-audit`).
 
-mod cap;
-mod cap_layers;
 mod shaders;
 mod shim_audit;
 mod title_layers;
@@ -51,15 +49,8 @@ fn main() -> ExitCode {
                 ExitCode::FAILURE
             }
         },
-        Some("cap") => match cap::run(&args[1..]) {
-            Ok(()) => ExitCode::SUCCESS,
-            Err(e) => {
-                eprintln!("cap failed: {e}");
-                ExitCode::FAILURE
-            }
-        },
         _ => {
-            eprintln!("usage: cargo run -p xtask -- <check|gen-shaders|gen-titles|shim-audit|cap>");
+            eprintln!("usage: cargo run -p xtask -- <check|gen-shaders|gen-titles|shim-audit>");
             ExitCode::from(2)
         }
     }
@@ -87,10 +78,6 @@ fn run_check(root: &Path) -> ExitCode {
 }
 
 fn find_repo_root() -> Option<PathBuf> {
-    // The E2E tests run this binary on a synthetic copy of the repository.
-    if let Some(root) = env::var_os("KANSO_XTASK_ROOT").map(PathBuf::from) {
-        return Some(root);
-    }
     if let Some(root) = option_env!("CARGO_MANIFEST_DIR")
         .map(PathBuf::from)
         .and_then(|p| p.parent()?.parent().map(Path::to_path_buf))
