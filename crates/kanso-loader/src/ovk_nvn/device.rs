@@ -439,6 +439,7 @@ unsafe extern "C" fn ovk_nvnPoolInitialize(pool_obj: *mut c_void, b: *const NvnP
             .unwrap_or(null_mut())
     };
     if !existing_ptr.is_null() {
+        let (old_base, old_sz) = ((*existing_ptr).gpu_base, (*existing_ptr).size as u64);
         let old_virt_va = if (*existing_ptr).is_virtual && (*existing_ptr).gpu_base != 0 {
             let va = (*existing_ptr).gpu_base;
             (*existing_ptr).gpu_base = 0;
@@ -459,6 +460,7 @@ unsafe extern "C" fn ovk_nvnPoolInitialize(pool_obj: *mut c_void, b: *const NvnP
             crate::ovk_vk::core::destroy_pool_vk_buffer(existing_ptr);
             kanso_shims_tls_exit(guard);
         }
+        invalidate_gpu_written_range(old_base, old_sz);
     }
 
     let gpu_base = if is_virt {
@@ -523,11 +525,21 @@ unsafe extern "C" fn ovk_nvnPoolInitialize(pool_obj: *mut c_void, b: *const NvnP
     1
 }
 
+fn invalidate_gpu_written_range(addr: u64, len: u64) {
+    if addr == 0 || len == 0 {
+        return;
+    }
+    let mut vk = OVK_VK.lock();
+    crate::ovk_vk::shader_writes::invalidate_gpu_written(&mut vk.gpu_written_ssbos, addr, len);
+    crate::ovk_vk::draw::GPU_WRITTEN_SSBOS_LEN.store(vk.gpu_written_ssbos.len() as u32, Ordering::Relaxed);
+}
+
 unsafe extern "C" fn ovk_nvnPoolFinalize(pool_obj: *mut c_void) {
     let p = ovk_find_pool(pool_obj);
     if p.is_null() {
         return;
     }
+    let (old_base, old_sz) = ((*p).gpu_base, (*p).size as u64);
     if (*p).is_virtual && (*p).gpu_base != 0 {
         let gpu_va = (*p).gpu_base;
         let guard = kanso_shims_tls_enter();
@@ -542,6 +554,7 @@ unsafe extern "C" fn ovk_nvnPoolFinalize(pool_obj: *mut c_void) {
         crate::ovk_vk::core::destroy_pool_vk_buffer(p);
         kanso_shims_tls_exit(guard);
     }
+    invalidate_gpu_written_range(old_base, old_sz);
     let key = pool_obj as usize as u64;
     let mut tbl = NVN_TABLES.lock();
     if let Some(slot) = tbl.pools.iter_mut().find(|slot| slot.in_use && slot.key_obj == key) {
@@ -576,6 +589,7 @@ unsafe extern "C" fn ovk_nvnPoolFlush(pool_obj: *const c_void, off: i64, sz: isi
     }
     if (off as usize) < (*p).size {
         let n = (sz as usize).min((*p).size - off as usize);
+        let gpu_base = (*p).gpu_base;
         armDCacheFlush((*p).cpu.add(off as usize) as *mut c_void, n);
         let f_start = off as u64;
         let f_end = f_start.saturating_add(n as u64);
@@ -599,6 +613,7 @@ unsafe extern "C" fn ovk_nvnPoolFlush(pool_obj: *const c_void, off: i64, sz: isi
                 }
             }
         }
+        invalidate_gpu_written_range(gpu_base.saturating_add(f_start), n as u64);
         if dirtied > 0 {
             crate::trace!(
                 kanso_vk::trace_chan::Channel::Texture,
@@ -793,6 +808,20 @@ unsafe extern "C" fn ovk_nvnBufGetOff(buf: *const NvnBufferInline) -> i64 {
 }
 
 unsafe extern "C" fn ovk_nvnBufFlush(buf: *const NvnBufferInline, off: i64, sz: isize) {
+    if buf.is_null() || (*buf).magic != OVK_BUF_MAGIC || off < 0 || sz <= 0 {
+        return;
+    }
+    let addr = (*buf).gpu_address().wrapping_add(off as u64);
+    let mut avail = 0usize;
+    let p = ovk_cpu_ptr_range(addr, &mut avail);
+    if !p.is_null() && avail > 0 {
+        let n = (sz as usize).min(avail);
+        armDCacheFlush(p as *mut c_void, n);
+        invalidate_gpu_written_range(addr, n as u64);
+    }
+}
+
+unsafe extern "C" fn ovk_nvnBufInvalidate(buf: *const NvnBufferInline, off: i64, sz: isize) {
     if buf.is_null() || (*buf).magic != OVK_BUF_MAGIC || off < 0 || sz <= 0 {
         return;
     }
@@ -1296,7 +1325,7 @@ pub fn register_device_procs(table: &mut alloc::collections::BTreeMap<&'static s
         ("nvnBufferGetMemoryPool", ovk_nvnBufGetPool as *const () as usize),
         ("nvnBufferGetMemoryOffset", ovk_nvnBufGetOff as *const () as usize),
         ("nvnBufferFlushMappedRange", ovk_nvnBufFlush as *const () as usize),
-        ("nvnBufferInvalidateMappedRange", ovk_nvnBufFlush as *const () as usize),
+        ("nvnBufferInvalidateMappedRange", ovk_nvnBufInvalidate as *const () as usize),
         ("nvnWindowBuilderSetDefaults", ovk_nvnWinBuilderSetDefaults as *const () as usize),
         ("nvnWindowBuilderSetDevice", ovk_nvnWinBuilderSetDevice as *const () as usize),
         ("nvnWindowBuilderSetNativeWindow", ovk_nvnWinBuilderSetNativeWindow as *const () as usize),
@@ -1642,6 +1671,56 @@ mod tests {
             assert_eq!(ovk_nvnWinGetNumTextures(win), 0);
 
             NVN_TABLES.lock().textures.retain(|t| t.key_obj != tex0_key && t.key_obj != tex1_key);
+        }
+    }
+
+    #[test]
+    fn pool_and_buffer_flushes_invalidate_gpu_written_ssbos_but_buffer_invalidate_does_not() {
+        let _vk_guard = crate::ovk_nvn::TEST_OVK_VK_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
+        let mut pool_mem = [0u8; 8192];
+        let mut pool_obj = [0u8; 64];
+        let mut buf_obj = NvnBufferInline::default();
+        let mut pb = NvnPoolBuilderShadow::default();
+        let mut bb = NvnBufBuilderShadow::default();
+        unsafe {
+            ovk_nvnPoolBuilderSetDefaults(&mut pb);
+            ovk_nvnPoolBuilderSetStorage(&mut pb, pool_mem.as_mut_ptr(), pool_mem.len());
+            assert_eq!(ovk_nvnPoolInitialize(pool_obj.as_mut_ptr() as *mut c_void, &pb), 1);
+            let gpu_base = ovk_nvnPoolGetBufferAddr(pool_obj.as_ptr() as *const c_void);
+            assert_ne!(gpu_base, 0);
+
+            ovk_nvnBufBuilderSetDefaults(&mut bb);
+            ovk_nvnBufBuilderSetStorage(&mut bb, pool_obj.as_ptr() as u64, 0, pool_mem.len());
+            assert_eq!(ovk_nvnBufInitialize(&mut buf_obj, &bb), 1);
+
+            let record = |addr: u64, len: u64| {
+                let mut vk = OVK_VK.lock();
+                crate::ovk_vk::shader_writes::record_gpu_written(
+                    &mut vk.gpu_written_ssbos,
+                    crate::ovk_vk::shader_writes::GpuWrittenRange::without_cpu(addr, len),
+                );
+            };
+            let is_live =
+                |addr: u64, len: u64| OVK_VK.lock().gpu_written_ssbos.iter().any(|r| r.overlaps_live(addr, len));
+
+            // Buffer invalidate (readback prep) must keep GPU-written tracking intact.
+            record(gpu_base, 4096);
+            ovk_nvnBufInvalidate(&buf_obj, 0, 4096);
+            assert!(is_live(gpu_base, 4096));
+
+            // Buffer flush (CPU write) must invalidate the flushed range.
+            ovk_nvnBufFlush(&buf_obj, 0, 4096);
+            assert!(!is_live(gpu_base, 4096));
+
+            // Pool flush must invalidate the flushed range.
+            record(gpu_base + 4096, 4096);
+            ovk_nvnPoolFlush(pool_obj.as_ptr() as *const c_void, 4096, 4096);
+            assert!(!is_live(gpu_base + 4096, 4096));
+
+            // Pool finalize must invalidate any remaining GPU-written range in the pool.
+            record(gpu_base, 8192);
+            ovk_nvnPoolFinalize(pool_obj.as_mut_ptr() as *mut c_void);
+            assert!(!is_live(gpu_base, 8192));
         }
     }
 }

@@ -625,19 +625,28 @@ unsafe fn read_gpu_words<const N: usize>(addr: u64) -> Option<[u32; N]> {
         return None;
     }
     let need = N * 4;
-    let is_gpu_written = {
-        let vk = OVK_VK.lock();
-        let end = addr.saturating_add(need as u64);
-        vk.gpu_written_ssbos.iter().any(|&(wa, ws)| addr < wa.saturating_add(ws) && end > wa)
-    };
     let mut src = core::ptr::null();
     let mut avail = 0usize;
-    if is_gpu_written {
-        if let Some((pool, poff, pavail)) = find_pool_range_for_gpu(addr) {
-            if !(*pool).mapped.is_null() && pavail >= need {
-                src = ((*pool).mapped as *const u8).add(poff);
-                avail = pavail;
+    if let Some((pool, poff, pavail)) = find_pool_range_for_gpu(addr) {
+        let is_gpu_written = {
+            let mut vk = OVK_VK.lock();
+            let len = vk.gpu_written_ssbos.len();
+            let live = crate::ovk_vk::shader_writes::revalidate_gpu_written(
+                &mut vk.gpu_written_ssbos,
+                addr,
+                need as u64,
+                (*pool).gpu_base,
+                (*pool).cpu,
+                (*pool).size,
+            );
+            if vk.gpu_written_ssbos.len() != len {
+                crate::ovk_vk::draw::GPU_WRITTEN_SSBOS_LEN.store(vk.gpu_written_ssbos.len() as u32, Ordering::Relaxed);
             }
+            live
+        };
+        if is_gpu_written && !(*pool).mapped.is_null() && pavail >= need {
+            src = ((*pool).mapped as *const u8).add(poff);
+            avail = pavail;
         }
     }
     if src.is_null() {
@@ -997,20 +1006,30 @@ unsafe fn replay_one_cmd_locked(sc: &mut OvkSubmitCtx, st: &mut OvkReplayState, 
         OvkCmd::CopyBufToBuf { src_addr, dst_addr, size, .. } => {
             let sz = *size as usize;
             if sz > 0 {
-                let src_gpu_written = {
-                    let vk = OVK_VK.lock();
-                    vk.gpu_written_ssbos
-                        .iter()
-                        .any(|&(wa, ws)| *src_addr < wa.saturating_add(ws) && src_addr.saturating_add(*size) > wa)
-                };
                 let mut sa = 0usize;
                 let mut sp = ovk_cpu_ptr_range(*src_addr, &mut sa);
-                if src_gpu_written {
-                    if let Some((pool, poff, pavail)) = find_pool_range_for_gpu(*src_addr) {
-                        if !(*pool).mapped.is_null() && pavail >= sz {
-                            sp = ((*pool).mapped as *const u8).add(poff);
-                            sa = pavail;
+                let mut src_gpu_written = false;
+                if let Some((pool, poff, pavail)) = find_pool_range_for_gpu(*src_addr) {
+                    src_gpu_written = {
+                        let mut vk = OVK_VK.lock();
+                        let len = vk.gpu_written_ssbos.len();
+                        let live = crate::ovk_vk::shader_writes::revalidate_gpu_written(
+                            &mut vk.gpu_written_ssbos,
+                            *src_addr,
+                            *size,
+                            (*pool).gpu_base,
+                            (*pool).cpu,
+                            (*pool).size,
+                        );
+                        if vk.gpu_written_ssbos.len() != len {
+                            crate::ovk_vk::draw::GPU_WRITTEN_SSBOS_LEN
+                                .store(vk.gpu_written_ssbos.len() as u32, Ordering::Relaxed);
                         }
+                        live
+                    };
+                    if src_gpu_written && !(*pool).mapped.is_null() && pavail >= sz {
+                        sp = ((*pool).mapped as *const u8).add(poff);
+                        sa = pavail;
                     }
                 }
                 let mut da = 0usize;
@@ -1021,6 +1040,16 @@ unsafe fn replay_one_cmd_locked(sc: &mut OvkSubmitCtx, st: &mut OvkReplayState, 
                         if !(*dpool).mapped.is_null() && sz <= davail {
                             core::ptr::copy(sp, ((*dpool).mapped as *mut u8).add(doff), sz);
                         }
+                    }
+                    if !src_gpu_written {
+                        let mut vk = OVK_VK.lock();
+                        crate::ovk_vk::shader_writes::invalidate_gpu_written(
+                            &mut vk.gpu_written_ssbos,
+                            *dst_addr,
+                            *size,
+                        );
+                        crate::ovk_vk::draw::GPU_WRITTEN_SSBOS_LEN
+                            .store(vk.gpu_written_ssbos.len() as u32, Ordering::Relaxed);
                     }
                     invalidate_slice_cache();
                 }
@@ -1056,8 +1085,9 @@ unsafe fn replay_one_cmd_locked(sc: &mut OvkSubmitCtx, st: &mut OvkReplayState, 
                 }
                 {
                     let mut vk = OVK_VK.lock();
-                    let clear_end = addr.saturating_add(*size);
-                    vk.gpu_written_ssbos.retain(|&(wa, ws)| clear_end <= wa || *addr >= wa.saturating_add(ws));
+                    crate::ovk_vk::shader_writes::invalidate_gpu_written(&mut vk.gpu_written_ssbos, *addr, *size);
+                    crate::ovk_vk::draw::GPU_WRITTEN_SSBOS_LEN
+                        .store(vk.gpu_written_ssbos.len() as u32, Ordering::Relaxed);
                 }
                 invalidate_slice_cache();
             }
@@ -1068,6 +1098,16 @@ unsafe fn replay_one_cmd_locked(sc: &mut OvkSubmitCtx, st: &mut OvkReplayState, 
             let sz = (*size as usize).min(data.len());
             if !dp.is_null() && sz > 0 && sz <= avail {
                 core::ptr::copy_nonoverlapping(data.as_ptr(), dp, sz);
+                {
+                    let mut vk = OVK_VK.lock();
+                    crate::ovk_vk::shader_writes::invalidate_gpu_written(
+                        &mut vk.gpu_written_ssbos,
+                        *dst_addr,
+                        sz as u64,
+                    );
+                    crate::ovk_vk::draw::GPU_WRITTEN_SSBOS_LEN
+                        .store(vk.gpu_written_ssbos.len() as u32, Ordering::Relaxed);
+                }
                 invalidate_slice_cache();
             }
         }
@@ -1494,7 +1534,8 @@ mod tests {
             }
             {
                 let mut vk = OVK_VK.lock();
-                vk.gpu_written_ssbos.push((gpu_base + 32, 16));
+                vk.gpu_written_ssbos
+                    .push(crate::ovk_vk::shader_writes::GpuWrittenRange::without_cpu(gpu_base + 32, 16));
             }
 
             // SetRenderEnable(false) disables rendering and skips draws
@@ -1553,7 +1594,7 @@ mod tests {
             assert_eq!(read_gpu_words::<4>(gpu_base + 32), Some([99, 3, 8, 2]));
             assert_eq!(read_gpu_words::<4>(0), None);
 
-            OVK_VK.lock().gpu_written_ssbos.retain(|&(a, _)| a != gpu_base + 32);
+            OVK_VK.lock().gpu_written_ssbos.retain(|r| r.addr != gpu_base + 32);
             crate::ovk_nvn::NVN_TABLES.lock().pools.retain(|p| p.key_obj != pool_key);
         }
     }

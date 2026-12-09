@@ -1353,6 +1353,7 @@ pub(crate) unsafe fn shutdown_resources() {
         vk.dummy_view = VK_NULL_HANDLE;
         vk.dummy_texel_view = VK_NULL_HANDLE;
         vk.gpu_written_ssbos.clear();
+        crate::ovk_vk::draw::GPU_WRITTEN_SSBOS_LEN.store(0, Ordering::Relaxed);
         vk.dummy_img = VK_NULL_HANDLE;
         vk.dummy_img_mem = VK_NULL_HANDLE;
         vk.empty_dsl = VK_NULL_HANDLE;

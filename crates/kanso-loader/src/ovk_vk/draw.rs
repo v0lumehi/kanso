@@ -598,6 +598,12 @@ static SHADER_WRITES_FULL: AtomicBool = AtomicBool::new(false);
 /// Measurement (run 2026-12-09-bdsp33, flickering characters): vertex binds that read the game's memory although a
 /// shader of an earlier batch wrote that range on the GPU. Read and reset by the boot watchdog line.
 pub(crate) static VTX_OLD_GPU_DATA: AtomicU32 = AtomicU32::new(0);
+/// Current length of `vk.gpu_written_ssbos`. Read by the boot watchdog line.
+pub(crate) static GPU_WRITTEN_SSBOS_LEN: AtomicU32 = AtomicU32::new(0);
+/// Read-only storage buffer binds routed to the pool buffer because `gpu_written_ssbos` revalidated as live.
+pub(crate) static RO_SSBO_GPU_HIT: AtomicU32 = AtomicU32::new(0);
+/// Read-only storage buffer binds whose overlapping `gpu_written_ssbos` chunks were evicted because CPU bytes changed.
+pub(crate) static RO_SSBO_CPU_EVICT: AtomicU32 = AtomicU32::new(0);
 
 /// The pool buffer and offset to draw the vertices at `addr` from when a shader of this batch writes them (see
 /// `shader_writes`). The parts of the range that no shader writes are copied from the game's memory into the pool's
@@ -824,15 +830,53 @@ unsafe fn bind_shader_descriptor_set_locked(
                             {
                                 let range_bytes = usz.min(pavail);
                                 if range_bytes > 0 {
-                                    let is_gpu_written = {
-                                        let vk = OVK_VK.lock();
-                                        vk.gpu_written_ssbos.iter().any(|&(wa, ws)| {
-                                            addr < wa.saturating_add(ws) && addr.saturating_add(range_bytes as u64) > wa
-                                        })
-                                    };
-                                    if b.writable != 0 || is_gpu_written {
-                                        if b.writable != 0
-                                            && !shader_writes::record(&mut sc.shader_writes, addr, range_bytes as u64)
+                                    if b.writable != 0 {
+                                        let exact_live = {
+                                            let vk = OVK_VK.lock();
+                                            vk.gpu_written_ssbos
+                                                .iter()
+                                                .any(|r| r.is_exact_all_live(addr, range_bytes as u64))
+                                        };
+                                        if !exact_live {
+                                            if !(*pool).cpu.is_null() {
+                                                match shader_writes::pool_gaps(
+                                                    &sc.shader_writes,
+                                                    addr,
+                                                    range_bytes as u64,
+                                                ) {
+                                                    None => {
+                                                        core::ptr::copy_nonoverlapping(
+                                                            (*pool).cpu.add(poff),
+                                                            ((*pool).mapped as *mut u8).add(poff),
+                                                            range_bytes,
+                                                        );
+                                                    }
+                                                    Some(gaps) => {
+                                                        for (ga, gl) in gaps {
+                                                            let at = poff + (ga - addr) as usize;
+                                                            core::ptr::copy_nonoverlapping(
+                                                                (*pool).cpu.add(at),
+                                                                ((*pool).mapped as *mut u8).add(at),
+                                                                gl as usize,
+                                                            );
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                            let new_range = if !(*pool).cpu.is_null() {
+                                                shader_writes::GpuWrittenRange::from_cpu_slice(
+                                                    addr,
+                                                    core::slice::from_raw_parts((*pool).cpu.add(poff), range_bytes),
+                                                )
+                                            } else {
+                                                shader_writes::GpuWrittenRange::without_cpu(addr, range_bytes as u64)
+                                            };
+                                            let mut vk = OVK_VK.lock();
+                                            shader_writes::record_gpu_written(&mut vk.gpu_written_ssbos, new_range);
+                                            GPU_WRITTEN_SSBOS_LEN
+                                                .store(vk.gpu_written_ssbos.len() as u32, Ordering::Relaxed);
+                                        }
+                                        if !shader_writes::record(&mut sc.shader_writes, addr, range_bytes as u64)
                                             && !SHADER_WRITES_FULL.swap(true, Ordering::Relaxed)
                                         {
                                             log_rust_locked(format_args!(
@@ -840,25 +884,60 @@ unsafe fn bind_shader_descriptor_set_locked(
                                                 shader_writes::SHADER_WRITES_CAP
                                             ));
                                         }
-                                        if !is_gpu_written {
-                                            if !(*pool).cpu.is_null() {
+                                        binfos[n_writes].buffer = (*pool).vk_buf;
+                                        binfos[n_writes].offset = poff as u64;
+                                        binfos[n_writes].range = range_bytes as u64;
+                                        bound_persistent_ssbo = true;
+                                    } else if let Some(gaps) =
+                                        shader_writes::pool_gaps(&sc.shader_writes, addr, range_bytes as u64)
+                                    {
+                                        if !(*pool).cpu.is_null() {
+                                            for (ga, gl) in gaps {
+                                                let at = poff + (ga - addr) as usize;
                                                 core::ptr::copy_nonoverlapping(
-                                                    (*pool).cpu.add(poff),
-                                                    ((*pool).mapped as *mut u8).add(poff),
-                                                    range_bytes,
+                                                    (*pool).cpu.add(at),
+                                                    ((*pool).mapped as *mut u8).add(at),
+                                                    gl as usize,
                                                 );
-                                            }
-                                            if b.writable != 0 {
-                                                let mut vk = OVK_VK.lock();
-                                                if vk.gpu_written_ssbos.len() < 256 {
-                                                    vk.gpu_written_ssbos.push((addr, range_bytes as u64));
-                                                }
                                             }
                                         }
                                         binfos[n_writes].buffer = (*pool).vk_buf;
                                         binfos[n_writes].offset = poff as u64;
                                         binfos[n_writes].range = range_bytes as u64;
                                         bound_persistent_ssbo = true;
+                                    } else {
+                                        let still_live = {
+                                            let mut vk = OVK_VK.lock();
+                                            if vk
+                                                .gpu_written_ssbos
+                                                .iter()
+                                                .any(|r| r.overlaps_live(addr, range_bytes as u64))
+                                            {
+                                                let live = shader_writes::revalidate_gpu_written(
+                                                    &mut vk.gpu_written_ssbos,
+                                                    addr,
+                                                    range_bytes as u64,
+                                                    (*pool).gpu_base,
+                                                    (*pool).cpu,
+                                                    (*pool).size,
+                                                );
+                                                GPU_WRITTEN_SSBOS_LEN
+                                                    .store(vk.gpu_written_ssbos.len() as u32, Ordering::Relaxed);
+                                                if !live {
+                                                    RO_SSBO_CPU_EVICT.fetch_add(1, Ordering::Relaxed);
+                                                }
+                                                live
+                                            } else {
+                                                false
+                                            }
+                                        };
+                                        if still_live {
+                                            RO_SSBO_GPU_HIT.fetch_add(1, Ordering::Relaxed);
+                                            binfos[n_writes].buffer = (*pool).vk_buf;
+                                            binfos[n_writes].offset = poff as u64;
+                                            binfos[n_writes].range = range_bytes as u64;
+                                            bound_persistent_ssbo = true;
+                                        }
                                     }
                                 }
                             }
@@ -1309,7 +1388,7 @@ unsafe fn bind_and_draw_one_locked(
             {
                 let (a, n) = (st.vb_addr[s], st.vb_size[s].max(1));
                 let vk = OVK_VK.lock();
-                if vk.gpu_written_ssbos.iter().any(|&(wa, ws)| a < wa.saturating_add(ws) && a.saturating_add(n) > wa) {
+                if vk.gpu_written_ssbos.iter().any(|r| r.overlaps_live(a, n)) {
                     VTX_OLD_GPU_DATA.fetch_add(1, Ordering::Relaxed);
                 }
             }

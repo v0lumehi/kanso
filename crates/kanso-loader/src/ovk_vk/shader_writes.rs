@@ -68,6 +68,215 @@ pub(crate) fn pool_gaps(list: &[(u64, u64)], addr: u64, len: u64) -> Option<Vec<
     Some(gaps)
 }
 
+/// Chunk size for CPU-overwritten detection on GPU-written SSBO ranges.
+pub(crate) const GPU_WRITTEN_CHUNK: u64 = 4096;
+/// Maximum number of persistent GPU-written SSBO ranges tracked at once.
+pub(crate) const GPU_WRITTEN_CAP: usize = 256;
+
+fn hash_chunk(bytes: &[u8]) -> u64 {
+    const FNV_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
+    const FNV_PRIME: u64 = 0x0100_0000_01b3;
+    let mut h = FNV_OFFSET;
+    let chunks = bytes.chunks_exact(8);
+    let rem = chunks.remainder();
+    for c in chunks {
+        let w = u64::from_le_bytes([c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7]]);
+        h ^= w;
+        h = h.wrapping_mul(FNV_PRIME);
+    }
+    for &b in rem {
+        h ^= u64::from(b);
+        h = h.wrapping_mul(FNV_PRIME);
+    }
+    // Reserve 0 as the sentinel for an invalidated chunk.
+    h | 1
+}
+
+/// A pool memory range written by a shader, with per-chunk hashes of the CPU backing memory at write time so CPU
+/// reuse (e.g., Unity reallocating freed skinning output memory for bone matrices after a scene change) can be
+/// detected and invalidated without explicit CPU flushes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GpuWrittenRange {
+    pub addr: u64,
+    pub len: u64,
+    /// Non-zero FNV-1a hash per `GPU_WRITTEN_CHUNK` bytes; `0` marks an invalidated chunk. Empty when the range has
+    /// no CPU backing, in which case it stays live until explicitly invalidated.
+    pub chunk_hashes: Vec<u64>,
+}
+
+impl GpuWrittenRange {
+    pub fn without_cpu(addr: u64, len: u64) -> Self {
+        Self { addr, len, chunk_hashes: Vec::new() }
+    }
+
+    pub fn from_cpu_slice(addr: u64, cpu: &[u8]) -> Self {
+        let len = cpu.len() as u64;
+        if len == 0 {
+            return Self::without_cpu(addr, 0);
+        }
+        let chunk_hashes = cpu.chunks(GPU_WRITTEN_CHUNK as usize).map(hash_chunk).collect();
+        Self { addr, len, chunk_hashes }
+    }
+
+    fn chunk_span(&self, query_addr: u64, query_len: u64) -> Option<(usize, usize)> {
+        if self.len == 0 {
+            return None;
+        }
+        let q_end = end(query_addr, query_len.max(1));
+        let s_end = end(self.addr, self.len);
+        if query_addr >= s_end || q_end <= self.addr {
+            return None;
+        }
+        if self.chunk_hashes.is_empty() {
+            return Some((0, 0));
+        }
+        let ov_start = query_addr.max(self.addr) - self.addr;
+        let ov_end = q_end.min(s_end) - self.addr;
+        let first = (ov_start / GPU_WRITTEN_CHUNK) as usize;
+        let last_excl = (ov_end.div_ceil(GPU_WRITTEN_CHUNK) as usize).min(self.chunk_hashes.len());
+        if first >= last_excl {
+            None
+        } else {
+            Some((first, last_excl))
+        }
+    }
+
+    pub fn overlaps_live(&self, query_addr: u64, query_len: u64) -> bool {
+        let Some((first, last_excl)) = self.chunk_span(query_addr, query_len) else {
+            return false;
+        };
+        if self.chunk_hashes.is_empty() {
+            return true;
+        }
+        self.chunk_hashes[first..last_excl].iter().any(|&h| h != 0)
+    }
+
+    pub fn is_exact_all_live(&self, addr: u64, len: u64) -> bool {
+        self.addr == addr && self.len == len && self.len > 0 && self.chunk_hashes.iter().all(|&h| h != 0)
+    }
+
+    /// Invalidates all chunks overlapping `[clear_addr, clear_addr + clear_len)` in-place without allocation.
+    /// Returns `true` if any live chunk remains in this range.
+    pub fn invalidate_overlap(&mut self, clear_addr: u64, clear_len: u64) -> bool {
+        let Some((first, last_excl)) = self.chunk_span(clear_addr, clear_len) else {
+            return self.chunk_hashes.is_empty() || self.chunk_hashes.iter().any(|&h| h != 0);
+        };
+        if self.chunk_hashes.is_empty() {
+            return false;
+        }
+        for h in &mut self.chunk_hashes[first..last_excl] {
+            *h = 0;
+        }
+        self.chunk_hashes.iter().any(|&h| h != 0)
+    }
+
+    /// Revalidates live chunks overlapping `[query_addr, query_addr + query_len)` against current `pool_cpu` bytes
+    /// without allocation. Any chunk whose CPU bytes changed since the GPU write is invalidated. Returns
+    /// `(all_overlapping_chunks_live, entry_has_any_live_chunk)`.
+    ///
+    /// # Safety
+    /// If `pool_cpu` is non-null, it must point to at least `pool_size` readable bytes.
+    pub unsafe fn revalidate_against_cpu(
+        &mut self,
+        query_addr: u64,
+        query_len: u64,
+        pool_gpu_base: u64,
+        pool_cpu: *const u8,
+        pool_size: usize,
+    ) -> (bool, bool) {
+        let Some((first, last_excl)) = self.chunk_span(query_addr, query_len) else {
+            let keep = self.chunk_hashes.is_empty() || self.chunk_hashes.iter().any(|&h| h != 0);
+            return (true, keep);
+        };
+        if self.chunk_hashes.is_empty() {
+            return (true, true);
+        }
+        let mut all_live_overlap = true;
+        if !pool_cpu.is_null() && pool_gpu_base != 0 {
+            for idx in first..last_excl {
+                if self.chunk_hashes[idx] == 0 {
+                    all_live_overlap = false;
+                    continue;
+                }
+                let rel = (idx as u64) * GPU_WRITTEN_CHUNK;
+                let chunk_addr = self.addr.saturating_add(rel);
+                let chunk_len = self.len.saturating_sub(rel).min(GPU_WRITTEN_CHUNK) as usize;
+                let Some(off_u64) = chunk_addr.checked_sub(pool_gpu_base) else {
+                    self.chunk_hashes[idx] = 0;
+                    all_live_overlap = false;
+                    continue;
+                };
+                let Ok(off) = usize::try_from(off_u64) else {
+                    self.chunk_hashes[idx] = 0;
+                    all_live_overlap = false;
+                    continue;
+                };
+                if off.saturating_add(chunk_len) > pool_size {
+                    self.chunk_hashes[idx] = 0;
+                    all_live_overlap = false;
+                    continue;
+                }
+                let cur = core::slice::from_raw_parts(pool_cpu.add(off), chunk_len);
+                if hash_chunk(cur) != self.chunk_hashes[idx] {
+                    self.chunk_hashes[idx] = 0;
+                    all_live_overlap = false;
+                }
+            }
+        } else {
+            all_live_overlap = self.chunk_hashes[first..last_excl].iter().all(|&h| h != 0);
+        }
+        let keep = self.chunk_hashes.iter().any(|&h| h != 0);
+        (all_live_overlap, keep)
+    }
+}
+
+/// Invalidates overlapping GPU-written chunks across `list` without allocating.
+pub(crate) fn invalidate_gpu_written(list: &mut Vec<GpuWrittenRange>, addr: u64, len: u64) {
+    if len == 0 {
+        return;
+    }
+    list.retain_mut(|r| r.invalidate_overlap(addr, len));
+}
+
+/// Records a newly GPU-written range, replacing any invalidated overlap and evicting the oldest entry at capacity.
+pub(crate) fn record_gpu_written(list: &mut Vec<GpuWrittenRange>, range: GpuWrittenRange) {
+    if range.len == 0 {
+        return;
+    }
+    invalidate_gpu_written(list, range.addr, range.len);
+    if list.len() >= GPU_WRITTEN_CAP {
+        list.remove(0);
+    }
+    list.push(range);
+}
+
+/// Revalidates all entries overlapping `[query_addr, query_addr + query_len)` against `pool_cpu` without allocating
+/// and returns `true` iff `[query_addr, query_addr + query_len)` overlaps tracked GPU-written data and every
+/// overlapping chunk is still live.
+///
+/// # Safety
+/// If `pool_cpu` is non-null, it must point to at least `pool_size` readable bytes.
+pub(crate) unsafe fn revalidate_gpu_written(
+    list: &mut Vec<GpuWrittenRange>,
+    query_addr: u64,
+    query_len: u64,
+    pool_gpu_base: u64,
+    pool_cpu: *const u8,
+    pool_size: usize,
+) -> bool {
+    let mut any_overlap = false;
+    let mut all_live = true;
+    list.retain_mut(|r| {
+        if r.chunk_span(query_addr, query_len).is_some() {
+            any_overlap = true;
+        }
+        let (ov_all_live, keep) = r.revalidate_against_cpu(query_addr, query_len, pool_gpu_base, pool_cpu, pool_size);
+        all_live &= ov_all_live;
+        keep
+    });
+    any_overlap && all_live
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -107,5 +316,90 @@ mod tests {
         assert!(!record(&mut full, 0x100_0000, 0x10));
         assert!(record(&mut full, 0x8, 0x10));
         assert_eq!(full.len(), SHADER_WRITES_CAP);
+    }
+
+    /// Run 2026-12-09-bdsp40 (`build/runs/2026-12-09-bdsp40/loader.log`): after leaving a house and returning to the
+    /// field, Unity reuses pool memory that previously held skinning output (`0x135550000..`) for read-only bone
+    /// matrices (`0x13556a400`, len 4032). Without CPU revalidation, `ro_ssbo_gpu` bound the stale GPU skinning
+    /// buffer (`diff=1`, 175-192/2s) instead of reading the new bone matrices from guest memory.
+    #[test]
+    fn reused_pool_range_overwritten_by_cpu_is_invalidated_for_read_only_ssbo() {
+        let pool_base = 0x1_3555_0000u64;
+        let skin_len = 416_320usize;
+        let mut pool_cpu = vec![0xAAu8; skin_len];
+        let mut list = Vec::new();
+        record_gpu_written(&mut list, GpuWrittenRange::from_cpu_slice(pool_base, &pool_cpu));
+        assert_eq!(list.len(), 1);
+
+        // Untouched sub-range stays live.
+        let bone_off = (0x1_3556_a400u64 - pool_base) as usize;
+        let bone_len = 4032usize;
+        unsafe {
+            assert!(revalidate_gpu_written(
+                &mut list,
+                0x1_3556_a400,
+                bone_len as u64,
+                pool_base,
+                pool_cpu.as_ptr(),
+                pool_cpu.len(),
+            ));
+        }
+
+        // CPU writes new bone matrices into the reused sub-range (0x3b6cb347, 0x3f7ecca0...).
+        pool_cpu[bone_off..bone_off + 4].copy_from_slice(&0x3b6c_b347u32.to_le_bytes());
+        pool_cpu[bone_off + 4..bone_off + 8].copy_from_slice(&0x3f7e_cca0u32.to_le_bytes());
+        unsafe {
+            assert!(!revalidate_gpu_written(
+                &mut list,
+                0x1_3556_a400,
+                bone_len as u64,
+                pool_base,
+                pool_cpu.as_ptr(),
+                pool_cpu.len(),
+            ));
+        }
+        // Unrelated chunks in the original skinning buffer remain live until overwritten.
+        assert!(list[0].overlaps_live(pool_base, 4096));
+        assert!(!list[0].is_exact_all_live(pool_base, skin_len as u64));
+
+        // Once the whole range is overwritten on the CPU, revalidating prunes the entry completely.
+        pool_cpu.fill(0x55);
+        unsafe {
+            assert!(!revalidate_gpu_written(
+                &mut list,
+                pool_base,
+                skin_len as u64,
+                pool_base,
+                pool_cpu.as_ptr(),
+                pool_cpu.len(),
+            ));
+        }
+        assert!(list.is_empty());
+    }
+
+    #[test]
+    fn invalidate_and_cap_eviction_keep_recent_ranges_and_drop_cleared_ones() {
+        let mut list = Vec::new();
+        let cpu = [0x11u8; 8192];
+        record_gpu_written(&mut list, GpuWrittenRange::from_cpu_slice(0x1000_0000, &cpu));
+        // Partial invalidation clears only the first chunk, leaving the second chunk live.
+        invalidate_gpu_written(&mut list, 0x1000_0000, 4096);
+        assert_eq!(list.len(), 1);
+        assert!(!list[0].overlaps_live(0x1000_0000, 4096));
+        assert!(list[0].overlaps_live(0x1000_1000, 4096));
+
+        // Full invalidation removes the entry.
+        invalidate_gpu_written(&mut list, 0x1000_1000, 4096);
+        assert!(list.is_empty());
+
+        // Reaching GPU_WRITTEN_CAP evicts the oldest entry when a new range is recorded.
+        for i in 0..GPU_WRITTEN_CAP as u64 {
+            record_gpu_written(&mut list, GpuWrittenRange::without_cpu((i + 1) * 0x10_0000, 0x1000));
+        }
+        assert_eq!(list.len(), GPU_WRITTEN_CAP);
+        record_gpu_written(&mut list, GpuWrittenRange::without_cpu(0x9000_0000, 0x1000));
+        assert_eq!(list.len(), GPU_WRITTEN_CAP);
+        assert_eq!(list[0].addr, 0x20_0000);
+        assert_eq!(list.last().unwrap().addr, 0x9000_0000);
     }
 }

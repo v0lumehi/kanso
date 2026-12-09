@@ -238,7 +238,7 @@ unsafe extern "C" fn run(_arg: *mut c_void) {
         let last = core::str::from_utf8(&lo[..lo_len]).unwrap_or("?");
         let moved = b - fs_bytes;
         log_rust(format_args!(
-            "[boot-wd] t=+{}s fs=+{}/+{}KB lk=+{} svc(slp={} pri={} ws={} cs={} al={} au={} ipc={} wk={}) heap_free={}MiB game={}MiB images={}MiB pools={}MiB rust={}MiB recorded={}/{}/{} vtx_old_gpu_data={} last_open={}",
+            "[boot-wd] t=+{}s fs=+{}/+{}KB lk=+{} svc(slp={} pri={} ws={} cs={} al={} au={} ipc={} wk={}) heap_free={}MiB game={}MiB images={}MiB pools={}MiB rust={}MiB recorded={}/{}/{} vtx_old_gpu_data={} gpu_ssbos={} ro_gpu={} ro_evict={} last_open={}",
             tick * 2,
             c - fs_calls,
             moved >> 10,
@@ -260,6 +260,9 @@ unsafe extern "C" fn run(_arg: *mut c_void) {
             crate::ovk_nvn::cmdbuf::RECORDED_FREED.load(Ordering::Relaxed),
             crate::ovk_nvn::cmdbuf::RECORDED_FINALIZED.load(Ordering::Relaxed),
             crate::ovk_vk::draw::VTX_OLD_GPU_DATA.swap(0, Ordering::Relaxed),
+            crate::ovk_vk::draw::GPU_WRITTEN_SSBOS_LEN.load(Ordering::Relaxed),
+            crate::ovk_vk::draw::RO_SSBO_GPU_HIT.swap(0, Ordering::Relaxed),
+            crate::ovk_vk::draw::RO_SSBO_CPU_EVICT.swap(0, Ordering::Relaxed),
             last
         ));
         (fs_calls, fs_bytes, locks, svc_prev) = (c, b, l, svc);

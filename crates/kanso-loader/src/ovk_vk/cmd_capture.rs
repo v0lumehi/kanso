@@ -1814,8 +1814,8 @@ pub(crate) unsafe fn write_capture<S: ByteSink + ?Sized>(
     let mut gpu_written: Vec<CapGpuRange> = Vec::with_capacity(GPU_WRITTEN_MAX);
     let globals = {
         let vk = OVK_VK.lock();
-        for &(addr, len) in vk.gpu_written_ssbos.iter().take(GPU_WRITTEN_MAX) {
-            gpu_written.push(CapGpuRange { addr, len });
+        for r in vk.gpu_written_ssbos.iter().take(GPU_WRITTEN_MAX) {
+            gpu_written.push(CapGpuRange { addr: r.addr, len: r.len });
         }
         [
             (global::DEPTH_MODE, vk.depth_mode as i64 as u64),
@@ -2357,7 +2357,8 @@ mod tests {
             }
             let old_pack = {
                 let mut vk = OVK_VK.lock();
-                vk.gpu_written_ssbos.push((GPU_BASE + 0x1800, 0x40));
+                vk.gpu_written_ssbos
+                    .push(crate::ovk_vk::shader_writes::GpuWrittenRange::without_cpu(GPU_BASE + 0x1800, 0x40));
                 vk.spv_pack.replace(pack)
             };
             Self { cpu, mapped, spv, old_pack, old_tex_slots, old_samp_slots }
@@ -2378,7 +2379,7 @@ mod tests {
                 tbl.pools.retain(|p| p.key_obj != POOL_KEY);
             }
             let mut vk = OVK_VK.lock();
-            vk.gpu_written_ssbos.retain(|&(a, _)| a != GPU_BASE + 0x1800);
+            vk.gpu_written_ssbos.retain(|r| r.addr != GPU_BASE + 0x1800);
             vk.spv_pack = self.old_pack.take();
         }
     }

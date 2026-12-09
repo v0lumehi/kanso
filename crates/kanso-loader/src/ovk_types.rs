@@ -655,7 +655,7 @@ pub struct OvkVkCore {
     pub dummy_storage_mem: VkDeviceMemory,
     pub dummy_storage_view: VkImageView,
     pub dummy_texel_view: VkBufferView,
-    pub gpu_written_ssbos: Vec<(u64, u64)>,
+    pub gpu_written_ssbos: Vec<crate::ovk_vk::shader_writes::GpuWrittenRange>,
     pub slots: [OvkWorkSlot; OVK_FIF],
     pub cur_slot: usize,
     pub submit_seq: u64,
