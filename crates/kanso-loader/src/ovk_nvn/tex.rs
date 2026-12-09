@@ -726,9 +726,10 @@ unsafe extern "C" fn ovk_nvnTexWriteTexelsStrided(
         );
     }
 
-    if let Some(region) = region {
-        store_texels_in_pool(t, &geom, &region, data as *const u8, row_stride, img_stride);
-    }
+    let Some(region) = region else {
+        return;
+    };
+    store_texels_in_pool(t, &geom, &region, data as *const u8, row_stride, img_stride);
 
     let r = if reg.is_null() {
         NvnCopyRegion {
@@ -752,8 +753,10 @@ unsafe extern "C" fn ovk_nvnTexWriteTexelsStrided(
         r.width,
         r.height,
         r.depth,
+        &region,
         data as *const u8,
-        row_stride.max(0) as usize,
+        row_stride,
+        img_stride,
     );
 }
 

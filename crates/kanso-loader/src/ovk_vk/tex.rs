@@ -1516,10 +1516,22 @@ pub(crate) unsafe fn upload_immediate_locked(
     w: i32,
     h: i32,
     d: i32,
+    region: &kanso_nvn::swizzle::LevelRegion,
     data: *const u8,
-    row_stride: usize,
+    row_stride: isize,
+    img_stride: isize,
 ) {
     if t.is_null() || data.is_null() || w <= 0 || h <= 0 {
+        return;
+    }
+    // The region counts blocks for a compressed format: `w` x bytes-per-block over `h` rows read 16 times the
+    // bytes of a 4x4-block format, past the end of the game's buffer.
+    let pitch = if row_stride > 0 { row_stride as usize } else { region.bytes as usize };
+    let slice_pitch = if img_stride > 0 { img_stride as usize } else { pitch.saturating_mul(region.rows as usize) };
+    let (Some(src_len), Some(total_bytes)) = (region.linear_len(pitch, slice_pitch), region.packed_len()) else {
+        return;
+    };
+    if total_bytes == 0 {
         return;
     }
     work_lock();
@@ -1529,16 +1541,12 @@ pub(crate) unsafe fn upload_immediate_locked(
         let tex = &mut *t;
         let (img_type, _) = nvn_target_to_vk_image_type(tex.target);
         let layers = tex_layer_count(tex);
-        let bpp = tex.bpp.max(1) as usize;
-        let row_bytes = (w as usize) * bpp;
-        let pitch = if row_stride > 0 { row_stride } else { row_bytes };
-        let total_bytes = row_bytes * (h as usize) * (d.max(1) as usize);
         if let Some(off) = alloc_upload_locked(total_bytes, 16, null()) {
             let up = upload_ptr_base();
             if !up.is_null() {
-                for row in 0..(h as usize * d.max(1) as usize) {
-                    core::ptr::copy_nonoverlapping(data.add(row * pitch), up.add(off + row * row_bytes), row_bytes);
-                }
+                let src = core::slice::from_raw_parts(data, src_len);
+                let dst = core::slice::from_raw_parts_mut(up.add(off), total_bytes);
+                let _ = kanso_nvn::swizzle::pack_region(region, src, pitch, slice_pitch, dst);
                 let cmd = begin_work_cmd_locked(slot);
                 let prev = tex.vk_layout;
                 cmd_barrier_image(

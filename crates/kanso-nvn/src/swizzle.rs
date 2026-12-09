@@ -193,6 +193,36 @@ impl LevelRegion {
             .checked_add((self.rows as usize - 1).checked_mul(pitch)?)?
             .checked_add(self.bytes as usize)
     }
+
+    /// The number of bytes of the region with no gap between rows and slices.
+    pub fn packed_len(&self) -> Option<usize> {
+        (self.bytes as usize).checked_mul(self.rows as usize)?.checked_mul(self.slices as usize)
+    }
+}
+
+/// Copies `region` from `src` (rows of `pitch` bytes, slices of `slice_pitch` bytes) to `dst` with no gap between
+/// rows and slices, as a buffer-to-image copy with a row length of 0 reads it. Returns `false`, with nothing
+/// copied, when a buffer is too short or a pitch is smaller than what it holds.
+pub fn pack_region(region: &LevelRegion, src: &[u8], pitch: usize, slice_pitch: usize, dst: &mut [u8]) -> bool {
+    let (bytes, rows) = (region.bytes as usize, region.rows as usize);
+    let (Some(need), Some(out)) = (region.linear_len(pitch, slice_pitch), region.packed_len()) else {
+        return false;
+    };
+    if pitch < bytes || (region.slices > 1 && slice_pitch < pitch.saturating_mul(rows)) {
+        return false;
+    }
+    if src.len() < need || dst.len() < out {
+        return false;
+    }
+    let mut at = 0;
+    for s in 0..region.slices as usize {
+        for r in 0..rows {
+            let from = s * slice_pitch + r * pitch;
+            dst[at..at + bytes].copy_from_slice(&src[from..from + bytes]);
+            at += bytes;
+        }
+    }
+    true
 }
 
 /// Writes `region` of a level into block-linear `storage`. The bytes come from `src`: rows of `pitch` bytes,
@@ -500,5 +530,31 @@ mod tests {
         assert!(storage.iter().all(|&b| b == 0));
         assert!(swizzle_region_tegra(&g, &region, &src, 24, 48, &mut storage));
         assert_eq!(storage.iter().filter(|&&b| b == 1).count(), 48);
+    }
+
+    #[test]
+    fn a_block_region_is_packed_from_its_blocks_only() {
+        // Pokémon Brilliant Diamond ended inside nvnTextureWriteTexelsStrided (run 2026-12-09-bdsp13): the upload
+        // read width x bytes-per-block per row and height rows, 16 times the bytes of a 4x4-block format.
+        let bc1 = desc2d(70, 45, 0x41);
+        let g = tex_level_geom(&bc1, 0);
+        let fi = crate::format::nvn_format_info(bc1.format);
+        let region = LevelRegion::from_texels(&g, &fi, [8, 4, 0], [10, 6, 1]).unwrap();
+        assert_eq!(region.packed_len(), Some(48));
+        // Rows of 40 bytes: the source ends with the last byte of the region.
+        let src: [u8; 64] = core::array::from_fn(|i| i as u8);
+        assert_eq!(region.linear_len(40, 0), Some(64));
+        let mut dst = [0u8; 48];
+        assert!(pack_region(&region, &src, 40, 0, &mut dst));
+        assert_eq!(&dst[..24], &src[..24]);
+        assert_eq!(&dst[24..], &src[40..64]);
+        assert!(!pack_region(&region, &src[..63], 40, 0, &mut dst));
+        assert!(!pack_region(&region, &src, 16, 0, &mut dst));
+        // Two slices with a gap between them.
+        let r3 = LevelRegion { x: 0, y: 0, z: 0, bytes: 2, rows: 2, slices: 2 };
+        let src3 = [1u8, 2, 0, 3, 4, 0, 0, 0, 5, 6, 0, 7, 8];
+        let mut dst3 = [0u8; 8];
+        assert!(pack_region(&r3, &src3, 3, 8, &mut dst3));
+        assert_eq!(dst3, [1, 2, 3, 4, 5, 6, 7, 8]);
     }
 }
