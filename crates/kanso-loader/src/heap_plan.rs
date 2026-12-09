@@ -36,9 +36,56 @@ pub fn game_view_free(free: u64, total: u64) -> u64 {
     free.saturating_sub(total.saturating_sub(S1_GAME_VIEW))
 }
 
+/// The kernel heap size for a Switch 2 game heap of `req` bytes. The kernel heap starts at the heap region
+/// (`region`); the host's live heap starts at `live_base`, which hbloader places above the start of the
+/// region, and is `live_host` bytes long; the game's heap follows it. So the kernel heap must also hold the
+/// part below `live_base`. Without that part the top of the game's heap is not mapped, and the first write
+/// there ends the process with no report (Tears of the Kingdom, 85 MiB short, run 2026-12-09-totk12).
+/// The kernel takes only multiples of 2 MiB (else `InvalidSize`, 0xCA01, run 2026-12-09-totk14), and the part
+/// below `live_base` is not one, so the size is rounded up.
+pub fn s2_kernel_heap_size(region: u64, live_base: u64, live_host: u64, req: u64) -> u64 {
+    (live_base.saturating_sub(region) + live_host + req + ALIGN_2M) & !ALIGN_2M
+}
+
+/// The largest Switch 2 game heap: what is left of the kernel's heap region (`region`, `region_size` bytes)
+/// above the host's live heap (`live_base`, `live_host` bytes). A larger `SetHeapSize` fails with
+/// `InvalidSize` (0xCA01): Tears of the Kingdom was told 8864 MiB, asked for 7786 MiB, and the region had
+/// room for 7772 MiB (run 2026-12-09-totk13). The game is never told more than this.
+pub fn s2_game_heap_ceiling(region: u64, region_size: u64, live_base: u64, live_host: u64) -> u64 {
+    (region + region_size).saturating_sub(live_base + live_host) & !ALIGN_2M
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_game_heap_ends_at_the_heap_region() {
+        // Run 2026-12-09-totk13: an 8 GiB region, the live heap 85 MiB above its start, 334 MiB host.
+        let (region, live_base, live_host) = (0x59_3b00_0000u64, 0x59_404a_f000u64, 334 * MIB);
+        let ceiling = s2_game_heap_ceiling(region, 8192 * MIB, live_base, live_host);
+        assert!(ceiling < 7786 * MIB, "Tears of the Kingdom's request does not fit");
+        assert!(ceiling > 7700 * MIB);
+        assert_eq!(ceiling & ALIGN_2M, 0);
+        let kernel = s2_kernel_heap_size(region, live_base, live_host, ceiling);
+        assert!(kernel <= 8192 * MIB);
+        // A host heap past the end of the region leaves nothing for the game.
+        assert_eq!(s2_game_heap_ceiling(region, 64 * MIB, live_base, live_host), 0);
+    }
+
+    #[test]
+    fn the_kernel_heap_holds_the_part_below_the_live_heap() {
+        // Run 2026-12-09-totk12: region 0x593b000000, live heap at 0x59404af000, 334 MiB host, 7786 MiB game.
+        let (region, live_base, live_host, req) = (0x59_3b00_0000u64, 0x59_404a_f000u64, 334 * MIB, 7786 * MIB);
+        let size = s2_kernel_heap_size(region, live_base, live_host, req);
+        let game_end = live_base + live_host + req;
+        assert!(region + size >= game_end);
+        assert!(region + size < game_end + 2 * MIB);
+        assert_eq!(size & ALIGN_2M, 0, "the kernel takes only multiples of 2 MiB");
+        assert!(size > live_host + req);
+        // Without a part below the live heap, nothing is added.
+        assert_eq!(s2_kernel_heap_size(region, region, live_host, req), live_host + req);
+    }
 
     #[test]
     fn the_host_heap_grows_when_the_process_has_the_memory() {

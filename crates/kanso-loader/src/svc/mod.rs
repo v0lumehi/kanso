@@ -14,7 +14,7 @@ use crate::ffi_switch::{
     svcExitProcess, svcGetInfo, svcMapMemory, svcMapPhysicalMemory, svcMapSharedMemory,
     svcQueryMemory, svcSetHeapSize, svcSetMemoryAttribute, svcSetMemoryPermission,
     svcSetThreadCoreMask, svcSleepThread, svcUnmapPhysicalMemory, svcWaitSynchronization,
-    AccountUid, MemoryInfo, CUR_PROCESS_HANDLE, INFO_TYPE_CORE_MASK,
+    AccountUid, MemoryInfo, CUR_PROCESS_HANDLE, INFO_TYPE_CORE_MASK, INFO_TYPE_HEAP_REGION_ADDRESS,
 };
 use crate::prof::SpinLock;
 use crate::shims::core::{kanso_shims_force_log, kanso_shims_log};
@@ -580,13 +580,50 @@ unsafe fn dispatch_arms(r: *mut u64, n: u32, is_switch2: bool, verbose_on: bool)
             let game_heap_max = GAME_HEAP_MAX.load(Ordering::Acquire);
             let req = *r.add(1);
             let mut at: *mut c_void = core::ptr::null_mut();
+            let mut region = 0u64;
+            if svcGetInfo(&mut region, INFO_TYPE_HEAP_REGION_ADDRESS, CUR_PROCESS_HANDLE, 0) != 0 {
+                region = live_base;
+            }
             let rc = if req > game_heap_max {
                 0x10801
             } else {
-                svcSetHeapSize(&mut at, live_host + req)
+                svcSetHeapSize(
+                    &mut at,
+                    crate::heap_plan::s2_kernel_heap_size(region, live_base, live_host, req),
+                )
             };
             if rc == 0 {
                 GAME_HEAP_NOW.store(req, Ordering::Release);
+                // Measurement: what the kernel says about the process memory and the top of the heap after the
+                // call. Tears of the Kingdom ended at its first write to the last MiB of a 7786 MiB heap
+                // (run 2026-12-09-totk11), with no exception.
+                let (mut total, mut used) = (0u64, 0u64);
+                let rt = svcGetInfo(&mut total, 6, CUR_PROCESS_HANDLE, 0);
+                let ru = svcGetInfo(&mut used, 7, CUR_PROCESS_HANDLE, 0);
+                let top = live_base + live_host + req - 0x1000;
+                let mut mi = MemoryInfo::default();
+                let mut pi = 0u32;
+                let rq = svcQueryMemory(&mut mi, &mut pi, top);
+                kanso_shims_log(
+                    c"[svc] SetHeapSize: kernel base=0x%llx; process total=%llu MiB (rc 0x%x) used=%llu MiB (rc 0x%x)".as_ptr(),
+                    at as u64,
+                    total >> 20,
+                    u64::from(rt),
+                    used >> 20,
+                    u64::from(ru),
+                    0,
+                    0,
+                );
+                kanso_shims_log(
+                    c"[svc] SetHeapSize: top page 0x%llx: block 0x%llx+0x%llx type=0x%x perm=0x%x attr=0x%x (rc 0x%x)".as_ptr(),
+                    top,
+                    mi.addr,
+                    mi.size,
+                    u64::from(mi.type_),
+                    u64::from(mi.perm),
+                    u64::from(mi.attr),
+                    u64::from(rq),
+                );
             }
             kanso_shims_log(
                 c"[svc] SetHeapSize(%llu MiB) -> rc=0x%x base=0x%llx".as_ptr(),

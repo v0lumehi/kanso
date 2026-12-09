@@ -119,6 +119,41 @@ unsafe fn argv_parse_nso_mb() -> u64 {
     v
 }
 
+/// On Switch 2: the game heap and the size the game is told, both cut to what the kernel's heap region holds
+/// above the host's live heap ([`crate::heap_plan::s2_game_heap_ceiling`]). Unchanged on Switch 1 or when the
+/// kernel does not answer.
+unsafe fn s2_heap_region_clamp(
+    is_switch2: bool,
+    live_base: u64,
+    live_host: u64,
+    game_heap_max: u64,
+    told_max: u64,
+) -> (u64, u64) {
+    if !is_switch2 {
+        return (game_heap_max, told_max);
+    }
+    let (mut region, mut region_size) = (0u64, 0u64);
+    if r_failed(svcGetInfo(&mut region, INFO_TYPE_HEAP_REGION_ADDRESS, CUR_PROCESS_HANDLE, 0))
+        || r_failed(svcGetInfo(&mut region_size, INFO_TYPE_HEAP_REGION_SIZE, CUR_PROCESS_HANDLE, 0))
+        || region_size == 0
+    {
+        return (game_heap_max, told_max);
+    }
+    let ceiling = crate::heap_plan::s2_game_heap_ceiling(region, region_size, live_base, live_host);
+    let (g, t) = (game_heap_max.min(ceiling), told_max.min(ceiling));
+    log_rust(format_args!(
+        "heap region: 0x{region:x}+{} MiB, live heap at +{} MiB, host {} MiB -> game heap at most {} MiB (was {} MiB), told {} MiB (was {} MiB)",
+        region_size >> 20,
+        live_base.saturating_sub(region) >> 20,
+        live_host >> 20,
+        g >> 20,
+        game_heap_max >> 20,
+        t >> 20,
+        told_max >> 20
+    ));
+    (g, t)
+}
+
 /// # Safety
 /// Must be called once during libnx startup before heap allocations begin.
 pub unsafe fn initheap_impl() {
@@ -796,6 +831,8 @@ unsafe fn run_main(argc: c_int, argv: *const *const c_char) -> c_int {
     if is_switch2 && total_mem_bytes >= (7800u64 << 20) && told_max < (8864u64 << 20) {
         told_max = 8864u64 << 20;
     }
+    let (game_heap_max, told_max) =
+        s2_heap_region_clamp(is_switch2, live_base, live_host, game_heap_max, told_max);
     let uid = cached_uid();
     let dv = core::str::from_utf8(crate::shims::fs::fixed_cstr_bytes(&cfg.display_version))
         .unwrap_or("1.0.0");
@@ -892,14 +929,16 @@ unsafe fn run_main(argc: c_int, argv: *const *const c_char) -> c_int {
         return 1;
     }
 
-    let (live_host, game_heap_max) = {
+    let (live_base, live_host, game_heap_max) = {
         let h = HEAP.lock();
-        (h.live_host, h.game_heap_max)
+        (h.live_base, h.live_host, h.game_heap_max)
     };
     let mut told_max = game_heap_max;
     if is_switch2 && total_mem_bytes >= (7800u64 << 20) && told_max < (8864u64 << 20) {
         told_max = 8864u64 << 20;
     }
+    let (game_heap_max, told_max) =
+        s2_heap_region_clamp(is_switch2, live_base, live_host, game_heap_max, told_max);
     kanso_svc_set_heap_bounds(live_host, game_heap_max, told_max);
 
     splash::update("Linking modules...", 55);
