@@ -28,7 +28,36 @@ struct Job<'a, F: UnpackFs, Z: ZstdCodec, P: ProgressSink> {
     cancel: &'a CancelToken,
     inbuf: Vec<u8>,
     outbuf: Vec<u8>,
+    t: Timing,
 }
+
+/// Where the time of an unpack goes, in microseconds of [`ProgressSink::now_us`] (all 0 without a clock).
+#[derive(Default)]
+struct Timing {
+    start: u64,
+    read: u64,
+    zstd: u64,
+    sha: u64,
+    write: u64,
+    progress: u64,
+    files: u64,
+    last_note: u64,
+    last_bytes: u64,
+}
+
+/// Microseconds as seconds with one decimal, for the timing lines.
+fn secs(us: u64) -> String {
+    format!("{}.{}s", us / 1_000_000, (us / 100_000) % 10)
+}
+
+/// MiB per second for `bytes` in `us` microseconds, with one decimal.
+fn mib_per_s(bytes: u64, us: u64) -> String {
+    let tenths = if us == 0 { 0 } else { bytes.saturating_mul(10_000_000) / us / (1024 * 1024) };
+    format!("{}.{}", tenths / 10, tenths % 10)
+}
+
+/// The time between two timing lines.
+const NOTE_EVERY_US: u64 = 5_000_000;
 
 impl<F: UnpackFs, Z: ZstdCodec, P: ProgressSink> Job<'_, F, Z, P> {
     fn tick(&mut self, n: u64) -> Result<(), UnpackError> {
@@ -36,11 +65,50 @@ impl<F: UnpackFs, Z: ZstdCodec, P: ProgressSink> Job<'_, F, Z, P> {
             return Err(UnpackError::Cancelled);
         }
         self.prog.bytes_done = self.prog.bytes_done.saturating_add(n);
+        let t0 = self.progress.now_us();
         self.progress.on_progress(self.prog);
+        let t1 = self.progress.now_us();
+        self.t.progress += t1.saturating_sub(t0);
+        if t1 != 0 && t1.saturating_sub(self.t.last_note) >= NOTE_EVERY_US {
+            self.note();
+        }
         Ok(())
     }
 
+    /// One timing line: total rate, rate since the last line, and the time in each step.
+    fn note(&mut self) {
+        let now = self.progress.now_us();
+        let done = self.prog.bytes_done;
+        let line = format!(
+            "[nup] {} {}/{} MiB {} MiB/s (last {}: {} MiB/s) files={} read={} zstd={} sha={} write={} \
+             progress={} phase={}",
+            secs(now.saturating_sub(self.t.start)),
+            done / (1024 * 1024),
+            self.prog.bytes_total / (1024 * 1024),
+            mib_per_s(done, now.saturating_sub(self.t.start)),
+            secs(now.saturating_sub(self.t.last_note)),
+            mib_per_s(done.saturating_sub(self.t.last_bytes), now.saturating_sub(self.t.last_note)),
+            self.t.files,
+            secs(self.t.read),
+            secs(self.t.zstd),
+            secs(self.t.sha),
+            secs(self.t.write),
+            secs(self.t.progress),
+            self.prog.phase,
+        );
+        self.progress.note(&line);
+        self.t.last_note = now;
+        self.t.last_bytes = done;
+    }
+
     fn read_src(&mut self, off: u64, len: usize) -> Result<(), UnpackError> {
+        let t0 = self.progress.now_us();
+        let r = self.read_src_untimed(off, len);
+        self.t.read += self.progress.now_us().saturating_sub(t0);
+        r
+    }
+
+    fn read_src_untimed(&mut self, off: u64, len: usize) -> Result<(), UnpackError> {
         self.src.seek(off)?;
         let mut done = 0usize;
         while done < len {
@@ -74,15 +142,22 @@ impl<F: UnpackFs, Z: ZstdCodec, P: ProgressSink> Job<'_, F, Z, P> {
                     .map_err(|_| UnpackError::Overflow("NUP chunk"))?;
                 self.read_src(f.off + at, n)?;
                 let chunk = self.inbuf.get(..n).ok_or(UnpackError::Overflow("NUP chunk"))?;
+                let t0 = self.progress.now_us();
                 sha.update(chunk);
+                let t1 = self.progress.now_us();
                 write_all(out, chunk)?;
+                let t2 = self.progress.now_us();
+                self.t.sha += t1.saturating_sub(t0);
+                self.t.write += t2.saturating_sub(t1);
                 at += n as u64;
                 written = at;
                 self.tick(n as u64)?;
             }
         } else if f.size > 0 {
+            let t0 = self.progress.now_us();
             let mut ds = self.zstd.create_dstream()?;
             ds.reset()?;
+            self.t.zstd += self.progress.now_us().saturating_sub(t0);
             let mut fed = 0u64;
             let (mut in_len, mut in_pos) = (0usize, 0usize);
             loop {
@@ -96,14 +171,21 @@ impl<F: UnpackFs, Z: ZstdCodec, P: ProgressSink> Job<'_, F, Z, P> {
                 }
                 let mut out_pos = 0usize;
                 let input = self.inbuf.get(..in_len).ok_or(UnpackError::Overflow("NUP chunk"))?;
+                let t0 = self.progress.now_us();
                 let frame_done = ds.decompress_step(input, &mut in_pos, &mut self.outbuf, &mut out_pos)?;
+                self.t.zstd += self.progress.now_us().saturating_sub(t0);
                 let produced = self.outbuf.get(..out_pos).ok_or(UnpackError::Overflow("zstd output"))?;
                 written += out_pos as u64;
                 if written > f.size {
                     break;
                 }
+                let t0 = self.progress.now_us();
                 sha.update(produced);
+                let t1 = self.progress.now_us();
                 write_all(out, produced)?;
+                let t2 = self.progress.now_us();
+                self.t.sha += t1.saturating_sub(t0);
+                self.t.write += t2.saturating_sub(t1);
                 self.tick(out_pos as u64)?;
                 if frame_done {
                     break;
@@ -119,6 +201,7 @@ impl<F: UnpackFs, Z: ZstdCodec, P: ProgressSink> Job<'_, F, Z, P> {
                 String::from_utf8_lossy(&f.name)
             )));
         }
+        self.t.files += 1;
         Ok(())
     }
 }
@@ -181,6 +264,11 @@ fn rollback<F: UnpackFs>(out: &str, fs: &F) {
         let _ = fs.remove_file(&join_path(out, name));
     }
     let _ = fs.remove_dir_all(&join_path(out, "exefs"));
+    // The game folder itself goes too when nothing else is in it (a cancelled TOTK unpack left an empty
+    // "[Unpacked]" folder, 2026-12-09). A folder with other files of the user stays.
+    if fs.read_dir(out).is_ok_and(|e| e.is_empty()) {
+        let _ = fs.remove_dir_all(out);
+    }
 }
 
 fn unpack_inner<F: UnpackFs, Z: ZstdCodec, P: ProgressSink>(
@@ -242,7 +330,11 @@ fn unpack_inner<F: UnpackFs, Z: ZstdCodec, P: ProgressSink>(
         cancel,
         inbuf: vec![0u8; CHUNK],
         outbuf: vec![0u8; CHUNK],
+        t: Timing::default(),
     };
+    let start = job.progress.now_us();
+    job.t.start = start;
+    job.t.last_note = start;
     job.prog.phase = String::from("Extracting ExeFS");
     job.progress.on_progress(job.prog);
     for (name, i) in &exefs {
@@ -266,6 +358,7 @@ fn unpack_inner<F: UnpackFs, Z: ZstdCodec, P: ProgressSink>(
     write_zeros(&mut rom, layout.tables_offset.saturating_sub(pos), &zeros)?;
     write_all(&mut rom, &layout.tables)?;
     rom.flush()?;
+    job.note();
 
     job.prog.phase = String::from("Extracting metadata");
     job.progress.on_progress(job.prog);
@@ -304,6 +397,7 @@ pub fn run_nup_unpack<F: UnpackFs, Z: ZstdCodec, P: ProgressSink>(
         out_dir: String::from(out_dir),
     };
     progress.on_progress(&prog);
+    progress.note(&format!("[nup] start {nup_path} -> {out_dir}"));
     let real_src = make_sd_path(sd_prefix, nup_path);
     let real_out = make_sd_path(sd_prefix, out_dir);
     let result = if nup_path.is_empty() || out_dir.is_empty() {
@@ -316,6 +410,7 @@ pub fn run_nup_unpack<F: UnpackFs, Z: ZstdCodec, P: ProgressSink>(
             prog.state = UnpackState::Done;
             prog.phase = String::from("Complete");
             progress.on_progress(&prog);
+            progress.note("[nup] done");
             Ok(())
         }
         Err(err) => {
@@ -324,11 +419,13 @@ pub fn run_nup_unpack<F: UnpackFs, Z: ZstdCodec, P: ProgressSink>(
                 prog.state = UnpackState::Cancelled;
                 prog.phase = String::from("Cancelled");
                 progress.on_progress(&prog);
+                progress.note("[nup] cancelled; the output was removed");
                 Err(UnpackError::Cancelled)
             } else {
                 prog.state = UnpackState::Failed;
                 prog.error = format!("{err}");
                 progress.on_progress(&prog);
+                progress.note(&format!("[nup] failed: {err}; the output was removed"));
                 Err(err)
             }
         }

@@ -51,6 +51,10 @@ impl MemFs {
         self.inner.lock().unwrap().files.get(&norm).cloned()
     }
 
+    pub fn is_dir(&self, path: &str) -> bool {
+        self.inner.lock().unwrap().dirs.contains(&normalize_path(path))
+    }
+
     pub fn all_paths(&self) -> Vec<String> {
         self.inner.lock().unwrap().files.keys().cloned().collect()
     }

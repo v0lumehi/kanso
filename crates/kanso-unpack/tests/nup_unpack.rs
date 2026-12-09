@@ -365,6 +365,8 @@ fn a_damaged_file_fails_and_leaves_no_output_but_the_container() {
     let paths = fs.all_paths();
     assert!(paths.iter().all(|p| !p.starts_with("/games/switch2/Pokopia/")), "{paths:?}");
     assert!(fs.read_file("/games/switch2/Poke/game.nup").is_some());
+    // The empty game folder goes too (a cancelled TOTK unpack left one, 2026-12-09).
+    assert!(!fs.is_dir("/games/switch2/Pokopia"));
 }
 
 #[test]
@@ -374,4 +376,73 @@ fn a_damaged_table_of_contents_is_refused() {
     let (_, r, prog) = unpack(nup);
     assert!(r.is_err());
     assert!(prog.error.contains("table of contents"), "{}", prog.error);
+}
+
+#[test]
+fn a_failed_unpack_keeps_a_game_folder_with_other_files_of_the_user() {
+    let fs = MemFs::new();
+    fs.write_file("/games/switch2/Poke/game.nup", &sample(true, true));
+    fs.write_file("/games/switch2/Pokopia/notes.txt", b"mine");
+    let mut prog = UnpackProgress::default();
+    let r = run_nup_unpack(
+        "/games/switch2/Poke/game.nup",
+        "/games/switch2/Pokopia",
+        "",
+        &fs,
+        &TestZstdCodec,
+        &mut prog,
+        &CancelToken::new(),
+    );
+    assert!(r.is_err());
+    assert_eq!(fs.read_file("/games/switch2/Pokopia/notes.txt").unwrap(), b"mine");
+    assert!(fs.read_file("/games/switch2/Pokopia/romfs.bin").is_none());
+}
+
+/// A sink with a clock that goes on one second each time it is read, keeping the timing lines.
+#[derive(Default)]
+struct TimedSink {
+    prog: UnpackProgress,
+    clock: std::cell::Cell<u64>,
+    lines: Vec<String>,
+}
+
+impl kanso_unpack::ProgressSink for TimedSink {
+    fn on_progress(&mut self, progress: &UnpackProgress) {
+        self.prog = progress.clone();
+    }
+    fn now_us(&self) -> u64 {
+        let t = self.clock.get() + 1_000_000;
+        self.clock.set(t);
+        t
+    }
+    fn note(&mut self, line: &str) {
+        self.lines.push(String::from(line));
+    }
+}
+
+#[test]
+fn the_unpack_writes_timing_lines_for_each_step() {
+    let fs = MemFs::new();
+    fs.write_file("/games/switch2/Poke/game.nup", &sample(true, false));
+    let mut sink = TimedSink::default();
+    let r = run_nup_unpack(
+        "/games/switch2/Poke/game.nup",
+        "/games/switch2/Pokopia",
+        "",
+        &fs,
+        &TestZstdCodec,
+        &mut sink,
+        &CancelToken::new(),
+    );
+    r.expect("NUP unpack must succeed");
+    let lines = &sink.lines;
+    assert!(lines.first().is_some_and(|l| l.starts_with("[nup] start /games/switch2/Poke/game.nup")), "{lines:?}");
+    assert_eq!(lines.last().map(String::as_str), Some("[nup] done"));
+    let timing: Vec<&String> = lines.iter().filter(|l| l.contains(" MiB/s ")).collect();
+    assert!(!timing.is_empty(), "{lines:?}");
+    for word in ["files=", "read=", "zstd=", "sha=", "write=", "progress=", "phase="] {
+        assert!(timing.iter().all(|l| l.contains(word)), "{word} missing: {timing:?}");
+    }
+    // The clock went on, so the steps have time.
+    assert!(timing.last().is_some_and(|l| !l.contains("read=0.0s")), "{timing:?}");
 }

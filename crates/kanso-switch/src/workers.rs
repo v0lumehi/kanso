@@ -151,6 +151,34 @@ mod imp {
                 mutexUnlock(UNPACK_MTX.as_ptr());
             }
         }
+
+        fn now_us(&self) -> u64 {
+            let (tick, freq): (u64, u64);
+            // SAFETY: reads the AArch64 system counter and its frequency; no memory is touched.
+            unsafe {
+                core::arch::asm!("mrs {}, cntpct_el0", out(reg) tick, options(nostack, readonly, preserves_flags));
+                core::arch::asm!("mrs {}, cntfrq_el0", out(reg) freq, options(nostack, readonly, preserves_flags));
+            }
+            if freq == 0 {
+                return 0;
+            }
+            ((u128::from(tick) * 1_000_000) / u128::from(freq)) as u64
+        }
+
+        /// Appends the timing line to `sdmc:/kanso/unpack.log` (one line every few seconds).
+        fn note(&mut self, line: &str) {
+            use crate::ffi::{close, open, write, O_APPEND, O_CREAT, O_WRONLY};
+            let mut text = String::from(line);
+            text.push('\n');
+            // SAFETY: a NUL-terminated path, a valid buffer, and the descriptor is closed again.
+            unsafe {
+                let fd = open(c"sdmc:/kanso/unpack.log".as_ptr(), O_WRONLY | O_APPEND | O_CREAT, 0o666u32);
+                if fd >= 0 {
+                    let _ = write(fd, text.as_ptr() as *const c_void, text.len());
+                    let _ = close(fd);
+                }
+            }
+        }
     }
 
     extern "C" fn unpack_worker_fn(_arg: *mut c_void) {

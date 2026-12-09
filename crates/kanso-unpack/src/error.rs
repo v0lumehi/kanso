@@ -30,6 +30,14 @@ pub struct UnpackProgress {
 /// Receives progress updates during [`crate::run_unpack`].
 pub trait ProgressSink {
     fn on_progress(&mut self, progress: &UnpackProgress);
+
+    /// A clock in microseconds for the timing lines of [`ProgressSink::note`]; 0 when the sink has none.
+    fn now_us(&self) -> u64 {
+        0
+    }
+
+    /// One line of the unpack's timing log (where the time goes: read, zstd, SHA-256, write).
+    fn note(&mut self, _line: &str) {}
 }
 
 impl ProgressSink for UnpackProgress {
