@@ -41,6 +41,42 @@ static TOLD_HEAP_MAX: AtomicU64 = AtomicU64::new(0);
 pub(crate) static GAME_HEAP_NOW: AtomicU64 = AtomicU64::new(0);
 pub(crate) static GAME_PHYS_MAPPED: AtomicU64 = AtomicU64::new(0);
 
+/// Kernel result `LimitReached`: the process has no memory left for the call.
+const KERNEL_LIMIT_REACHED: u32 = 0x10801;
+
+/// Gives the kernel heap back down to what the host and the game's heap use. hbloader hands the loader a
+/// heap over all the memory of the process, so a game that maps physical memory instead of growing its heap
+/// gets nothing (Fire Emblem Fortune's Weave: 9116 of 9120 MiB used before its first large map, run
+/// 2026-12-09-few02). `SetHeapSize` of the game grows the kernel heap again. `false` when nothing changed.
+unsafe fn shrink_kernel_heap_to_game() -> bool {
+    let live_base = LIVE_BASE.load(Ordering::Acquire);
+    if live_base == 0 {
+        return false;
+    }
+    let mut region = 0u64;
+    if svcGetInfo(&mut region, INFO_TYPE_HEAP_REGION_ADDRESS, CUR_PROCESS_HANDLE, 0) != 0 {
+        region = live_base;
+    }
+    let want = crate::heap_plan::s2_kernel_heap_size(
+        region,
+        live_base,
+        LIVE_HOST.load(Ordering::Acquire),
+        GAME_HEAP_NOW.load(Ordering::Acquire),
+    );
+    let (mut used_before, mut used_after) = (0u64, 0u64);
+    let _ = svcGetInfo(&mut used_before, 7, CUR_PROCESS_HANDLE, 0);
+    let mut at: *mut c_void = core::ptr::null_mut();
+    let rc = svcSetHeapSize(&mut at, want);
+    let _ = svcGetInfo(&mut used_after, 7, CUR_PROCESS_HANDLE, 0);
+    crate::shims::core::log_rust(format_args!(
+        "[svc] kernel heap set to {} MiB for physical memory: rc=0x{rc:x}, process used {} -> {} MiB",
+        want >> 20,
+        used_before >> 20,
+        used_after >> 20
+    ));
+    rc == 0 && used_after < used_before
+}
+
 pub(crate) static SVC_DISPLAY_VER: SpinLock<[u8; 16]> =
     SpinLock::new_ranked(*b"1.0.0\0\0\0\0\0\0\0\0\0\0\0", "SVC_DISPLAY_VER", 38);
 static SVC_COUNTS: SvcWatchdogCounters = SvcWatchdogCounters::new();
@@ -651,9 +687,14 @@ unsafe fn dispatch_arms(r: *mut u64, n: u32, is_switch2: bool, verbose_on: bool)
                 return 0;
             }
             if matches!(typ, 6 | 7 | 21 | 22) {
-                let used =
-                    (128u64 << 20) + GAME_HEAP_NOW.load(Ordering::Acquire) + GAME_PHYS_MAPPED.load(Ordering::Acquire);
                 let told = TOLD_HEAP_MAX.load(Ordering::Acquire);
+                let used = crate::heap_plan::s2_game_used(
+                    128u64 << 20,
+                    GAME_HEAP_NOW.load(Ordering::Acquire),
+                    GAME_PHYS_MAPPED.load(Ordering::Acquire),
+                    told,
+                    game_heap_max,
+                );
                 *r = 0;
                 *r.add(1) = if typ == 6 || typ == 21 { (128u64 << 20) + told } else { used };
                 1
@@ -667,7 +708,11 @@ unsafe fn dispatch_arms(r: *mut u64, n: u32, is_switch2: bool, verbose_on: bool)
             let addr = *r;
             let size = *r.add(1);
             let rc = if is_map {
-                svcMapPhysicalMemory(addr as *mut c_void, size)
+                let mut rc = svcMapPhysicalMemory(addr as *mut c_void, size);
+                if rc == KERNEL_LIMIT_REACHED && is_switch2 && shrink_kernel_heap_to_game() {
+                    rc = svcMapPhysicalMemory(addr as *mut c_void, size);
+                }
+                rc
             } else {
                 svcUnmapPhysicalMemory(addr as *mut c_void, size)
             };
@@ -695,6 +740,25 @@ unsafe fn dispatch_arms(r: *mut u64, n: u32, is_switch2: bool, verbose_on: bool)
                         }
                     }
                 }
+            }
+            if rc != 0 && is_map {
+                let (mut used, mut total, mut sys_used, mut sys_total) = (0u64, 0u64, 0u64, 0u64);
+                let _ = svcGetInfo(&mut total, 6, CUR_PROCESS_HANDLE, 0);
+                let _ = svcGetInfo(&mut used, 7, CUR_PROCESS_HANDLE, 0);
+                let _ = svcGetInfo(&mut sys_total, 21, CUR_PROCESS_HANDLE, 0);
+                let _ = svcGetInfo(&mut sys_used, 22, CUR_PROCESS_HANDLE, 0);
+                crate::shims::core::log_rust(format_args!(
+                    "[svc] map refused: process total={} MiB used={} MiB (without system resource {} / {} MiB); game heap={} MiB phys={} MiB, told max={} MiB; host heap free={} of {} MiB",
+                    total >> 20,
+                    used >> 20,
+                    sys_total >> 20,
+                    sys_used >> 20,
+                    GAME_HEAP_NOW.load(Ordering::Relaxed) >> 20,
+                    GAME_PHYS_MAPPED.load(Ordering::Relaxed) >> 20,
+                    TOLD_HEAP_MAX.load(Ordering::Relaxed) >> 20,
+                    crate::ffi_switch::heapGetFreeSize() >> 20,
+                    crate::ffi_switch::heapGetTotalSize() >> 20
+                ));
             }
             let idx = MAP_LOGS.fetch_add(1, Ordering::Relaxed);
             if rc != 0 || idx < 8 {

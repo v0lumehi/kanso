@@ -53,6 +53,14 @@ pub fn s2_game_heap_ceiling(region: u64, region_size: u64, live_base: u64, live_
     (region + region_size).saturating_sub(live_base + live_host) & !ALIGN_2M
 }
 
+/// What a Switch 2 game hears as used memory (`GetInfo` 7 and 22) next to a total of `base + told`: what it
+/// holds (`base`, its heap and the physical memory it mapped) and the part of `told` that is not there
+/// (`told` above `game_max`). Fire Emblem Fortune's Weave maps all memory it hears is free in one call:
+/// told 8864 MiB with 8632 MiB there, the kernel refused it (run 2026-12-09-few02).
+pub fn s2_game_used(base: u64, heap_now: u64, phys: u64, told: u64, game_max: u64) -> u64 {
+    base + heap_now + phys + told.saturating_sub(game_max)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -116,5 +124,18 @@ mod tests {
         assert_eq!(game_view_free(100 * MIB, 3000 * MIB), 100 * MIB);
         // More in use than the game's part: nothing is free for the game, and the count does not wrap.
         assert_eq!(game_view_free(2000 * MIB, total), 0);
+    }
+
+    #[test]
+    fn a_switch2_game_hears_only_the_memory_that_is_there_as_free() {
+        // Run 2026-12-09-few02: told 8864 MiB, 8632 MiB there, nothing in use yet; the game mapped all it heard
+        // was free (8862 MiB) and the kernel refused it.
+        let (base, told, max) = (128 * MIB, 8864 * MIB, 8632 * MIB);
+        let used = s2_game_used(base, 0, 4096, told, max);
+        assert_eq!(base + told - used, max - 4096);
+        // Heap and mapped memory count as used too.
+        assert_eq!(base + told - s2_game_used(base, 1000 * MIB, 32 * MIB, told, max), max - 1032 * MIB);
+        // Told no more than is there: as before.
+        assert_eq!(s2_game_used(base, 5 * MIB, 0, 7000 * MIB, 7772 * MIB), base + 5 * MIB);
     }
 }
