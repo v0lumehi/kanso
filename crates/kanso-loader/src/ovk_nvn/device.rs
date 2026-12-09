@@ -564,10 +564,23 @@ unsafe extern "C" fn ovk_nvnPoolFinalize(pool_obj: *mut c_void) {
 
 unsafe extern "C" fn ovk_nvnPoolMap(pool_obj: *const c_void) -> *mut c_void {
     let p = ovk_find_pool(pool_obj);
-    if p.is_null() {
-        null_mut()
-    } else {
-        (*p).cpu as *mut c_void
+    let cpu = if p.is_null() { null_mut() } else { (*p).cpu as *mut c_void };
+    if cpu.is_null() {
+        note_null_map(format_args!("nvnMemoryPoolMap pool={pool_obj:p} known={}", !p.is_null()));
+    }
+    cpu
+}
+
+/// Null maps logged so far (at most [`NULL_MAPS_LOGGED`]).
+static NULL_MAPS: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+const NULL_MAPS_LOGGED: u32 = 32;
+
+/// Measurement (run 2026-12-09-ssbu07): Super Smash Bros. Ultimate ends with a data abort and no report while its
+/// main thread writes camera values into mapped buffers, right after its first frame. A map that gives the game
+/// null puts that write at a small address.
+fn note_null_map(what: core::fmt::Arguments<'_>) {
+    if NULL_MAPS.fetch_add(1, Ordering::Relaxed) < NULL_MAPS_LOGGED {
+        log_rust(format_args!("[ouncevk] map gives null: {what}"));
     }
 }
 
@@ -767,11 +780,18 @@ unsafe extern "C" fn ovk_nvnBufFinalize(buf: *mut NvnBufferInline) {
 
 unsafe extern "C" fn ovk_nvnBufMap(buf: *const NvnBufferInline) -> *mut c_void {
     if buf.is_null() || (*buf).magic != OVK_BUF_MAGIC {
+        note_null_map(format_args!(
+            "nvnBufferMap buf={buf:p} magic=0x{:x}",
+            if buf.is_null() { 0 } else { (*buf).magic as u64 }
+        ));
         return null_mut();
     }
     let addr = (*buf).gpu_address();
     let mut avail = 0usize;
     let p = ovk_cpu_ptr_range(addr, &mut avail);
+    if p.is_null() {
+        note_null_map(format_args!("nvnBufferMap buf={buf:p} gpu=0x{addr:x} size=0x{:x}", (*buf).size()));
+    }
     p as *mut c_void
 }
 

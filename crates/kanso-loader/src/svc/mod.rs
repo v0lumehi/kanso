@@ -41,6 +41,8 @@ static TOLD_HEAP_MAX: AtomicU64 = AtomicU64::new(0);
 pub(crate) static GAME_HEAP_NOW: AtomicU64 = AtomicU64::new(0);
 pub(crate) static GAME_PHYS_MAPPED: AtomicU64 = AtomicU64::new(0);
 
+static UNMAP_LOGS: AtomicU32 = AtomicU32::new(0);
+
 /// Kernel result `LimitReached`: the process has no memory left for the call.
 const KERNEL_LIMIT_REACHED: u32 = 0x10801;
 
@@ -761,7 +763,9 @@ unsafe fn dispatch_arms(r: *mut u64, n: u32, is_switch2: bool, verbose_on: bool)
                 ));
             }
             let idx = MAP_LOGS.fetch_add(1, Ordering::Relaxed);
-            if rc != 0 || idx < 8 {
+            // Unmaps are few; each can end memory a finalizer or the GPU still uses (run 2026-12-09-ssbu05).
+            let unmap_logged = !is_map && UNMAP_LOGS.fetch_add(1, Ordering::Relaxed) < 64;
+            if rc != 0 || idx < 8 || unmap_logged {
                 let tag = if is_map { c"MapPhysicalMemory" } else { c"UnmapPhysicalMemory" };
                 kanso_shims_log(
                     c"[svc] %s(addr=0x%llx size=0x%llx) -> 0x%x".as_ptr(),

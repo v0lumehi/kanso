@@ -6,6 +6,7 @@ pub mod coverage;
 mod coverage_report;
 pub mod device;
 pub mod dispatch;
+pub mod fin_trace;
 pub mod lookup;
 pub mod tex;
 
@@ -124,7 +125,7 @@ pub unsafe extern "C" fn kanso_ouncevk_get_proc_address(_device: *mut c_void, na
         let g = PROC_TABLE.lock();
         if let Some(ref map) = *g {
             if let Some(&addr) = map.get(ns) {
-                return addr as *mut c_void;
+                return fin_trace::proc_for(ns, addr) as *mut c_void;
             }
         }
     }

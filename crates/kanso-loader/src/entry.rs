@@ -943,6 +943,10 @@ unsafe fn run_main(argc: c_int, argv: *const *const c_char) -> c_int {
     if no_audio {
         log_rust(format_args!("[debug] no_audio: audio services are refused"));
     }
+    if crate::nso_loader::file_exists_non_dir("sdmc:/kanso/nvn_fin_trace") {
+        crate::ovk_nvn::fin_trace::ON.store(true, core::sync::atomic::Ordering::Release);
+        log_rust(format_args!("[debug] nvn_fin_trace: the first NVN finalizer calls are logged"));
+    }
     let gpu_sync = crate::nso_loader::file_exists_non_dir("sdmc:/kanso/gpu_sync");
     crate::ovk_vk::core::GPU_SYNC.store(gpu_sync, core::sync::atomic::Ordering::Release);
     if gpu_sync {
