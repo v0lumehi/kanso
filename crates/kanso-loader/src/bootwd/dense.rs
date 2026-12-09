@@ -10,8 +10,10 @@
 //! for each thread that moved to `sdmc:/kanso/wd_dense.log`, flushed to the card while the threads are still
 //! stopped, and lets them run for a very short slice. The last lines of that file are then at most one slice
 //! before the end of the process, for the thread that faulted too (Super Mario Bros. Wonder: the main thread was
-//! in plain code when the process ended, run 2026-12-09-smbw5). A thread stopped in the host runtime runs again
-//! before the write (see [`run`]).
+//! in plain code when the process ended, run 2026-12-09-smbw5). The file is written on an fs session of its own
+//! ([`super::rawfile`]), so a thread stopped in the host runtime stays stopped during the write too. Only when
+//! that file cannot be made does the host's `write` take its place, and such a thread runs again before the
+//! write (see [`run`]).
 //!
 //! The first line of the switch file can be a text (three characters or more): the phase then starts at the
 //! first line of `loader.log` that has this text, for a game that ends late in its start.
@@ -206,6 +208,35 @@ unsafe fn resume(stopped: &[bool; MAX_THREADS], n: usize, pick: impl Fn(usize) -
     }
 }
 
+/// Where the samples go: the file's own fs session, or the host's `write` when that session cannot be made.
+enum Sink {
+    Own(super::rawfile::RawFile),
+    Host(i32),
+}
+
+impl Sink {
+    unsafe fn put(&mut self, bytes: &[u8]) {
+        match self {
+            Sink::Own(f) => {
+                let _ = f.write(bytes);
+            }
+            Sink::Host(fd) => {
+                let _ = write(*fd, bytes.as_ptr().cast(), bytes.len());
+                let _ = fsync(*fd);
+            }
+        }
+    }
+
+    unsafe fn close(self) {
+        match self {
+            Sink::Own(f) => f.close(),
+            Sink::Host(fd) => {
+                close(fd);
+            }
+        }
+    }
+}
+
 /// Runs the dense phase on all game threads (`main` is the game's main thread).
 ///
 /// Each step stops the thread, reads its position and lets it run for one slice. A line is written to the card
@@ -218,17 +249,31 @@ unsafe fn resume(stopped: &[bool; MAX_THREADS], n: usize, pick: impl Fn(usize) -
 /// Call from the watchdog thread only, with the handle of the game's main thread.
 pub unsafe fn run(main: u32) {
     DONE.store(true, Ordering::Release);
-    let fd = open(c"sdmc:/kanso/wd_dense.log".as_ptr(), O_WRONLY | O_CREAT | O_TRUNC, 0o644u32);
-    if fd < 0 {
-        log_rust(format_args!("[boot-wd] dense: cannot open the sample file"));
-        return;
-    }
+    let mut sink = match super::rawfile::RawFile::create(c"/kanso/wd_dense.log") {
+        Ok(f) => {
+            log_rust(format_args!(
+                "[boot-wd] dense: samples go through an fs session of their own; every thread stays stopped while they are written"
+            ));
+            Sink::Own(f)
+        }
+        Err(why) => {
+            let fd = open(c"sdmc:/kanso/wd_dense.log".as_ptr(), O_WRONLY | O_CREAT | O_TRUNC, 0o644u32);
+            if fd < 0 {
+                log_rust(format_args!("[boot-wd] dense: cannot open the sample file ({why})"));
+                return;
+            }
+            log_rust(format_args!(
+                "[boot-wd] dense: no fs session of its own ({why}); a thread in the host runtime runs during each write"
+            ));
+            Sink::Host(fd)
+        }
+    };
+    let holds_all = matches!(sink, Sink::Own(_));
     let pending = &mut *core::ptr::addr_of_mut!(PENDING);
     pending.clear();
-    let flush = |p: &mut StackBuf<65536>| {
+    let mut flush = |p: &mut StackBuf<65536>| {
         if p.len > 0 {
-            let _ = write(fd, p.buf.as_ptr().cast(), p.len);
-            let _ = fsync(fd);
+            sink.put(&p.buf[..p.len]);
             p.clear();
         }
     };
@@ -305,14 +350,16 @@ pub unsafe fn run(main: u32) {
             pending.push_bytes(line.as_bytes());
             written += 1;
         }
-        // A thread stopped in the host runtime can hold a lock that the write needs: those run again first.
-        // The others stay stopped until the samples are on the card, so the file has every thread's position up
-        // to the last slice before the end, also when the whole system goes down.
+        // With the host's `write`, a thread stopped in the host runtime can hold a lock that the write needs:
+        // those run again first. The others stay stopped until the samples are on the card, so the file has every
+        // thread's position up to the last slice before the end, also when the whole system goes down. With the
+        // file's own session nothing of the host is needed, and every thread stays stopped.
         let safe = |i: usize| {
-            have[i] && {
-                let c = ctxs[i].assume_init_ref();
-                (c.pc >= lo && c.pc < hi) || (c.pc >= llo && c.pc < lhi)
-            }
+            holds_all
+                || have[i] && {
+                    let c = ctxs[i].assume_init_ref();
+                    (c.pc >= lo && c.pc < hi) || (c.pc >= llo && c.pc < lhi)
+                }
         };
         resume(&stopped, n, |i| !safe(i));
         flush(pending);
@@ -321,7 +368,8 @@ pub unsafe fn run(main: u32) {
     }
     let _ = writeln!(pending, "end: {written} lines in {steps} steps, lowest sp=0x{min_sp:x}");
     flush(pending);
-    close(fd);
+    drop(flush);
+    sink.close();
     log_rust(format_args!("[boot-wd] dense: done, {written} lines in {steps} steps, lowest sp=0x{min_sp:x}"));
 }
 

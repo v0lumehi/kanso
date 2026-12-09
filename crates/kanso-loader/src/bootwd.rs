@@ -14,6 +14,7 @@
 //! `module+offset`. It stops at the first frame or after `MAX_TICKS`.
 
 pub mod dense;
+pub mod rawfile;
 
 use core::ffi::c_void;
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
