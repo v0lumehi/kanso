@@ -2,9 +2,8 @@ mod e2e_common;
 
 use e2e_common::{
     audit_loader_objdump_svc_calls, audit_switch_and_loader_staticlibs, collect_non_test_rust,
-    ensure_switch2_nro_built_fresh, parse_and_validate_nro, parse_cargo_test_passed_count,
-    read_crate_layer_and_deps, read_str, repo_root, run_cmd, skip_docker, strip_toml_comments,
-    verify_runtime_guards,
+    ensure_switch2_nro_built_fresh, parse_and_validate_nro, parse_cargo_test_passed_count, read_crate_layer_and_deps,
+    read_str, repo_root, run_cmd, skip_docker, strip_toml_comments, verify_runtime_guards,
 };
 use std::collections::BTreeMap;
 use std::fs;
@@ -85,7 +84,17 @@ fn tier3_always_on_objdump_svc_scanner_self_tests() {
     assert!(err.contains("snprintf") && err.contains("svc_log_large_map_bt"), "got: {err}");
 
     // Uninlined Rust allocator & forbidden newlib calls directly or 2 hops away
-    for bad in ["__rust_alloc", "__rust_alloc_zeroed", "__rust_realloc", "__rust_dealloc", "malloc", "calloc", "vsnprintf", "fopen", "printf"] {
+    for bad in [
+        "__rust_alloc",
+        "__rust_alloc_zeroed",
+        "__rust_realloc",
+        "__rust_dealloc",
+        "malloc",
+        "calloc",
+        "vsnprintf",
+        "fopen",
+        "printf",
+    ] {
         let two_hop = format!(
             "0000000000000000 <kanso_svc_dispatch>:\n\
              \t0: R_AARCH64_CALL26 .text._RNv4hop1\n\
@@ -360,24 +369,27 @@ fn tier3_pairwise_workspace_dependency_wiring() {
     let members = extract_toml_array(&root_toml, "members");
     let default_members = extract_toml_array(&root_toml, "default-members");
     let all_13 = [
-        "crates/kanso-abi", "crates/kanso-core", "crates/kanso-gl", "crates/kanso-loader",
-        "crates/kanso-mtp", "crates/kanso-nvn", "crates/kanso-svc", "crates/kanso-switch",
-        "crates/kanso-preview", "crates/kanso-titles", "crates/kanso-unpack", "crates/kanso-vk",
+        "crates/kanso-abi",
+        "crates/kanso-core",
+        "crates/kanso-gl",
+        "crates/kanso-loader",
+        "crates/kanso-mtp",
+        "crates/kanso-nvn",
+        "crates/kanso-svc",
+        "crates/kanso-switch",
+        "crates/kanso-preview",
+        "crates/kanso-titles",
+        "crates/kanso-unpack",
+        "crates/kanso-vk",
         "crates/xtask",
     ];
     for member in all_13 {
         let quoted = format!("\"{member}\"");
         assert!(members.contains(&quoted), "root Cargo.toml members missing `{member}`");
         if member == "crates/kanso-switch" {
-            assert!(
-                !default_members.contains(&quoted),
-                "root Cargo.toml default-members must exclude `{member}`"
-            );
+            assert!(!default_members.contains(&quoted), "root Cargo.toml default-members must exclude `{member}`");
         } else {
-            assert!(
-                default_members.contains(&quoted),
-                "root Cargo.toml default-members missing `{member}`"
-            );
+            assert!(default_members.contains(&quoted), "root Cargo.toml default-members missing `{member}`");
         }
     }
 }
@@ -397,10 +409,8 @@ fn tier3_nro_binary_and_runtime_guard_crosscheck() {
     ensure_switch2_nro_built_fresh(&root);
 
     if !skip_docker() || root.join("build/kanso.nro").is_file() {
-        let sw_nro = parse_and_validate_nro(
-            &fs::read(root.join("build/kanso.nro")).expect("read build/kanso.nro"),
-        )
-        .expect("validate build/kanso.nro");
+        let sw_nro = parse_and_validate_nro(&fs::read(root.join("build/kanso.nro")).expect("read build/kanso.nro"))
+            .expect("validate build/kanso.nro");
         assert_eq!(&sw_nro.tag, b"HOMEBREW");
         assert_ne!(sw_nro.mod0_off, 0, "kanso.nro missing MOD0");
         assert_eq!(sw_nro.nacp_size, 0x4000, "kanso.nro NACP size");
@@ -428,14 +438,37 @@ fn tier3_nro_binary_and_runtime_guard_crosscheck() {
     // Pairwise runtime <-> domain <-> FFI integration & Octopath UE 4.18 parity checks (non-test production code)
     let ld_prod = collect_non_test_rust(&root.join("crates/kanso-loader/src"));
     for tok in [
-        "global_asm!", "kanso_svc_entry", "kanso_svc_stubs", "kanso_call_on_big_stack",
-        "kanso_own_stacks", "kanso_nvk_stack", "svc_log_large_map_bt",
-        "kanso_titles::resolve_profile", "kanso_vk::shaders::",
-        "with_global_vspace", "tex_view_offset", "tex_calc_layout", "fill_state_procs",
-        "FixedSessionTable", "StoodTable", "PreselectedState", "ModuleRegistry", "SvcWatchdogCounters",
-        "NvnBufferInline", "OVK_BUF_MAGIC", "select_3d_rt_view_type", "plan_3d_slice_draws",
-        "VkImageViewUsageCreateInfo", "vk_storage_ok", "VK_SHADER_STAGE_COMPUTE_BIT", "vkCmdDispatch",
-        "compute_viewport", "compute_front_face", "align_cmd_block_4_to_8", "g_ovk_abort_ctx", "fn abort(",
+        "global_asm!",
+        "kanso_svc_entry",
+        "kanso_svc_stubs",
+        "kanso_call_on_big_stack",
+        "kanso_own_stacks",
+        "kanso_nvk_stack",
+        "svc_log_large_map_bt",
+        "kanso_titles::resolve_profile",
+        "kanso_vk::shaders::",
+        "with_global_vspace",
+        "tex_view_offset",
+        "tex_calc_layout",
+        "fill_state_procs",
+        "FixedSessionTable",
+        "StoodTable",
+        "PreselectedState",
+        "ModuleRegistry",
+        "SvcWatchdogCounters",
+        "NvnBufferInline",
+        "OVK_BUF_MAGIC",
+        "select_3d_rt_view_type",
+        "plan_3d_slice_draws",
+        "VkImageViewUsageCreateInfo",
+        "vk_storage_ok",
+        "VK_SHADER_STAGE_COMPUTE_BIT",
+        "vkCmdDispatch",
+        "compute_viewport",
+        "compute_front_face",
+        "align_cmd_block_4_to_8",
+        "g_ovk_abort_ctx",
+        "fn abort(",
     ] {
         assert!(ld_prod.contains(tok), "kanso-loader prod code missing `{tok}`");
     }
@@ -444,9 +477,20 @@ fn tier3_nro_binary_and_runtime_guard_crosscheck() {
     let sw_prod = collect_non_test_rust(&root.join("crates/kanso-switch/src"))
         + &collect_non_test_rust(&root.join("crates/kanso-usbmtp/src"));
     for tok in [
-        "UnpackFs", "ZstdCodec", "run_unpack", "kanso_unpack",
-        "MtpFs", "MtpTransport", "MtpResponder", "kanso_mtp",
-        "K_SWITCH2_PLAN", "cmd: 6", "BufKind::Map", "full: true", "super_: true", "probe",
+        "UnpackFs",
+        "ZstdCodec",
+        "run_unpack",
+        "kanso_unpack",
+        "MtpFs",
+        "MtpTransport",
+        "MtpResponder",
+        "kanso_mtp",
+        "K_SWITCH2_PLAN",
+        "cmd: 6",
+        "BufKind::Map",
+        "full: true",
+        "super_: true",
+        "probe",
     ] {
         assert!(sw_prod.contains(tok), "kanso-switch/kanso-usbmtp prod code missing `{tok}`");
     }
@@ -462,13 +506,8 @@ fn tier3_pairwise_host_runtime_cross_crate_tests() {
     let manifest = root.join("Cargo.toml");
     let m_str = manifest.to_str().expect("utf8");
     for pkg in ["kanso-loader", "kanso-switch", "kanso-usbmtp"] {
-        let (code, stdout, stderr) = run_cmd(
-            "cargo",
-            &["test", "--manifest-path", m_str, "--offline", "-p", pkg, "--lib"],
-            &root,
-            &[],
-            &[],
-        );
+        let (code, stdout, stderr) =
+            run_cmd("cargo", &["test", "--manifest-path", m_str, "--offline", "-p", pkg, "--lib"], &root, &[], &[]);
         assert_eq!(code, 0, "cargo test -p {pkg} --lib failed:\n{stdout}\n{stderr}");
         let passed = parse_cargo_test_passed_count(&stdout);
         assert!(passed > 0, "expected > 0 passed tests for {pkg}, got 0:\n{stdout}");

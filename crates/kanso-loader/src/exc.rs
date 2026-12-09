@@ -23,9 +23,7 @@
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use crate::ffi_switch::{close, fsync, open, write, O_CREAT, O_TRUNC, O_WRONLY};
-use crate::ffi_switch::{
-    svcExitProcess, svcQueryMemory, svcSleepThread, MemoryInfo, ThreadExceptionDump,
-};
+use crate::ffi_switch::{svcExitProcess, svcQueryMemory, svcSleepThread, MemoryInfo, ThreadExceptionDump};
 use crate::shims::core::kanso_shims_force_restore_tls;
 use crate::svc::format_backtrace;
 
@@ -223,7 +221,7 @@ pub fn hook_check() -> Option<(u64, bool)> {
     #[cfg(all(target_arch = "aarch64", target_os = "none"))]
     unsafe {
         let v = core::ptr::read_volatile(slot as *const u64);
-        Some((v, v == kanso_exc_entry as usize as u64))
+        Some((v, v == kanso_exc_entry as *const () as usize as u64))
     }
     #[cfg(not(all(target_arch = "aarch64", target_os = "none")))]
     {
@@ -324,7 +322,7 @@ pub unsafe fn install() -> Option<u64> {
     {
         let p = slot as *mut u64;
         HOOK_PREV.store(core::ptr::read_volatile(p), Ordering::Relaxed);
-        core::ptr::write_volatile(p, kanso_exc_entry as usize as u64);
+        core::ptr::write_volatile(p, kanso_exc_entry as *const () as usize as u64);
         HOOK_SLOT.store(slot, Ordering::Relaxed);
         if crate::nso_loader::file_exists_non_dir("sdmc:/kanso/exc_hold") {
             kanso_exc_hold.store(1, Ordering::Release);
@@ -391,30 +389,21 @@ pub unsafe extern "C" fn kanso_exc_report(d: *mut ThreadExceptionDump) -> ! {
     for (i, r) in d.cpu_gprs.chunks(4).enumerate() {
         let mut line = crate::prof::StackBuf::<160>::new();
         for (j, v) in r.iter().enumerate() {
-            let _ =
-                core::fmt::Write::write_fmt(&mut line, format_args!(" x{}=0x{:x}", i * 4 + j, v));
+            let _ = core::fmt::Write::write_fmt(&mut line, format_args!(" x{}=0x{:x}", i * 4 + j, v));
         }
-        clog(format_args!(
-            "CRASH{}",
-            core::str::from_utf8(line.as_bytes()).unwrap_or("")
-        ));
+        clog(format_args!("CRASH{}", core::str::from_utf8(line.as_bytes()).unwrap_or("")));
     }
     clog(format_args!("CRASH fp=0x{:x}", d.fp));
     let mut bt = [0u8; 768];
     format_backtrace(&[d.pc, d.lr], d.fp, &mut bt);
     let n = bt.iter().position(|&x| x == 0).unwrap_or(0);
-    clog(format_args!(
-        "CRASH bt=[{}]",
-        core::str::from_utf8(&bt[..n]).unwrap_or("?")
-    ));
+    clog(format_args!("CRASH bt=[{}]", core::str::from_utf8(&bt[..n]).unwrap_or("?")));
     crate::svc::last_svc::report(&mut clog);
     crate::bootwd::log_all_threads("CRASH-thr", &mut clog);
     set_stage(7);
     // Test mode never parks: the exit below ends the test and restarts the program.
     if KEEP_ALIVE.load(Ordering::Acquire) && !crate::autotest::active() {
-        clog(format_args!(
-            "CRASH: debug mode, faulting thread parked; process kept alive"
-        ));
+        clog(format_args!("CRASH: debug mode, faulting thread parked; process kept alive"));
         if fd >= 0 {
             close(fd);
         }

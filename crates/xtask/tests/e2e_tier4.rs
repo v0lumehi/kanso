@@ -1,11 +1,10 @@
 mod e2e_common;
 
 use e2e_common::{
-    audit_switch_and_loader_staticlibs, collect_non_test_rust, compile_xtask_binary,
-    copy_dir_recursive, docker_run, ensure_switch2_nro_built_fresh, has_host_aarch64_target,
-    parse_and_validate_nro, parse_cargo_test_passed_count, read_str, rel_path, repo_root, run_cmd,
-    run_companion_tests, skip_docker, verify_runtime_guards, walk_files, xtask_bin_real,
-    TempDirGuard, TempWorkspace,
+    audit_switch_and_loader_staticlibs, collect_non_test_rust, compile_xtask_binary, copy_dir_recursive, docker_run,
+    ensure_switch2_nro_built_fresh, has_host_aarch64_target, parse_and_validate_nro, parse_cargo_test_passed_count,
+    read_str, rel_path, repo_root, run_cmd, run_companion_tests, skip_docker, verify_runtime_guards, walk_files,
+    xtask_bin_real, TempDirGuard, TempWorkspace, XTASK_ROOT_ENV,
 };
 use std::collections::BTreeMap;
 use std::env;
@@ -60,27 +59,30 @@ fn tier4_scenario2_full_host_cargo_test_suite() {
     let (code, stdout, stderr) = run_cmd(
         "cargo",
         &["test", "--manifest-path", m_str, "--workspace", "--exclude", "kanso-switch", "--exclude", "xtask"],
-        &root, &[], &[],
+        &root,
+        &[],
+        &[],
     );
     assert_eq!(code, 0, "workspace host cargo test failed:\n{stdout}\n{stderr}");
 
-    let (xcode, x_out, x_err) = run_cmd(
-        "cargo",
-        &["test", "--manifest-path", m_str, "-p", "xtask", "--bins"],
-        &root, &[], &[],
-    );
+    let (xcode, x_out, x_err) =
+        run_cmd("cargo", &["test", "--manifest-path", m_str, "-p", "xtask", "--bins"], &root, &[], &[]);
     assert_eq!(xcode, 0, "xtask unit tests failed:\n{x_out}\n{x_err}");
     assert!(parse_cargo_test_passed_count(&x_out) > 0, "xtask reported 0 passing unit tests:\n{x_out}");
 
     for krate in [
-        "kanso-unpack", "kanso-mtp", "kanso-vk", "kanso-nvn",
-        "kanso-svc", "kanso-titles", "kanso-loader", "kanso-switch", "kanso-usbmtp", "kanso-core",
+        "kanso-unpack",
+        "kanso-mtp",
+        "kanso-vk",
+        "kanso-nvn",
+        "kanso-svc",
+        "kanso-titles",
+        "kanso-loader",
+        "kanso-switch",
+        "kanso-usbmtp",
+        "kanso-core",
     ] {
-        let (kcode, k_out, k_err) = run_cmd(
-            "cargo",
-            &["test", "--manifest-path", m_str, "-p", krate],
-            &root, &[], &[],
-        );
+        let (kcode, k_out, k_err) = run_cmd("cargo", &["test", "--manifest-path", m_str, "-p", krate], &root, &[], &[]);
         assert_eq!(kcode, 0, "{krate} tests failed:\n{k_out}\n{k_err}");
         let passed = parse_cargo_test_passed_count(&k_out);
         assert!(passed > 0, "{krate} reported 0 passing unit tests:\n{k_out}");
@@ -105,15 +107,14 @@ fn tier4_scenario3_companion_and_nxkit_integrity() {
     let (_, rel_diff, _) = run_cmd(
         "git",
         &["-C", root.to_str().expect("utf8"), "diff", "--", ".github/workflows/release.yml"],
-        &root, &[], &[],
+        &root,
+        &[],
+        &[],
     );
     assert!(rel_diff.trim().is_empty(), ".github/workflows/release.yml was modified:\n{rel_diff}");
 
-    let (nx_code, nx_status, nx_err) = run_cmd(
-        "git",
-        &["-C", "/Users/nzaljic/repos/me/nxkit", "status", "--porcelain"],
-        &root, &[], &[],
-    );
+    let (nx_code, nx_status, nx_err) =
+        run_cmd("git", &["-C", "/Users/nzaljic/repos/me/nxkit", "status", "--porcelain"], &root, &[], &[]);
     assert_eq!(nx_code, 0, "git status on nxkit failed: {nx_err}");
 
     let strict_clean = env::var("KANSO_E2E_STRICT_GIT_CLEAN").as_deref() == Ok("1");
@@ -122,7 +123,9 @@ fn tier4_scenario3_companion_and_nxkit_integrity() {
         let (_, comp_status, _) = run_cmd(
             "git",
             &["-C", root.to_str().expect("utf8"), "status", "--porcelain", "--", "companion/"],
-            &root, &[], &[],
+            &root,
+            &[],
+            &[],
         );
         assert!(comp_status.trim().is_empty(), "companion git status not clean:\n{comp_status}");
     } else {
@@ -147,7 +150,9 @@ fn tier4_scenario3_companion_and_nxkit_integrity() {
         let (comp_code, comp_status, comp_err) = run_cmd(
             "git",
             &["-C", root.to_str().expect("utf8"), "status", "--porcelain", "--", "companion/"],
-            &root, &[], &[],
+            &root,
+            &[],
+            &[],
         );
         assert_eq!(comp_code, 0, "git status on companion/ failed: {comp_err}");
         for line in comp_status.lines() {
@@ -162,7 +167,9 @@ fn tier4_scenario3_companion_and_nxkit_integrity() {
             );
         }
         if !nx_status.trim().is_empty() {
-            eprintln!("NOTE: pre-existing dirty nxkit working tree (set KANSO_E2E_STRICT_GIT_CLEAN=1 to fail):\n{nx_status}");
+            eprintln!(
+                "NOTE: pre-existing dirty nxkit working tree (set KANSO_E2E_STRICT_GIT_CLEAN=1 to fail):\n{nx_status}"
+            );
         }
     }
     assert!(
@@ -258,10 +265,12 @@ fn tier4_scenario6_xtask_gen_shaders_consistency() {
     let ws = TempWorkspace::new("gen_shaders");
     fs::copy(root.join("Cargo.toml"), ws.root.join("Cargo.toml")).expect("copy Cargo.toml");
     fs::create_dir_all(ws.root.join("crates/xtask")).expect("mkdir xtask");
-    fs::copy(root.join("crates/xtask/Cargo.toml"), ws.root.join("crates/xtask/Cargo.toml")).expect("copy xtask Cargo.toml");
+    fs::copy(root.join("crates/xtask/Cargo.toml"), ws.root.join("crates/xtask/Cargo.toml"))
+        .expect("copy xtask Cargo.toml");
     copy_dir_recursive(&root.join("crates/xtask/src"), &ws.root.join("crates/xtask/src"), &[]);
     fs::create_dir_all(ws.root.join("crates/kanso-vk")).expect("mkdir kanso-vk");
-    fs::copy(root.join("crates/kanso-vk/Cargo.toml"), ws.root.join("crates/kanso-vk/Cargo.toml")).expect("copy kanso-vk Cargo.toml");
+    fs::copy(root.join("crates/kanso-vk/Cargo.toml"), ws.root.join("crates/kanso-vk/Cargo.toml"))
+        .expect("copy kanso-vk Cargo.toml");
     copy_dir_recursive(&root.join("crates/kanso-vk/shaders"), &ws.root.join("crates/kanso-vk/shaders"), &[]);
     copy_dir_recursive(&vk_src_real, &ws.root.join("crates/kanso-vk/src"), &[]);
 
@@ -273,7 +282,7 @@ fn tier4_scenario6_xtask_gen_shaders_consistency() {
         xtask_iso.to_str().expect("utf8"),
         &["gen-shaders"],
         &ws.root,
-        &[("PATH", &new_path)],
+        &[("PATH", &new_path), (XTASK_ROOT_ENV, ws.root.to_str().expect("utf8"))],
         &["CARGO_MANIFEST_DIR"],
     );
     assert_eq!(code, 0, "isolated xtask gen-shaders failed:\n{stdout}\n{stderr}");
@@ -307,10 +316,19 @@ fn tier4_scenario7_aarch64_unknown_none_clean_check() {
         let (code, stdout, stderr) = run_cmd(
             "cargo",
             &[
-                "check", "--manifest-path", root.join("Cargo.toml").to_str().expect("utf8"),
-                "-p", "kanso-switch", "-p", "kanso-loader", "--target", "aarch64-unknown-none",
+                "check",
+                "--manifest-path",
+                root.join("Cargo.toml").to_str().expect("utf8"),
+                "-p",
+                "kanso-switch",
+                "-p",
+                "kanso-loader",
+                "--target",
+                "aarch64-unknown-none",
             ],
-            &root, &[], &[],
+            &root,
+            &[],
+            &[],
         );
         assert_eq!(code, 0, "host aarch64-unknown-none cargo check failed:\n{stdout}\n{stderr}");
     } else if !skip_docker() {

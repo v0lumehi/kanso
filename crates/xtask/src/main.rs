@@ -3,9 +3,9 @@
 mod cap;
 mod cap_layers;
 mod shaders;
-mod titles;
 mod shim_audit;
 mod title_layers;
+mod titles;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::env;
@@ -87,6 +87,10 @@ fn run_check(root: &Path) -> ExitCode {
 }
 
 fn find_repo_root() -> Option<PathBuf> {
+    // The E2E tests run this binary on a synthetic copy of the repository.
+    if let Some(root) = env::var_os("KANSO_XTASK_ROOT").map(PathBuf::from) {
+        return Some(root);
+    }
     if let Some(root) = option_env!("CARGO_MANIFEST_DIR")
         .map(PathBuf::from)
         .and_then(|p| p.parent()?.parent().map(Path::to_path_buf))
@@ -132,8 +136,7 @@ fn unquote(s: &str) -> Option<String> {
 }
 
 fn parse_crate_manifest(manifest_path: &Path) -> Result<CrateMeta, String> {
-    let text = fs::read_to_string(manifest_path)
-        .map_err(|e| format!("{}: {e}", manifest_path.display()))?;
+    let text = fs::read_to_string(manifest_path).map_err(|e| format!("{}: {e}", manifest_path.display()))?;
     let (mut name, mut layer, mut section) = (None, None, String::new());
     let mut deps = BTreeSet::new();
     for raw in text.lines() {
@@ -143,9 +146,8 @@ fn parse_crate_manifest(manifest_path: &Path) -> Result<CrateMeta, String> {
         }
         if let Some(hdr) = line.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
             section = hdr.trim().to_string();
-            if let Some(sub) = section
-                .strip_prefix("dependencies.")
-                .or_else(|| section.strip_prefix("build-dependencies."))
+            if let Some(sub) =
+                section.strip_prefix("dependencies.").or_else(|| section.strip_prefix("build-dependencies."))
             {
                 if let Some(dep) = sub.split('.').next().map(str::trim).filter(|s| !s.is_empty()) {
                     deps.insert(dep.to_string());
@@ -172,17 +174,8 @@ fn parse_crate_manifest(manifest_path: &Path) -> Result<CrateMeta, String> {
         }
     }
     let dir = manifest_path.parent().map(Path::to_path_buf).unwrap_or_default();
-    let fallback = dir
-        .file_name()
-        .and_then(|s| s.to_str())
-        .unwrap_or("unknown")
-        .to_string();
-    Ok(CrateMeta {
-        name: name.unwrap_or(fallback),
-        layer,
-        deps: deps.into_iter().collect(),
-        dir,
-    })
+    let fallback = dir.file_name().and_then(|s| s.to_str()).unwrap_or("unknown").to_string();
+    Ok(CrateMeta { name: name.unwrap_or(fallback), layer, deps: deps.into_iter().collect(), dir })
 }
 
 fn collect_crates(root: &Path, errors: &mut Vec<String>) -> BTreeMap<String, CrateMeta> {
@@ -215,10 +208,7 @@ fn check_layer_graph(crates: &BTreeMap<String, CrateMeta>, errors: &mut Vec<Stri
             continue;
         };
         if !matches!(layer, "contract" | "domain" | "runtime" | "tooling") {
-            errors.push(format!(
-                "{}: invalid [package.metadata.kanso] layer `{layer}`",
-                meta.dir.display()
-            ));
+            errors.push(format!("{}: invalid [package.metadata.kanso] layer `{layer}`", meta.dir.display()));
             continue;
         }
         for dep in &meta.deps {
@@ -275,18 +265,12 @@ fn walk_files(dir: &Path, skip_dirs: &[&str], out: &mut Vec<PathBuf>, errors: &m
 }
 
 fn rel_str(root: &Path, path: &Path) -> String {
-    path.strip_prefix(root)
-        .unwrap_or(path)
-        .to_string_lossy()
-        .replace('\\', "/")
+    path.strip_prefix(root).unwrap_or(path).to_string_lossy().replace('\\', "/")
 }
 
 fn check_line_limits(root: &Path, crates: &BTreeMap<String, CrateMeta>, errors: &mut Vec<String>) {
     for meta in crates.values() {
-        if !matches!(
-            meta.layer.as_deref(),
-            Some("contract") | Some("domain") | Some("tooling")
-        ) {
+        if !matches!(meta.layer.as_deref(), Some("contract") | Some("domain") | Some("tooling")) {
             continue;
         }
         let src_dir = meta.dir.join("src");
@@ -318,10 +302,7 @@ fn check_no_legacy_sources(root: &Path, errors: &mut Vec<String>) {
                 errors.push(format!("forbidden python file: {}", rel_str(root, &path)));
             }
             Some("c" | "h" | "S" | "s") => {
-                errors.push(format!(
-                    "forbidden C/header/assembly file: {}",
-                    rel_str(root, &path)
-                ));
+                errors.push(format!("forbidden C/header/assembly file: {}", rel_str(root, &path)));
             }
             _ => {}
         }
@@ -393,10 +374,7 @@ fn strip_rust_comments_and_literals(src: &str) -> String {
                 if b[j] == b'\n' {
                     out.push('\n');
                 }
-                if b[j] == b'"'
-                    && b.get(j + 1..j + 1 + hashes)
-                        .is_some_and(|s| s.iter().all(|&c| c == b'#'))
-                {
+                if b[j] == b'"' && b.get(j + 1..j + 1 + hashes).is_some_and(|s| s.iter().all(|&c| c == b'#')) {
                     j += 1 + hashes;
                     break;
                 }
@@ -509,10 +487,7 @@ fn check_rust_file_panics(rel: &str, src: &str, errors: &mut Vec<String>) {
     for (idx, prod) in prod_lines(src).iter().enumerate() {
         for needle in [".unwrap(", ".expect(", "panic!("] {
             if prod.contains(needle) {
-                errors.push(format!(
-                    "{rel}:{}: forbidden `{needle}` in non-test code",
-                    idx + 1
-                ));
+                errors.push(format!("{rel}:{}: forbidden `{needle}` in non-test code", idx + 1));
             }
         }
     }
@@ -550,12 +525,12 @@ mod tests {
 
     #[test]
     fn check_no_legacy_sources_enforces_zero_py_c_h_s_and_allows_objc_shaders() {
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join(format!("../../target/xtask_legacy_test_{}_{}", std::process::id(), nanos));
+        let nanos = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(format!(
+            "../../target/xtask_legacy_test_{}_{}",
+            std::process::id(),
+            nanos
+        ));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(dir.join(".git")).unwrap();
         fs::create_dir_all(dir.join("target/debug")).unwrap();

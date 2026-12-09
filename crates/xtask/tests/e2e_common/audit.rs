@@ -2,8 +2,8 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::Path;
 
 use super::{
-    docker_run, ensure_switch2_nro_built_fresh, ensure_switch2_staticlibs, skip_docker,
-    DOCKER_BUILD_LOCK, NRO_BUILD_ONCE,
+    docker_run, ensure_switch2_nro_built_fresh, ensure_switch2_staticlibs, skip_docker, DOCKER_BUILD_LOCK,
+    NRO_BUILD_ONCE,
 };
 
 pub const FORBIDDEN_SVC_CALLS: &[&str] = &[
@@ -52,10 +52,7 @@ pub fn match_forbidden_svc_target(target: &str) -> Option<&'static str> {
     if let Some(&bad) = FORBIDDEN_SVC_CALLS.iter().find(|&&b| b == target) {
         return Some(bad);
     }
-    FORBIDDEN_RUST_ALLOC_PATTERNS
-        .iter()
-        .copied()
-        .find(|&pat| target.contains(pat))
+    FORBIDDEN_RUST_ALLOC_PATTERNS.iter().copied().find(|&pat| target.contains(pat))
 }
 
 pub fn audit_switch_and_loader_staticlibs(root: &Path) {
@@ -100,11 +97,18 @@ pub fn audit_switch_and_loader_staticlibs(root: &Path) {
         assert!(has_nm_sym(sw_def, sym), "libkanso_switch.a missing `{sym}`");
     }
     for ext in [
-        "eglGetDisplay", "glCreateProgram", "appletMainLoop",
-        "usbDsInitialize", "usbDsEnable", "usbDsSetBinaryObjectStore",
-        "usbDsSetUsbDeviceDescriptor", "usbDsGetServiceSession",
-        "setsysGetSerialNumber", "nsListApplicationRecord",
-        "lrOpenLocationResolver", "fsldrOpenCodeFileSystem",
+        "eglGetDisplay",
+        "glCreateProgram",
+        "appletMainLoop",
+        "usbDsInitialize",
+        "usbDsEnable",
+        "usbDsSetBinaryObjectStore",
+        "usbDsSetUsbDeviceDescriptor",
+        "usbDsGetServiceSession",
+        "setsysGetSerialNumber",
+        "nsListApplicationRecord",
+        "lrOpenLocationResolver",
+        "fsldrOpenCodeFileSystem",
     ] {
         assert!(has_undef_sym(sw_undef, ext), "libkanso_switch.a missing extern `{ext}`");
     }
@@ -114,23 +118,56 @@ pub fn audit_switch_and_loader_staticlibs(root: &Path) {
     );
 
     let ld_required = [
-        "main", "userAppInit", "__libnx_initheap", "__libnx_exception_handler", "diagAbortWithResult",
-        "abort", "g_ovk_abort_ctx", "kanso_own_stacks", "kanso_own_used", "kanso_nvk_stack",
-        "kanso_svc_entry", "kanso_svc_stubs", "kanso_call_on_big_stack", "kanso_svc_dispatch",
-        "kanso_shims_tls_enter", "kanso_shims_tls_exit", "kanso_shims_force_restore_tls",
-        "kanso_ouncevk_init", "kanso_ouncevk_bootstrap_loader", "kanso_ouncevk_shutdown",
-        "kanso_ouncevk_get_proc_address", "kanso_nvn_vspace_alloc_pool", "kanso_nvn_tex_view_offset",
-        "kanso_loader_nso_to_nro0_zstd", "kanso_linker_link_all", "kanso_romfs_open", "kanso_spvpack_lookup",
+        "main",
+        "userAppInit",
+        "__libnx_initheap",
+        "__libnx_exception_handler",
+        "diagAbortWithResult",
+        "abort",
+        "g_ovk_abort_ctx",
+        "kanso_own_stacks",
+        "kanso_own_used",
+        "kanso_nvk_stack",
+        "kanso_svc_entry",
+        "kanso_svc_stubs",
+        "kanso_call_on_big_stack",
+        "kanso_svc_dispatch",
+        "kanso_shims_tls_enter",
+        "kanso_shims_tls_exit",
+        "kanso_shims_force_restore_tls",
+        "kanso_ouncevk_init",
+        "kanso_ouncevk_bootstrap_loader",
+        "kanso_ouncevk_shutdown",
+        "kanso_ouncevk_get_proc_address",
+        "kanso_nvn_vspace_alloc_pool",
+        "kanso_nvn_tex_view_offset",
+        "kanso_loader_nso_to_nro0_zstd",
+        "kanso_linker_link_all",
+        "kanso_romfs_open",
+        "kanso_spvpack_lookup",
     ];
     for sym in ld_required {
         assert!(has_nm_sym(ld_def, sym), "libkanso_loader.a missing `{sym}`");
     }
     for sym in [
-        "kanso_own_stacks", "kanso_own_used", "kanso_nvk_stack", "kanso_svc_entry",
-        "kanso_svc_stubs", "kanso_svc_dispatch", "kanso_call_on_big_stack", "abort",
-        "g_ovk_abort_ctx", "kanso_shims_force_restore_tls", "kanso_ouncevk_bootstrap_loader",
-        "kanso_ouncevk_shutdown", "kanso_nvn_vspace_alloc_pool", "kanso_nvn_tex_view_offset",
-        "kanso_loader_nso_to_nro0_zstd", "kanso_linker_link_all", "kanso_romfs_open", "kanso_spvpack_lookup",
+        "kanso_own_stacks",
+        "kanso_own_used",
+        "kanso_nvk_stack",
+        "kanso_svc_entry",
+        "kanso_svc_stubs",
+        "kanso_svc_dispatch",
+        "kanso_call_on_big_stack",
+        "abort",
+        "g_ovk_abort_ctx",
+        "kanso_shims_force_restore_tls",
+        "kanso_ouncevk_bootstrap_loader",
+        "kanso_ouncevk_shutdown",
+        "kanso_nvn_vspace_alloc_pool",
+        "kanso_nvn_tex_view_offset",
+        "kanso_loader_nso_to_nro0_zstd",
+        "kanso_linker_link_all",
+        "kanso_romfs_open",
+        "kanso_spvpack_lookup",
     ] {
         assert!(has_readelf_global_sym(ld_syms, sym), "libkanso_loader.a readelf missing GLOBAL `{sym}`");
     }
@@ -139,10 +176,20 @@ pub fn audit_switch_and_loader_staticlibs(root: &Path) {
         "libkanso_loader.a readelf missing kanso_nvn::VSpace symbols"
     );
     for ext in [
-        "vkCreateInstance", "vkCreateDevice", "vkCreateGraphicsPipelines", "vkCreateComputePipelines",
-        "vkCmdDispatch", "ZSTD_decompress", "svcQueryMemory", "svcMapPhysicalMemory",
-        "svcCreateThread", "svcSendSyncRequest", "nwindowGetDefault", "auduOpenAudioOutManager",
-        "malloc", "free",
+        "vkCreateInstance",
+        "vkCreateDevice",
+        "vkCreateGraphicsPipelines",
+        "vkCreateComputePipelines",
+        "vkCmdDispatch",
+        "ZSTD_decompress",
+        "svcQueryMemory",
+        "svcMapPhysicalMemory",
+        "svcCreateThread",
+        "svcSendSyncRequest",
+        "nwindowGetDefault",
+        "auduOpenAudioOutManager",
+        "malloc",
+        "free",
     ] {
         assert!(has_undef_sym(ld_undef, ext), "libkanso_loader.a missing extern `{ext}`");
     }
@@ -151,10 +198,19 @@ pub fn audit_switch_and_loader_staticlibs(root: &Path) {
     for sym in ["main", "userAppExit"] {
         assert!(has_nm_sym(sw_elf_def, sym), "kanso.elf missing linked `{sym}`");
     }
-    assert!(root.join("target/switch2-link/kanso-loader.elf").is_file(), "missing target/switch2-link/kanso-loader.elf");
+    assert!(
+        root.join("target/switch2-link/kanso-loader.elf").is_file(),
+        "missing target/switch2-link/kanso-loader.elf"
+    );
     for sym in [
-        "main", "userAppInit", "__libnx_initheap", "__libnx_exception_handler",
-        "diagAbortWithResult", "abort", "kanso_svc_entry", "kanso_ouncevk_get_proc_address",
+        "main",
+        "userAppInit",
+        "__libnx_initheap",
+        "__libnx_exception_handler",
+        "diagAbortWithResult",
+        "abort",
+        "kanso_svc_entry",
+        "kanso_ouncevk_get_proc_address",
     ] {
         assert!(has_nm_sym(ld_elf_def, sym), "kanso-loader.elf missing linked `{sym}`");
     }
@@ -354,7 +410,9 @@ fn extract_call_targets(body: &str, current_fn: &str) -> Vec<String> {
         if let Some((reg, Some(sym))) = pending_reg.take() {
             reg_syms.insert(reg, sym);
         }
-        let Some((mnem, op1, op2)) = parse_insn_mnemonic_and_regs(line) else { continue; };
+        let Some((mnem, op1, op2)) = parse_insn_mnemonic_and_regs(line) else {
+            continue;
+        };
         if matches!(mnem, "bl" | "b" | "cbz" | "cbnz" | "tbz" | "tbnz") || mnem.starts_with("b.") {
             if let Some(norm) = extract_inline_sym(line) {
                 if norm != current_fn {
@@ -406,7 +464,9 @@ fn audit_callgraph_bfs(
         }
     }
     while let Some((fn_name, depth)) = queue.pop_front() {
-        let Some(bodies) = fns.get(&fn_name) else { continue; };
+        let Some(bodies) = fns.get(&fn_name) else {
+            continue;
+        };
         for body in bodies {
             for target in extract_call_targets(body, &fn_name) {
                 if let Some(bad) = match_forbidden_svc_target(&target) {
@@ -415,9 +475,7 @@ fn audit_callgraph_bfs(
                     ));
                 }
                 if forbid_tls_guard && (target == "kanso_shims_tls_enter" || target == "kanso_shims_tls_exit") {
-                    return Err(format!(
-                        "forbidden `{target}` called from `{fn_name}` (callgraph hop {depth})"
-                    ));
+                    return Err(format!("forbidden `{target}` called from `{fn_name}` (callgraph hop {depth})"));
                 }
                 if !is_allowed_svc_callee(&target) && fns.contains_key(&target) && visited.insert(target.clone()) {
                     queue.push_back((target, depth + 1));
@@ -435,17 +493,13 @@ pub fn audit_loader_objdump_svc_calls(ld_objdump: &str) -> Result<(), String> {
     }
     let mut roots = vec!["kanso_svc_dispatch".to_string()];
     if let Some(entry_bodies) = fns.get("kanso_svc_entry") {
-        let calls_dispatch = entry_bodies.iter().any(|b| {
-            extract_call_targets(b, "kanso_svc_entry")
-                .iter()
-                .any(|t| t == "kanso_svc_dispatch")
-        });
+        let calls_dispatch = entry_bodies
+            .iter()
+            .any(|b| extract_call_targets(b, "kanso_svc_entry").iter().any(|t| t == "kanso_svc_dispatch"));
         if !calls_dispatch {
             return Err("kanso_svc_entry does not call kanso_svc_dispatch".into());
         }
-        if fns.contains_key("kanso_svc_stubs")
-            && !entry_bodies.iter().any(|b| b.contains("kanso_svc_stubs"))
-        {
+        if fns.contains_key("kanso_svc_stubs") && !entry_bodies.iter().any(|b| b.contains("kanso_svc_stubs")) {
             return Err("kanso_svc_entry does not reference kanso_svc_stubs".into());
         }
         roots.push("kanso_svc_entry".to_string());

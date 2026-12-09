@@ -31,13 +31,7 @@ pub const MESA_LOG_PATH: &str = "/kanso/mesa.log";
 /// The loader's files of one run (crates/kanso-loader/src/shims/run_logs.rs). They are in [`run_dir`] once the
 /// loader knows the title id, and in `/kanso/` (the `*_PATH` paths above) when the run ended before, or when an
 /// older loader ran. [`root_log_starts_a_run`] tells the two apart.
-pub const RUN_FILE_NAMES: [&str; 5] = [
-    "loader.log",
-    "crash.log",
-    "run.result",
-    "frame.bmp",
-    "mesa.log",
-];
+pub const RUN_FILE_NAMES: [&str; 5] = ["loader.log", "crash.log", "run.result", "frame.bmp", "mesa.log"];
 /// The folder with one folder per title id.
 pub const LOGS_DIR: &str = "/kanso/logs";
 /// Names the title id of the loader's last run (16 hex digits and a newline).
@@ -69,8 +63,7 @@ pub fn locate_run_files(backend: &mut dyn StorageBackend, title_id: Option<u64>)
         let len = size.min(ROOT_HEAD_BYTES as u64) as usize;
         backend.read_range(LOADER_LOG_PATH, 0, len).ok()
     });
-    let root_is_a_run =
-        root_head.is_some_and(|h| root_log_starts_a_run(&String::from_utf8_lossy(&h)));
+    let root_is_a_run = root_head.is_some_and(|h| root_log_starts_a_run(&String::from_utf8_lossy(&h)));
     run_files_dir(root_is_a_run, title_id)
 }
 
@@ -140,11 +133,7 @@ pub fn parse_autolaunch_line(raw: &[u8]) -> Option<AutolaunchTarget> {
     }
     if let Some(rest) = trimmed.strip_prefix("nro:") {
         let target = rest.trim_start_matches([' ', '\t']);
-        if target.is_empty() {
-            None
-        } else {
-            Some(AutolaunchTarget::Nro(String::from(target)))
-        }
+        if target.is_empty() { None } else { Some(AutolaunchTarget::Nro(String::from(target))) }
     } else {
         Some(AutolaunchTarget::GameDir(device_sd_path(trimmed)))
     }
@@ -157,24 +146,18 @@ pub fn autolaunch_line_for(game_dir: &str) -> Result<(String, String), String> {
         return Err(String::from("give a game folder, not an nro: line"));
     }
     if game_dir.contains(['"', '\r', '\n']) {
-        return Err(format!(
-            "the folder name must not hold a quote or a line break: {game_dir:?}"
-        ));
+        return Err(format!("the folder name must not hold a quote or a line break: {game_dir:?}"));
     }
     let dir = normalize_sd_path(game_dir);
     if dir == "/" {
-        return Err(String::from(
-            "give a game folder, for example /games/<name>",
-        ));
+        return Err(String::from("give a game folder, for example /games/<name>"));
     }
     // Quotes keep spaces at the start or end of a name; the menu removes them.
     let line = format!("\"{dir}\"\n");
     let want = AutolaunchTarget::GameDir(device_sd_path(&dir));
     match parse_autolaunch_line(line.as_bytes()) {
         Some(got) if got == want => Ok((line, dir)),
-        got => Err(format!(
-            "the menu would read {line:?} as {got:?}, not as {want:?}"
-        )),
+        got => Err(format!("the menu would read {line:?} as {got:?}, not as {want:?}")),
     }
 }
 
@@ -331,10 +314,7 @@ pub fn parse_missing_nvn(value: &str) -> MissingNvn {
             },
             _ => (entry, None),
         };
-        out.calls.push(MissingNvnCall {
-            name: name.to_string(),
-            calls,
-        });
+        out.calls.push(MissingNvnCall { name: name.to_string(), calls });
     }
     out
 }
@@ -352,10 +332,7 @@ pub fn parse_run_result(text: &str) -> RunResult {
         reason: s("reason"),
         last: s("last"),
         stalled_ms: n("stalled_ms"),
-        missing_nvn: kv
-            .get("missing_nvn")
-            .map(|v| parse_missing_nvn(v))
-            .unwrap_or_default(),
+        missing_nvn: kv.get("missing_nvn").map(|v| parse_missing_nvn(v)).unwrap_or_default(),
     }
 }
 
@@ -381,27 +358,12 @@ pub fn parse_heartbeat(line: &str) -> Option<Heartbeat> {
     let (t, rest) = rest.split_once("ms ")?;
     let t_ms = t.parse::<u64>().ok()?;
     let (head, tail) = rest.split_once(" | ").unwrap_or((rest, ""));
-    let presents = head
-        .split_whitespace()
-        .find_map(|w| w.strip_prefix("presents="))
-        .and_then(|v| v.parse().ok());
-    let activity = tail
-        .split(" | total")
-        .next()
-        .unwrap_or("")
-        .trim()
-        .to_string();
+    let presents = head.split_whitespace().find_map(|w| w.strip_prefix("presents=")).and_then(|v| v.parse().ok());
+    let activity = tail.split(" | total").next().unwrap_or("").trim().to_string();
     // "batch #N running Mms in PHASE: ..."
-    let running_ms = activity
-        .split_once(" running ")
-        .and_then(|(_, r)| r.split_once("ms in "))
-        .and_then(|(ms, _)| ms.parse().ok());
-    Some(Heartbeat {
-        t_ms,
-        presents,
-        activity,
-        running_ms,
-    })
+    let running_ms =
+        activity.split_once(" running ").and_then(|(_, r)| r.split_once("ms in ")).and_then(|(ms, _)| ms.parse().ok());
+    Some(Heartbeat { t_ms, presents, activity, running_ms })
 }
 
 /// What the end of a loader.log says.
@@ -458,11 +420,7 @@ pub fn crash_summary(text: &str) -> Option<String> {
         if head.is_none() && rest.contains(" pc=") && !rest.starts_with('x') {
             // "DataAbort (desc=0x100) esr=0x... far=0x... pc=0x... lr=0x... sp=0x..."
             let kind = rest.split_whitespace().next().unwrap_or("?");
-            let field = |k: &str| {
-                rest.split_whitespace()
-                    .find(|w| w.starts_with(k))
-                    .map(str::to_string)
-            };
+            let field = |k: &str| rest.split_whitespace().find(|w| w.starts_with(k)).map(str::to_string);
             let mut s = kind.to_string();
             for k in ["pc=", "far="] {
                 if let Some(v) = field(k) {
@@ -484,10 +442,7 @@ pub fn crash_summary(text: &str) -> Option<String> {
         (Some(h), Some(f)) => Some(format!("{h} at {f}")),
         (Some(h), None) => Some(h),
         (None, Some(f)) => Some(format!("crash at {f}")),
-        (None, None) => text
-            .lines()
-            .find(|l| !l.trim().is_empty())
-            .map(|l| one_line(l, 160)),
+        (None, None) => text.lines().find(|l| !l.trim().is_empty()).map(|l| one_line(l, 160)),
     }
 }
 
@@ -512,10 +467,7 @@ pub fn one_line(s: &str, max: usize) -> String {
 pub enum Outcome {
     /// The game showed frames and ran the whole time (`status=done`, and new frames came until
     /// the end when the loader says so with `stalled_ms`).
-    Booted {
-        first_frame_ms: Option<u64>,
-        presents: Option<u64>,
-    },
+    Booted { first_frame_ms: Option<u64>, presents: Option<u64> },
     /// The game stopped making progress: no new frame for `for_ms` at the end of the run
     /// (`status=done` with `stalled_ms`), a GPU batch ran for `for_ms`, or the shim lock was held.
     Frozen { at: String, for_ms: Option<u64> },
@@ -586,9 +538,9 @@ pub struct Classification {
 impl Classification {
     pub fn host(outcome: Outcome) -> Self {
         let stopped_at = match &outcome {
-            Outcome::DeviceLost { note }
-            | Outcome::NotStarted { reason: note }
-            | Outcome::Interrupted { note } => Some(note.clone()),
+            Outcome::DeviceLost { note } | Outcome::NotStarted { reason: note } | Outcome::Interrupted { note } => {
+                Some(note.clone())
+            }
             _ => None,
         };
         Self {
@@ -611,18 +563,12 @@ impl Classification {
 /// the status still says `running` or is missing, the logs decide: crash.log, then a `FATAL:`
 /// line, then a GPU batch or shim lock that did not move for `FROZEN_AFTER_MS`, and else the
 /// process died silently.
-pub fn classify(
-    run_result: Option<&str>,
-    loader_log: Option<&str>,
-    crash_log: Option<&str>,
-) -> Classification {
+pub fn classify(run_result: Option<&str>, loader_log: Option<&str>, crash_log: Option<&str>) -> Classification {
     let rr = run_result.map(parse_run_result).unwrap_or_default();
     let log = loader_log.map(read_loader_log).unwrap_or_default();
     let crash = crash_log.and_then(crash_summary);
     let crash_facts = crash_log.map(read_crash_log);
-    let lines = loader_log
-        .map(|l| last_log_lines(l, LAST_LINES))
-        .unwrap_or_default();
+    let lines = loader_log.map(|l| last_log_lines(l, LAST_LINES)).unwrap_or_default();
     let hb = log.last_heartbeat.as_ref();
     let first_frame_ms = rr.first_frame_ms.or(log.first_frame_ms);
     let presents = rr.presents.or(hb.and_then(|h| h.presents));
@@ -631,65 +577,32 @@ pub fn classify(
     let status = rr.status.as_deref();
     let (outcome, stopped_at) = match status {
         Some("done") if rr.stalled_ms.is_some_and(|ms| ms >= FROZEN_AFTER_MS) => {
-            let at = rr
-                .last
-                .clone()
-                .or(rr.reason.clone())
-                .or(hb_activity)
-                .unwrap_or_else(|| String::from("no new frame"));
+            let at =
+                rr.last.clone().or(rr.reason.clone()).or(hb_activity).unwrap_or_else(|| String::from("no new frame"));
             let at = one_line(&at, 200);
-            (
-                Outcome::Frozen {
-                    at: at.clone(),
-                    for_ms: rr.stalled_ms,
-                },
-                Some(at),
-            )
+            (Outcome::Frozen { at: at.clone(), for_ms: rr.stalled_ms }, Some(at))
         }
-        Some("done") => (
-            Outcome::Booted {
-                first_frame_ms,
-                presents,
-            },
-            rr.last.clone(),
-        ),
-        Some("timeout_no_frame") => (
-            Outcome::NoFrame {
-                reason: rr.reason.clone(),
-            },
-            rr.last.clone().or(hb_activity).or(rr.reason.clone()),
-        ),
+        Some("done") => (Outcome::Booted { first_frame_ms, presents }, rr.last.clone()),
+        Some("timeout_no_frame") => {
+            (Outcome::NoFrame { reason: rr.reason.clone() }, rr.last.clone().or(hb_activity).or(rr.reason.clone()))
+        }
         Some("fatal") => {
             let reason = rr
                 .reason
                 .clone()
                 .or(log.fatal.clone())
                 .unwrap_or_else(|| String::from("the loader showed its error screen"));
-            (
-                Outcome::LoaderError {
-                    reason: reason.clone(),
-                },
-                rr.last.clone().or(Some(reason)),
-            )
+            (Outcome::LoaderError { reason: reason.clone() }, rr.last.clone().or(Some(reason)))
         }
         Some("crash") => {
-            let at = crash
-                .clone()
-                .or(rr.reason.clone())
-                .unwrap_or_else(|| String::from("no crash.log"));
+            let at = crash.clone().or(rr.reason.clone()).unwrap_or_else(|| String::from("no crash.log"));
             (Outcome::Crashed { at: at.clone() }, Some(at))
         }
-        Some("exit") => (
-            Outcome::GameExited { presents },
-            rr.reason.clone().or(rr.last.clone()),
-        ),
+        Some("exit") => (Outcome::GameExited { presents }, rr.reason.clone().or(rr.last.clone())),
         _ => {
             let (o, s) = classify_from_logs(&log, crash, rr.last.clone());
-            let source = if status == Some("running") {
-                ResultSource::RunResultStillRunning
-            } else {
-                ResultSource::NoRunResult
-            };
+            let source =
+                if status == Some("running") { ResultSource::RunResultStillRunning } else { ResultSource::NoRunResult };
             return Classification {
                 outcome: o,
                 source,
@@ -715,47 +628,26 @@ pub fn classify(
     }
 }
 
-fn classify_from_logs(
-    log: &LogFacts,
-    crash: Option<String>,
-    rr_last: Option<String>,
-) -> (Outcome, Option<String>) {
+fn classify_from_logs(log: &LogFacts, crash: Option<String>, rr_last: Option<String>) -> (Outcome, Option<String>) {
     if let Some(at) = crash {
         return (Outcome::Crashed { at: at.clone() }, Some(at));
     }
     if let Some(reason) = &log.fatal {
-        return (
-            Outcome::LoaderError {
-                reason: reason.clone(),
-            },
-            Some(reason.clone()),
-        );
+        return (Outcome::LoaderError { reason: reason.clone() }, Some(reason.clone()));
     }
     if let Some(hb) = &log.last_heartbeat
         && let Some(ms) = hb.running_ms
         && ms >= FROZEN_AFTER_MS
     {
         let at = one_line(&hb.activity, 200);
-        return (
-            Outcome::Frozen {
-                at: at.clone(),
-                for_ms: Some(ms),
-            },
-            Some(at),
-        );
+        return (Outcome::Frozen { at: at.clone(), for_ms: Some(ms) }, Some(at));
     }
     // The heartbeat reports the lock from 1 s on; a short hold is no freeze.
     if let Some((owner, secs)) = &log.lock_held_after_last_heartbeat
         && secs.saturating_mul(1000) >= FROZEN_AFTER_MS
     {
         let at = format!("shim lock held by {owner} for {secs}s");
-        return (
-            Outcome::Frozen {
-                at: at.clone(),
-                for_ms: Some(secs.saturating_mul(1000)),
-            },
-            Some(at),
-        );
+        return (Outcome::Frozen { at: at.clone(), for_ms: Some(secs.saturating_mul(1000)) }, Some(at));
     }
     let last_line = log.last_line.as_deref().map(|l| one_line(l, 200));
     // The last heartbeat says more about the place than the last line (often a thread dump line).
@@ -763,18 +655,8 @@ fn classify_from_logs(
         .last_heartbeat
         .as_ref()
         .filter(|hb| !hb.activity.is_empty())
-        .map(|hb| {
-            one_line(
-                &format!("last heartbeat at {} ms: {}", hb.t_ms, hb.activity),
-                200,
-            )
-        });
-    (
-        Outcome::DiedSilently {
-            last_line: last_line.clone(),
-        },
-        rr_last.or(last_hb).or(last_line),
-    )
+        .map(|hb| one_line(&format!("last heartbeat at {} ms: {}", hb.t_ms, hb.activity), 200));
+    (Outcome::DiedSilently { last_line: last_line.clone() }, rr_last.or(last_hb).or(last_line))
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -810,11 +692,7 @@ fn log_cell(lines: &[String]) -> String {
         return String::from("-");
     }
     let from = lines.len().saturating_sub(TABLE_LINES);
-    lines[from..]
-        .iter()
-        .map(|l| md_cell(&one_line(l, 120)))
-        .collect::<Vec<_>>()
-        .join("<br>")
+    lines[from..].iter().map(|l| md_cell(&one_line(l, 120))).collect::<Vec<_>>().join("<br>")
 }
 
 /// The Markdown table: title id, folder name, outcome, time to first frame, presents, where it
@@ -829,10 +707,7 @@ pub fn markdown_table(rows: &[SummaryRow]) -> String {
     for r in rows {
         let c = &r.classification;
         let mut outcome = c.outcome.label().to_string();
-        if let Outcome::Frozen {
-            for_ms: Some(ms), ..
-        } = &c.outcome
-        {
+        if let Outcome::Frozen { for_ms: Some(ms), .. } = &c.outcome {
             outcome.push_str(&format!(" ({})", fmt_ms(Some(*ms))));
         }
         if c.source == ResultSource::RunResultStillRunning {
@@ -845,14 +720,9 @@ pub fn markdown_table(rows: &[SummaryRow]) -> String {
             md_cell(&r.folder),
             md_cell(&outcome),
             fmt_ms(c.first_frame_ms),
-            c.presents
-                .map_or_else(|| String::from("-"), |p| p.to_string()),
+            c.presents.map_or_else(|| String::from("-"), |p| p.to_string()),
             md_cell(c.stopped_at.as_deref().unwrap_or("-")),
-            md_cell(
-                &crash
-                    .and_then(CrashFacts::at_text)
-                    .unwrap_or_else(|| String::from("-"))
-            ),
+            md_cell(&crash.and_then(CrashFacts::at_text).unwrap_or_else(|| String::from("-"))),
             md_cell(crash.and_then(|f| f.last_svc.as_deref()).unwrap_or("-")),
             log_cell(&c.last_log_lines),
             c.missing_nvn.count_text(),
@@ -880,9 +750,7 @@ pub fn crash_section(rows: &[SummaryRow]) -> String {
             c.outcome.label()
         ));
         if let Some(f) = &c.crash {
-            let at = f
-                .at_text()
-                .unwrap_or_else(|| String::from("crash.log has no backtrace"));
+            let at = f.at_text().unwrap_or_else(|| String::from("crash.log has no backtrace"));
             s.push_str(&format!("- crash at: {}\n", one_line(&at, 200)));
             if let Some(caller) = &f.caller {
                 s.push_str(&format!("- called from: {}\n", one_line(caller, 200)));
@@ -952,10 +820,7 @@ fn sleep_unless(stop: &dyn Fn() -> bool, d: Duration) -> bool {
 /// Waits until the Switch 2 serves MTP and returns an open session. A device that is listed on the
 /// bus is not enough: the menu may not serve MTP yet, so a session must open. After three failed
 /// tries in a row the next try may reset the USB device once (as `UsbMtpBackend::open` does).
-pub fn wait_for_device(
-    timeout: Duration,
-    stop: &dyn Fn() -> bool,
-) -> Result<UsbMtpBackend, WaitEnd> {
+pub fn wait_for_device(timeout: Duration, stop: &dyn Fn() -> bool) -> Result<UsbMtpBackend, WaitEnd> {
     let deadline = Instant::now() + timeout;
     let mut fails = 0u32;
     loop {
@@ -999,9 +864,7 @@ pub fn wait_until_gone(timeout: Duration, stop: &dyn Fn() -> bool) -> Result<(),
         if !is_usb_mtp_available() {
             return Ok(());
         }
-        if start.elapsed() >= Duration::from_secs(15)
-            && last_probe.elapsed() >= Duration::from_secs(5)
-        {
+        if start.elapsed() >= Duration::from_secs(15) && last_probe.elapsed() >= Duration::from_secs(5) {
             last_probe = Instant::now();
             match UsbMtpBackend::open_without_reset() {
                 Ok(m) => {
@@ -1066,10 +929,7 @@ pub fn list_titles(mtp: &mut UsbMtpBackend) -> Vec<TitleEntry> {
         };
         if entries.iter().any(|e| e.is_dir && e.name == "exefs") {
             let title_id = read_title_id(mtp, dir);
-            out.push(TitleEntry {
-                title_id,
-                dir: dir.to_string(),
-            });
+            out.push(TitleEntry { title_id, dir: dir.to_string() });
             return;
         }
         if depth >= 3 {
@@ -1154,15 +1014,8 @@ mod tests {
 
     #[test]
     fn autotest_file_text() {
-        let c = AutotestConfig {
-            run_seconds: 20,
-            timeout_seconds: 180,
-            capture: true,
-        };
-        assert_eq!(
-            c.file_text(),
-            "run_seconds=20\ntimeout_seconds=180\ncapture=1\n"
-        );
+        let c = AutotestConfig { run_seconds: 20, timeout_seconds: 180, capture: true };
+        assert_eq!(c.file_text(), "run_seconds=20\ntimeout_seconds=180\ncapture=1\n");
     }
 
     #[test]
@@ -1177,12 +1030,7 @@ mod tests {
         assert_eq!(r.elapsed_ms, Some(29500));
         assert_eq!(r.last.as_deref(), Some("batch #900 done"));
         assert_eq!(r.stalled_ms, None);
-        let names: Vec<&str> = r
-            .missing_nvn
-            .calls
-            .iter()
-            .map(|c| c.name.as_str())
-            .collect();
+        let names: Vec<&str> = r.missing_nvn.calls.iter().map(|c| c.name.as_str()).collect();
         assert_eq!(names, ["nvnFoo", "nvnBar"]);
         assert!(r.missing_nvn.calls.iter().all(|c| c.calls.is_none()));
         // What the loader writes when no frame came.
@@ -1193,25 +1041,13 @@ mod tests {
 
     #[test]
     fn missing_nvn_with_counts_names_only_and_a_rest() {
-        let call = |name: &str, calls| MissingNvnCall {
-            name: name.into(),
-            calls,
-        };
+        let call = |name: &str, calls| MissingNvnCall { name: name.into(), calls };
         // The loader's form: name:calls, then +N for the names that did not fit.
         let m = parse_missing_nvn("nvnTextureGetSparseTileSize:12,nvnQueueFenceSync:3,+5");
-        assert_eq!(
-            m.calls,
-            [
-                call("nvnTextureGetSparseTileSize", Some(12)),
-                call("nvnQueueFenceSync", Some(3))
-            ]
-        );
+        assert_eq!(m.calls, [call("nvnTextureGetSparseTileSize", Some(12)), call("nvnQueueFenceSync", Some(3))]);
         assert_eq!(m.more, 5);
         assert_eq!(m.count_text(), "2+5");
-        assert_eq!(
-            m.list_text(),
-            "nvnTextureGetSparseTileSize (12), nvnQueueFenceSync (3), +5 more"
-        );
+        assert_eq!(m.list_text(), "nvnTextureGetSparseTileSize (12), nvnQueueFenceSync (3), +5 more");
         // The older form (names only), mixed forms, spaces and a "+N more" tail.
         let m = parse_missing_nvn(" nvnFoo , nvnBar:7 ,, +2 more ");
         assert_eq!(m.calls, [call("nvnFoo", None), call("nvnBar", Some(7))]);
@@ -1224,11 +1060,8 @@ mod tests {
         assert!(parse_missing_nvn(" , ").is_empty());
 
         // In the classification, the table and the JSON.
-        let c = classify(
-            Some("status=done\npresents=900\nstalled_ms=0\nmissing_nvn=nvnFoo:12,nvnBar:3,+5\n"),
-            None,
-            None,
-        );
+        let c =
+            classify(Some("status=done\npresents=900\nstalled_ms=0\nmissing_nvn=nvnFoo:12,nvnBar:3,+5\n"), None, None);
         assert!(matches!(c.outcome, Outcome::Booted { .. }));
         assert_eq!(c.missing_nvn.calls.len(), 2);
         let rows = vec![
@@ -1281,23 +1114,11 @@ mod tests {
         assert_eq!((c.first_frame_ms, c.presents), (Some(9012), Some(4)));
         assert_eq!(
             c.stopped_at.as_deref(),
-            Some(
-                "batch #11 running 20100ms in gfxpipe: buf 1/1 cmd 823/1031 DrawElements draws=52"
-            )
+            Some("batch #11 running 20100ms in gfxpipe: buf 1/1 cmd 823/1031 DrawElements draws=52")
         );
         // Without last= the reason says where.
-        let c = classify(
-            Some("status=done\npresents=4\nreason=ran 20 s\nstalled_ms=5000\n"),
-            None,
-            None,
-        );
-        assert_eq!(
-            c.outcome,
-            Outcome::Frozen {
-                at: "ran 20 s".into(),
-                for_ms: Some(5000)
-            }
-        );
+        let c = classify(Some("status=done\npresents=4\nreason=ran 20 s\nstalled_ms=5000\n"), None, None);
+        assert_eq!(c.outcome, Outcome::Frozen { at: "ran 20 s".into(), for_ms: Some(5000) });
         // Under the limit, and without the key (an older loader), done is booted.
         for text in [
             "status=done\npresents=900\nstalled_ms=4999\n",
@@ -1305,29 +1126,15 @@ mod tests {
             "status=done\npresents=900\n",
         ] {
             let c = classify(Some(text), None, None);
-            assert_eq!(
-                c.outcome,
-                Outcome::Booted {
-                    first_frame_ms: None,
-                    presents: Some(900)
-                },
-                "{text:?}"
-            );
+            assert_eq!(c.outcome, Outcome::Booted { first_frame_ms: None, presents: Some(900) }, "{text:?}");
         }
         // No frame at all stays "no frame", however long the stall.
         let c = classify(
-            Some(
-                "status=timeout_no_frame\nfirst_frame_ms=-1\nreason=no frame in 180 s\nstalled_ms=180000\n",
-            ),
+            Some("status=timeout_no_frame\nfirst_frame_ms=-1\nreason=no frame in 180 s\nstalled_ms=180000\n"),
             None,
             None,
         );
-        assert_eq!(
-            c.outcome,
-            Outcome::NoFrame {
-                reason: Some("no frame in 180 s".into())
-            }
-        );
+        assert_eq!(c.outcome, Outcome::NoFrame { reason: Some("no frame in 180 s".into()) });
     }
 
     // The end of a real loader.log: the last heartbeat, then a lock report after 1 s, and the log
@@ -1343,12 +1150,7 @@ mod tests {
         );
         for rr in [None, Some("status=running\ntitle=0100a3501946e000\n")] {
             let c = classify(rr, Some(&log), None);
-            assert_eq!(
-                c.outcome,
-                Outcome::DiedSilently {
-                    last_line: Some(DUMP_LAST.into())
-                }
-            );
+            assert_eq!(c.outcome, Outcome::DiedSilently { last_line: Some(DUMP_LAST.into()) });
             assert_eq!(
                 c.stopped_at.as_deref(),
                 Some(
@@ -1358,16 +1160,11 @@ mod tests {
             assert_eq!(c.presents, Some(4));
         }
         // From the limit on, the lock report alone is a freeze.
-        let log = format!(
-            "{LOG_START}{HB_SHORT_BATCH}\n[hb] shim lock held by 0x1b0e8f3400 for 7s: thread dump\n"
-        );
+        let log = format!("{LOG_START}{HB_SHORT_BATCH}\n[hb] shim lock held by 0x1b0e8f3400 for 7s: thread dump\n");
         let c = classify(None, Some(&log), None);
         assert_eq!(
             c.outcome,
-            Outcome::Frozen {
-                at: "shim lock held by 0x1b0e8f3400 for 7s".into(),
-                for_ms: Some(7000)
-            }
+            Outcome::Frozen { at: "shim lock held by 0x1b0e8f3400 for 7s".into(), for_ms: Some(7000) }
         );
     }
 
@@ -1411,16 +1208,8 @@ mod tests {
         };
         let me = include_str!("testrun.rs");
         let pairs = [
-            (
-                "crates/kanso-switch/src/sys.rs",
-                "parse_autolaunch_line",
-                "parse_autolaunch_line",
-            ),
-            (
-                "crates/kanso-switch/src/fs.rs",
-                "to_sd_path",
-                "device_sd_path",
-            ),
+            ("crates/kanso-switch/src/sys.rs", "parse_autolaunch_line", "parse_autolaunch_line"),
+            ("crates/kanso-switch/src/fs.rs", "to_sd_path", "device_sd_path"),
         ];
         for (file, device_fn, host_fn) in pairs {
             let device = fn_text(&read(file), device_fn)
@@ -1428,8 +1217,11 @@ mod tests {
                 .replace("core::str::", "std::str::")
                 .replace("to_sd_path", "device_sd_path");
             let host = fn_text(me, host_fn).expect("the copy is in this file");
+            // rustfmt breaks lines by their indentation, which differs between the two files.
+            let squeeze = |t: &str| t.chars().filter(|c| !c.is_whitespace()).collect::<String>();
             assert_eq!(
-                host, device,
+                squeeze(&host),
+                squeeze(&device),
                 "{host_fn} in testrun.rs is no longer the same as {device_fn} in {file}: copy the change"
             );
         }
@@ -1441,10 +1233,7 @@ mod tests {
         assert_eq!(h.t_ms, 72578);
         assert_eq!(h.presents, Some(4));
         assert_eq!(h.running_ms, Some(63374));
-        assert_eq!(
-            h.activity,
-            "batch #11 running 63374ms in gfxpipe: buf 1/1 cmd 823/1031 DrawElements draws=52"
-        );
+        assert_eq!(h.activity, "batch #11 running 63374ms in gfxpipe: buf 1/1 cmd 823/1031 DrawElements draws=52");
         let e = parse_heartbeat(HB_EARLY).unwrap();
         assert_eq!((e.presents, e.running_ms), (Some(0), None));
         assert_eq!(e.activity, "batch #0 done");
@@ -1460,24 +1249,14 @@ mod tests {
             Some(&frozen_log()),
             None,
         );
-        assert_eq!(
-            c.outcome,
-            Outcome::Booted {
-                first_frame_ms: Some(9012),
-                presents: Some(1200)
-            }
-        );
+        assert_eq!(c.outcome, Outcome::Booted { first_frame_ms: Some(9012), presents: Some(1200) });
         assert_eq!(c.source, ResultSource::RunResult);
         assert_eq!(c.stopped_at.as_deref(), Some("batch #900 done"));
     }
 
     #[test]
     fn status_running_with_a_stuck_batch_is_frozen() {
-        let c = classify(
-            Some("status=running\ntitle=0100a3501946e000\n"),
-            Some(&frozen_log()),
-            None,
-        );
+        let c = classify(Some("status=running\ntitle=0100a3501946e000\n"), Some(&frozen_log()), None);
         assert_eq!(c.source, ResultSource::RunResultStillRunning);
         assert_eq!(
             c.outcome,
@@ -1499,22 +1278,14 @@ mod tests {
         assert_eq!(c.source, ResultSource::NoRunResult);
         assert_eq!(
             c.outcome,
-            Outcome::Frozen {
-                at: "shim lock held by 0x10d24e3400 for 63s".into(),
-                for_ms: Some(63_000)
-            }
+            Outcome::Frozen { at: "shim lock held by 0x10d24e3400 for 63s".into(), for_ms: Some(63_000) }
         );
     }
 
     #[test]
     fn missing_result_without_signs_died_silently() {
         let c = classify(None, Some(&format!("{LOG_START}{HB_EARLY}\n")), None);
-        assert_eq!(
-            c.outcome,
-            Outcome::DiedSilently {
-                last_line: Some(one_line(HB_EARLY, 200))
-            }
-        );
+        assert_eq!(c.outcome, Outcome::DiedSilently { last_line: Some(one_line(HB_EARLY, 200)) });
         let c = classify(None, None, None);
         assert_eq!(c.outcome, Outcome::DiedSilently { last_line: None });
     }
@@ -1523,17 +1294,9 @@ mod tests {
 
     #[test]
     fn crash_log_summary_and_classification() {
-        assert_eq!(
-            crash_summary(CRASH).as_deref(),
-            Some("DataAbort pc=0x9bb5510 far=0x0 at main+0x510")
-        );
+        assert_eq!(crash_summary(CRASH).as_deref(), Some("DataAbort pc=0x9bb5510 far=0x0 at main+0x510"));
         let c = classify(Some("status=crash\nreason=exception\n"), None, Some(CRASH));
-        assert_eq!(
-            c.outcome,
-            Outcome::Crashed {
-                at: "DataAbort pc=0x9bb5510 far=0x0 at main+0x510".into()
-            }
-        );
+        assert_eq!(c.outcome, Outcome::Crashed { at: "DataAbort pc=0x9bb5510 far=0x0 at main+0x510".into() });
         // The process died before the loader could update run.result.
         let c = classify(Some("status=running\n"), Some(&frozen_log()), Some(CRASH));
         assert!(matches!(c.outcome, Outcome::Crashed { .. }));
@@ -1543,38 +1306,20 @@ mod tests {
     #[test]
     fn fatal_no_frame_and_exit() {
         let c = classify(Some("status=fatal\nreason=main.npdm missing\n"), None, None);
-        assert_eq!(
-            c.outcome,
-            Outcome::LoaderError {
-                reason: "main.npdm missing".into()
-            }
-        );
-        let log =
-            format!("{LOG_START}FATAL: Missing game folder argument — Launch a game from Kanso.\n");
+        assert_eq!(c.outcome, Outcome::LoaderError { reason: "main.npdm missing".into() });
+        let log = format!("{LOG_START}FATAL: Missing game folder argument — Launch a game from Kanso.\n");
         let c = classify(None, Some(&log), None);
         assert_eq!(
             c.outcome,
-            Outcome::LoaderError {
-                reason: "Missing game folder argument — Launch a game from Kanso.".into()
-            }
+            Outcome::LoaderError { reason: "Missing game folder argument — Launch a game from Kanso.".into() }
         );
         let c = classify(
-            Some(
-                "status=timeout_no_frame\nreason=no frame in 180 s\nlast=batch #2 running 170000ms in sync\n",
-            ),
+            Some("status=timeout_no_frame\nreason=no frame in 180 s\nlast=batch #2 running 170000ms in sync\n"),
             None,
             None,
         );
-        assert_eq!(
-            c.outcome,
-            Outcome::NoFrame {
-                reason: Some("no frame in 180 s".into())
-            }
-        );
-        assert_eq!(
-            c.stopped_at.as_deref(),
-            Some("batch #2 running 170000ms in sync")
-        );
+        assert_eq!(c.outcome, Outcome::NoFrame { reason: Some("no frame in 180 s".into()) });
+        assert_eq!(c.stopped_at.as_deref(), Some("batch #2 running 170000ms in sync"));
         let c = classify(Some("status=exit\npresents=33\n"), None, None);
         assert_eq!(c.outcome, Outcome::GameExited { presents: Some(33) });
     }
@@ -1594,9 +1339,7 @@ mod tests {
                 title_id: "0100000000010000".into(),
                 folder: "a|b".into(),
                 device_dir: "/games/a|b".into(),
-                classification: Classification::host(Outcome::DeviceLost {
-                    note: "not back after 270 s".into(),
-                }),
+                classification: Classification::host(Outcome::DeviceLost { note: "not back after 270 s".into() }),
                 wall_ms: 1,
                 files: vec![],
             },
@@ -1613,54 +1356,31 @@ mod tests {
 
     #[test]
     fn run_folder_per_title_and_where_the_files_of_a_run_are() {
-        assert_eq!(
-            run_dir(0x0100_A350_1946_E000),
-            "/kanso/logs/0100a3501946e000"
-        );
-        assert_eq!(
-            parse_last_run("0100A3501946E000\n"),
-            Some(0x0100_A350_1946_E000)
-        );
-        assert_eq!(
-            parse_last_run("0100a3501946e000"),
-            Some(0x0100_A350_1946_E000)
-        );
+        assert_eq!(run_dir(0x0100_A350_1946_E000), "/kanso/logs/0100a3501946e000");
+        assert_eq!(parse_last_run("0100A3501946E000\n"), Some(0x0100_A350_1946_E000));
+        assert_eq!(parse_last_run("0100a3501946e000"), Some(0x0100_A350_1946_E000));
         assert_eq!(parse_last_run("12\n"), None);
         assert_eq!(parse_last_run(""), None);
         // The loader knew the title id: the files are in its run folder.
-        assert_eq!(
-            run_files_dir(false, Some(0x10)),
-            "/kanso/logs/0000000000000010"
-        );
+        assert_eq!(run_files_dir(false, Some(0x10)), "/kanso/logs/0000000000000010");
         // /kanso/loader.log is there: the run ended before the loader knew the title id.
         assert_eq!(run_files_dir(true, Some(0x10)), "/kanso");
         assert_eq!(run_files_dir(false, None), "/kanso");
-        assert!(root_log_starts_a_run(
-            "STAGE_INIT: userAppInit ok\nSTAGE0: main\n"
-        ));
+        assert!(root_log_starts_a_run("STAGE_INIT: userAppInit ok\nSTAGE0: main\n"));
         assert!(root_log_starts_a_run("\nSTAGE0: main argc=4\n"));
-        assert!(!root_log_starts_a_run(
-            "STAGE1: pre-linker\nSTAGE_OVK: init done ok=1\n"
-        ));
+        assert!(!root_log_starts_a_run("STAGE1: pre-linker\nSTAGE_OVK: init done ok=1\n"));
         assert!(!root_log_starts_a_run(""));
     }
 
     #[test]
     fn locate_run_files_reads_last_txt_and_prefers_an_early_log() {
-        let root =
-            std::env::temp_dir().join(format!("kanso_testrun_locate_{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("kanso_testrun_locate_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(root.join("kanso/logs/0100000000001000")).unwrap();
         std::fs::write(root.join("kanso/logs/last.txt"), "0100000000001000\n").unwrap();
         let mut sd = crate::storage::SdCardBackend::open(&root).unwrap();
-        assert_eq!(
-            locate_run_files(&mut sd, None),
-            "/kanso/logs/0100000000001000"
-        );
-        assert_eq!(
-            locate_run_files(&mut sd, Some(0x20)),
-            "/kanso/logs/0000000000000020"
-        );
+        assert_eq!(locate_run_files(&mut sd, None), "/kanso/logs/0100000000001000");
+        assert_eq!(locate_run_files(&mut sd, Some(0x20)), "/kanso/logs/0000000000000020");
         // Run mario28: the loader's later breadcrumbs made /kanso/loader.log again after the move. The run
         // folder still has the run.
         std::fs::write(
@@ -1668,16 +1388,9 @@ mod tests {
             "STAGE1: pre-linker\nSTAGE_OVK: init start\nSTAGE_OVK: init done ok=1\n",
         )
         .unwrap();
-        assert_eq!(
-            locate_run_files(&mut sd, None),
-            "/kanso/logs/0100000000001000"
-        );
+        assert_eq!(locate_run_files(&mut sd, None), "/kanso/logs/0100000000001000");
         // A run that ended before the loader knew the title id starts the file anew.
-        std::fs::write(
-            root.join("kanso/loader.log"),
-            "STAGE_INIT: userAppInit ok\nSTAGE0: main\n",
-        )
-        .unwrap();
+        std::fs::write(root.join("kanso/loader.log"), "STAGE_INIT: userAppInit ok\nSTAGE0: main\n").unwrap();
         assert_eq!(locate_run_files(&mut sd, None), "/kanso");
         std::fs::write(root.join("kanso/loader.log"), "STAGE0: main\n").unwrap();
         assert_eq!(locate_run_files(&mut sd, None), "/kanso");
@@ -1693,10 +1406,7 @@ mod tests {
         assert!(matches!(c.outcome, Outcome::Crashed { .. }));
         let f = c.crash.clone().unwrap();
         assert_eq!(f.at.as_deref(), Some("main+0x510"));
-        assert_eq!(
-            c.last_log_lines.last().map(String::as_str),
-            Some("[svc] first MapMemory (0x4) x0=0x1 x1=0x2")
-        );
+        assert_eq!(c.last_log_lines.last().map(String::as_str), Some("[svc] first MapMemory (0x4) x0=0x1 x1=0x2"));
         assert!(!c.last_log_lines.iter().any(|l| l.starts_with("[hb] 250ms")));
         let rows = vec![SummaryRow {
             title_id: "0100000000001000".into(),
@@ -1708,31 +1418,17 @@ mod tests {
         }];
         let t = markdown_table(&rows);
         let row = t.lines().nth(2).unwrap();
-        assert!(
-            row.contains("| DataAbort at main+0x510 (far=0x8) |"),
-            "{row}"
-        );
-        assert!(
-            row.contains("| MapMemory (0x4) from sdk+0x40, the last SVC of the process |"),
-            "{row}"
-        );
-        assert!(
-            row.contains("STAGE1: pre-linker<br>[svc] first MapMemory"),
-            "{row}"
-        );
-        assert_eq!(
-            row.matches(" | ").count() + 2,
-            t.lines().next().unwrap().matches('|').count()
-        );
+        assert!(row.contains("| DataAbort at main+0x510 (far=0x8) |"), "{row}");
+        assert!(row.contains("| MapMemory (0x4) from sdk+0x40, the last SVC of the process |"), "{row}");
+        assert!(row.contains("STAGE1: pre-linker<br>[svc] first MapMemory"), "{row}");
+        assert_eq!(row.matches(" | ").count() + 2, t.lines().next().unwrap().matches('|').count());
         let sec = crash_section(&rows);
         assert!(sec.starts_with("## Runs that did not boot"));
         assert!(sec.contains("- crash at: DataAbort at main+0x510 (far=0x8)"));
         assert!(sec.contains("- called from: main+0x500"));
         assert!(sec.contains("```text\nSTAGE_INIT: userAppInit ok\n"));
         let json = serde_json::to_string(&rows).unwrap();
-        assert!(json.contains(
-            "\"last_svc\":\"MapMemory (0x4) from sdk+0x40, the last SVC of the process\""
-        ));
+        assert!(json.contains("\"last_svc\":\"MapMemory (0x4) from sdk+0x40, the last SVC of the process\""));
     }
 
     #[test]
@@ -1749,13 +1445,7 @@ mod tests {
             wall_ms: 1,
             files: vec![],
         }];
-        assert!(
-            markdown_table(&rows)
-                .lines()
-                .nth(2)
-                .unwrap()
-                .ends_with("| - | - | - | - |")
-        );
+        assert!(markdown_table(&rows).lines().nth(2).unwrap().ends_with("| - | - | - | - |"));
         assert_eq!(crash_section(&rows), "");
     }
 
@@ -1764,10 +1454,7 @@ mod tests {
         let log = format!("{LOG_START}[svc] refused CreateEvent (0x45)\n");
         let c = classify(Some("status=running\n"), Some(&log), None);
         assert!(matches!(c.outcome, Outcome::DiedSilently { .. }));
-        assert_eq!(
-            c.last_log_lines.last().map(String::as_str),
-            Some("[svc] refused CreateEvent (0x45)")
-        );
+        assert_eq!(c.last_log_lines.last().map(String::as_str), Some("[svc] refused CreateEvent (0x45)"));
         let rows = vec![SummaryRow {
             title_id: "t".into(),
             folder: "f".into(),

@@ -2,9 +2,9 @@ mod e2e_common;
 
 use e2e_common::{
     collect_non_test_rust, compile_xtask_binary, contains_call_at_ident_boundary, count_lines,
-    find_unguarded_newlib_fns, parse_and_validate_nro, read_crate_layer_and_deps, read_str,
-    rel_path, repo_root, run_cmd, strip_rust_comments_and_cfg_test, strip_toml_comments,
-    verify_runtime_guards, walk_files, TempDirGuard, TempWorkspace, FORBIDDEN_NEWLIB_CALLS,
+    find_unguarded_newlib_fns, parse_and_validate_nro, read_crate_layer_and_deps, read_str, rel_path, repo_root,
+    run_cmd, strip_rust_comments_and_cfg_test, strip_toml_comments, verify_runtime_guards, walk_files, TempDirGuard,
+    TempWorkspace, FORBIDDEN_NEWLIB_CALLS, XTASK_ROOT_ENV,
 };
 
 fn n_lines(n: usize) -> String {
@@ -12,7 +12,8 @@ fn n_lines(n: usize) -> String {
 }
 
 fn run_synth_check(xtask_bin: &std::path::Path, ws: &TempWorkspace) -> (i32, String, String) {
-    run_cmd(xtask_bin.to_str().expect("utf8"), &["check"], &ws.root, &[], &[])
+    let root = ws.root.to_str().expect("utf8");
+    run_cmd(xtask_bin.to_str().expect("utf8"), &["check"], &ws.root, &[(XTASK_ROOT_ENV, root)], &[])
 }
 
 fn build_synthetic_nro(nacp_size: u64, mod0_off: u32, aset_magic: &[u8; 4]) -> Vec<u8> {
@@ -368,10 +369,7 @@ fn tier2_always_on_parser_and_tls_guard_scanner_self_tests() {
     let clean_nested = strip_rust_comments_and_cfg_test(nested_fn_src);
     assert_eq!(
         find_unguarded_newlib_fns(&clean_nested),
-        vec![
-            ("debug_cb".to_string(), "printf("),
-            ("outer_unguarded".to_string(), "free("),
-        ]
+        vec![("debug_cb".to_string(), "printf("), ("outer_unguarded".to_string(), "free("),]
     );
 
     // 4. TOML comment stripping ignores commented zstd/libc
@@ -416,10 +414,8 @@ fn tier2_domain_crate_boundaries_and_safety_audit() {
     let root = repo_root();
     verify_runtime_guards(&root);
 
-    let strict_crates = [
-        "kanso-abi", "kanso-unpack", "kanso-mtp", "kanso-vk",
-        "kanso-nvn", "kanso-svc", "kanso-titles", "xtask",
-    ];
+    let strict_crates =
+        ["kanso-abi", "kanso-unpack", "kanso-mtp", "kanso-vk", "kanso-nvn", "kanso-svc", "kanso-titles", "xtask"];
     for krate in strict_crates {
         let crate_dir = root.join("crates").join(krate);
         let (layer, _) = read_crate_layer_and_deps(&crate_dir.join("Cargo.toml"));
@@ -443,7 +439,10 @@ fn tier2_domain_crate_boundaries_and_safety_audit() {
 
     // kanso-unpack & kanso-mtp isolation boundaries (strip TOML # comments first)
     let unpack_toml = strip_toml_comments(&read_str(&root.join("crates/kanso-unpack/Cargo.toml")));
-    assert!(!unpack_toml.contains("zstd") && !unpack_toml.contains("libc"), "kanso-unpack Cargo.toml must not depend on C zstd/libc");
+    assert!(
+        !unpack_toml.contains("zstd") && !unpack_toml.contains("libc"),
+        "kanso-unpack Cargo.toml must not depend on C zstd/libc"
+    );
     let unpack_prod = collect_non_test_rust(&root.join("crates/kanso-unpack/src"));
     for bad in ["std::fs", "ZSTD_decompress", "ZSTD_createDStream"] {
         assert!(!unpack_prod.contains(bad), "kanso-unpack prod contains `{bad}`");
@@ -455,7 +454,9 @@ fn tier2_domain_crate_boundaries_and_safety_audit() {
 
     // SVC / game-thread safety in kanso-loader (normalized rel_path + per-fn TLS guard)
     for p in walk_files(&root.join("crates/kanso-loader/src"), &["tests"]) {
-        if p.extension().and_then(|e| e.to_str()) != Some("rs") { continue; }
+        if p.extension().and_then(|e| e.to_str()) != Some("rs") {
+            continue;
+        }
         let rel = rel_path(&root, &p);
         let raw = read_str(&p);
         let clean = strip_rust_comments_and_cfg_test(&raw);
@@ -473,10 +474,7 @@ fn tier2_domain_crate_boundaries_and_safety_audit() {
                 );
             }
             for bad_alloc in ["alloc::", "Vec::", "String::", "Box::", "format!("] {
-                assert!(
-                    !clean.contains(bad_alloc),
-                    "{rel}: forbidden heap allocation `{bad_alloc}` in SVC path"
-                );
+                assert!(!clean.contains(bad_alloc), "{rel}: forbidden heap allocation `{bad_alloc}` in SVC path");
             }
         }
         let is_nvn_or_ovk = rel.contains("/ovk/")
@@ -488,10 +486,7 @@ fn tier2_domain_crate_boundaries_and_safety_audit() {
             || rel.ends_with("/ffi_nvn.rs");
         if is_nvn_or_ovk {
             let unguarded = find_unguarded_newlib_fns(&clean);
-            assert!(
-                unguarded.is_empty(),
-                "{rel}: unguarded newlib call(s) in NVN/OVK path: {unguarded:?}"
-            );
+            assert!(unguarded.is_empty(), "{rel}: unguarded newlib call(s) in NVN/OVK path: {unguarded:?}");
         }
         if rel.contains("/shims/") || rel.ends_with("/shims.rs") {
             let patched = clean
@@ -501,21 +496,17 @@ fn tier2_domain_crate_boundaries_and_safety_audit() {
                 .into_iter()
                 .filter(|(f, _)| f != "__sys_shutdown_locked_def")
                 .collect();
-            assert!(
-                unguarded.is_empty(),
-                "{rel}: unguarded newlib/shutdown call(s) in shims path: {unguarded:?}"
-            );
+            assert!(unguarded.is_empty(), "{rel}: unguarded newlib/shutdown call(s) in shims path: {unguarded:?}");
         }
     }
     for p in walk_files(&root.join("crates/kanso-svc/src"), &["tests"]) {
-        if p.extension().and_then(|e| e.to_str()) != Some("rs") { continue; }
+        if p.extension().and_then(|e| e.to_str()) != Some("rs") {
+            continue;
+        }
         let rel = rel_path(&root, &p);
         let clean = strip_rust_comments_and_cfg_test(&read_str(&p));
         for &bad in FORBIDDEN_NEWLIB_CALLS {
-            assert!(
-                !contains_call_at_ident_boundary(&clean, bad),
-                "{rel}: forbidden newlib call `{bad}` in kanso-svc"
-            );
+            assert!(!contains_call_at_ident_boundary(&clean, bad), "{rel}: forbidden newlib call `{bad}` in kanso-svc");
         }
     }
 
@@ -524,9 +515,7 @@ fn tier2_domain_crate_boundaries_and_safety_audit() {
         + &collect_non_test_rust(&root.join("crates/kanso-usbmtp/src"));
     assert!(sw_prod.to_ascii_lowercase().contains("0x057e") && sw_prod.to_ascii_lowercase().contains("0x201d"));
     assert!(
-        sw_prod.contains("K_SWITCH2_PLAN")
-            && sw_prod.contains("BufKind::Map")
-            && sw_prod.contains("CmifBufKind::Map"),
+        sw_prod.contains("K_SWITCH2_PLAN") && sw_prod.contains("BufKind::Map") && sw_prod.contains("CmifBufKind::Map"),
         "kanso-switch/kanso-usbmtp prod missing K_SWITCH2_PLAN / BufKind::Map / CmifBufKind::Map"
     );
     assert!(sw_prod.to_ascii_lowercase().contains("probe"));
@@ -537,12 +526,38 @@ fn tier2_domain_crate_boundaries_and_safety_audit() {
         (
             "domain crates",
             vec![
-                "test", "--manifest-path", &m_str,
-                "-p", "kanso-unpack", "-p", "kanso-mtp", "-p", "kanso-vk",
-                "-p", "kanso-nvn", "-p", "kanso-svc", "-p", "kanso-titles",
+                "test",
+                "--manifest-path",
+                &m_str,
+                "-p",
+                "kanso-unpack",
+                "-p",
+                "kanso-mtp",
+                "-p",
+                "kanso-vk",
+                "-p",
+                "kanso-nvn",
+                "-p",
+                "kanso-svc",
+                "-p",
+                "kanso-titles",
             ],
         ),
-        ("kanso-switch/kanso-usbmtp/kanso-loader lib", vec!["test", "--manifest-path", &m_str, "-p", "kanso-switch", "-p", "kanso-usbmtp", "-p", "kanso-loader", "--lib"]),
+        (
+            "kanso-switch/kanso-usbmtp/kanso-loader lib",
+            vec![
+                "test",
+                "--manifest-path",
+                &m_str,
+                "-p",
+                "kanso-switch",
+                "-p",
+                "kanso-usbmtp",
+                "-p",
+                "kanso-loader",
+                "--lib",
+            ],
+        ),
         ("xtask bins", vec!["test", "--manifest-path", &m_str, "-p", "xtask", "--bins"]),
     ] {
         let (code, stdout, stderr) = run_cmd("cargo", &args, &root, &[], &[]);

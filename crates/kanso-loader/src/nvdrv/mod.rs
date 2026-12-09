@@ -29,9 +29,7 @@ use core::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
 use kanso_nvdrv::engine::Timing;
 use kanso_nvdrv::request::Request;
 use kanso_nvdrv::service::NvDrv;
-use kanso_svc::hipc::{
-    read_u32_le, CONTROL_CLONE, CONTROL_CLONE_EX, CONTROL_QUERY_POINTER_BUFFER_SIZE, TLS_MSG_SIZE,
-};
+use kanso_svc::hipc::{read_u32_le, CONTROL_CLONE, CONTROL_CLONE_EX, CONTROL_QUERY_POINTER_BUFFER_SIZE, TLS_MSG_SIZE};
 use kanso_svc::{is_stood_handle, StoodTable, RESULT_SESSION_CLOSED};
 
 use crate::ffi_switch::{arm_get_system_tick, arm_get_system_tick_freq};
@@ -68,8 +66,7 @@ static CMDS_SEEN: AtomicU64 = AtomicU64::new(0);
 static UNPAIRED_LOGGED: AtomicBool = AtomicBool::new(false);
 static BAD_LOGS: AtomicU8 = AtomicU8::new(0);
 
-static SESSIONS: SpinLock<[u32; MAX_SESSIONS]> =
-    SpinLock::new_ranked([0u32; MAX_SESSIONS], "NVDRV_SESSIONS", 39);
+static SESSIONS: SpinLock<[u32; MAX_SESSIONS]> = SpinLock::new_ranked([0u32; MAX_SESSIONS], "NVDRV_SESSIONS", 39);
 
 /// The service and its platform. Only used under [`SERVICE`].
 struct Service {
@@ -85,8 +82,7 @@ struct Service {
 // SAFETY: the service is only reached through the lock, by one thread at a time.
 unsafe impl Send for Service {}
 
-static SERVICE: SpinLock<Service> =
-    SpinLock::new_ranked(
+static SERVICE: SpinLock<Service> = SpinLock::new_ranked(
     Service {
         drv: NvDrv::new(),
         plat: LoaderPlatform::new(),
@@ -114,9 +110,7 @@ pub(crate) fn emulation_on() -> bool {
     };
     MODE.store(if off { 2 } else { 1 }, Ordering::Release);
     if off {
-        log_rust(format_args!(
-            "[nvdrv] emulation off ({OFF_FLAG}): no SDK graphics start, 'nvdrv' is refused"
-        ));
+        log_rust(format_args!("[nvdrv] emulation off ({OFF_FLAG}): no SDK graphics start, 'nvdrv' is refused"));
     }
     !off
 }
@@ -158,7 +152,13 @@ fn remove_session(h: u32) -> bool {
 ///
 /// # Safety
 /// `m` is the TLS message of the calling thread. Shim lock not held.
-pub(crate) unsafe fn open_from_sm(m: &mut [u8; TLS_MSG_SIZE], has_sfci: bool, name: &str, rc: u32, result: u32) -> bool {
+pub(crate) unsafe fn open_from_sm(
+    m: &mut [u8; TLS_MSG_SIZE],
+    has_sfci: bool,
+    name: &str,
+    rc: u32,
+    result: u32,
+) -> bool {
     if !STARTED.swap(true, Ordering::AcqRel) {
         log_rust(format_args!(
             "[nvdrv] service started: the loader answers '{name}' (the system gave rc=0x{rc:x} res=0x{result:x}); off with {OFF_FLAG}"
@@ -370,9 +370,7 @@ fn control(cmd: u32, h: u32, out: &mut [u8]) -> (u32, bool) {
         CONTROL_CLONE | CONTROL_CLONE_EX => {
             let nh = crate::svc::stood::stood_alloc_handle();
             if !add_session(nh) {
-                log_rust_locked(format_args!(
-                    "[nvdrv] clone of 0x{h:x} refused: {MAX_SESSIONS} sessions are open"
-                ));
+                log_rust_locked(format_args!("[nvdrv] clone of 0x{h:x} refused: {MAX_SESSIONS} sessions are open"));
                 return (0, wire::encode_plain(out, RESULT_UNKNOWN_COMMAND, &[], &[]).is_some());
             }
             log_rust_locked(format_args!("[nvdrv] session 0x{nh:x} opened (clone of 0x{h:x})"));
@@ -448,6 +446,7 @@ unsafe fn on_service_stack(job: &mut Job) {
 }
 
 /// The deepest use of the stack of the service that was logged, in bytes.
+#[cfg(all(target_arch = "aarch64", target_os = "none"))]
 static STACK_LOGGED: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
 
 /// The bytes of a stack of `stack.len()` bytes that a call used: the stack grows down from its end and starts
@@ -473,7 +472,11 @@ unsafe fn log_stack_depth() {
             "[nvdrv] the stack of the service was used {} KiB deep of {} KiB{}",
             used >> 10,
             STACK_SIZE >> 10,
-            if used >= STACK_SIZE { ": all of it, the calls wrote below it (over the stack of the driver)" } else { "" }
+            if used >= STACK_SIZE {
+                ": all of it, the calls wrote below it (over the stack of the driver)"
+            } else {
+                ""
+            }
         ));
     }
 }
