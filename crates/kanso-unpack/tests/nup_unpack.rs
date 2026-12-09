@@ -446,3 +446,211 @@ fn the_unpack_writes_timing_lines_for_each_step() {
     // The clock went on, so the steps have time.
     assert!(timing.last().is_some_and(|l| !l.contains("read=0.0s")), "{timing:?}");
 }
+
+#[derive(Default)]
+struct IoCounters {
+    nup_reads: usize,
+    nup_seeks: usize,
+    romfs_writes: usize,
+    create_dstream_calls: usize,
+}
+
+struct CountingFs {
+    inner: MemFs,
+    counts: std::sync::Arc<std::sync::Mutex<IoCounters>>,
+}
+
+enum FileKind {
+    Nup,
+    Romfs,
+    Other,
+}
+
+struct CountingFile {
+    inner: common::mem_fs::MemFile,
+    kind: FileKind,
+    counts: std::sync::Arc<std::sync::Mutex<IoCounters>>,
+}
+
+impl kanso_unpack::UnpackFile for CountingFile {
+    fn read(&mut self, buf: &mut [u8]) -> Result<usize, kanso_unpack::UnpackError> {
+        if matches!(self.kind, FileKind::Nup) {
+            self.counts.lock().unwrap().nup_reads += 1;
+        }
+        self.inner.read(buf)
+    }
+    fn write(&mut self, buf: &[u8]) -> Result<usize, kanso_unpack::UnpackError> {
+        if matches!(self.kind, FileKind::Romfs) {
+            self.counts.lock().unwrap().romfs_writes += 1;
+        }
+        self.inner.write(buf)
+    }
+    fn seek(&mut self, pos: u64) -> Result<(), kanso_unpack::UnpackError> {
+        if matches!(self.kind, FileKind::Nup) {
+            self.counts.lock().unwrap().nup_seeks += 1;
+        }
+        self.inner.seek(pos)
+    }
+    fn size(&mut self) -> Result<u64, kanso_unpack::UnpackError> {
+        self.inner.size()
+    }
+    fn flush(&mut self) -> Result<(), kanso_unpack::UnpackError> {
+        self.inner.flush()
+    }
+}
+
+impl kanso_unpack::UnpackFs for CountingFs {
+    type File = CountingFile;
+
+    fn open(&self, path: &str, mode: kanso_unpack::OpenMode) -> Result<Self::File, kanso_unpack::UnpackError> {
+        let kind = if path.ends_with(".nup") {
+            FileKind::Nup
+        } else if path.ends_with("romfs.bin") {
+            FileKind::Romfs
+        } else {
+            FileKind::Other
+        };
+        Ok(CountingFile {
+            inner: self.inner.open(path, mode)?,
+            kind,
+            counts: std::sync::Arc::clone(&self.counts),
+        })
+    }
+    fn exists(&self, path: &str) -> bool {
+        self.inner.exists(path)
+    }
+    fn create_dir_all(&self, path: &str) -> Result<(), kanso_unpack::UnpackError> {
+        self.inner.create_dir_all(path)
+    }
+    fn remove_file(&self, path: &str) -> Result<(), kanso_unpack::UnpackError> {
+        self.inner.remove_file(path)
+    }
+    fn remove_dir_all(&self, path: &str) -> Result<(), kanso_unpack::UnpackError> {
+        self.inner.remove_dir_all(path)
+    }
+    fn read_dir(&self, path: &str) -> Result<Vec<kanso_unpack::DirEntry>, kanso_unpack::UnpackError> {
+        self.inner.read_dir(path)
+    }
+}
+
+struct CountingZstd {
+    counts: std::sync::Arc<std::sync::Mutex<IoCounters>>,
+}
+
+impl kanso_unpack::ZstdCodec for CountingZstd {
+    type Stream = <TestZstdCodec as kanso_unpack::ZstdCodec>::Stream;
+
+    fn decompress_into(&self, src: &[u8], dst: &mut [u8]) -> Result<usize, kanso_unpack::UnpackError> {
+        TestZstdCodec.decompress_into(src, dst)
+    }
+    fn create_dstream(&self) -> Result<Self::Stream, kanso_unpack::UnpackError> {
+        self.counts.lock().unwrap().create_dstream_calls += 1;
+        TestZstdCodec.create_dstream()
+    }
+}
+
+#[test]
+fn unpacks_many_small_and_multimeg_files_with_buffered_io_and_reused_zstd() {
+    let small_count = 210usize;
+    let mut files = vec![
+        file("main", b"main code", true),
+        file("main.npdm", &npdm(PROGRAM_ID), true),
+    ];
+    let mut expected_small: Vec<(String, Vec<u8>)> = Vec::new();
+    for i in 0..small_count {
+        let payload: Vec<u8> = (0..(128 + (i % 7) * 64))
+            .map(|j| ((i * 13 + j) & 0xff) as u8)
+            .collect();
+        let name: &'static str = Box::leak(format!("f_{i:03}.bin").into_boxed_str());
+        let folder = ["DirA", "DirB", "DirC"][i % 3];
+        expected_small.push((format!("{folder}/{name}"), payload.clone()));
+        files.push(File {
+            name,
+            data: payload,
+            zstd: i % 2 == 0,
+            bad_sha: false,
+        });
+    }
+    let big_payload: Vec<u8> = (0..2_621_440u32).map(|i| (i / 4096) as u8).collect();
+    files.push(File {
+        name: "huge.bin",
+        data: big_payload.clone(),
+        zstd: true,
+        bad_sha: false,
+    });
+
+    // Place files in folders in reversed container-offset order to exercise offset sorting.
+    let mut dir_a_kids = Vec::new();
+    let mut dir_b_kids = Vec::new();
+    let mut dir_c_kids = Vec::new();
+    for i in (0..small_count).rev() {
+        let f_idx = 2 + i;
+        match i % 3 {
+            0 => dir_a_kids.push(Child::F(f_idx)),
+            1 => dir_b_kids.push(Child::F(f_idx)),
+            _ => dir_c_kids.push(Child::F(f_idx)),
+        }
+    }
+    let huge_idx = 2 + small_count;
+    let dirs = vec![
+        Dir { name: "", kids: vec![Child::D(1), Child::D(2)] },
+        Dir { name: "exefs", kids: vec![Child::F(0), Child::F(1)] },
+        Dir { name: "romfs", kids: vec![Child::D(5), Child::D(4), Child::D(3), Child::F(huge_idx)] },
+        Dir { name: "DirA", kids: dir_a_kids },
+        Dir { name: "DirB", kids: dir_b_kids },
+        Dir { name: "DirC", kids: dir_c_kids },
+    ];
+    let pkgs = vec![Pkg {
+        tid: PROGRAM_ID,
+        root: 0,
+        exefs: 1,
+        romfs: 2,
+        version: 0,
+        kind: 0,
+        meta: vec![(2, b"nacp".to_vec())],
+    }];
+    let nup = build_nup(&pkgs, &dirs, &files);
+
+    let mem = MemFs::new();
+    mem.write_file("/games/switch2/Totk/game.nup", &nup);
+    let counts = std::sync::Arc::new(std::sync::Mutex::new(IoCounters::default()));
+    let cfs = CountingFs {
+        inner: mem.clone(),
+        counts: std::sync::Arc::clone(&counts),
+    };
+    let czstd = CountingZstd {
+        counts: std::sync::Arc::clone(&counts),
+    };
+    let mut prog = UnpackProgress::default();
+    let r = run_nup_unpack(
+        "/games/switch2/Totk/game.nup",
+        "/games/switch2/Totk [Unpacked]",
+        "",
+        &cfs,
+        &czstd,
+        &mut prog,
+        &CancelToken::new(),
+    );
+    r.expect("NUP unpack must succeed");
+    assert_eq!(prog.state, UnpackState::Done);
+    assert_eq!(prog.bytes_done, prog.bytes_total);
+
+    let c = counts.lock().unwrap();
+    assert_eq!(c.create_dstream_calls, 1, "must reuse a single ZSTD_DStream across all zstd files");
+    assert!(c.romfs_writes <= 6, "expected buffered romfs writes <= 6, got {}", c.romfs_writes);
+    assert!(c.nup_reads <= 6, "expected buffered nup reads <= 6, got {}", c.nup_reads);
+    assert!(c.nup_seeks <= 6, "expected few nup seeks <= 6, got {}", c.nup_seeks);
+
+    let img = mem.read_file("/games/switch2/Totk [Unpacked]/romfs.bin").unwrap();
+    assert_eq!(romfs_lookup_hashed(&img, "huge.bin").unwrap(), big_payload);
+    for (path, expected) in &expected_small {
+        assert_eq!(romfs_lookup_hashed(&img, path).unwrap(), *expected, "mismatch for {path}");
+    }
+    assert_eq!(
+        romfs_list_root(&img),
+        (
+            vec![String::from("DirA"), String::from("DirB"), String::from("DirC")],
+            vec![String::from("huge.bin")]
+        )
+    );
+}

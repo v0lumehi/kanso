@@ -113,6 +113,24 @@ impl RomFsLayout {
 
     /// Lays out `dirs` (index 0 the root) and `files`. Folders are visited depth first, children in the order given.
     pub fn build(dirs: &[TreeDir], files: &[TreeFile]) -> Result<Self, UnpackError> {
+        Self::build_impl::<u8, fn(usize) -> u8>(dirs, files, None)
+    }
+
+    /// Lays out `dirs` and `files` with tree/metadata order preserved, while placing file data ordered stably
+    /// by `data_key(file.source)` (e.g. source container offset for sequential reads).
+    pub fn build_with_data_order<K: Ord, F: FnMut(usize) -> K>(
+        dirs: &[TreeDir],
+        files: &[TreeFile],
+        data_key: F,
+    ) -> Result<Self, UnpackError> {
+        Self::build_impl(dirs, files, Some(data_key))
+    }
+
+    fn build_impl<K: Ord, F: FnMut(usize) -> K>(
+        dirs: &[TreeDir],
+        files: &[TreeFile],
+        data_key: Option<F>,
+    ) -> Result<Self, UnpackError> {
         if dirs.is_empty() {
             return Err(UnpackError::InvalidFormat("RomFS tree has no root".into()));
         }
@@ -160,11 +178,36 @@ impl RomFsLayout {
         }
         let file_meta_len = at;
 
-        // File data placement.
-        let mut placed = Vec::with_capacity(file_order.len());
+        // Precompute O(1) sibling links across all visited folders and files.
+        let mut dir_sibling = vec![EMPTY; dirs.len()];
+        let mut file_sibling = vec![EMPTY; files.len()];
+        for &(d, _) in &order {
+            let dir = &dirs[d];
+            for pair in dir.dirs.windows(2) {
+                if let (Some(&next_off), Some(slot)) =
+                    (dir_off.get(pair[1]), dir_sibling.get_mut(pair[0]))
+                {
+                    *slot = next_off;
+                }
+            }
+            for pair in dir.files.windows(2) {
+                if let (Some(&next_off), Some(slot)) =
+                    (file_off.get(pair[1]), file_sibling.get_mut(pair[0]))
+                {
+                    *slot = next_off;
+                }
+            }
+        }
+
+        // File data placement (optionally ordered by container offset for sequential reads).
+        let mut data_order = file_order.clone();
+        if let Some(mut key_fn) = data_key {
+            data_order.sort_by_key(|&f| key_fn(files[f].source));
+        }
+        let mut placed = Vec::with_capacity(data_order.len());
         let mut data_end = 0u64;
         let mut data_rel = vec![0u64; files.len()];
-        for &f in &file_order {
+        for &f in &data_order {
             let start = align(data_end, FILE_ALIGN);
             data_rel[f] = start;
             placed.push(Placed {
@@ -189,16 +232,7 @@ impl RomFsLayout {
         for &(d, parent) in &order {
             let dir = &dirs[d];
             let o = dir_off[d] as usize;
-            let siblings = &dirs[parent].dirs;
-            let sibling = if d == 0 {
-                EMPTY
-            } else {
-                siblings
-                    .iter()
-                    .position(|&x| x == d)
-                    .and_then(|i| siblings.get(i + 1))
-                    .map_or(EMPTY, |&s| dir_off[s])
-            };
+            let sibling = dir_sibling[d];
             let bucket = path_hash(dir_off[parent], &dir.name) as usize % dir_buckets;
             put32(&mut dir_meta, o, dir_off[parent])?;
             put32(&mut dir_meta, o + 4, sibling)?;
@@ -217,12 +251,7 @@ impl RomFsLayout {
             let file = &files[f];
             let parent = file_parent[f];
             let o = file_off[f] as usize;
-            let siblings = &dirs[parent].files;
-            let sibling = siblings
-                .iter()
-                .position(|&x| x == f)
-                .and_then(|i| siblings.get(i + 1))
-                .map_or(EMPTY, |&s| file_off[s]);
+            let sibling = file_sibling[f];
             let bucket = path_hash(dir_off[parent], &file.name) as usize % file_buckets;
             put32(&mut file_meta, o, dir_off[parent])?;
             put32(&mut file_meta, o + 4, sibling)?;
@@ -308,5 +337,52 @@ mod tests {
         assert_eq!(l.total_size, l.tables_offset + l.tables.len() as u64);
         assert_eq!(u64::from_le_bytes(l.header[0..8].try_into().unwrap()), 0x50);
         assert_eq!(u64::from_le_bytes(l.header[0x48..0x50].try_into().unwrap()), 0x200);
+    }
+
+    #[test]
+    fn builds_with_data_order_and_preserves_500_sibling_chain() {
+        let count = 500usize;
+        let files: Vec<TreeFile> = (0..count)
+            .map(|i| TreeFile {
+                name: alloc::format!("f_{i:03}.bin").into_bytes(),
+                size: ((i % 19) + 1) as u64,
+                source: i,
+            })
+            .collect();
+        let dirs = vec![TreeDir {
+            name: Vec::new(),
+            dirs: Vec::new(),
+            files: (0..count).collect(),
+        }];
+        // Reverse container offsets relative to tree order.
+        let l = RomFsLayout::build_with_data_order(&dirs, &files, |src| count - src).unwrap();
+        let sources: Vec<usize> = l.files.iter().map(|p| p.source).collect();
+        let expected_sources: Vec<usize> = (0..count).rev().collect();
+        assert_eq!(sources, expected_sources);
+
+        // Every placed file offset is 16-byte aligned and monotonic.
+        let mut prev_end = RomFsLayout::DATA_OFFSET;
+        for p in &l.files {
+            assert_eq!(p.offset % 16, 0);
+            assert!(p.offset >= prev_end);
+            prev_end = p.offset + p.size;
+        }
+
+        // Walk the sibling chain in file_meta: must visit all 500 files in original tree order.
+        let dm_len = u64::from_le_bytes(l.header[0x20..0x28].try_into().unwrap()) as usize;
+        let dh_len = u64::from_le_bytes(l.header[0x10..0x18].try_into().unwrap()) as usize;
+        let fh_len = u64::from_le_bytes(l.header[0x30..0x38].try_into().unwrap()) as usize;
+        let dm = &l.tables[dh_len..dh_len + dm_len];
+        let fm = &l.tables[dh_len + dm_len + fh_len..];
+        let mut cur = get32(dm, 12);
+        let mut walked = Vec::new();
+        while cur != EMPTY {
+            let off = cur as usize;
+            let nlen = get32(fm, off + 28) as usize;
+            walked.push(fm[off + FILE_ENTRY..off + FILE_ENTRY + nlen].to_vec());
+            cur = get32(fm, off + 4);
+        }
+        let expected_names: Vec<Vec<u8>> = files.iter().map(|f| f.name.clone()).collect();
+        assert_eq!(walked, expected_names);
     }
 }

@@ -15,6 +15,7 @@ pub mod keystore;
 pub mod nca;
 pub mod ncz;
 pub mod nup;
+mod nup_io;
 mod nup_unpack;
 mod ncz_solid;
 pub mod pfs0;

@@ -11,25 +11,16 @@ use alloc::vec::Vec;
 use crate::error::{CancelToken, ProgressSink, UnpackError, UnpackProgress, UnpackState};
 use crate::keystore::{join_path, make_sd_path};
 use crate::nup::{Nup, NO_DIR, T_ICON, T_NACP};
+use crate::nup_io::{BufIn, BufOut, IO_BUF};
 use crate::romfs_build::{RomFsLayout, TreeDir, TreeFile};
 use crate::sha256::Sha256;
 use crate::traits::{write_all, OpenMode, UnpackFile, UnpackFs, ZstdCodec, ZstdDStream};
 
-const CHUNK: usize = 1024 * 1024;
+const DECOMP_BUF: usize = 1024 * 1024;
 const MAX_DEPTH: usize = 64;
-
-/// State of one unpack: the container, the decompressor, the buffers and the progress.
-struct Job<'a, F: UnpackFs, Z: ZstdCodec, P: ProgressSink> {
-    nup: Nup,
-    src: F::File,
-    zstd: &'a Z,
-    progress: &'a mut P,
-    prog: &'a mut UnpackProgress,
-    cancel: &'a CancelToken,
-    inbuf: Vec<u8>,
-    outbuf: Vec<u8>,
-    t: Timing,
-}
+const PROG_EVERY_BYTES: u64 = 1024 * 1024;
+const PROG_EVERY_FILES: u64 = 64;
+const PROG_EVERY_US: u64 = 100_000;
 
 /// Where the time of an unpack goes, in microseconds of [`ProgressSink::now_us`] (all 0 without a clock).
 #[derive(Default)]
@@ -43,6 +34,26 @@ struct Timing {
     files: u64,
     last_note: u64,
     last_bytes: u64,
+    last_prog_bytes: u64,
+    files_since_prog: u64,
+    last_prog_us: u64,
+}
+
+struct JobState<'a, P: ProgressSink> {
+    progress: &'a mut P,
+    prog: &'a mut UnpackProgress,
+    cancel: &'a CancelToken,
+    t: Timing,
+}
+
+/// State of one unpack: the container, the reused decompressor, the buffers and the progress.
+struct Job<'a, F: UnpackFs, Z: ZstdCodec, P: ProgressSink> {
+    nup: Nup,
+    src: BufIn<F::File>,
+    zstd: &'a Z,
+    dstream: Option<Z::Stream>,
+    outbuf: Vec<u8>,
+    state: JobState<'a, P>,
 }
 
 /// Microseconds as seconds with one decimal, for the timing lines.
@@ -59,20 +70,41 @@ fn mib_per_s(bytes: u64, us: u64) -> String {
 /// The time between two timing lines.
 const NOTE_EVERY_US: u64 = 5_000_000;
 
-impl<F: UnpackFs, Z: ZstdCodec, P: ProgressSink> Job<'_, F, Z, P> {
+impl<P: ProgressSink> JobState<'_, P> {
     fn tick(&mut self, n: u64) -> Result<(), UnpackError> {
         if self.cancel.is_cancelled() {
             return Err(UnpackError::Cancelled);
         }
         self.prog.bytes_done = self.prog.bytes_done.saturating_add(n);
+        let bytes_delta = self.prog.bytes_done.saturating_sub(self.t.last_prog_bytes);
+        if bytes_delta >= PROG_EVERY_BYTES || self.t.files_since_prog >= PROG_EVERY_FILES {
+            let t0 = self.progress.now_us();
+            if t0 == 0
+                || bytes_delta >= PROG_EVERY_BYTES
+                || t0.saturating_sub(self.t.last_prog_us) >= PROG_EVERY_US
+            {
+                self.progress.on_progress(self.prog);
+                let t1 = self.progress.now_us();
+                self.t.progress += t1.saturating_sub(t0);
+                self.t.last_prog_bytes = self.prog.bytes_done;
+                self.t.files_since_prog = 0;
+                self.t.last_prog_us = t1;
+                if t1 != 0 && t1.saturating_sub(self.t.last_note) >= NOTE_EVERY_US {
+                    self.note();
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn flush_progress(&mut self) {
         let t0 = self.progress.now_us();
         self.progress.on_progress(self.prog);
         let t1 = self.progress.now_us();
         self.t.progress += t1.saturating_sub(t0);
-        if t1 != 0 && t1.saturating_sub(self.t.last_note) >= NOTE_EVERY_US {
-            self.note();
-        }
-        Ok(())
+        self.t.last_prog_bytes = self.prog.bytes_done;
+        self.t.files_since_prog = 0;
+        self.t.last_prog_us = t1;
     }
 
     /// One timing line: total rate, rate since the last line, and the time in each step.
@@ -100,33 +132,11 @@ impl<F: UnpackFs, Z: ZstdCodec, P: ProgressSink> Job<'_, F, Z, P> {
         self.t.last_note = now;
         self.t.last_bytes = done;
     }
+}
 
-    fn read_src(&mut self, off: u64, len: usize) -> Result<(), UnpackError> {
-        let t0 = self.progress.now_us();
-        let r = self.read_src_untimed(off, len);
-        self.t.read += self.progress.now_us().saturating_sub(t0);
-        r
-    }
-
-    fn read_src_untimed(&mut self, off: u64, len: usize) -> Result<(), UnpackError> {
-        self.src.seek(off)?;
-        let mut done = 0usize;
-        while done < len {
-            let dst = self
-                .inbuf
-                .get_mut(done..len)
-                .ok_or(UnpackError::Overflow("NUP read buffer"))?;
-            let n = self.src.read(dst)?;
-            if n == 0 {
-                return Err(UnpackError::Io(format!("Unexpected end of the NUP at {}", off + done as u64)));
-            }
-            done += n;
-        }
-        Ok(())
-    }
-
+impl<F: UnpackFs, Z: ZstdCodec, P: ProgressSink> Job<'_, F, Z, P> {
     /// Writes container file `i` to `out` (decompressed), checking its size and SHA-256.
-    fn copy_file<W: UnpackFile>(&mut self, i: usize, out: &mut W) -> Result<(), UnpackError> {
+    fn copy_file<W: UnpackFile>(&mut self, i: usize, out: &mut BufOut<'_, W>) -> Result<(), UnpackError> {
         let f = self
             .nup
             .files
@@ -138,60 +148,79 @@ impl<F: UnpackFs, Z: ZstdCodec, P: ProgressSink> Job<'_, F, Z, P> {
         if f.size > 0 && !f.zstd {
             let mut at = 0u64;
             while at < f.size {
-                let n = usize::try_from((f.size - at).min(CHUNK as u64))
+                let n = usize::try_from((f.size - at).min(IO_BUF as u64))
                     .map_err(|_| UnpackError::Overflow("NUP chunk"))?;
-                self.read_src(f.off + at, n)?;
-                let chunk = self.inbuf.get(..n).ok_or(UnpackError::Overflow("NUP chunk"))?;
-                let t0 = self.progress.now_us();
+                let chunk = self.src.slice_at(
+                    f.off + at,
+                    n,
+                    self.state.progress,
+                    &mut self.state.t.read,
+                )?;
+                let t0 = self.state.progress.now_us();
                 sha.update(chunk);
-                let t1 = self.progress.now_us();
-                write_all(out, chunk)?;
-                let t2 = self.progress.now_us();
-                self.t.sha += t1.saturating_sub(t0);
-                self.t.write += t2.saturating_sub(t1);
+                self.state.t.sha += self.state.progress.now_us().saturating_sub(t0);
+                out.write_slice(chunk, self.state.progress, &mut self.state.t.write)?;
                 at += n as u64;
                 written = at;
-                self.tick(n as u64)?;
+                self.state.tick(n as u64)?;
             }
         } else if f.size > 0 {
-            let t0 = self.progress.now_us();
-            let mut ds = self.zstd.create_dstream()?;
-            ds.reset()?;
-            self.t.zstd += self.progress.now_us().saturating_sub(t0);
+            let t0 = self.state.progress.now_us();
+            if let Some(ds) = self.dstream.as_mut() {
+                ds.reset()?;
+            } else {
+                self.dstream = Some(self.zstd.create_dstream()?);
+            }
+            self.state.t.zstd += self.state.progress.now_us().saturating_sub(t0);
             let mut fed = 0u64;
-            let (mut in_len, mut in_pos) = (0usize, 0usize);
-            loop {
-                if in_pos == in_len && fed < f.stored {
-                    let n = usize::try_from((f.stored - fed).min(CHUNK as u64))
-                        .map_err(|_| UnpackError::Overflow("NUP chunk"))?;
-                    self.read_src(f.off + fed, n)?;
-                    fed += n as u64;
-                    in_len = n;
-                    in_pos = 0;
-                }
-                let mut out_pos = 0usize;
-                let input = self.inbuf.get(..in_len).ok_or(UnpackError::Overflow("NUP chunk"))?;
-                let t0 = self.progress.now_us();
-                let frame_done = ds.decompress_step(input, &mut in_pos, &mut self.outbuf, &mut out_pos)?;
-                self.t.zstd += self.progress.now_us().saturating_sub(t0);
-                let produced = self.outbuf.get(..out_pos).ok_or(UnpackError::Overflow("zstd output"))?;
-                written += out_pos as u64;
-                if written > f.size {
-                    break;
-                }
-                let t0 = self.progress.now_us();
-                sha.update(produced);
-                let t1 = self.progress.now_us();
-                write_all(out, produced)?;
-                let t2 = self.progress.now_us();
-                self.t.sha += t1.saturating_sub(t0);
-                self.t.write += t2.saturating_sub(t1);
-                self.tick(out_pos as u64)?;
-                if frame_done {
-                    break;
-                }
-                if out_pos == 0 && in_pos == in_len && fed >= f.stored {
-                    break;
+            let mut done_frame = false;
+            while !done_frame && fed < f.stored {
+                let n = usize::try_from((f.stored - fed).min(IO_BUF as u64))
+                    .map_err(|_| UnpackError::Overflow("NUP chunk"))?;
+                let input = self.src.slice_at(
+                    f.off + fed,
+                    n,
+                    self.state.progress,
+                    &mut self.state.t.read,
+                )?;
+                fed += n as u64;
+                let mut in_pos = 0usize;
+                let ds = self
+                    .dstream
+                    .as_mut()
+                    .ok_or_else(|| UnpackError::Zstd(String::from("Missing ZSTD_DStream")))?;
+                loop {
+                    let prev_in = in_pos;
+                    let mut out_pos = 0usize;
+                    let t0 = self.state.progress.now_us();
+                    let frame_done =
+                        ds.decompress_step(input, &mut in_pos, &mut self.outbuf, &mut out_pos)?;
+                    self.state.t.zstd += self.state.progress.now_us().saturating_sub(t0);
+                    if out_pos > 0 {
+                        let produced = self
+                            .outbuf
+                            .get(..out_pos)
+                            .ok_or(UnpackError::Overflow("zstd output"))?;
+                        written += out_pos as u64;
+                        if written > f.size {
+                            done_frame = true;
+                            break;
+                        }
+                        let t0 = self.state.progress.now_us();
+                        sha.update(produced);
+                        self.state.t.sha += self.state.progress.now_us().saturating_sub(t0);
+                        out.write_slice(produced, self.state.progress, &mut self.state.t.write)?;
+                        self.state.tick(out_pos as u64)?;
+                    }
+                    if frame_done {
+                        done_frame = true;
+                        break;
+                    }
+                    if (in_pos == input.len() && out_pos < self.outbuf.len())
+                        || (out_pos == 0 && in_pos == prev_in)
+                    {
+                        break;
+                    }
                 }
             }
         }
@@ -201,7 +230,8 @@ impl<F: UnpackFs, Z: ZstdCodec, P: ProgressSink> Job<'_, F, Z, P> {
                 String::from_utf8_lossy(&f.name)
             )));
         }
-        self.t.files += 1;
+        self.state.t.files += 1;
+        self.state.t.files_since_prog += 1;
         Ok(())
     }
 }
@@ -240,15 +270,6 @@ fn add_tree(
                 .files
                 .push(fi);
         }
-    }
-    Ok(())
-}
-
-fn write_zeros<W: UnpackFile>(out: &mut W, mut n: u64, zeros: &[u8]) -> Result<(), UnpackError> {
-    while n > 0 {
-        let k = n.min(zeros.len() as u64) as usize;
-        write_all(out, zeros.get(..k).ok_or(UnpackError::Overflow("padding"))?)?;
-        n -= k as u64;
     }
     Ok(())
 }
@@ -307,7 +328,9 @@ fn unpack_inner<F: UnpackFs, Z: ZstdCodec, P: ProgressSink>(
     if choice.romfs != NO_DIR {
         add_tree(&nup, choice.romfs, &mut dirs, &mut files, 0, 0)?;
     }
-    let layout = RomFsLayout::build(&dirs, &files)?;
+    let layout = RomFsLayout::build_with_data_order(&dirs, &files, |src_idx| {
+        nup.files.get(src_idx).map_or(0, |f| f.off)
+    })?;
     let meta = nup.meta(&mut src, choice.package)?;
 
     prog.bytes_total = exefs
@@ -323,45 +346,62 @@ fn unpack_inner<F: UnpackFs, Z: ZstdCodec, P: ProgressSink>(
 
     let mut job: Job<'_, F, Z, P> = Job {
         nup,
-        src,
+        src: BufIn::new(src),
         zstd,
-        progress,
-        prog,
-        cancel,
-        inbuf: vec![0u8; CHUNK],
-        outbuf: vec![0u8; CHUNK],
-        t: Timing::default(),
+        dstream: None,
+        outbuf: vec![0u8; DECOMP_BUF],
+        state: JobState {
+            progress,
+            prog,
+            cancel,
+            t: Timing::default(),
+        },
     };
-    let start = job.progress.now_us();
-    job.t.start = start;
-    job.t.last_note = start;
-    job.prog.phase = String::from("Extracting ExeFS");
-    job.progress.on_progress(job.prog);
+    let start = job.state.progress.now_us();
+    job.state.t.start = start;
+    job.state.t.last_note = start;
+    job.state.t.last_prog_us = start;
+    job.state.prog.phase = String::from("Extracting ExeFS");
+    job.state.progress.on_progress(job.state.prog);
+    let mut wbuf = Vec::with_capacity(IO_BUF);
     for (name, i) in &exefs {
         let path = join_path(&exefs_dir, &String::from_utf8_lossy(name));
-        let mut wf = fs.open(&path, OpenMode::WriteTruncate)?;
-        job.copy_file(*i, &mut wf)?;
-        wf.flush()?;
+        let wf = fs.open(&path, OpenMode::WriteTruncate)?;
+        let mut out_w = BufOut::new(wf, &mut wbuf, IO_BUF);
+        job.copy_file(*i, &mut out_w)?;
+        out_w.finish(job.state.progress, &mut job.state.t.write)?;
     }
+    job.state.flush_progress();
 
-    job.prog.phase = String::from("Extracting RomFS");
-    job.progress.on_progress(job.prog);
-    let zeros = vec![0u8; 0x1000];
-    let mut rom = fs.open(&join_path(out, "romfs.bin"), OpenMode::WriteTruncate)?;
-    write_all(&mut rom, &layout.header)?;
+    job.state.prog.phase = String::from("Extracting RomFS");
+    job.state.progress.on_progress(job.state.prog);
+    let rom = fs.open(&join_path(out, "romfs.bin"), OpenMode::WriteTruncate)?;
+    let mut out_rom = BufOut::new(rom, &mut wbuf, IO_BUF);
+    out_rom.write_slice(&layout.header, job.state.progress, &mut job.state.t.write)?;
     let mut pos = layout.header.len() as u64;
     for placed in &layout.files {
-        write_zeros(&mut rom, placed.offset.saturating_sub(pos), &zeros)?;
-        job.copy_file(placed.source, &mut rom)?;
+        out_rom.write_zeros(
+            placed.offset.saturating_sub(pos),
+            job.state.progress,
+            &mut job.state.t.write,
+        )?;
+        job.copy_file(placed.source, &mut out_rom)?;
         pos = placed.offset + placed.size;
     }
-    write_zeros(&mut rom, layout.tables_offset.saturating_sub(pos), &zeros)?;
-    write_all(&mut rom, &layout.tables)?;
-    rom.flush()?;
-    job.note();
+    out_rom.write_zeros(
+        layout.tables_offset.saturating_sub(pos),
+        job.state.progress,
+        &mut job.state.t.write,
+    )?;
+    out_rom.write_slice(&layout.tables, job.state.progress, &mut job.state.t.write)?;
+    out_rom.finish(job.state.progress, &mut job.state.t.write)?;
+    job.state.flush_progress();
+    job.state.note();
 
-    job.prog.phase = String::from("Extracting metadata");
-    job.progress.on_progress(job.prog);
+    let progress = job.state.progress;
+    let prog = job.state.prog;
+    prog.phase = String::from("Extracting metadata");
+    progress.on_progress(prog);
     for (name, t) in [("control.nacp", T_NACP), ("icon.jpg", T_ICON)] {
         match meta.get(&t).filter(|d| !d.is_empty()) {
             Some(data) => write_small(fs, &join_path(out, name), data)?,

@@ -285,8 +285,19 @@ mod imp {
                 core::ptr::null_mut(),
                 0x40000,
                 0x2C,
-                -2,
+                1,
             );
+            if r_failed(rc) {
+                rc = threadCreate(
+                    UNPACK_THREAD.as_ptr(),
+                    unpack_worker_fn,
+                    core::ptr::null_mut(),
+                    core::ptr::null_mut(),
+                    0x40000,
+                    0x2C,
+                    -2,
+                );
+            }
             if r_succeeded(rc) {
                 rc = threadStart(UNPACK_THREAD.as_ptr());
                 if r_succeeded(rc) {
