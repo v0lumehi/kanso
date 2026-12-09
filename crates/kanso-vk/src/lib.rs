@@ -32,6 +32,7 @@ pub mod retire;
 pub mod shaders;
 pub mod spv;
 pub mod spv_nonuniform;
+pub mod spv_vs_outputs;
 pub mod target_layers;
 pub mod toast;
 pub mod trace;

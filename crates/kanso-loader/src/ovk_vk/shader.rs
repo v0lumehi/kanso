@@ -105,7 +105,9 @@ pub(crate) unsafe fn get_or_create_shader(
     }
 
     let (stage, vk_stage) = resolve_spv_stage_and_bit(&words, pack_stage);
-    if stage == 1 {
+    if stage == 0 {
+        kanso_vk::spv_vs_outputs::init_vertex_vec4_outputs(&mut words);
+    } else if stage == 1 {
         patch_spv_descriptor_set(&mut words, 1);
     } else if stage == 2 {
         patch_spv_descriptor_set(&mut words, 2);
