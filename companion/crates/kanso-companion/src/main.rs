@@ -13,7 +13,7 @@ use std::path::PathBuf;
 use std::sync::mpsc;
 
 use kanso_sync::{
-    InstalledManifest, InstalledRecord, KaiHenEntrypoint, PreflightStatus, classify_path, detect_nxb_binary,
+    InstalledManifest, InstalledRecord, KaiHenEntrypoint, NxbChoice, NxbSource, PreflightStatus, classify_path,
     detect_prod_keys, load_bundled_registry,
 };
 use rune::{App, AppSpec, ColorScheme, Cx, El};
@@ -44,7 +44,7 @@ fn init_state() -> CompanionState {
         drop_hover: false,
         build: Switch2BuildState {
             keys_path: detect_prod_keys(),
-            nxb_path: detect_nxb_binary(),
+            nxb_detecting: true,
             auto_deploy: true,
             ..Default::default()
         },
@@ -222,6 +222,43 @@ fn apply_worker_msg(s: &mut CompanionState, msg: WorkerMsg) {
                 }
             }
         }
+        WorkerMsg::NxbDetected { choice, installed } => {
+            s.build.nxb_detecting = false;
+            s.build.nxb_installed = installed;
+            // A file the user picked while the search ran stays in use.
+            if s.build.nxb_choice.as_ref().is_none_or(|c| c.source != NxbSource::Picked) {
+                s.build.nxb_path = choice.as_ref().map(|c| c.path.clone());
+                s.build.nxb_choice = choice;
+            }
+        }
+        WorkerMsg::NxbReleaseChecked(status) => {
+            s.build.nxb_latest = Some(status);
+        }
+        WorkerMsg::NxbInstallFinished(res) => {
+            s.busy = false;
+            s.progress_label = String::from("Ready.");
+            match res {
+                Ok((rec, choice)) => {
+                    s.progress_frac = 1.0;
+                    let used = match &choice {
+                        Some(c) if c.source == NxbSource::Release => String::from("Builds use it now."),
+                        Some(c) => format!("Builds keep using the {} at {}.", c.source.label(), c.path.display()),
+                        None => String::new(),
+                    };
+                    s.status_banner = Some((
+                        CalloutVariant::Success,
+                        String::from("nxb Ready"),
+                        format!("Downloaded and checked nxkit {}. {used}", rec.version).trim_end().to_string(),
+                    ));
+                    s.build.nxb_installed = Some(rec);
+                    s.build.nxb_path = choice.as_ref().map(|c| c.path.clone());
+                    s.build.nxb_choice = choice;
+                }
+                Err(err) => {
+                    s.status_banner = Some((CalloutVariant::Danger, String::from("nxb Download Failed"), err));
+                }
+            }
+        }
         WorkerMsg::ReportIssueFinished(res) => {
             s.busy = false;
             match res {
@@ -293,9 +330,35 @@ fn scene_build(s: &mut CompanionState) {
     let input = PathBuf::from("/Volumes/NX/games/OCTOPATH TRAVELER II [0100A3501946E000]");
     s.build.input_graphics = kanso_sync::input_graphics(&input);
     s.build.input_path = Some(input);
-    s.build.nxb_path = Some(PathBuf::from("/Users/nzaljic/repos/me/nxkit/target/release/nxb"));
+    let nxb = PathBuf::from("/Users/nzaljic/repos/me/nxkit/target/release/nxb");
+    s.build.nxb_choice =
+        Some(NxbChoice { path: nxb.clone(), source: NxbSource::DeveloperBuild, version: Some(String::from("0.18.1")) });
+    s.build.nxb_path = Some(nxb);
     s.build.keys_path = Some(PathBuf::from("/Users/nzaljic/.switch/prod.keys"));
     s.build.auto_deploy = true;
+}
+
+fn scene_build_nxb_update(s: &mut CompanionState) {
+    scene_build(s);
+    s.build.nxb_installed = Some(kanso_sync::InstalledNxb {
+        version: String::from("0.18.0"),
+        tag: String::from("v0.18.0"),
+        nxb: PathBuf::from("/Users/player/Library/Application Support/Kanso/nxb/macos-arm64/v0.18.0/nxb"),
+    });
+    let nxb = PathBuf::from("/Users/player/Library/Application Support/Kanso/nxb/macos-arm64/v0.18.0/nxb");
+    s.build.nxb_choice =
+        Some(NxbChoice { path: nxb.clone(), source: NxbSource::Release, version: Some(String::from("0.18.0")) });
+    s.build.nxb_path = Some(nxb);
+    s.build.nxb_latest = Some(kanso_sync::NxbReleaseStatus::Available(kanso_sync::NxbRelease {
+        version: String::from("0.18.1"),
+        tag: String::from("v0.18.1"),
+        asset_name: String::from("nxb-v0.18.1-macos-arm64.zip"),
+        zip_url: String::from(
+            "https://github.com/v0lumehi/nxkit/releases/download/v0.18.1/nxb-v0.18.1-macos-arm64.zip",
+        ),
+        sums_url: String::from("https://github.com/v0lumehi/nxkit/releases/download/v0.18.1/SHA256SUMS"),
+        sig_url: String::from("https://github.com/v0lumehi/nxkit/releases/download/v0.18.1/SHA256SUMS.sig"),
+    }));
 }
 
 fn scene_build_game(s: &mut CompanionState, folder: &str) {
@@ -387,6 +450,7 @@ fn app_spec() -> AppSpec<CompanionState> {
             ("build", scene_build),
             ("build-vulkan", scene_build_vulkan),
             ("build-opengl", scene_build_opengl),
+            ("build-nxb-update", scene_build_nxb_update),
             ("apps", scene_apps),
             ("setup", scene_setup),
         ],

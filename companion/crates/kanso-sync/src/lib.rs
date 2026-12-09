@@ -4,6 +4,7 @@ pub mod graphics;
 pub mod installer;
 pub mod nro;
 pub mod nup;
+pub mod nxb_release;
 pub mod recomp;
 pub mod registry;
 pub mod report;
@@ -23,14 +24,19 @@ pub use installer::{
     InstallOptions, InstallReport, PreflightStatus, ProgressEvent, inspect_preflight, install_packages, transfer_items,
 };
 pub use nup::{NupMeta, read_local_nup_meta, read_sd_nup_meta};
+pub use nxb_release::{
+    InstalledNxb, NxbRelease, NxbReleaseStatus, check_latest_nxb_release, default_release_root, install_nxb_release,
+    installed_release, platform_suffix, release_to_offer,
+};
 pub use recomp::{
-    FpsPreset, ResolutionPreset, Switch2BuildOptions, Switch2BuildReport, build_nxb_args, collect_game_packages,
-    default_output_dir, deploy_switch2_pack, detect_nxb_binary, detect_prod_keys, parse_pack_meta_json,
-    run_switch2_build,
+    FpsPreset, NxbCandidates, NxbChoice, NxbSource, ResolutionPreset, Switch2BuildOptions, Switch2BuildReport,
+    build_nxb_args, choose_nxb, collect_game_packages, default_output_dir, deploy_switch2_pack, detect_nxb,
+    detect_nxb_binary, detect_prod_keys, nxb_version, parse_pack_meta_json, run_switch2_build,
 };
 pub use registry::{
     ArchiveKind, InstalledManifest, InstalledRecord, KaiHenEntrypoint, PackageCategory, PackageRegistry, PackageSpec,
-    UpdateItem, diff_updates, load_bundled_registry, normalize_version, refresh_registry_from_github,
+    UpdateItem, diff_updates, fetch_newest_release, load_bundled_registry, normalize_version,
+    refresh_registry_from_github,
 };
 pub use report::{
     IssueReportBundle, collect_and_export_issue_report, collect_and_export_issue_report_to_dir,

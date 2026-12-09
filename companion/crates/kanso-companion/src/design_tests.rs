@@ -331,3 +331,47 @@ fn build_tab_states_the_graphics_api_and_blocks_games_without_a_shader_pack() {
     let rt = runtime((1080.0, 840.0), scene_build);
     assert_eq!(rt.state.build.input_graphics.as_ref().map(|g| g.api), Some(kanso_sync::GraphicsApi::Nvn));
 }
+
+#[test]
+fn build_tab_offers_a_newer_nxb_release_and_dispatches_the_download() {
+    let mut rt = runtime((1080.0, 840.0), scene_build_nxb_update);
+    assert!(rt.find("build-nxb-release").is_some());
+    let (tx, rx) = mpsc::channel();
+    rt.update(|s, _| s.cmd_tx = Some(tx));
+    rt.click("build-nxb-download");
+    assert!(rt.state.busy);
+    let WorkerCmd::InstallNxb(rel) = rx.try_recv().unwrap() else {
+        panic!("expected an InstallNxb command");
+    };
+    assert_eq!(rel.version, "0.18.1");
+
+    rt.update(|s, _| {
+        s.busy = false;
+        s.build.nxb_latest = Some(kanso_sync::NxbReleaseStatus::NoBuildForPlatform {
+            version: String::from("0.18.1"),
+            platform: String::from("windows-x86_64"),
+        });
+    });
+    rt.frame(1.0);
+    assert!(rt.find("build-nxb-release").is_some(), "the row says why there is no download");
+    assert!(rt.find("build-nxb-download").is_none());
+}
+
+#[test]
+fn a_picked_nxb_stays_when_the_search_finishes_later() {
+    let mut rt = runtime((1080.0, 840.0), scene_build);
+    let picked = PathBuf::from("/tmp/picked/nxb");
+    rt.update(|s, _| {
+        s.build.nxb_choice =
+            Some(kanso_sync::NxbChoice { path: picked.clone(), source: kanso_sync::NxbSource::Picked, version: None });
+        s.build.nxb_path = Some(picked.clone());
+    });
+    let found = kanso_sync::NxbChoice {
+        path: PathBuf::from("/tmp/release/nxb"),
+        source: kanso_sync::NxbSource::Release,
+        version: Some(String::from("0.18.1")),
+    };
+    rt.update(move |s, _| apply_worker_msg(s, WorkerMsg::NxbDetected { choice: Some(found), installed: None }));
+    assert_eq!(rt.state.build.nxb_path, Some(picked));
+    assert!(!rt.state.build.nxb_detecting);
+}

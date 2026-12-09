@@ -138,53 +138,62 @@ pub fn diff_updates(registry: &PackageRegistry, installed: &InstalledManifest) -
         .collect()
 }
 
+/// A GitHub release: its tag and its assets as name and download URL.
+pub type GithubRelease = (String, Vec<(String, String)>);
+
+/// The newest GitHub release of `repo` (`owner/name`): its tag and its assets as name and download URL.
+///
+/// `None` when GitHub cannot be reached or the answer does not parse. A repository without releases gives an
+/// empty tag and no assets. Prereleases count: GitHub lists the newest release first, whatever its kind.
+pub fn fetch_newest_release(agent: &ureq::Agent, repo: &str) -> Option<GithubRelease> {
+    let api_url = format!("https://api.github.com/repos/{repo}/releases?per_page=1");
+    let resp = agent
+        .get(&api_url)
+        .set("User-Agent", "KansoCompanion/0.2")
+        .set("Accept", "application/vnd.github+json")
+        .call()
+        .ok()?;
+    let val: serde_json::Value = resp.into_json().ok()?;
+    let arr = val.as_array()?;
+    let Some(first) = arr.first() else {
+        return Some((String::new(), Vec::new()));
+    };
+    let tag = first.get("tag_name")?.as_str()?.to_string();
+    let assets = first
+        .get("assets")
+        .and_then(|a| a.as_array())
+        .map(|list| {
+            list.iter()
+                .filter_map(|item| {
+                    Some((
+                        item.get("name")?.as_str()?.to_string(),
+                        item.get("browser_download_url")?.as_str()?.to_string(),
+                    ))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    Some((tag, assets))
+}
+
+/// A GitHub agent with short timeouts for release checks at startup.
+pub fn release_check_agent() -> ureq::Agent {
+    use std::time::Duration;
+    ureq::AgentBuilder::new().timeout_connect(Duration::from_secs(2)).timeout_read(Duration::from_secs(3)).build()
+}
+
 /// Refreshes package versions and release availability against GitHub Releases (best-effort, short timeout).
 pub fn refresh_registry_from_github(reg: &mut PackageRegistry) {
     use std::collections::HashMap;
-    use std::time::Duration;
 
-    let agent =
-        ureq::AgentBuilder::new().timeout_connect(Duration::from_secs(2)).timeout_read(Duration::from_secs(3)).build();
-
-    let mut cache: HashMap<String, Option<(String, Vec<(String, String)>)>> = HashMap::new();
+    let agent = release_check_agent();
+    let mut cache: HashMap<String, Option<GithubRelease>> = HashMap::new();
     for spec in &mut reg.packages {
         if spec.repo.is_empty() {
             continue;
         }
-        let release = cache
-            .entry(spec.repo.clone())
-            .or_insert_with(|| {
-                let api_url = format!("https://api.github.com/repos/{}/releases?per_page=1", spec.repo);
-                let resp = agent
-                    .get(&api_url)
-                    .set("User-Agent", "KansoCompanion/0.2")
-                    .set("Accept", "application/vnd.github+json")
-                    .call()
-                    .ok()?;
-                let val: serde_json::Value = resp.into_json().ok()?;
-                let arr = val.as_array()?;
-                let Some(first) = arr.first() else {
-                    return Some((String::new(), Vec::new()));
-                };
-                let tag = first.get("tag_name")?.as_str()?.to_string();
-                let assets = first
-                    .get("assets")
-                    .and_then(|a| a.as_array())
-                    .map(|list| {
-                        list.iter()
-                            .filter_map(|item| {
-                                Some((
-                                    item.get("name")?.as_str()?.to_string(),
-                                    item.get("browser_download_url")?.as_str()?.to_string(),
-                                ))
-                            })
-                            .collect()
-                    })
-                    .unwrap_or_default();
-                Some((tag, assets))
-            })
-            .clone();
-
+        let release =
+            cache.entry(spec.repo.clone()).or_insert_with(|| fetch_newest_release(&agent, &spec.repo)).clone();
         let Some((tag, assets)) = release else {
             continue;
         };

@@ -133,41 +133,146 @@ fn binary_name() -> &'static str {
     if cfg!(windows) { "nxb.exe" } else { "nxb" }
 }
 
-pub fn detect_nxb_binary() -> Option<PathBuf> {
-    if let Some(env_bin) = std::env::var_os("KANSO_NXB_BIN") {
-        let p = PathBuf::from(env_bin);
-        if p.is_file() {
-            return Some(p);
+/// Where the nxb in use comes from.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum NxbSource {
+    /// The `KANSO_NXB_BIN` environment variable.
+    EnvVar,
+    /// A build in a local nxkit checkout.
+    DeveloperBuild,
+    /// The nxkit release that the Companion downloaded.
+    Release,
+    /// A copy next to the Companion program.
+    NextToApp,
+    /// A program on `PATH`.
+    Path,
+    /// The file that the user picked in the Build tab.
+    Picked,
+}
+
+impl NxbSource {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::EnvVar => "KANSO_NXB_BIN",
+            Self::DeveloperBuild => "developer build",
+            Self::Release => "nxkit release",
+            Self::NextToApp => "next to the app",
+            Self::Path => "PATH",
+            Self::Picked => "picked file",
         }
     }
+}
 
-    let mut candidates = Vec::new();
-    let bin = binary_name();
-    if let Ok(cwd) = std::env::current_dir() {
-        candidates.push(cwd.join("nxkit/target/release").join(bin));
-        candidates.push(cwd.join("../nxkit/target/release").join(bin));
-        candidates.push(cwd.join("nxkit/target/debug").join(bin));
-        candidates.push(cwd.join("../nxkit/target/debug").join(bin));
+/// The nxb that a build uses, where it comes from, and its version when known.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NxbChoice {
+    pub path: PathBuf,
+    pub source: NxbSource,
+    pub version: Option<String>,
+}
+
+/// The places that can hold nxb, in the order of `choose_nxb`.
+#[derive(Clone, Debug, Default)]
+pub struct NxbCandidates {
+    pub env: Option<PathBuf>,
+    pub developer: Vec<PathBuf>,
+    /// The downloaded release and its version.
+    pub release: Option<(PathBuf, String)>,
+    pub fallback: Vec<(PathBuf, NxbSource)>,
+}
+
+/// Picks nxb: `KANSO_NXB_BIN`, then a developer build unless the downloaded release is newer, then the downloaded
+/// release, then a copy next to the app or on `PATH`.
+///
+/// A developer build with the same version as the release wins: it is that release or a later commit before the
+/// version bump. A developer build whose version cannot be read loses to the release. `version_of` runs only when
+/// a developer build and a release are both there.
+pub fn choose_nxb(c: &NxbCandidates, mut version_of: impl FnMut(&Path) -> Option<String>) -> Option<NxbChoice> {
+    if let Some(p) = c.env.as_ref().filter(|p| p.is_file()) {
+        return Some(NxbChoice { path: p.clone(), source: NxbSource::EnvVar, version: None });
     }
+    let release = c.release.as_ref().filter(|(p, _)| p.is_file());
+    if let Some(dev) = c.developer.iter().find(|p| p.is_file()) {
+        let Some((_, rel_ver)) = release else {
+            return Some(NxbChoice { path: dev.clone(), source: NxbSource::DeveloperBuild, version: None });
+        };
+        if let Some(dev_ver) = version_of(dev)
+            && !crate::updater::is_newer_version(&dev_ver, rel_ver)
+        {
+            return Some(NxbChoice { path: dev.clone(), source: NxbSource::DeveloperBuild, version: Some(dev_ver) });
+        }
+    }
+    if let Some((p, v)) = release {
+        return Some(NxbChoice { path: p.clone(), source: NxbSource::Release, version: Some(v.clone()) });
+    }
+    c.fallback.iter().find(|(p, _)| p.is_file()).map(|(p, source)| NxbChoice {
+        path: p.clone(),
+        source: *source,
+        version: None,
+    })
+}
+
+/// The version that `nxb version` prints (`nxb 0.18.1`), without a leading `v`.
+pub fn nxb_version(nxb: &Path) -> Option<String> {
+    let out = Command::new(nxb).arg("version").stdin(Stdio::null()).stderr(Stdio::null()).output().ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    parse_nxb_version(&String::from_utf8_lossy(&out.stdout))
+}
+
+fn parse_nxb_version(stdout: &str) -> Option<String> {
+    let line = stdout.lines().find(|l| !l.trim().is_empty())?;
+    let ver = line.trim().strip_prefix("nxb").unwrap_or(line).trim();
+    let ver = crate::registry::normalize_version(ver.split_whitespace().next()?);
+    ver.starts_with(|c: char| c.is_ascii_digit()).then(|| ver.to_string())
+}
+
+/// The places on this computer that can hold nxb.
+pub fn nxb_candidates() -> NxbCandidates {
+    let bin = binary_name();
+    let mut developer = Vec::new();
+    if let Ok(cwd) = std::env::current_dir() {
+        developer.push(cwd.join("nxkit/target/release").join(bin));
+        developer.push(cwd.join("../nxkit/target/release").join(bin));
+        developer.push(cwd.join("nxkit/target/debug").join(bin));
+        developer.push(cwd.join("../nxkit/target/debug").join(bin));
+    }
+    let mut fallback = Vec::new();
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
-            candidates.push(dir.join(bin));
+            fallback.push((dir.join(bin), NxbSource::NextToApp));
             for anc in dir.ancestors().take(5) {
-                candidates.push(anc.join("nxkit/target/release").join(bin));
+                developer.push(anc.join("nxkit/target/release").join(bin));
             }
         }
     }
     if let Some(home) = dirs::home_dir() {
-        candidates.push(home.join("repos/me/nxkit/target/release").join(bin));
-        candidates.push(home.join("repos/nxkit/target/release").join(bin));
+        developer.push(home.join("repos/me/nxkit/target/release").join(bin));
+        developer.push(home.join("repos/nxkit/target/release").join(bin));
     }
     if let Some(path_var) = std::env::var_os("PATH") {
         for dir in std::env::split_paths(&path_var) {
-            candidates.push(dir.join(bin));
+            fallback.push((dir.join(bin), NxbSource::Path));
         }
     }
+    let release = crate::nxb_release::installed_release(&crate::nxb_release::default_release_root())
+        .map(|rec| (rec.nxb, rec.version));
+    NxbCandidates { env: std::env::var_os("KANSO_NXB_BIN").map(PathBuf::from), developer, release, fallback }
+}
 
-    candidates.into_iter().find(|p| p.is_file())
+/// Finds nxb (see `choose_nxb`) and reads its version when the choice did not need it.
+pub fn detect_nxb() -> Option<NxbChoice> {
+    let mut choice = choose_nxb(&nxb_candidates(), nxb_version)?;
+    if choice.version.is_none() {
+        choice.version = nxb_version(&choice.path);
+    }
+    Some(choice)
+}
+
+/// The nxb to use, without its version (see `choose_nxb`).
+pub fn detect_nxb_binary() -> Option<PathBuf> {
+    choose_nxb(&nxb_candidates(), nxb_version).map(|c| c.path)
 }
 
 pub fn detect_prod_keys() -> Option<PathBuf> {
@@ -649,6 +754,66 @@ pub fn deploy_switch2_pack(
 mod tests {
     use super::*;
     use crate::SdCardBackend;
+
+    fn nxb_files(name: &str) -> (PathBuf, PathBuf, PathBuf, PathBuf, PathBuf) {
+        let base = std::env::temp_dir().join(format!(
+            "kanso-nxb-order-{name}-{}",
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+        ));
+        let paths = ["env/nxb", "dev/nxb", "release/nxb", "path/nxb"].map(|p| base.join(p));
+        for p in &paths {
+            fs::create_dir_all(p.parent().unwrap()).unwrap();
+            fs::write(p, b"nxb").unwrap();
+        }
+        let [env, dev, rel, path] = paths;
+        (base, env, dev, rel, path)
+    }
+
+    #[test]
+    fn nxb_search_order_is_env_then_newer_developer_build_then_release_then_path() {
+        let (base, env, dev, rel, path) = nxb_files("all");
+        let mut c = NxbCandidates {
+            env: Some(env.clone()),
+            developer: vec![base.join("missing/nxb"), dev.clone()],
+            release: Some((rel.clone(), String::from("0.18.1"))),
+            fallback: vec![(path.clone(), NxbSource::Path)],
+        };
+        let pick = |c: &NxbCandidates, dev_ver: Option<&str>| {
+            choose_nxb(c, |_| dev_ver.map(String::from)).map(|ch| (ch.path, ch.source))
+        };
+        assert_eq!(pick(&c, Some("0.18.1")), Some((env.clone(), NxbSource::EnvVar)));
+
+        c.env = Some(base.join("missing/env-nxb"));
+        assert_eq!(pick(&c, Some("0.19.0")), Some((dev.clone(), NxbSource::DeveloperBuild)), "newer dev build");
+        assert_eq!(pick(&c, Some("0.18.1")), Some((dev.clone(), NxbSource::DeveloperBuild)), "same version");
+        assert_eq!(pick(&c, Some("0.17.1")), Some((rel.clone(), NxbSource::Release)), "older dev build");
+        assert_eq!(pick(&c, None), Some((rel.clone(), NxbSource::Release)), "unknown dev version");
+
+        c.release = None;
+        let mut asked = false;
+        let ch = choose_nxb(&c, |_| {
+            asked = true;
+            None
+        });
+        assert_eq!(ch.map(|ch| ch.source), Some(NxbSource::DeveloperBuild));
+        assert!(!asked, "without a release the developer build is used without running it");
+
+        c.developer.clear();
+        assert_eq!(pick(&c, None), Some((path.clone(), NxbSource::Path)));
+        c.release = Some((base.join("missing/release-nxb"), String::from("0.18.1")));
+        assert_eq!(pick(&c, None), Some((path, NxbSource::Path)), "a release whose file is gone is skipped");
+        c.fallback.clear();
+        assert_eq!(pick(&c, None), None);
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn nxb_version_output_is_parsed() {
+        assert_eq!(parse_nxb_version("nxb 0.18.1\n").as_deref(), Some("0.18.1"));
+        assert_eq!(parse_nxb_version("\nnxb v0.19.0-rc1 (abc)\n").as_deref(), Some("0.19.0-rc1"));
+        assert_eq!(parse_nxb_version("usage: nxb <command>\n"), None);
+        assert_eq!(parse_nxb_version(""), None);
+    }
 
     #[test]
     fn build_nxb_args_formats_switch2_flags_correctly() {

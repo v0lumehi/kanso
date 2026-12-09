@@ -1,8 +1,9 @@
 use std::path::PathBuf;
 
 use kanso_sync::{
-    CompanionUpdateInfo, FpsPreset, KaiHenEntrypoint, PackageCategory, PackageRegistry, PreflightStatus,
-    ResolutionPreset, Switch2BuildOptions, Switch2BuildReport, TransferItem, diff_updates, normalize_version,
+    CompanionUpdateInfo, FpsPreset, InstalledNxb, KaiHenEntrypoint, NxbChoice, NxbReleaseStatus, NxbSource,
+    PackageCategory, PackageRegistry, PreflightStatus, ResolutionPreset, Switch2BuildOptions, Switch2BuildReport,
+    TransferItem, diff_updates, normalize_version, release_to_offer,
 };
 use rune::{
     Color, Cursor, Cx, DragItem, DragOutcome, El, FileDialogError, FileDialogOptions, ScrollSpec, Tx, col, el, row,
@@ -40,6 +41,14 @@ pub struct Switch2BuildState {
     pub input_graphics: Option<kanso_sync::InputGraphics>,
     pub keys_path: Option<PathBuf>,
     pub nxb_path: Option<PathBuf>,
+    /// Where `nxb_path` comes from and its version.
+    pub nxb_choice: Option<NxbChoice>,
+    /// True until the worker has looked for nxb.
+    pub nxb_detecting: bool,
+    /// The downloaded nxkit release, also when a developer build is used instead.
+    pub nxb_installed: Option<InstalledNxb>,
+    /// The newest nxkit release on GitHub, once checked.
+    pub nxb_latest: Option<NxbReleaseStatus>,
     pub auto_deploy: bool,
     pub copy_game: bool,
     pub drop_hover: bool,
@@ -1150,9 +1159,14 @@ fn build_recomp_view(s: &CompanionState, k: &Kit) -> El {
             ),
     );
 
-    let nxb_status = match &b.nxb_path {
-        Some(p) => package_status("nxb · Ready", c.success.fg, k).help(p.display().to_string()),
-        None => package_status("nxb not found", c.warning.fg, k),
+    let nxb_status = match (&b.nxb_path, &b.nxb_choice) {
+        (Some(p), Some(ch)) if ch.path == *p => {
+            let ver = ch.version.as_deref().map(|v| format!(" {v}")).unwrap_or_default();
+            package_status(&format!("nxb{ver} · {}", ch.source.label()), c.success.fg, k).help(p.display().to_string())
+        }
+        (Some(p), _) => package_status("nxb · Ready", c.success.fg, k).help(p.display().to_string()),
+        (None, _) if b.nxb_detecting => package_status("Looking for nxb…", c.text_faint, k),
+        (None, _) => package_status("nxb not found", c.warning.fg, k),
     };
     let keys_status = match &b.keys_path {
         Some(p) => package_status("prod.keys · Ready", c.success.fg, k).help(p.display().to_string()),
@@ -1172,7 +1186,8 @@ fn build_recomp_view(s: &CompanionState, k: &Kit) -> El {
                     .min_w(0.0)
                     .gap(4.0)
                     .child(text("nxkit toolchain").font(BODY_STRONG).color(c.std_text))
-                    .child(row().gap(8.0).child(nxb_status).child(keys_status)),
+                    .child(row().gap(8.0).child(nxb_status).child(keys_status))
+                    .child(text(nxb_usage_line(b)).font(FOOTNOTE).color(c.text_weak).truncate_middle()),
             )
             .child(
                 Button::new("Locate nxb…")
@@ -1185,6 +1200,8 @@ fn build_recomp_view(s: &CompanionState, k: &Kit) -> El {
                         tx.open_files(opts, |st: &mut CompanionState, res, _| match res {
                             Ok(Some(files)) => {
                                 if let Some(p) = files.into_iter().next() {
+                                    st.build.nxb_choice =
+                                        Some(NxbChoice { path: p.clone(), source: NxbSource::Picked, version: None });
                                     st.build.nxb_path = Some(p);
                                 }
                             }
@@ -1223,6 +1240,9 @@ fn build_recomp_view(s: &CompanionState, k: &Kit) -> El {
         scroll_inner = scroll_inner.child(api_callout(g, k));
     }
     scroll_inner = scroll_inner.child(options_card).child(toolchain_card);
+    if let Some(row) = nxb_release_row(s, k) {
+        scroll_inner = scroll_inner.child(row);
+    }
 
     if let Some(rep) = &b.last_report {
         let rep_clone = rep.clone();
@@ -1322,6 +1342,95 @@ fn build_recomp_view(s: &CompanionState, k: &Kit) -> El {
         out = out.child(banner);
     }
     out
+}
+
+/// Which nxb a build uses, in one line.
+fn nxb_usage_line(b: &Switch2BuildState) -> String {
+    let Some(p) = &b.nxb_path else {
+        return if b.nxb_detecting {
+            String::from("Looking for nxb on this computer…")
+        } else {
+            String::from("No nxb found. Download the nxkit release, build nxkit, or locate nxb.")
+        };
+    };
+    let what = match b.nxb_choice.as_ref().filter(|ch| ch.path == *p).map(|ch| ch.source) {
+        Some(NxbSource::EnvVar) => "Uses KANSO_NXB_BIN",
+        Some(NxbSource::DeveloperBuild) => "Uses your nxkit build",
+        Some(NxbSource::Release) => "Uses the downloaded nxkit release",
+        Some(NxbSource::NextToApp) => "Uses the nxb next to the app",
+        Some(NxbSource::Path) => "Uses nxb from PATH",
+        Some(NxbSource::Picked) | None => "Uses the picked file",
+    };
+    format!("{what}: {}", p.display())
+}
+
+/// The nxkit release on GitHub: a download or update button, or why there is none for this computer.
+fn nxb_release_row(s: &CompanionState, k: &Kit) -> Option<El> {
+    let c = &k.c;
+    let b = &s.build;
+    let latest = b.nxb_latest.as_ref()?;
+    let installed = b.nxb_installed.as_ref().map(|r| r.version.as_str());
+    let in_use = b.nxb_choice.as_ref().map(|ch| ch.source);
+    let (message, button) = match (latest, release_to_offer(installed, latest)) {
+        (_, Some(rel)) => {
+            let (msg, label) = match installed {
+                None => (
+                    format!("nxkit {} is available for this computer.", rel.version),
+                    format!("Download nxb {}", rel.version),
+                ),
+                Some(cur) => (
+                    format!("nxkit {} is available. The downloaded release is {cur}.", rel.version),
+                    format!("Update nxb to {}", rel.version),
+                ),
+            };
+            let rel = rel.clone();
+            let btn = Button::new(label)
+                .variant(if in_use == Some(NxbSource::DeveloperBuild) {
+                    ButtonVariant::Outline
+                } else {
+                    ButtonVariant::Contrast
+                })
+                .control_size(ControlSize::Small)
+                .state(if s.busy { rune_kit::State::Disabled } else { rune_kit::State::Rest })
+                .on_press(move |st: &mut CompanionState| {
+                    st.busy = true;
+                    st.progress_frac = 0.05;
+                    st.progress_label = format!("Downloading nxb {}…", rel.version);
+                    st.status_banner = None;
+                    send_cmd(&st.cmd_tx, WorkerCmd::InstallNxb(rel.clone()));
+                })
+                .build(k)
+                .key("build-nxb-download");
+            (msg, Some(btn))
+        }
+        (NxbReleaseStatus::NoBuildForPlatform { version, platform }, None) => {
+            (format!("nxkit {version} has no nxb for {platform} yet. Build nxkit or locate nxb."), None)
+        }
+        (NxbReleaseStatus::Unsigned { version }, None) => {
+            (format!("nxkit {version} has no signed checksums, so the Companion does not download it."), None)
+        }
+        (NxbReleaseStatus::Available(_), None) => match installed {
+            Some(cur) if in_use != Some(NxbSource::Release) => {
+                (format!("The downloaded nxkit release {cur} is up to date and stays as a fallback."), None)
+            }
+            _ => return None,
+        },
+    };
+    let mut row = row()
+        .key("build-nxb-release")
+        .w_full()
+        .px(14.0)
+        .py(10.0)
+        .radius(CARD_RADIUS)
+        .fill(c.layer_01)
+        .border(1.0, c.border_weak)
+        .center_y()
+        .gap(10.0)
+        .child(text(message).font(CAPTION).color(c.text_weak).wrap().grow(1.0).min_w(0.0));
+    if let Some(btn) = button {
+        row = row.child(btn);
+    }
+    Some(row)
 }
 
 fn build_apps_view(s: &CompanionState, k: &Kit) -> El {

@@ -3,11 +3,12 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::time::Duration;
 
 use kanso_sync::{
-    COMPANION_VERSION, CompanionUpdateInfo, CoverSyncReport, InstallOptions, InstallReport, IssueReportBundle,
-    KaiHenEntrypoint, PackageRegistry, PreflightStatus, ProgressEvent, SdCardBackend, StorageBackend,
-    Switch2BuildOptions, Switch2BuildReport, TransferItem, UsbMtpBackend, check_companion_update,
-    collect_and_export_issue_report, deploy_switch2_pack, detect_sd_mounts, download_and_install_companion_update,
-    inspect_preflight, install_packages, is_usb_mtp_available, load_bundled_registry, open_issue,
+    COMPANION_VERSION, CompanionUpdateInfo, CoverSyncReport, InstallOptions, InstallReport, InstalledNxb,
+    IssueReportBundle, KaiHenEntrypoint, NxbChoice, NxbRelease, NxbReleaseStatus, PackageRegistry, PreflightStatus,
+    ProgressEvent, SdCardBackend, StorageBackend, Switch2BuildOptions, Switch2BuildReport, TransferItem, UsbMtpBackend,
+    check_companion_update, check_latest_nxb_release, collect_and_export_issue_report, default_release_root,
+    deploy_switch2_pack, detect_nxb, detect_sd_mounts, download_and_install_companion_update, inspect_preflight,
+    install_nxb_release, install_packages, installed_release, is_usb_mtp_available, load_bundled_registry, open_issue,
     refresh_registry_from_github, run_switch2_build, sync_all_library_covers, transfer_items,
 };
 use rune::AppHandle;
@@ -50,6 +51,8 @@ pub enum WorkerCmd {
         sync_covers: bool,
     },
     SelfUpdate(CompanionUpdateInfo),
+    /// Downloads, checks and unpacks an nxkit release of nxb.
+    InstallNxb(NxbRelease),
     ReportIssue {
         target: DeviceTarget,
     },
@@ -57,10 +60,18 @@ pub enum WorkerCmd {
 
 #[derive(Clone, Debug)]
 pub enum WorkerMsg {
-    Scanned { target: DeviceTarget, device_label: String, preflight: PreflightStatus, available_sds: Vec<PathBuf> },
+    Scanned {
+        target: DeviceTarget,
+        device_label: String,
+        preflight: PreflightStatus,
+        available_sds: Vec<PathBuf>,
+    },
     RegistryUpdated(PackageRegistry),
     CompanionUpdateAvailable(CompanionUpdateInfo),
-    Progress { label: String, frac: f32 },
+    Progress {
+        label: String,
+        frac: f32,
+    },
     BuildLogLine(String),
     InstallFinished(Result<InstallReport, String>),
     TransferFinished(Result<usize, String>),
@@ -68,6 +79,13 @@ pub enum WorkerMsg {
     Switch2BuildFinished(Result<(Switch2BuildReport, Option<String>), String>),
     Switch2DeployFinished(Result<String, String>),
     SelfUpdateFinished(Result<String, String>),
+    /// The nxb that builds use and the downloaded release (which can differ: a developer build wins).
+    NxbDetected {
+        choice: Option<NxbChoice>,
+        installed: Option<InstalledNxb>,
+    },
+    NxbReleaseChecked(NxbReleaseStatus),
+    NxbInstallFinished(Result<(InstalledNxb, Option<NxbChoice>), String>),
     ReportIssueFinished(Result<IssueReportBundle, String>),
 }
 
@@ -133,6 +151,16 @@ pub fn run_worker<S: 'static>(rx: Receiver<WorkerCmd>, handle: AppHandle<S>, app
     {
         let emit_net = handle.clone();
         std::thread::spawn(move || {
+            // Finding nxb can run `nxb version`, so it stays off the window thread.
+            let (choice, installed) = (detect_nxb(), installed_release(&default_release_root()));
+            emit_net.update(move |s, _| {
+                apply(s, WorkerMsg::NxbDetected { choice, installed });
+            });
+            if let Some(status) = check_latest_nxb_release() {
+                emit_net.update(move |s, _| {
+                    apply(s, WorkerMsg::NxbReleaseChecked(status));
+                });
+            }
             if let Ok(mut reg) = load_bundled_registry() {
                 refresh_registry_from_github(&mut reg);
                 emit_net.update(move |s, _| {
@@ -247,6 +275,18 @@ pub fn run_worker<S: 'static>(rx: Receiver<WorkerCmd>, handle: AppHandle<S>, app
                     });
                 });
                 emit(WorkerMsg::SelfUpdateFinished(res));
+            }
+            Ok(WorkerCmd::InstallNxb(rel)) => {
+                let ver = rel.version.clone();
+                let res = install_nxb_release(&rel, &default_release_root(), |done, total| {
+                    let frac = if total > 0 { (done as f32 / total as f32).clamp(0.05, 0.98) } else { 0.45 };
+                    let label = format!("Downloading nxb {ver}…");
+                    handle.update(move |s, _| {
+                        apply(s, WorkerMsg::Progress { label, frac });
+                    });
+                })
+                .map(|rec| (rec, detect_nxb()));
+                emit(WorkerMsg::NxbInstallFinished(res));
             }
             Ok(WorkerCmd::ReportIssue { target }) => {
                 let res = with_target_backend(&target, &mut live_usb, |backend| {

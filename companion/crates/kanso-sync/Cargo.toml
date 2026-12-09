@@ -9,8 +9,10 @@ name = "kanso-sync-covers"
 path = "src/bin/kanso-sync-covers.rs"
 
 [dependencies]
+base64 = "0.22"
 kanso-titles = { path = "../../../crates/kanso-titles" }
 dirs = { workspace = true }
+ed25519-dalek = "2"
 flate2 = "1"
 futures-lite = "2"
 image = { workspace = true }
