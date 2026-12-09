@@ -197,7 +197,7 @@ unsafe extern "C" fn run(_arg: *mut c_void) {
         svcSleepThread(i64::from(dt) * 1_000_000);
         let t_ms = ((arm_get_system_tick() - t0) * 1000 / freq) as u32;
         exc_stage_check(t_ms, &mut last_stage);
-        if crate::ovk_vk::pass_present::pass_present_count() > 0 {
+        if crate::ovk_vk::present::present_count() > 0 || crate::ovk_vk::pass_present::pass_present_count() > 0 {
             log_rust(format_args!("[boot-wd] first frame after {t_ms}ms, stopping"));
             return;
         }
@@ -222,7 +222,7 @@ unsafe extern "C" fn run(_arg: *mut c_void) {
     for tick in 1..=MAX_TICKS {
         svcSleepThread(TICK_NS);
         exc_stage_check(tick * 2000, &mut last_stage);
-        if crate::ovk_vk::pass_present::pass_present_count() > 0 {
+        if crate::ovk_vk::present::present_count() > 0 || crate::ovk_vk::pass_present::pass_present_count() > 0 {
             log_rust(format_args!("[boot-wd] first frame, stopping"));
             return;
         }

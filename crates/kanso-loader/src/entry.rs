@@ -11,13 +11,14 @@ use core::sync::atomic::{AtomicBool, Ordering};
 use crate::config::{parse_game_cfg, parse_npdm_info};
 use crate::elf_link::Linker;
 use crate::ffi_switch::{
-    close, envGetArgv, envGetHeapOverrideAddr, envGetHeapOverrideSize, envGetMainThreadHandle, envHasArgv,
-    envHasHeapOverride, envHasNextLoad, envSetNextLoad, fake_heap_end, fake_heap_start, fsync, heapGetFreeSize,
-    hidExit, ldrRoExit, ldrRoInitialize, makeresult, mkdir, nwindowGetDefault, nwindowReleaseVi2Layer, open,
-    r_description, r_failed, r_module, r_succeeded, svcExitProcess, svcGetInfo, svcSetHeapSize, svcSetThreadCoreMask,
-    timeExit, write, KansoGameRuntimeConfig, CUR_PROCESS_HANDLE, CUR_THREAD_HANDLE, INFO_TYPE_CORE_MASK,
-    INFO_TYPE_HEAP_REGION_ADDRESS, INFO_TYPE_HEAP_REGION_SIZE, INFO_TYPE_TOTAL_MEMORY_SIZE, INFO_TYPE_USED_MEMORY_SIZE,
-    LIBNX_ERROR_HEAP_ALLOC_FAILED, MODULE_LIBNX, O_APPEND, O_CREAT, O_TRUNC, O_WRONLY,
+    arm_get_system_tick, arm_get_system_tick_freq, close, envGetArgv, envGetHeapOverrideAddr, envGetHeapOverrideSize,
+    envGetMainThreadHandle, envHasArgv, envHasHeapOverride, envHasNextLoad, envSetNextLoad, fake_heap_end,
+    fake_heap_start, fsync, heapGetFreeSize, hidExit, ldrRoExit, ldrRoInitialize, makeresult, mkdir, nwindowGetDefault,
+    nwindowReleaseVi2Layer, open, r_description, r_failed, r_module, r_succeeded, svcExitProcess, svcGetInfo,
+    svcSetHeapSize, svcSetThreadCoreMask, timeExit, write, KansoGameRuntimeConfig, CUR_PROCESS_HANDLE,
+    CUR_THREAD_HANDLE, INFO_TYPE_CORE_MASK, INFO_TYPE_HEAP_REGION_ADDRESS, INFO_TYPE_HEAP_REGION_SIZE,
+    INFO_TYPE_TOTAL_MEMORY_SIZE, INFO_TYPE_USED_MEMORY_SIZE, LIBNX_ERROR_HEAP_ALLOC_FAILED, MODULE_LIBNX, O_APPEND,
+    O_CREAT, O_TRUNC, O_WRONLY,
 };
 use crate::nso_loader::{
     file_exists_non_dir, flush_caches, format_addr_c, format_addr_to_buf, load_single_nso, mod_count, peek_nso_header,
@@ -674,9 +675,12 @@ unsafe fn run_main(argc: c_int, argv: *const *const c_char) -> c_int {
     }
 
     write_early_breadcrumb("STAGE1: pre-linker\n", false);
+    let boot_freq = arm_get_system_tick_freq().max(1);
+    let t_boot0 = arm_get_system_tick();
     let mut linker = Linker::new();
     set_active_linker(Some(&mut linker as *mut Linker));
     kanso_shims_init(&cfg);
+    let t_shims_ms = (arm_get_system_tick().wrapping_sub(t_boot0) * 1000) / boot_freq;
     set_addr_formatter(Some(format_addr_c));
     register_all(&mut linker, is_switch2);
     crate::movie_trace::register(&mut linker);
@@ -775,6 +779,7 @@ unsafe fn run_main(argc: c_int, argv: *const *const c_char) -> c_int {
         return 1;
     }
 
+    let t_nso0 = arm_get_system_tick();
     for (idx, (mname, cand, is_mod)) in resolved_mods.iter().enumerate() {
         let msg = format!("Loading {} ({}/{})...", mname, idx + 1, total_mods.max(1));
         let pct = 15 + ((idx * 40) / total_mods.max(1)) as i32;
@@ -798,6 +803,7 @@ unsafe fn run_main(argc: c_int, argv: *const *const c_char) -> c_int {
         kanso_shims_shutdown();
         return 1;
     }
+    let t_nso_ms = (arm_get_system_tick().wrapping_sub(t_nso0) * 1000) / boot_freq;
 
     let (live_base, live_host, game_heap_max) = {
         let h = HEAP.lock();
@@ -811,6 +817,7 @@ unsafe fn run_main(argc: c_int, argv: *const *const c_char) -> c_int {
     kanso_svc_set_heap_bounds(live_host, game_heap_max, told_max);
 
     splash::update("Linking modules...", 55);
+    let t_link0 = arm_get_system_tick();
     let report = linker.apply_relocations_with_progress(&mut |mname, m_idx, m_total, done| {
         let tot = m_total.max(1);
         let pct = (55 + ((m_idx.saturating_sub(1) * 27) / tot)).min(82) as i32;
@@ -849,7 +856,9 @@ unsafe fn run_main(argc: c_int, argv: *const *const c_char) -> c_int {
 
     splash::update("Flushing caches...", 84);
     flush_caches();
+    let t_link_ms = (arm_get_system_tick().wrapping_sub(t_link0) * 1000) / boot_freq;
 
+    let mut t_ovk_ms = 0u64;
     if !is_switch2 {
         let mut heap_bytes = 0usize;
         kanso_shims_init_game_heap(
@@ -861,9 +870,11 @@ unsafe fn run_main(argc: c_int, argv: *const *const c_char) -> c_int {
             Some(&mut heap_bytes),
         );
         write_early_breadcrumb("STAGE_OVK: init start\n", false);
+        let t_ovk0 = arm_get_system_tick();
         let mut tid_z = Vec::from(tid_hex.as_bytes());
         tid_z.push(0);
         let ovk_ok = ovk_nvn::kanso_ouncevk_init(tid_z.as_ptr() as *const c_char);
+        t_ovk_ms = (arm_get_system_tick().wrapping_sub(t_ovk0) * 1000) / boot_freq;
         let mut obuf = StackBuf::<96>::new();
         let _ = writeln!(obuf, "STAGE_OVK: init done ok={}", ovk_ok as u8);
         write_early_breadcrumb(core::str::from_utf8(obuf.as_bytes()).unwrap_or(""), false);
@@ -901,6 +912,11 @@ unsafe fn run_main(argc: c_int, argv: *const *const c_char) -> c_int {
     let old_fini = core::mem::replace(&mut *FINI_FNS.lock(), fini_clone);
     drop((old_init, old_fini));
 
+    let t_total_ms = (arm_get_system_tick().wrapping_sub(t_boot0) * 1000) / boot_freq;
+    log_rust(format_args!(
+        "[boot-time] shims={}ms nso={}ms link={}ms ovk={}ms total={}ms",
+        t_shims_ms, t_nso_ms, t_link_ms, t_ovk_ms, t_total_ms
+    ));
     let main_thread = envGetMainThreadHandle();
     log_rust(format_args!(
         "handoff: thread=0x{:x} nn::init::Start({})=0x{:x} nninitStartup=0x{:x} nnMain=0x{:x} init={} fini={}",

@@ -1,7 +1,9 @@
 #![allow(dead_code, non_snake_case)]
 
 use alloc::vec;
+use alloc::vec::Vec;
 use core::ffi::{c_char, c_void};
+use core::hash::{Hash, Hasher};
 use core::ptr::{null, null_mut};
 use core::sync::atomic::{AtomicU32, Ordering};
 
@@ -18,7 +20,7 @@ use kanso_vk::pipe::{
 use crate::ovk_nvn::OVK_VK;
 use crate::ovk_types::{
     CachedComputePipeline, CachedFramebuffer, CachedPipeline, CachedRenderPass, CachedSampler, CachedShader, OvkFbKey,
-    OvkPipeKey, OvkRpKey,
+    OvkPipeKey, OvkRpKey, OvkVkCore,
 };
 use crate::prof::StackBuf;
 use crate::shims::core::{kanso_shims_tls_enter, kanso_shims_tls_exit, log_rust_locked};
@@ -483,6 +485,93 @@ pub(crate) fn compute_pipe_extra_state(topo: u32, st: &OvkReplayState) -> (bool,
     (prim_restart_effective, depth_bias_enable, extra_flags, depth_bias_bits)
 }
 
+const PIPE_BUCKET_EMPTY: u32 = u32::MAX;
+const PIPE_BUCKET_INIT: usize = 256;
+
+struct PipeFnvHasher(u64);
+
+impl Hasher for PipeFnvHasher {
+    #[inline(always)]
+    fn finish(&self) -> u64 {
+        self.0
+    }
+
+    #[inline(always)]
+    fn write(&mut self, bytes: &[u8]) {
+        let mut h = self.0;
+        for &b in bytes {
+            h ^= b as u64;
+            h = h.wrapping_mul(0x1000_0000_01B3);
+        }
+        self.0 = h;
+    }
+}
+
+fn hash_pipe_key(key: &OvkPipeKey) -> u64 {
+    let mut h = PipeFnvHasher(0xCBF2_9CE4_8422_2325);
+    key.hash(&mut h);
+    let out = h.finish();
+    // Mix high/low bits so low bits have good entropy for power-of-2 masking.
+    out ^ (out >> 32)
+}
+
+fn rehash_pipe_buckets(pipelines: &[CachedPipeline], buckets: &mut Vec<u32>, cap: usize) {
+    buckets.clear();
+    buckets.resize(cap, PIPE_BUCKET_EMPTY);
+    let mask = cap - 1;
+    for (idx, p) in pipelines.iter().enumerate() {
+        let mut pos = (p.key_hash as usize) & mask;
+        while buckets[pos] != PIPE_BUCKET_EMPTY {
+            pos = (pos + 1) & mask;
+        }
+        buckets[pos] = idx as u32;
+    }
+}
+
+fn lookup_gfx_pipe(
+    pipelines: &[CachedPipeline],
+    buckets: &[u32],
+    key: &OvkPipeKey,
+    key_hash: u64,
+) -> Option<(VkPipeline, VkPipelineLayout)> {
+    if buckets.is_empty() {
+        return None;
+    }
+    let mask = buckets.len() - 1;
+    let mut pos = (key_hash as usize) & mask;
+    loop {
+        let slot = buckets[pos];
+        if slot == PIPE_BUCKET_EMPTY {
+            return None;
+        }
+        let entry = &pipelines[slot as usize];
+        if entry.key_hash == key_hash && entry.key == *key && entry.pipe != VK_NULL_HANDLE {
+            return Some((entry.pipe, entry.layout));
+        }
+        pos = (pos + 1) & mask;
+    }
+}
+
+fn insert_gfx_pipe(pipelines: &mut Vec<CachedPipeline>, buckets: &mut Vec<u32>, entry: CachedPipeline) {
+    let idx = pipelines.len();
+    let key_hash = entry.key_hash;
+    pipelines.push(entry);
+    if buckets.is_empty() {
+        rehash_pipe_buckets(pipelines, buckets, PIPE_BUCKET_INIT);
+        return;
+    }
+    if pipelines.len() * 2 > buckets.len() {
+        rehash_pipe_buckets(pipelines, buckets, buckets.len() * 2);
+        return;
+    }
+    let mask = buckets.len() - 1;
+    let mut pos = (key_hash as usize) & mask;
+    while buckets[pos] != PIPE_BUCKET_EMPTY {
+        pos = (pos + 1) & mask;
+    }
+    buckets[pos] = idx as u32;
+}
+
 pub(crate) unsafe fn get_or_create_gfx_pipe_locked(
     vs: *const CachedShader,
     fs: *const CachedShader,
@@ -562,12 +651,11 @@ pub(crate) unsafe fn get_or_create_gfx_pipe_locked(
         depth_bias_bits,
     };
 
+    let key_hash = hash_pipe_key(&key);
     {
         let vk = OVK_VK.lock();
-        for entry in vk.pipelines.iter() {
-            if entry.key == key && entry.pipe != VK_NULL_HANDLE {
-                return Some((entry.pipe, entry.layout));
-            }
+        if let Some(hit) = lookup_gfx_pipe(&vk.pipelines, &vk.pipeline_buckets, &key, key_hash) {
+            return Some(hit);
         }
     }
 
@@ -850,7 +938,12 @@ pub(crate) unsafe fn get_or_create_gfx_pipe_locked(
         return None;
     }
 
-    OVK_VK.lock().pipelines.push(CachedPipeline { key, layout, pipe: pctx.pipe });
+    {
+        let mut vk = OVK_VK.lock();
+        let entry = CachedPipeline { key, key_hash, layout, pipe: pctx.pipe };
+        let OvkVkCore { ref mut pipelines, ref mut pipeline_buckets, .. } = *vk;
+        insert_gfx_pipe(pipelines, pipeline_buckets, entry);
+    }
     Some((pctx.pipe, layout))
 }
 
@@ -930,6 +1023,7 @@ pub(crate) unsafe fn destroy_pipe_caches_locked() {
     if dev.is_null() {
         return;
     }
+    vk.pipeline_buckets.clear();
     for p in vk.pipelines.drain(..) {
         if p.pipe != VK_NULL_HANDLE {
             vkDestroyPipeline(dev, p.pipe, null());
@@ -1041,5 +1135,37 @@ mod tests {
             assert!(db);
             assert_eq!(flags, 0b1011);
         }
+    }
+
+    #[test]
+    fn gfx_pipeline_hash_table_finds_all_entries_across_rehashes_and_collisions() {
+        let mut pipelines = Vec::new();
+        let mut buckets = Vec::new();
+        for i in 0..3200u32 {
+            let mut key = OvkPipeKey::default();
+            key.rp = (i + 1) as VkRenderPass;
+            key.vs_hash = [i as u8, (i >> 8) as u8, 1, 2, 3, 4, 5, 6];
+            key.topo = i % 7;
+            // Force periodic hash collisions while keeping keys distinct.
+            let key_hash = if i % 16 == 0 { 0xCAFE_BABE_1234_5678 } else { hash_pipe_key(&key) };
+            let pipe = (0x1000_0000usize + i as usize) as VkPipeline;
+            let layout = (0x2000_0000usize + i as usize) as VkPipelineLayout;
+            insert_gfx_pipe(&mut pipelines, &mut buckets, CachedPipeline { key, key_hash, layout, pipe });
+        }
+        assert!(buckets.len().is_power_of_two() && buckets.len() >= 8192);
+        for i in 0..3200u32 {
+            let mut key = OvkPipeKey::default();
+            key.rp = (i + 1) as VkRenderPass;
+            key.vs_hash = [i as u8, (i >> 8) as u8, 1, 2, 3, 4, 5, 6];
+            key.topo = i % 7;
+            let key_hash = if i % 16 == 0 { 0xCAFE_BABE_1234_5678 } else { hash_pipe_key(&key) };
+            let expected_pipe = (0x1000_0000usize + i as usize) as VkPipeline;
+            let expected_layout = (0x2000_0000usize + i as usize) as VkPipelineLayout;
+            assert_eq!(lookup_gfx_pipe(&pipelines, &buckets, &key, key_hash), Some((expected_pipe, expected_layout)));
+        }
+        let mut miss = OvkPipeKey::default();
+        miss.rp = 99999 as VkRenderPass;
+        assert_eq!(lookup_gfx_pipe(&pipelines, &buckets, &miss, hash_pipe_key(&miss)), None);
+        assert_eq!(lookup_gfx_pipe(&pipelines, &buckets, &miss, 0xCAFE_BABE_1234_5678), None);
     }
 }

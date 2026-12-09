@@ -1,8 +1,9 @@
 #![allow(dead_code, non_snake_case)]
 
+use alloc::vec;
 use alloc::vec::Vec;
 use core::ptr::{null, null_mut};
-use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 
 use kanso_vk::cmd_ir::{make_counter_report, OVK_FIF, OVK_UPLOAD_CAP};
 
@@ -118,10 +119,156 @@ pub(crate) fn fill_default_support_buffer(buf: &mut [u8]) {
     }
 }
 
-struct UploadSlice {
-    addr: u64,
-    size: usize,
-    offset: usize,
+const SLICE_CACHE_CAP: usize = 2048;
+const SLICE_BUCKETS: usize = 4096;
+const SLICE_EMPTY: u32 = u32::MAX;
+const SLICE_DEAD: u32 = u32::MAX;
+
+struct SliceCache {
+    keys: Vec<u64>,
+    ranges: Vec<(u64, u64)>,
+    offsets: Vec<u32>,
+    buckets: Vec<u32>,
+    live_count: usize,
+    min_addr: u64,
+    max_end: u64,
+}
+
+impl SliceCache {
+    const fn new() -> Self {
+        Self {
+            keys: Vec::new(),
+            ranges: Vec::new(),
+            offsets: Vec::new(),
+            buckets: Vec::new(),
+            live_count: 0,
+            min_addr: u64::MAX,
+            max_end: 0,
+        }
+    }
+
+    fn new_preallocated() -> Self {
+        Self {
+            keys: Vec::with_capacity(SLICE_CACHE_CAP),
+            ranges: Vec::with_capacity(SLICE_CACHE_CAP),
+            offsets: Vec::with_capacity(SLICE_CACHE_CAP),
+            buckets: vec![SLICE_EMPTY; SLICE_BUCKETS],
+            live_count: 0,
+            min_addr: u64::MAX,
+            max_end: 0,
+        }
+    }
+
+    fn ensure_allocated(&mut self) {
+        if self.buckets.is_empty() {
+            self.keys.reserve(SLICE_CACHE_CAP);
+            self.ranges.reserve(SLICE_CACHE_CAP);
+            self.offsets.reserve(SLICE_CACHE_CAP);
+            self.buckets = vec![SLICE_EMPTY; SLICE_BUCKETS];
+        }
+    }
+
+    #[inline(always)]
+    fn hash_addr(addr: u64) -> usize {
+        ((addr.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 52) as usize) & (SLICE_BUCKETS - 1)
+    }
+
+    fn get(&self, addr: u64, size: usize, align: usize) -> Option<usize> {
+        if self.live_count == 0 || self.buckets.is_empty() {
+            return None;
+        }
+        let mut pos = Self::hash_addr(addr);
+        loop {
+            let slot = self.buckets[pos];
+            if slot == SLICE_EMPTY {
+                return None;
+            }
+            let idx = slot as usize;
+            if self.keys[idx] == addr {
+                let off = self.offsets[idx];
+                if off == SLICE_DEAD {
+                    return None;
+                }
+                let (start, end) = self.ranges[idx];
+                if end.saturating_sub(start) >= size as u64 && (align <= 1 || (off as usize).is_multiple_of(align)) {
+                    return Some(off as usize);
+                }
+                return None;
+            }
+            pos = (pos + 1) & (SLICE_BUCKETS - 1);
+        }
+    }
+
+    fn insert(&mut self, addr: u64, size: usize, offset: usize) {
+        if size == 0 || offset >= SLICE_DEAD as usize {
+            return;
+        }
+        self.ensure_allocated();
+        let end = addr.saturating_add(size as u64);
+        let mut pos = Self::hash_addr(addr);
+        loop {
+            let slot = self.buckets[pos];
+            if slot == SLICE_EMPTY {
+                if self.keys.len() >= SLICE_CACHE_CAP {
+                    return;
+                }
+                let idx = self.keys.len() as u32;
+                self.keys.push(addr);
+                self.ranges.push((addr, end));
+                self.offsets.push(offset as u32);
+                self.buckets[pos] = idx;
+                self.live_count += 1;
+                self.min_addr = self.min_addr.min(addr);
+                self.max_end = self.max_end.max(end);
+                return;
+            }
+            let idx = slot as usize;
+            if self.keys[idx] == addr {
+                if self.offsets[idx] == SLICE_DEAD {
+                    self.live_count += 1;
+                }
+                self.ranges[idx] = (addr, end);
+                self.offsets[idx] = offset as u32;
+                self.min_addr = self.min_addr.min(addr);
+                self.max_end = self.max_end.max(end);
+                return;
+            }
+            pos = (pos + 1) & (SLICE_BUCKETS - 1);
+        }
+    }
+
+    fn invalidate_range(&mut self, addr: u64, size: usize) {
+        if size == 0 || self.live_count == 0 {
+            return;
+        }
+        let end = addr.saturating_add(size as u64);
+        if end <= self.min_addr || addr >= self.max_end {
+            return;
+        }
+        for (i, r) in self.ranges.iter_mut().enumerate() {
+            if r.0 < end && addr < r.1 {
+                *r = (0, 0);
+                self.offsets[i] = SLICE_DEAD;
+                self.live_count -= 1;
+            }
+        }
+        if self.live_count == 0 {
+            self.min_addr = u64::MAX;
+            self.max_end = 0;
+        }
+    }
+
+    fn clear(&mut self) {
+        self.keys.clear();
+        self.ranges.clear();
+        self.offsets.clear();
+        if !self.buckets.is_empty() {
+            self.buckets.fill(SLICE_EMPTY);
+        }
+        self.live_count = 0;
+        self.min_addr = u64::MAX;
+        self.max_end = 0;
+    }
 }
 
 struct WorkBufState {
@@ -136,7 +283,7 @@ struct WorkBufState {
     cap_mem: VkDeviceMemory,
     cap_ptr: *mut u8,
     cap_size: usize,
-    slices: Vec<UploadSlice>,
+    slices: SliceCache,
 }
 
 unsafe impl Send for WorkBufState {}
@@ -155,7 +302,7 @@ impl WorkBufState {
             cap_mem: VK_NULL_HANDLE,
             cap_ptr: null_mut(),
             cap_size: 0,
-            slices: Vec::new(),
+            slices: SliceCache::new(),
         }
     }
 }
@@ -192,6 +339,10 @@ pub fn work_unlock() {
 
 pub fn invalidate_slice_cache() {
     WORK_STATE.lock().slices.clear();
+}
+
+pub fn invalidate_slice_cache_range(addr: u64, size: usize) {
+    WORK_STATE.lock().slices.invalidate_range(addr, size);
 }
 
 #[inline(always)]
@@ -260,17 +411,31 @@ pub(crate) unsafe fn create_buffer(size: VkDeviceSize, usage: u32, props: u32) -
     create_buffer_with_device(dev, &mp, size, usage, props)
 }
 
+static LAST_GPU_POOL_IDX: AtomicUsize = AtomicUsize::new(0);
+
 pub(crate) unsafe fn find_pool_range_for_gpu(gpu_addr: u64) -> Option<(*mut OuncePool, usize, usize)> {
     if gpu_addr == 0 {
         return None;
     }
     let mut tbl = NVN_TABLES.lock();
-    for p in tbl.pools.iter_mut() {
+    let hint = LAST_GPU_POOL_IDX.load(Ordering::Relaxed);
+    if let Some(p) = tbl.pools.get_mut(hint) {
+        if p.in_use && !p.is_virtual && p.gpu_base != 0 && p.size != 0 {
+            let end = p.gpu_base.saturating_add(p.size as u64);
+            if gpu_addr >= p.gpu_base && gpu_addr < end {
+                let off = (gpu_addr - p.gpu_base) as usize;
+                let avail = p.size.saturating_sub(off);
+                return Some((&mut **p as *mut OuncePool, off, avail));
+            }
+        }
+    }
+    for (i, p) in tbl.pools.iter_mut().enumerate() {
         if !p.in_use || p.is_virtual || p.gpu_base == 0 || p.size == 0 {
             continue;
         }
         let end = p.gpu_base.saturating_add(p.size as u64);
         if gpu_addr >= p.gpu_base && gpu_addr < end {
+            LAST_GPU_POOL_IDX.store(i, Ordering::Relaxed);
             let off = (gpu_addr - p.gpu_base) as usize;
             let avail = p.size.saturating_sub(off);
             return Some((&mut **p as *mut OuncePool, off, avail));
@@ -893,19 +1058,11 @@ pub(crate) unsafe fn upload_slice_cached_locked(
     if copy_sz > (8 * 1024 * 1024) {
         copy_sz = 8 * 1024 * 1024;
     }
-    {
-        let ws = WORK_STATE.lock();
-        for s in ws.slices.iter() {
-            if s.addr == gpu_addr && s.size >= copy_sz {
-                return Some(s.offset);
-            }
-        }
+    if let Some(off) = WORK_STATE.lock().slices.get(gpu_addr, copy_sz, align) {
+        return Some(off);
     }
     let off = alloc_upload_sc_locked(sc, copy_sz, align, src)?;
-    let mut ws = WORK_STATE.lock();
-    if ws.slices.len() < 128 {
-        ws.slices.push(UploadSlice { addr: gpu_addr, size: copy_sz, offset: off });
-    }
+    WORK_STATE.lock().slices.insert(gpu_addr, copy_sz, off);
     Some(off)
 }
 
@@ -1029,7 +1186,8 @@ pub(crate) unsafe fn init_resources() -> bool {
         return false;
     }
     core::ptr::write_bytes(up_ptr as *mut u8, 0, OVK_UPLOAD_CAP);
-    {
+    let prealloc_slices = SliceCache::new_preallocated();
+    let old_slices = {
         let mut ws = WORK_STATE.lock();
         ws.upload_buf = up_buf;
         ws.upload_mem = up_mem;
@@ -1037,7 +1195,13 @@ pub(crate) unsafe fn init_resources() -> bool {
         ws.upload_base = 0;
         ws.upload_limit = OVK_UPLOAD_CAP;
         ws.upload_off = 0;
-    }
+        if ws.slices.buckets.is_empty() {
+            Some(core::mem::replace(&mut ws.slices, prealloc_slices))
+        } else {
+            None
+        }
+    };
+    drop(old_slices);
 
     let Some((dummy_buf, dummy_mem)) = create_buffer(
         65536,
@@ -1415,5 +1579,39 @@ mod tests {
         }
 
         assert!(buf[1360..1380].iter().all(|&b| b == 0));
+    }
+
+    #[test]
+    fn slice_cache_range_invalidation_keeps_unrelated_slices_and_updates_in_place() {
+        // Measured in build/runs/2026-12-09-bdsp40/loader.log: BDSP updates small UBOs ~500-1000x
+        // per frame and uploads >128 distinct slices per frame. Full cache invalidation forced
+        // 117 MiB/frame of redundant vertex/SSBO re-uploads and 3.1 synchronous ring flushes.
+        let mut cache = SliceCache::new();
+        for i in 0..500u64 {
+            let addr = 0x1_0000_0000 + i * 0x10000;
+            cache.insert(addr, 4096, (i as usize) * 256);
+        }
+        for i in 0..500u64 {
+            let addr = 0x1_0000_0000 + i * 0x10000;
+            assert_eq!(cache.get(addr, 4096, 256), Some((i as usize) * 256));
+        }
+
+        // Alignment mismatch rejects hit, smaller align hits.
+        cache.insert(0x2_0000_0000, 1024, 128);
+        assert_eq!(cache.get(0x2_0000_0000, 1024, 256), None);
+        assert_eq!(cache.get(0x2_0000_0000, 1024, 128), Some(128));
+
+        // UpdateUbo touching [0x1_000a_0800 .. +256) invalidates only entry 10.
+        let ubo_addr = 0x1_0000_0000 + 10 * 0x10000 + 0x800;
+        cache.invalidate_range(ubo_addr, 256);
+        assert_eq!(cache.get(0x1_0000_0000 + 10 * 0x10000, 4096, 256), None);
+        assert_eq!(cache.get(0x1_0000_0000 + 9 * 0x10000, 4096, 256), Some(9 * 256));
+        assert_eq!(cache.get(0x1_0000_0000 + 11 * 0x10000, 4096, 256), Some(11 * 256));
+
+        // Re-inserting an invalidated address reuses its slot in-place.
+        let keys_before = cache.keys.len();
+        cache.insert(0x1_0000_0000 + 10 * 0x10000, 4096, 0xABC00);
+        assert_eq!(cache.keys.len(), keys_before);
+        assert_eq!(cache.get(0x1_0000_0000 + 10 * 0x10000, 4096, 256), Some(0xABC00));
     }
 }

@@ -13,7 +13,7 @@ use alloc::collections::BTreeMap;
 use alloc::string::String;
 use core::ffi::{c_char, c_void};
 use core::ptr::null_mut;
-use core::sync::atomic::AtomicBool;
+use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use kanso_abi::OvkProcEntry;
 use kanso_nvn::state::fill_state_procs;
@@ -332,6 +332,8 @@ pub(crate) unsafe fn ovk_find_cb(key: *const c_void) -> *mut OunceCmdBuf {
         .unwrap_or(null_mut())
 }
 
+static LAST_CPU_POOL_IDX: AtomicUsize = AtomicUsize::new(0);
+
 /// Resolve a simulated NVN GPU VA into a host CPU pointer + remaining byte span,
 /// checking physical memory pools first and then `kanso_nvn::vspace::with_global_vspace`.
 pub(crate) unsafe fn ovk_cpu_ptr_range(gpu_addr: u64, out_avail: *mut usize) -> *const u8 {
@@ -343,12 +345,26 @@ pub(crate) unsafe fn ovk_cpu_ptr_range(gpu_addr: u64, out_avail: *mut usize) -> 
     }
     {
         let tbl = NVN_TABLES.lock();
-        for p in tbl.pools.iter() {
+        let hint = LAST_CPU_POOL_IDX.load(Ordering::Relaxed);
+        if let Some(p) = tbl.pools.get(hint) {
+            if p.in_use && !p.is_virtual && !p.cpu.is_null() && p.gpu_base != 0 && p.size != 0 {
+                let end = p.gpu_base.saturating_add(p.size as u64);
+                if gpu_addr >= p.gpu_base && gpu_addr < end {
+                    let off = (gpu_addr - p.gpu_base) as usize;
+                    if !out_avail.is_null() {
+                        *out_avail = p.size - off;
+                    }
+                    return p.cpu.add(off);
+                }
+            }
+        }
+        for (i, p) in tbl.pools.iter().enumerate() {
             if !p.in_use || p.is_virtual || p.cpu.is_null() || p.gpu_base == 0 || p.size == 0 {
                 continue;
             }
             let end = p.gpu_base.saturating_add(p.size as u64);
             if gpu_addr >= p.gpu_base && gpu_addr < end {
+                LAST_CPU_POOL_IDX.store(i, Ordering::Relaxed);
                 let off = (gpu_addr - p.gpu_base) as usize;
                 if !out_avail.is_null() {
                     *out_avail = p.size - off;

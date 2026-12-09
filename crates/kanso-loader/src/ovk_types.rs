@@ -435,7 +435,7 @@ pub struct CachedFramebuffer {
     pub fb: VkFramebuffer,
 }
 
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq, Hash, Default)]
 pub struct OvkPipeKey {
     pub rp: VkRenderPass,
     pub vs_hash: [u8; 8],
@@ -464,6 +464,7 @@ pub struct OvkPipeKey {
 #[derive(Clone)]
 pub struct CachedPipeline {
     pub key: OvkPipeKey,
+    pub key_hash: u64,
     pub layout: VkPipelineLayout,
     pub pipe: VkPipeline,
 }
@@ -672,6 +673,7 @@ pub struct OvkVkCore {
     pub render_passes: Vec<CachedRenderPass>,
     pub framebuffers: Vec<CachedFramebuffer>,
     pub pipelines: Vec<CachedPipeline>,
+    pub pipeline_buckets: Vec<u32>,
     pub compute_pipelines: Vec<CachedComputePipeline>,
     pub samplers: Vec<CachedSampler>,
     pub query_pool: VkQueryPool,
@@ -742,6 +744,7 @@ impl Default for OvkVkCore {
             render_passes: Vec::new(),
             framebuffers: Vec::new(),
             pipelines: Vec::new(),
+            pipeline_buckets: Vec::new(),
             compute_pipelines: Vec::new(),
             samplers: Vec::new(),
             query_pool: VK_NULL_HANDLE,

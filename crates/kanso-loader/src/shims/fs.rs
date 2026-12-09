@@ -1,6 +1,5 @@
 #![allow(dead_code, non_snake_case)]
 
-use alloc::boxed::Box;
 use alloc::vec::Vec;
 use core::ffi::{c_char, c_int, c_void};
 use core::fmt::Write as _;
@@ -23,25 +22,173 @@ use crate::shims::core::{
 };
 use crate::shims::{runtime_cfg_copy, runtime_cfg_mod_romfs_dir};
 
+pub const ROMFS_CACHE_BLOCK: usize = 128 * 1024;
+pub const ROMFS_CACHE_SLOTS: usize = 16;
+
 pub struct RomfsCacheSlot {
     pub valid: bool,
     pub base_off: u64,
     pub len: usize,
     pub lru: u64,
-    pub data: Box<[u8; 16384]>,
+    pub data: alloc::boxed::Box<[u8]>,
 }
 
 impl RomfsCacheSlot {
     fn new() -> Self {
-        Self { valid: false, base_off: 0, len: 0, lru: 0, data: Box::new([0u8; 16384]) }
+        Self { valid: false, base_off: 0, len: 0, lru: 0, data: alloc::vec![0u8; ROMFS_CACHE_BLOCK].into_boxed_slice() }
+    }
+}
+
+pub struct RomFsCache {
+    slots: Vec<RomfsCacheSlot>,
+    lru_seq: u64,
+}
+
+impl RomFsCache {
+    pub fn new() -> Self {
+        let mut slots = Vec::with_capacity(ROMFS_CACHE_SLOTS);
+        for _ in 0..ROMFS_CACHE_SLOTS {
+            slots.push(RomfsCacheSlot::new());
+        }
+        Self { slots, lru_seq: 0 }
+    }
+
+    /// Reads `[abs_off, abs_off + out.len())` purely from already-cached 128 KiB blocks.
+    /// Never modifies `out` or performs I/O on a miss.
+    pub fn try_read_hit(&mut self, abs_off: u64, out: &mut [u8]) -> bool {
+        if out.is_empty() || out.len() > ROMFS_CACHE_BLOCK {
+            return false;
+        }
+        let want = out.len();
+        let Some(end) = abs_off.checked_add(want as u64) else {
+            return false;
+        };
+        let mask = !((ROMFS_CACHE_BLOCK as u64) - 1);
+        let b0 = abs_off & mask;
+        let b1 = (end - 1) & mask;
+        if b0 == b1 {
+            let mut hit_idx = None;
+            for (i, c) in self.slots.iter().enumerate() {
+                if c.valid && c.base_off == b0 && end <= b0 + c.len as u64 {
+                    hit_idx = Some(i);
+                    break;
+                }
+            }
+            let Some(i) = hit_idx else {
+                return false;
+            };
+            self.lru_seq += 1;
+            let seq = self.lru_seq;
+            let c = &mut self.slots[i];
+            c.lru = seq;
+            let off_in = (abs_off - b0) as usize;
+            out.copy_from_slice(&c.data[off_in..off_in + want]);
+            return true;
+        }
+
+        let mut idx0 = None;
+        let mut idx1 = None;
+        for (i, c) in self.slots.iter().enumerate() {
+            if !c.valid {
+                continue;
+            }
+            if c.base_off == b0 && c.len == ROMFS_CACHE_BLOCK {
+                idx0 = Some(i);
+            } else if c.base_off == b1 && end <= b1 + c.len as u64 {
+                idx1 = Some(i);
+            }
+        }
+        let (Some(i0), Some(i1)) = (idx0, idx1) else {
+            return false;
+        };
+        self.lru_seq += 1;
+        let seq = self.lru_seq;
+        let off0 = (abs_off - b0) as usize;
+        let take0 = ROMFS_CACHE_BLOCK - off0;
+        out[..take0].copy_from_slice(&self.slots[i0].data[off0..ROMFS_CACHE_BLOCK]);
+        out[take0..].copy_from_slice(&self.slots[i1].data[..want - take0]);
+        self.slots[i0].lru = seq;
+        self.slots[i1].lru = seq;
+        true
+    }
+
+    pub fn read_with(
+        &mut self,
+        abs_off: u64,
+        out: &mut [u8],
+        mut fetch_block: impl FnMut(u64, &mut [u8]) -> isize,
+        mut read_direct: impl FnMut(u64, &mut [u8]) -> isize,
+    ) -> isize {
+        if out.is_empty() {
+            return 0;
+        }
+        if out.len() > ROMFS_CACHE_BLOCK {
+            return read_direct(abs_off, out);
+        }
+        let want = out.len();
+        let mask = !((ROMFS_CACHE_BLOCK as u64) - 1);
+        let mut done = 0usize;
+        let mut cur = abs_off;
+        while done < want {
+            let block_base = cur & mask;
+            let off_in = (cur - block_base) as usize;
+            let need_in_block = (want - done).min(ROMFS_CACHE_BLOCK - off_in);
+            self.lru_seq += 1;
+            let seq = self.lru_seq;
+            let mut hit_idx = None;
+            for (i, c) in self.slots.iter().enumerate() {
+                if c.valid && c.base_off == block_base {
+                    hit_idx = Some(i);
+                    break;
+                }
+            }
+            let idx = if let Some(i) = hit_idx {
+                self.slots[i].lru = seq;
+                i
+            } else {
+                let mut victim = 0usize;
+                let mut best_lru = u64::MAX;
+                for (i, c) in self.slots.iter().enumerate() {
+                    if !c.valid {
+                        victim = i;
+                        break;
+                    }
+                    if c.lru < best_lru {
+                        best_lru = c.lru;
+                        victim = i;
+                    }
+                }
+                let got = fetch_block(block_base, &mut self.slots[victim].data[..]);
+                if got <= 0 {
+                    return if done == 0 { got } else { done as isize };
+                }
+                let slot = &mut self.slots[victim];
+                slot.valid = true;
+                slot.base_off = block_base;
+                slot.len = (got as usize).min(ROMFS_CACHE_BLOCK);
+                slot.lru = seq;
+                victim
+            };
+            let slot = &self.slots[idx];
+            if off_in >= slot.len {
+                break;
+            }
+            let take = need_in_block.min(slot.len - off_in);
+            out[done..done + take].copy_from_slice(&slot.data[off_in..off_in + take]);
+            done += take;
+            cur += take as u64;
+            if take < need_in_block {
+                break;
+            }
+        }
+        done as isize
     }
 }
 
 pub struct RomFsState {
     pub fd: c_int,
     pub index: RomFsIndex,
-    pub cache: [RomfsCacheSlot; 4],
-    pub lru_seq: u64,
+    pub cache: RomFsCache,
 }
 
 #[derive(Clone, Copy)]
@@ -449,13 +596,11 @@ pub unsafe fn fs_init() {
         let reader = FdReader { fd };
         match RomFsIndex::parse(&reader) {
             Ok(index) => {
-                let mut g = ROMFS_STATE.lock();
-                *g = Some(RomFsState {
-                    fd,
-                    index,
-                    cache: [RomfsCacheSlot::new(), RomfsCacheSlot::new(), RomfsCacheSlot::new(), RomfsCacheSlot::new()],
-                    lru_seq: 0,
-                });
+                let cache = RomFsCache::new();
+                {
+                    let mut g = ROMFS_STATE.lock();
+                    *g = Some(RomFsState { fd, index, cache });
+                }
                 log_rust_locked(format_args!("nnsdk_fs: RomFS index ready"));
             }
             Err(e) => {
@@ -507,63 +652,25 @@ fn alloc_file_slot(slot: FileSlot) -> u64 {
 }
 
 pub fn romfs_read_cached_locked(st: &mut RomFsState, abs_off: u64, out: &mut [u8]) -> isize {
-    if out.is_empty() {
-        return 0;
-    }
-    let want = out.len();
-    if want <= 8192 {
-        // Check cache slots
-        let end = abs_off + want as u64;
-        st.lru_seq += 1;
-        let seq = st.lru_seq;
-        for c in st.cache.iter_mut() {
-            if c.valid && abs_off >= c.base_off && end <= c.base_off + c.len as u64 {
-                let off_in = (abs_off - c.base_off) as usize;
-                out.copy_from_slice(&c.data[off_in..off_in + want]);
-                c.lru = seq;
-                return want as isize;
-            }
-        }
-        // Cache miss: pick LRU slot and read 16 KiB aligned block
-        let mut victim = 0usize;
-        let mut best_lru = u64::MAX;
-        for (i, c) in st.cache.iter().enumerate() {
-            if !c.valid {
-                victim = i;
-                break;
-            }
-            if c.lru < best_lru {
-                best_lru = c.lru;
-                victim = i;
-            }
-        }
-        let block_base = abs_off & !0x3FFFu64;
-        let got = unsafe {
-            if lseek(st.fd, block_base as i64, SEEK_SET) < 0 {
+    let fd = st.fd;
+    st.cache.read_with(
+        abs_off,
+        out,
+        |block_base, dst| unsafe {
+            if lseek(fd, block_base as i64, SEEK_SET) < 0 {
                 -1
             } else {
-                read(st.fd, st.cache[victim].data.as_mut_ptr() as *mut c_void, 16384)
+                read(fd, dst.as_mut_ptr() as *mut c_void, dst.len())
             }
-        };
-        if got > 0 {
-            st.cache[victim].valid = true;
-            st.cache[victim].base_off = block_base;
-            st.cache[victim].len = got as usize;
-            st.cache[victim].lru = seq;
-            if abs_off >= block_base && end <= block_base + got as u64 {
-                let off_in = (abs_off - block_base) as usize;
-                out.copy_from_slice(&st.cache[victim].data[off_in..off_in + want]);
-                return want as isize;
+        },
+        |off, dst| unsafe {
+            if lseek(fd, off as i64, SEEK_SET) < 0 {
+                -1
+            } else {
+                read(fd, dst.as_mut_ptr() as *mut c_void, dst.len())
             }
-        }
-    }
-
-    unsafe {
-        if lseek(st.fd, abs_off as i64, SEEK_SET) < 0 {
-            return -1;
-        }
-        read(st.fd, out.as_mut_ptr() as *mut c_void, want)
-    }
+        },
+    )
 }
 
 /// Resolve a `rom:/...` path, checking `mod_romfs_dir` first, then `RomFsIndex`, then `<game_dir>/romfs/...`.
@@ -866,6 +973,22 @@ unsafe extern "C" fn shim_fs_ReadFile_6_opt(
     let want = size.min(avail);
     if want == 0 {
         return RES_OK;
+    }
+
+    if slot.is_romfs && want <= ROMFS_CACHE_BLOCK {
+        let out_slice = core::slice::from_raw_parts_mut(buffer as *mut u8, want);
+        let hit = {
+            let mut g = ROMFS_STATE.lock();
+            g.as_mut().is_some_and(|st| st.cache.try_read_hit(slot.data_offset + offset as u64, out_slice))
+        };
+        if hit {
+            PROF_FS_CALLS.fetch_add(1, Ordering::Relaxed);
+            PROF_FS_BYTES.fetch_add(want as u64, Ordering::Relaxed);
+            if !out_read.is_null() {
+                *out_read = want;
+            }
+            return RES_OK;
+        }
     }
 
     if !BOOT_DONE.load(Ordering::Acquire) && want >= 262_144 {
@@ -1555,5 +1678,74 @@ mod tests {
         assert!(is_rom_mount(b"kansotestromname"));
         assert!(map_writable_sd_path(path, false, &mut out).is_none(), "the RomFS is read-only");
         assert!(MOUNTS.lock().remove_rom_name(b"KansoTestRomName"));
+    }
+
+    #[test]
+    fn romfs_cache_128k_serves_sequential_straddling_and_concurrent_reads_with_minimal_fetches() {
+        // Measured in build/runs/2026-12-09-bdsp41/loader.log: AssetAssistant scene/audio
+        // loads issue ~900 reads averaging ~28 KiB across concurrent AssetBundle streams; the
+        // old 4x16 KiB cache bypassed reads > 8 KiB and thrashed on interleaved handles.
+        let backing_len = ROMFS_CACHE_BLOCK * 10 + 1234;
+        let backing: Vec<u8> = (0..backing_len).map(|i| ((i * 131 + (i >> 7)) & 0xFF) as u8).collect();
+        let mut cache = RomFsCache::new();
+        let fetch_calls = core::cell::Cell::new(0usize);
+        let direct_calls = core::cell::Cell::new(0usize);
+
+        let mut fetch = |base: u64, dst: &mut [u8]| -> isize {
+            fetch_calls.set(fetch_calls.get() + 1);
+            let start = base as usize;
+            if start >= backing.len() {
+                return 0;
+            }
+            let n = dst.len().min(backing.len() - start);
+            dst[..n].copy_from_slice(&backing[start..start + n]);
+            n as isize
+        };
+        let mut direct = |off: u64, dst: &mut [u8]| -> isize {
+            direct_calls.set(direct_calls.get() + 1);
+            let start = off as usize;
+            let n = dst.len().min(backing.len().saturating_sub(start));
+            dst[..n].copy_from_slice(&backing[start..start + n]);
+            n as isize
+        };
+
+        // 1. Sequential 32 KiB reads across 256 KiB do only 2 block fetches (not 8).
+        let mut buf = vec![0u8; 32 * 1024];
+        for k in 0..8usize {
+            let off = (k * 32 * 1024) as u64;
+            let got = cache.read_with(off, &mut buf, &mut fetch, &mut direct);
+            assert_eq!(got as usize, buf.len());
+            assert_eq!(buf[..], backing[off as usize..off as usize + buf.len()]);
+        }
+        assert_eq!(fetch_calls.get(), 2);
+        assert_eq!(direct_calls.get(), 0);
+
+        // 2. Boundary-straddling 32 KiB read hits both already-cached 128 KiB blocks via try_read_hit.
+        let straddle_off = (ROMFS_CACHE_BLOCK - 12 * 1024) as u64;
+        buf.fill(0);
+        assert!(cache.try_read_hit(straddle_off, &mut buf));
+        assert_eq!(buf[..], backing[straddle_off as usize..straddle_off as usize + buf.len()]);
+
+        // 3. 8 concurrent streams across distinct blocks stay resident in the 16-slot cache.
+        for s in 2..10u64 {
+            let off = s * (ROMFS_CACHE_BLOCK as u64) + 512;
+            let got = cache.read_with(off, &mut buf[..4096], &mut fetch, &mut direct);
+            assert_eq!(got, 4096);
+            assert_eq!(buf[..4096], backing[off as usize..off as usize + 4096]);
+        }
+        let fetches_after_warm = fetch_calls.get();
+        for s in 2..10u64 {
+            let off = s * (ROMFS_CACHE_BLOCK as u64) + 8192;
+            assert!(cache.try_read_hit(off, &mut buf[..4096]));
+            assert_eq!(buf[..4096], backing[off as usize..off as usize + 4096]);
+        }
+        assert_eq!(fetch_calls.get(), fetches_after_warm);
+
+        // 4. EOF short read on the final partial block returns exact remaining bytes.
+        let eof_off = (backing.len() - 500) as u64;
+        let mut tail = vec![0u8; 4096];
+        let got_tail = cache.read_with(eof_off, &mut tail, &mut fetch, &mut direct);
+        assert_eq!(got_tail, 500);
+        assert_eq!(tail[..500], backing[eof_off as usize..]);
     }
 }

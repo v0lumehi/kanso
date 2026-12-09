@@ -26,9 +26,9 @@ use crate::ovk_nvn::{ovk_cpu_ptr_range, ovk_find_texture, OVK_VK};
 use crate::ovk_types::{OunceTexture, OvkSubmitCtx, PendingCounterReport};
 use crate::ovk_vk::core::{
     alloc_upload_sc_locked, begin_work_cmd_locked, ensure_cap_buffer_locked, find_pool_range_for_gpu,
-    flush_work_cmd_locked, init_resources, invalidate_slice_cache, is_res_ready, submit_work_cmd_sync_locked,
-    submit_work_slot_async_locked, upload_buf_handle, upload_ptr_base, work_acquire_slot_unlocked, work_lock,
-    work_unlock, DEVICE_LOST,
+    flush_work_cmd_locked, init_resources, invalidate_slice_cache, invalidate_slice_cache_range, is_res_ready,
+    submit_work_cmd_sync_locked, submit_work_slot_async_locked, upload_buf_handle, upload_ptr_base,
+    work_acquire_slot_unlocked, work_lock, work_unlock, DEVICE_LOST,
 };
 use crate::ovk_vk::draw::{
     current_scissor_rect, dispatch_compute_locked, draw_arrays_or_elements_locked, draw_texture_locked, end_rp_locked,
@@ -1051,7 +1051,7 @@ unsafe fn replay_one_cmd_locked(sc: &mut OvkSubmitCtx, st: &mut OvkReplayState, 
                         crate::ovk_vk::draw::GPU_WRITTEN_SSBOS_LEN
                             .store(vk.gpu_written_ssbos.len() as u32, Ordering::Relaxed);
                     }
-                    invalidate_slice_cache();
+                    invalidate_slice_cache_range(*dst_addr, *size as usize);
                 }
             }
         }
@@ -1089,7 +1089,7 @@ unsafe fn replay_one_cmd_locked(sc: &mut OvkSubmitCtx, st: &mut OvkReplayState, 
                     crate::ovk_vk::draw::GPU_WRITTEN_SSBOS_LEN
                         .store(vk.gpu_written_ssbos.len() as u32, Ordering::Relaxed);
                 }
-                invalidate_slice_cache();
+                invalidate_slice_cache_range(*addr, sz);
             }
         }
         OvkCmd::UpdateUbo { dst_addr, size, data } => {
@@ -1108,7 +1108,7 @@ unsafe fn replay_one_cmd_locked(sc: &mut OvkSubmitCtx, st: &mut OvkReplayState, 
                     crate::ovk_vk::draw::GPU_WRITTEN_SSBOS_LEN
                         .store(vk.gpu_written_ssbos.len() as u32, Ordering::Relaxed);
                 }
-                invalidate_slice_cache();
+                invalidate_slice_cache_range(*dst_addr, sz);
             }
         }
         OvkCmd::ClearTex { tex, reg, mip_level, is_int, rgba, u32_val } => {

@@ -591,6 +591,9 @@ pub(crate) unsafe fn present_frame(win: *mut OunceWindow, tex_idx: i32) {
     }
 
     let hb_count = PRES_COUNT.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
+    if hb_count == 1 {
+        crate::prof::BOOT_DONE.store(true, Ordering::Release);
+    }
     OVK_VK.lock().frame_count = hb_count;
     kanso_shims_tls_exit(guard);
     crate::ovk_vk::diag_frame::on_present(hb_count, src);

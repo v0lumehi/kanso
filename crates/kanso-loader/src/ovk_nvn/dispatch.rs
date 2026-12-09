@@ -233,7 +233,8 @@ unsafe extern "C" fn vi_vsync_pacer_thread(_arg: *mut c_void) {
             VSYNC_SIGNALS.fetch_add(1, Ordering::Relaxed);
         }
 
-        let cur_pres = crate::ovk_vk::pass_present::pass_present_count();
+        let cur_pres =
+            crate::ovk_vk::present::present_count().saturating_add(crate::ovk_vk::pass_present::pass_present_count());
         if cur_pres != last_pres {
             last_pres = cur_pres;
             stall_ticks = 0;

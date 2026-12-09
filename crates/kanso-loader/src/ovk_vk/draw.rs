@@ -763,11 +763,11 @@ unsafe fn bind_shader_descriptor_set_locked(
         }
     }
 
-    let cap = cs_ref.bindings.len().min(MAX_SHADER_BINDINGS);
-    let mut writes = vec![VkWriteDescriptorSet::default(); cap];
-    let mut binfos = vec![VkDescriptorBufferInfo::default(); cap];
-    let mut iinfos = vec![VkDescriptorImageInfo::default(); cap];
-    let mut bvinfos: Vec<VkBufferView> = vec![VK_NULL_HANDLE; cap];
+    let _cap = cs_ref.bindings.len().min(MAX_SHADER_BINDINGS);
+    let mut writes = [VkWriteDescriptorSet::default(); MAX_SHADER_BINDINGS];
+    let mut binfos = [VkDescriptorBufferInfo::default(); MAX_SHADER_BINDINGS];
+    let mut iinfos = [VkDescriptorImageInfo::default(); MAX_SHADER_BINDINGS];
+    let mut bvinfos: [VkBufferView; MAX_SHADER_BINDINGS] = [VK_NULL_HANDLE; MAX_SHADER_BINDINGS];
     let mut n_writes = 0usize;
     let mut dummy_buf_hits = 0u32;
     let mut dummy_tex_hits = 0u32;
@@ -1497,7 +1497,8 @@ unsafe fn bind_and_draw_one_locked(
             }
             vkCmdBindIndexBuffer(sc.cmd, up_buf, out_off as u64, VK_INDEX_TYPE_UINT16);
         } else {
-            let Some(out_off) = alloc_upload_sc_locked(Some(sc), (count as usize) * elem_sz, 256, src) else {
+            let Some(out_off) = upload_slice_cached_locked(Some(sc), index_addr, (count as usize) * elem_sz, 256)
+            else {
                 return false;
             };
             if !sc.rp_active {

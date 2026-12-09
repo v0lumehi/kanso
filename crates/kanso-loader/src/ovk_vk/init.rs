@@ -178,6 +178,8 @@ pub(crate) unsafe fn init(tid_hex: &str) -> bool {
     }
 
     // 5. shaders.spvpack
+    let freq = arm_get_system_tick_freq().max(1);
+    let t_spv0 = arm_get_system_tick();
     let mut spv_path = format!("sdmc:/kanso/{}/switch2/shaders.spvpack", tid_hex);
     let mut spv_raw = read_file_bytes(&spv_path);
     if spv_raw.is_none() {
@@ -187,17 +189,19 @@ pub(crate) unsafe fn init(tid_hex: &str) -> bool {
     if let Some(raw) = spv_raw {
         match SpvPack::parse(raw) {
             Ok(pack) => {
+                let spv_ms = (arm_get_system_tick().wrapping_sub(t_spv0) * 1000) / freq;
                 if pack.entry_count() == 0 {
                     log_rust_locked(format_args!(
-                        "[ouncevk] ignoring empty 0-shader spvpack {} (native Vulkan passthrough)",
-                        spv_path
+                        "[ouncevk] ignoring empty 0-shader spvpack {} (native Vulkan passthrough, {} ms)",
+                        spv_path, spv_ms
                     ));
                 } else {
                     log_rust_locked(format_args!(
-                        "[ouncevk] loaded {} ({} shaders, {} bytes)",
+                        "[ouncevk] loaded {} ({} shaders, {} bytes, {} ms)",
                         spv_path,
                         pack.entry_count(),
-                        pack.total_size()
+                        pack.total_size(),
+                        spv_ms
                     ));
                     OVK_VK.lock().spv_pack = Some(pack);
                 }
@@ -470,8 +474,11 @@ pub(crate) unsafe fn create_swapchain_and_sync(req_w: u32, req_h: u32) -> bool {
     }
 
     if OVK_VK.lock().pipe_cache == VK_NULL_HANDLE {
+        let freq = arm_get_system_tick_freq().max(1);
+        let t_pc0 = arm_get_system_tick();
         let ppath = PIPE_CACHE_PATH.lock().clone();
         let cache_data = load_pipeline_cache_blob_locked(&ppath);
+        let t_pc1 = arm_get_system_tick();
         let pcci = VkPipelineCacheCreateInfo {
             sType: VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO,
             pNext: null(),
@@ -481,6 +488,12 @@ pub(crate) unsafe fn create_swapchain_and_sync(req_w: u32, req_h: u32) -> bool {
         };
         let mut pc = VK_NULL_HANDLE;
         if vkCreatePipelineCache(dev, &pcci, null(), &mut pc) == VK_SUCCESS {
+            let t_pc2 = arm_get_system_tick();
+            log_rust_locked(format_args!(
+                "[ouncevk] vk_pipeline.cache timing: read={} ms create={} ms",
+                (t_pc1.wrapping_sub(t_pc0) * 1000) / freq,
+                (t_pc2.wrapping_sub(t_pc1) * 1000) / freq,
+            ));
             if let Some(ref d) = cache_data {
                 SAVED_CACHE_SIZE.store(d.len() as u32, Ordering::Relaxed);
                 SAVED_CACHE_HASH.store(fnv1a64(d), Ordering::Relaxed);
