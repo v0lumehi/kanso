@@ -14,6 +14,7 @@
 //! `module+offset`. It stops at the first frame or after `MAX_TICKS`.
 
 pub mod dense;
+pub mod frozen;
 pub mod gate;
 pub mod rawfile;
 
@@ -129,6 +130,7 @@ pub unsafe fn start(main_thread: u32) {
     register_thread(main_thread);
     MAIN_THREAD.store(main_thread, Ordering::Release);
     dense::arm_from_file();
+    frozen::arm_from_file();
     let thr = (&raw mut WD_THREAD).cast::<Thread>();
     let stk = (&raw mut WD_STACK).cast::<c_void>();
     // The game's NPDM bounds the kernel priorities (Switch 1 apps: 0x1C..0x3B); take the highest allowed.
@@ -199,6 +201,8 @@ unsafe extern "C" fn run(_arg: *mut c_void) {
         exc_stage_check(t_ms, &mut last_stage);
         if crate::ovk_vk::present::present_count() > 0 || crate::ovk_vk::pass_present::pass_present_count() > 0 {
             log_rust(format_args!("[boot-wd] first frame after {t_ms}ms, stopping"));
+            dense::run_when_due(MAIN_THREAD.load(Ordering::Acquire));
+            frozen::watch_if_armed();
             return;
         }
         let mut lo = [0u8; 96];
@@ -224,6 +228,8 @@ unsafe extern "C" fn run(_arg: *mut c_void) {
         exc_stage_check(tick * 2000, &mut last_stage);
         if crate::ovk_vk::present::present_count() > 0 || crate::ovk_vk::pass_present::pass_present_count() > 0 {
             log_rust(format_args!("[boot-wd] first frame, stopping"));
+            dense::run_when_due(MAIN_THREAD.load(Ordering::Acquire));
+            frozen::watch_if_armed();
             return;
         }
         let c = PROF_FS_CALLS.load(Ordering::Relaxed);

@@ -41,6 +41,8 @@ use crate::ffi_switch::{
 use crate::prof::StackBuf;
 use crate::shims::core::log_rust;
 
+/// Kernel result `InvalidHandle`.
+const INVALID_HANDLE: u32 = 0xe401;
 /// Samples at most. A game that does not die gets its normal speed back after these.
 const STEPS: u32 = 400_000;
 /// Lines at most, and the longest time the phase runs.
@@ -189,6 +191,24 @@ pub fn on_log_line(line: &[u8]) {
     }
 }
 
+/// For a phase that starts after the first frame, where the boot watchdog stops: waits on this thread until the
+/// phase is due and runs it. Returns at once when no phase is armed or it already ran. Super Smash Bros.
+/// Ultimate ends 15 s and some 170 frames in (run 2026-12-09-ssbu11); a trigger that late never started the phase
+/// (run 2026-12-09-ssbu12).
+///
+/// # Safety
+/// Call from the watchdog thread only, with the handle of the game's main thread.
+pub unsafe fn run_when_due(main: u32) {
+    if !ARMED.load(Ordering::Acquire) || DONE.load(Ordering::Acquire) {
+        return;
+    }
+    log_rust(format_args!("[boot-wd] dense: the watchdog waits for the trigger after the first frame"));
+    while !due() {
+        svcSleepThread(1_000_000);
+    }
+    run(main);
+}
+
 /// True when the dense phase must run now.
 pub fn due() -> bool {
     ARMED.load(Ordering::Acquire) && GO.load(Ordering::Acquire) && !DONE.load(Ordering::Acquire)
@@ -203,6 +223,7 @@ fn sample_line(
     frames: &[u64],
     tls: Option<[u64; 4]>,
     all_regs: bool,
+    unmapped: u32,
 ) {
     let _ = write!(
         out,
@@ -230,8 +251,48 @@ fn sample_line(
             let _ = write!(out, "{}0x{r:x}", if k == 2 { "" } else { " " });
         }
         let _ = out.write_str("]");
+        write_unmapped(out, ctx, unmapped);
     }
     let _ = out.write_str("\n");
+}
+
+/// Names the registers whose value is an address with no memory (`unmapped`, bit n for xn). The thread that
+/// faults on such an address leaves no report on Switch 2 (Super Smash Bros. Ultimate, run 2026-12-09-ssbu04:
+/// three threads ran in game code up to the end).
+fn write_unmapped(out: &mut StackBuf<LINE>, ctx: &ThreadContext, unmapped: u32) {
+    if unmapped == 0 {
+        return;
+    }
+    let _ = out.write_str(" unmapped=[");
+    let mut first = true;
+    for (k, r) in ctx.x.iter().enumerate() {
+        if unmapped & (1 << k) != 0 {
+            let _ = write!(out, "{}x{k}=0x{r:x}", if first { "" } else { " " });
+            first = false;
+        }
+    }
+    let _ = out.write_str("]");
+}
+
+/// A value that can be an address of the game's memory (not a small number, not a code or kernel address).
+fn may_be_data_address(v: u64) -> bool {
+    (0x1000_0000..1u64 << 39).contains(&v)
+}
+
+/// Bit n set when xn holds an address in no mapped block.
+unsafe fn unmapped_mask(ctx: &ThreadContext) -> u32 {
+    let mut mask = 0u32;
+    for (k, &r) in ctx.x.iter().enumerate() {
+        if !may_be_data_address(r) {
+            continue;
+        }
+        let mut mi = MemoryInfo::default();
+        let mut pi = 0u32;
+        if svcQueryMemory(&mut mi, &mut pi, r) == 0 && mi.type_ == 0 {
+            mask |= 1 << k;
+        }
+    }
+    mask
 }
 
 /// Room for one sample line: 12 frames and 27 registers in hexadecimal fit.
@@ -258,6 +319,12 @@ fn thread_count() -> usize {
 /// The handle of game thread `i` of the list, 0 if none.
 fn thread_handle(i: usize) -> u32 {
     super::THREADS[i].load(Ordering::Acquire)
+}
+
+/// The indices `0..n` with the one for which `is_main` is true first.
+fn main_first(n: usize, is_main: impl Fn(usize) -> bool) -> impl Iterator<Item = usize> {
+    let m = (0..n).find(|&i| is_main(i));
+    m.into_iter().chain((0..n).filter(move |&i| Some(i) != m))
 }
 
 /// Lets the stopped threads `i < n` for which `pick(i)` is true run again.
@@ -348,6 +415,7 @@ pub unsafe fn run(main: u32) {
     let (mut blk_lo, mut blk_hi) = (0u64, 0u64);
     let mut steps = 0u32;
     let mut fine = false;
+    let mut main_refusals = 0u32;
     for _ in 0..STEPS {
         steps += 1;
         let ms = (arm_get_system_tick() - t0) * 1000 / freq;
@@ -365,17 +433,30 @@ pub unsafe fn run(main: u32) {
         let ctxs = &mut *core::ptr::addr_of_mut!(CTXS);
         let mut have = [false; MAX_THREADS];
         let mut main_gone = false;
-        for i in 0..n {
+        for i in main_first(n, |i| thread_handle(i) == main) {
             let h = thread_handle(i);
-            if h == 0 || set_thread_activity(h, true) != 0 {
-                main_gone |= h == main;
+            if h == 0 {
+                continue;
+            }
+            let rc = set_thread_activity(h, true);
+            if rc != 0 {
+                // Only a closed handle means the thread is gone. The kernel refuses to pause a thread that is
+                // paused already or busy in a kernel call (run 2026-12-09-ssbu13 ended there 24 s in, before the
+                // fault): that thread is sampled at the next step.
+                if h == main {
+                    main_gone |= rc == INVALID_HANDLE;
+                    if rc != INVALID_HANDLE && main_refusals < 8 {
+                        main_refusals += 1;
+                        let _ = writeln!(pending, "main thread not paused this step: rc=0x{rc:x}");
+                    }
+                }
                 continue;
             }
             stopped[i] = true;
             have[i] = get_thread_context3(ctxs[i].as_mut_ptr(), h) == 0;
         }
         if main_gone {
-            pending.push_bytes(b"main thread cannot be stopped (gone)\n");
+            let _ = writeln!(pending, "main thread is gone (handle closed)");
             resume(&stopped, n, |_| true);
             drop(section);
             break;
@@ -417,7 +498,8 @@ pub unsafe fn run(main: u32) {
             let k = frame_chain(ctx, &mut frames);
             let mut line = StackBuf::<LINE>::new();
             let tls = if h == main { main_tls_words() } else { None };
-            sample_line(&mut line, us, h, ctx, &frames[..k], tls, fine);
+            let unmapped = if fine { unmapped_mask(ctx) } else { 0 };
+            sample_line(&mut line, us, h, ctx, &frames[..k], tls, fine, unmapped);
             pending.push_bytes(line.as_bytes());
             written += 1;
         }
@@ -432,9 +514,14 @@ pub unsafe fn run(main: u32) {
                     (c.pc >= lo && c.pc < hi) || (c.pc >= llo && c.pc < lhi)
                 }
         };
-        resume(&stopped, n, |i| !safe(i));
+        // The main thread runs again last and is stopped first: between two of its samples it runs only for the
+        // few calls that end one step and start the next (run 2026-12-09-ssbu08: with the other order it ran
+        // through some functions per step and its last sample was too far from the end).
+        let is_main = |i: usize| thread_handle(i) == main;
+        resume(&stopped, n, |i| !safe(i) && !is_main(i));
         flush(pending);
-        resume(&stopped, n, safe);
+        resume(&stopped, n, |i| safe(i) && !is_main(i));
+        resume(&stopped, n, is_main);
         drop(section);
         if !fine {
             svcSleepThread(SLICE.load(Ordering::Relaxed) as i64);
@@ -449,7 +536,15 @@ pub unsafe fn run(main: u32) {
 
 #[cfg(test)]
 mod tests {
-    use super::{contains, slice_ns, switch_line};
+    use super::{contains, main_first, may_be_data_address, slice_ns, switch_line};
+
+    #[test]
+    fn the_main_thread_is_stopped_first() {
+        let order: Vec<usize> = main_first(4, |i| i == 2).collect();
+        assert_eq!(order, [2, 0, 1, 3]);
+        let order: Vec<usize> = main_first(3, |_| false).collect();
+        assert_eq!(order, [0, 1, 2]);
+    }
 
     #[test]
     fn the_third_line_of_the_switch_file_gives_the_slice() {
@@ -488,5 +583,15 @@ mod tests {
         assert_eq!(super::super::return_address(0xa922_3980_09ed_5d34), 0x9ed_5d34);
         // An address without a code stays as it is.
         assert_eq!(super::super::return_address(0x73_dd07_c4f0), 0x73_dd07_c4f0);
+    }
+
+    #[test]
+    fn small_numbers_and_kernel_addresses_are_not_checked_as_data_addresses() {
+        // Run 2026-12-09-ssbu04: counters and bit masks beside heap pointers of the game.
+        assert!(!may_be_data_address(0x917));
+        assert!(!may_be_data_address(0x6148));
+        assert!(!may_be_data_address(0xffff_ff80_0000_0000));
+        assert!(may_be_data_address(0x3f_c5c5_23bc));
+        assert!(may_be_data_address(0x40_0fee_2000));
     }
 }
