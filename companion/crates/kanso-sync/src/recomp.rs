@@ -513,11 +513,33 @@ fn run_nxb_once(
     if status.success() { Ok(tail_vec) } else { Err((status.code().unwrap_or(-1), tail_vec)) }
 }
 
+/// nxb exit code for "not supported yet" (nxkit `exit::fail(4, ...)`). Some of these failures are about the title
+/// module (it is made for another update of the game) and the generic analyzer can build the game without it; others
+/// are about the game itself (see [`GAME_UNSUPPORTED`]) and fail on the generic path the same way.
+const NXB_EXIT_UNSUPPORTED: i32 = 4;
+/// nxb exit code for damaged or incomplete package data. A retry cannot fix it.
+const NXB_EXIT_DAMAGED: i32 = 3;
+/// nxb exit code for a missing `prod.keys`. A retry cannot fix it.
+const NXB_EXIT_MISSING_KEYS: i32 = 6;
+
+/// Texts of exit-4 failures that the generic analyzer meets as well: the game's files need its own Oodle/LZ5 decoder
+/// (Pokémon Scarlet), or the game does not use NVN. A retry would only replace nxb's error with a less clear one.
+const GAME_UNSUPPORTED: [&str; 2] = ["needs the game's own decoder", "requires an NVN title"];
+
+/// Whether a failed run is repeated with `--auto-analyze`: a failure of the title module is, a failure that is about
+/// the input (damaged data, missing keys, a game the generic path cannot build either) is final.
+fn retry_with_auto_analyze(code: i32, tail: &[String], auto_analyze: bool) -> bool {
+    if auto_analyze || matches!(code, NXB_EXIT_DAMAGED | NXB_EXIT_MISSING_KEYS) {
+        return false;
+    }
+    !(code == NXB_EXIT_UNSUPPORTED && tail.iter().any(|l| GAME_UNSUPPORTED.iter().any(|t| l.contains(t))))
+}
+
 fn format_nxb_failure(code: i32, tail: Vec<String>) -> String {
     let hint = match code {
-        6 => " (missing prod.keys — select prod.keys or use an unencrypted .nup)",
-        4 => " (title not yet supported without --auto-analyze)",
-        3 => " (damaged or incomplete package data)",
+        NXB_EXIT_MISSING_KEYS => " (missing prod.keys — select prod.keys or use an unencrypted .nup)",
+        NXB_EXIT_UNSUPPORTED => " (not supported yet)",
+        NXB_EXIT_DAMAGED => " (damaged or incomplete package data)",
         _ => "",
     };
     let errors: Vec<&str> = tail
@@ -620,7 +642,7 @@ pub fn run_switch2_build(
         Err((_code, first_tail)) if refused(&first_tail).is_some() => {
             return Err(refused(&first_tail).unwrap_or_default());
         }
-        Err((code, _first_tail)) if !opts.auto_analyze && code != 6 && code != 3 => {
+        Err((code, first_tail)) if retry_with_auto_analyze(code, &first_tail, opts.auto_analyze) => {
             let msg =
                 String::from("Title module unavailable for this build — retrying with generic Switch 2 analyzer…");
             on_progress(
@@ -998,7 +1020,7 @@ while [ $# -gt 0 ]; do
   esac
 done
 if [ "$auto" -eq 0 ]; then
-  echo "unsupported: title module needs decoder" >&2
+  echo "nxb: error: Game: the title module is made for v5 and the input has no update with that version" >&2
   exit 4
 fi
 mkdir -p "$out"
@@ -1148,6 +1170,36 @@ exit 0
         assert_eq!(plabel, "shaders: 5/10");
         assert_eq!((done, total), (5, 10));
         assert_eq!(plog.as_deref(), Some("shaders: 5/10"));
+    }
+
+    #[test]
+    fn a_game_the_generic_path_cannot_build_either_is_not_retried_with_auto_analyze() {
+        let decoder = vec![String::from(
+            "nxb: error: unsupported: the shader split needs the game's own decoder: arc/data.trpfs",
+        )];
+        assert!(!retry_with_auto_analyze(4, &decoder, false));
+        let not_nvn =
+            vec![String::from("nxb: error: unsupported: --platform switch2 requires an NVN title (found vulkan)")];
+        assert!(!retry_with_auto_analyze(4, &not_nvn, false));
+        assert!(!retry_with_auto_analyze(3, &[], false));
+        assert!(!retry_with_auto_analyze(6, &[], false));
+    }
+
+    #[test]
+    fn a_title_module_failure_is_still_retried_once() {
+        let other_update = vec![String::from(
+            "nxb: error: X: the title module is made for v5 and the input has no update with that version",
+        )];
+        assert!(retry_with_auto_analyze(4, &other_update, false));
+        assert!(retry_with_auto_analyze(1, &[], false));
+        assert!(!retry_with_auto_analyze(1, &[], true));
+    }
+
+    #[test]
+    fn unsupported_failure_shows_nxb_error_line() {
+        let line = "nxb: error: unsupported: the shader split needs the game's own decoder";
+        let msg = format_nxb_failure(4, vec![String::from("noise"), String::from(line)]);
+        assert!(msg.contains(line));
     }
 
     #[test]
