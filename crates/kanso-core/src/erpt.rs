@@ -1,6 +1,7 @@
 //! The console's own error reports. On a Switch 2 a fault ends a program at once and nothing of it reaches the
 //! program, but the system writes a report of every program it closes "because of an error", with its error code
-//! (2168-xxxx for a fault of the program) and its registers and callers. The menu copies new reports to
+//! (2168-0002 data abort, 2168-0001 instruction abort, 2168-0006 break, 2168-0008 forbidden SVC). The place of the
+//! fault is only in an attached dump that is not readable here; the code tells the kind. The menu copies new reports to
 //! `sdmc:/kanso/reports/` (see `kanso-switch`'s `erpt`); this module reads the service's list and a report's code.
 //!
 //! The layout (a list entry of 0x70 bytes after an 8-byte count, the report id at +4, its time at +0x40, a report

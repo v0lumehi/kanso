@@ -66,6 +66,7 @@ sdmc:/
 ├── roms/{gba,gbc,nds,psp,gc}/  # Retro ROMs for standalone emulators / RetroArch
 └── kanso/
     ├── covers/                 # Game artwork (<tid>.jpg / <slug>.jpg) & settings.ini
+    ├── reports/                # Console error reports, copied at menu start (reports.txt: time, code, meaning)
     └── <title_id>/             # Per-game mods (mods/romfs, exefs, exefs_patches, mods.ini)
 ```
 
