@@ -18,6 +18,9 @@
 //! The first line of the switch file can be a text (three characters or more): the phase then starts at the
 //! first line of `loader.log` that has this text, for a game that ends late in its start.
 //!
+//! The third line can be a number: the slice in microseconds (default 20). With some milliseconds the game runs
+//! at about half its speed, so the phase can start seconds before the end.
+//!
 //! The second line can be a text too: from the first line of `loader.log` after the start of the phase that has
 //! it, the watchdog does not sleep between two steps, and each line has all general registers. The slices are
 //! then only as long as one step takes to stop and read the threads. Pokémon Brilliant Diamond ended in every
@@ -41,10 +44,13 @@ use crate::shims::core::log_rust;
 /// Samples at most. A game that does not die gets its normal speed back after these.
 const STEPS: u32 = 400_000;
 /// Lines at most, and the longest time the phase runs.
-const MAX_LINES: u32 = 30_000;
-const MAX_MS: u64 = 40_000;
-/// How long the main thread runs between two samples. The kernel's timer makes this longer in practice.
+const MAX_LINES: u32 = 150_000;
+const MAX_MS: u64 = 120_000;
+/// How long the threads run between two samples, unless the switch file gives another time. The kernel's timer
+/// makes this longer in practice.
 const SLICE_NS: i64 = 20_000;
+/// The slice from the third line of the switch file, in nanoseconds.
+static SLICE: AtomicU64 = AtomicU64::new(SLICE_NS as u64);
 /// The lines of one sample, until they are written. Used by the watchdog thread only.
 static mut PENDING: StackBuf<65536> = StackBuf::new();
 /// The registers of each game thread of one step (0x320 bytes each: too large for the watchdog's 64 KiB stack).
@@ -74,6 +80,13 @@ static mut FINE_TRIGGER: [u8; 64] = [0; 64];
 static FINE_TRIGGER_LEN: AtomicUsize = AtomicUsize::new(0);
 /// Set by the log line with the fine trigger text: no sleep between steps, all registers in each line.
 static FINE: AtomicBool = AtomicBool::new(false);
+
+/// The slice in nanoseconds from line 2 of the switch file (microseconds, 1 to 1_000_000), if it has one.
+fn slice_ns(file: &[u8]) -> Option<u64> {
+    let line = file.split(|&b| b == b'\n').nth(2)?.trim_ascii();
+    let us = core::str::from_utf8(line).ok()?.parse::<u64>().ok()?;
+    (1..=1_000_000).contains(&us).then_some(us * 1000)
+}
 
 /// Line `index` of the switch file (0: the trigger of the phase, 1: the trigger of its fine part) without the
 /// spaces around it. A line with less than three such characters (the usual `1`) has no trigger.
@@ -117,6 +130,10 @@ pub unsafe fn arm_from_file() {
         let dst = &mut *core::ptr::addr_of_mut!(FINE_TRIGGER);
         dst[..fine.len()].copy_from_slice(fine);
         FINE_TRIGGER_LEN.store(fine.len(), Ordering::Release);
+        if let Some(ns) = slice_ns(file) {
+            SLICE.store(ns, Ordering::Relaxed);
+            log_rust(format_args!("[boot-wd] dense: slice {} us", ns / 1000));
+        }
         let mut mi = MemoryInfo::default();
         let mut pi = 0u32;
         if svcQueryMemory(&mut mi, &mut pi, arm_from_file as *const () as usize as u64) == 0 {
@@ -337,7 +354,12 @@ pub unsafe fn run(main: u32) {
         if written >= MAX_LINES || ms >= MAX_MS {
             break;
         }
-        // Stop every game thread, then read where each one is. A thread that the kernel will not stop is gone.
+        // Stop every game thread, then read where each one is. A thread that the kernel will not stop is gone:
+        // the game holds none paused in the section (its collector pauses threads too, see `gate`).
+        let section = super::pause_section();
+        if !section.clean {
+            pending.push_bytes(b"the game held a thread paused for 200 ms; sampled anyway\n");
+        }
         let n = thread_count();
         let mut stopped = [false; MAX_THREADS];
         let ctxs = &mut *core::ptr::addr_of_mut!(CTXS);
@@ -355,6 +377,7 @@ pub unsafe fn run(main: u32) {
         if main_gone {
             pending.push_bytes(b"main thread cannot be stopped (gone)\n");
             resume(&stopped, n, |_| true);
+            drop(section);
             break;
         }
         let us = (arm_get_system_tick() - t0) * 1_000_000 / freq;
@@ -412,8 +435,9 @@ pub unsafe fn run(main: u32) {
         resume(&stopped, n, |i| !safe(i));
         flush(pending);
         resume(&stopped, n, safe);
+        drop(section);
         if !fine {
-            svcSleepThread(SLICE_NS);
+            svcSleepThread(SLICE.load(Ordering::Relaxed) as i64);
         }
     }
     let _ = writeln!(pending, "end: {written} lines in {steps} steps, lowest sp=0x{min_sp:x}");
@@ -425,7 +449,17 @@ pub unsafe fn run(main: u32) {
 
 #[cfg(test)]
 mod tests {
-    use super::{contains, switch_line};
+    use super::{contains, slice_ns, switch_line};
+
+    #[test]
+    fn the_third_line_of_the_switch_file_gives_the_slice() {
+        assert_eq!(slice_ns(b"presents=1\n-\n2000\n"), Some(2_000_000));
+        assert_eq!(slice_ns(b"presents=1\r\n-\r\n 500 \r\n"), Some(500_000));
+        assert_eq!(slice_ns(b"presents=1\n-\n"), None);
+        assert_eq!(slice_ns(b"presents=1\n-\n0\n"), None);
+        assert_eq!(slice_ns(b"presents=1\n-\nfast\n"), None);
+        assert_eq!(switch_line(b"presents=1\n-\n2000\n", 1), b"");
+    }
 
     #[test]
     fn the_switch_file_gives_a_trigger_text_or_none() {

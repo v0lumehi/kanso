@@ -966,8 +966,20 @@ unsafe fn dispatch_arms(r: *mut u64, n: u32, is_switch2: bool, verbose_on: bool)
             1
         }
 
-        // Unity Boehm/IL2CPP GC pause/inspect SVCs: first hit is logged above; execute natively in Horizon kernel.
-        svc_id::SET_THREAD_ACTIVITY | svc_id::GET_THREAD_CONTEXT3 => 0,
+        // Unity's collector pauses every thread and reads its registers. The pause goes through the gate, so that
+        // it never meets a pause of the watchdog (`bootwd::gate`); the register read goes to the kernel as it is.
+        svc_id::SET_THREAD_ACTIVITY => {
+            *r = u64::from(crate::bootwd::gate::game_set_activity(
+                *r as u32,
+                *r.add(1) != 0,
+                |h, p| crate::bootwd::set_thread_activity(h, p),
+                || {
+                    svcSleepThread(50_000);
+                },
+            ));
+            1
+        }
+        svc_id::GET_THREAD_CONTEXT3 => 0,
 
         _ => 0,
     }
@@ -1044,11 +1056,14 @@ mod tests {
             assert_eq!(regs[0], 0);
             assert_eq!(regs[1], 0);
 
-            // Unity GC SVCs log first hit via SVC_COUNTS and pass through (return 0) to kernel
+            // Unity GC SVCs log first hit via SVC_COUNTS. SetThreadActivity goes through the watchdog's gate (the
+            // host stub of the kernel call answers 1); GetThreadContext3 passes through (return 0) to the kernel.
             regs = [0u64; 20];
             assert_eq!(svc_name_cstr(svc_id::SET_THREAD_ACTIVITY), c"SetThreadActivity");
             assert_eq!(svc_name_cstr(svc_id::GET_THREAD_CONTEXT3), c"GetThreadContext3");
-            assert_eq!(kanso_svc_dispatch(regs.as_mut_ptr(), svc_id::SET_THREAD_ACTIVITY), 0);
+            assert_eq!(kanso_svc_dispatch(regs.as_mut_ptr(), svc_id::SET_THREAD_ACTIVITY), 1);
+            assert_eq!(regs[0], 1);
+            regs = [0u64; 20];
             assert_eq!(kanso_svc_dispatch(regs.as_mut_ptr(), svc_id::GET_THREAD_CONTEXT3), 0);
             assert_eq!(SVC_COUNTS.count(svc_id::SET_THREAD_ACTIVITY), 1);
             assert_eq!(SVC_COUNTS.count(svc_id::GET_THREAD_CONTEXT3), 1);

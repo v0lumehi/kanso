@@ -14,6 +14,7 @@
 //! `module+offset`. It stops at the first frame or after `MAX_TICKS`.
 
 pub mod dense;
+pub mod gate;
 pub mod rawfile;
 
 use core::ffi::c_void;
@@ -81,7 +82,7 @@ pub fn register_thread(handle: u32) {
 }
 
 #[cfg(all(target_arch = "aarch64", target_os = "none"))]
-unsafe fn set_thread_activity(handle: u32, paused: bool) -> u32 {
+pub(crate) unsafe fn set_thread_activity(handle: u32, paused: bool) -> u32 {
     let rc: u64;
     core::arch::asm!("svc 0x32", inout("x0") u64::from(handle) => rc, in("x1") u64::from(paused),
         clobber_abi("C"));
@@ -97,8 +98,19 @@ unsafe fn get_thread_context3(out: *mut ThreadContext, handle: u32) -> u32 {
 }
 
 #[cfg(not(all(target_arch = "aarch64", target_os = "none")))]
-unsafe fn set_thread_activity(_handle: u32, _paused: bool) -> u32 {
+pub(crate) unsafe fn set_thread_activity(_handle: u32, _paused: bool) -> u32 {
     1
+}
+
+/// Waits until the game holds no thread paused and starts the watchdog's section ([`gate`]).
+fn pause_section() -> gate::WatchdogSection {
+    let freq = arm_get_system_tick_freq().max(1);
+    gate::WatchdogSection::enter(
+        || arm_get_system_tick() * 1000 / freq,
+        || unsafe {
+            svcSleepThread(50_000);
+        },
+    )
 }
 
 #[cfg(not(all(target_arch = "aarch64", target_os = "none")))]
@@ -259,8 +271,10 @@ unsafe fn sample_threads(t_ms: u32, last_pc: &mut [u64; MAX_THREADS]) {
             continue;
         }
         let mut ctx = core::mem::MaybeUninit::<ThreadContext>::zeroed();
+        let section = pause_section();
         let rc_p = set_thread_activity(h, true);
         if rc_p != 0 {
+            drop(section);
             // A thread that has exited (or a closed handle) cannot be paused.
             if last_pc[i] != GONE {
                 last_pc[i] = GONE;
@@ -270,6 +284,7 @@ unsafe fn sample_threads(t_ms: u32, last_pc: &mut [u64; MAX_THREADS]) {
         }
         let rc_c = get_thread_context3(ctx.as_mut_ptr(), h);
         let _ = set_thread_activity(h, false);
+        drop(section);
         if rc_c != 0 {
             if last_pc[i] != u64::MAX {
                 last_pc[i] = u64::MAX;
@@ -388,12 +403,14 @@ pub fn log_all_threads(tag: &str, sink: &mut dyn FnMut(core::fmt::Arguments<'_>)
             continue;
         }
         unsafe {
+            let section = pause_section();
             if set_thread_activity(h, true) != 0 {
                 continue;
             }
             let mut ctx = core::mem::MaybeUninit::<ThreadContext>::zeroed();
             let rc = get_thread_context3(ctx.as_mut_ptr(), h);
             let _ = set_thread_activity(h, false);
+            drop(section);
             if rc != 0 {
                 continue;
             }
@@ -641,6 +658,7 @@ unsafe fn read_u32_checked(addr: u64) -> Option<u32> {
 /// be paused (gone, not a thread, or the calling thread).
 unsafe fn sample_thread(h: u32) -> Option<ThreadContext> {
     let mut ctx = core::mem::MaybeUninit::<ThreadContext>::zeroed();
+    let _section = pause_section();
     if set_thread_activity(h, true) != 0 {
         return None;
     }
