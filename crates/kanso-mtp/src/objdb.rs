@@ -46,23 +46,13 @@ pub fn allowed_name(parent: u32, name: &str) -> bool {
     if last == b'.' || last == b' ' {
         return false;
     }
-    if bytes
-        .iter()
-        .any(|&b| b < 0x20 || b == b'/' || b == b'\\' || b == b':')
-    {
+    if bytes.iter().any(|&b| b < 0x20 || b == b'/' || b == b'\\' || b == b':') {
         return false;
     }
-    if bytes
-        .get(..8)
-        .is_some_and(|pfx| pfx.eq_ignore_ascii_case(b".ns2usb-"))
-    {
+    if bytes.get(..8).is_some_and(|pfx| pfx.eq_ignore_ascii_case(b".ns2usb-")) {
         return false;
     }
-    if parent == OBJ_ROOT
-        && ROOT_DENY_LIST
-            .iter()
-            .any(|denied| name.eq_ignore_ascii_case(denied))
-    {
+    if parent == OBJ_ROOT && ROOT_DENY_LIST.iter().any(|denied| name.eq_ignore_ascii_case(denied)) {
         return false;
     }
     true
@@ -128,9 +118,15 @@ impl ObjEntry {
         }
     }
 
-    pub fn name(&self) -> Option<&str> { self.name.as_deref() }
-    pub const fn parent(&self) -> u32 { self.parent }
-    pub const fn is_dir(&self) -> bool { self.is_dir }
+    pub fn name(&self) -> Option<&str> {
+        self.name.as_deref()
+    }
+    pub const fn parent(&self) -> u32 {
+        self.parent
+    }
+    pub const fn is_dir(&self) -> bool {
+        self.is_dir
+    }
 }
 
 /// Session-stable MTP object handle database.
@@ -169,18 +165,28 @@ impl ObjectDb {
         self.live = 0;
     }
 
-    pub fn root_path(&self) -> &str { self.root_path.as_str() }
+    pub fn root_path(&self) -> &str {
+        self.root_path.as_str()
+    }
 
     /// Returns the entry for `h` if live (including `OBJ_ROOT`), or `None`.
     pub fn get(&self, h: u32) -> Option<&ObjEntry> {
         let entry = self.slots.get(h as usize)?;
-        if h == OBJ_ROOT || entry.name.is_some() { Some(entry) } else { None }
+        if h == OBJ_ROOT || entry.name.is_some() {
+            Some(entry)
+        } else {
+            None
+        }
     }
 
-    pub fn is_valid(&self, h: u32) -> bool { self.get(h).is_some() }
+    pub fn is_valid(&self, h: u32) -> bool {
+        self.get(h).is_some()
+    }
 
     /// Returns the number of live objects (excluding `OBJ_ROOT`).
-    pub const fn count(&self) -> u32 { self.live }
+    pub const fn count(&self) -> u32 {
+        self.live
+    }
 
     /// Looks up `(parent, name)` in O(1) average time.
     pub fn find(&self, parent: u32, name: &str) -> Option<u32> {
@@ -358,10 +364,7 @@ impl ObjectDb {
         let mut cur = h;
         while let Some(first_child) = self.slots.get(cur as usize).map(|e| e.first_child) {
             if first_child != OBJ_INVALID {
-                let next_sib = self
-                    .slots
-                    .get(first_child as usize)
-                    .map_or(OBJ_INVALID, |c| c.next_sibling);
+                let next_sib = self.slots.get(first_child as usize).map_or(OBJ_INVALID, |c| c.next_sibling);
                 if let Some(cur_entry) = self.slots.get_mut(cur as usize) {
                     cur_entry.first_child = next_sib;
                 }
@@ -510,10 +513,7 @@ impl ObjectDb {
         };
         while cur != OBJ_INVALID {
             out.push(cur);
-            cur = self
-                .slots
-                .get(cur as usize)
-                .map_or(OBJ_INVALID, |e| e.next_sibling);
+            cur = self.slots.get(cur as usize).map_or(OBJ_INVALID, |e| e.next_sibling);
         }
         out
     }
@@ -529,10 +529,7 @@ impl ObjectDb {
         }
         let mut cur = self.slots.get(parent as usize)?.first_child;
         while cur != OBJ_INVALID {
-            let next = self
-                .slots
-                .get(cur as usize)
-                .map_or(OBJ_INVALID, |e| e.next_sibling);
+            let next = self.slots.get(cur as usize).map_or(OBJ_INVALID, |e| e.next_sibling);
             if let Some(c) = self.slots.get_mut(cur as usize) {
                 c.seen = false;
             }
@@ -555,10 +552,7 @@ impl ObjectDb {
 
         loop {
             let mut gone = OBJ_INVALID;
-            let mut scan = self
-                .slots
-                .get(parent as usize)
-                .map_or(OBJ_INVALID, |p| p.first_child);
+            let mut scan = self.slots.get(parent as usize).map_or(OBJ_INVALID, |p| p.first_child);
             while scan != OBJ_INVALID {
                 let Some(c) = self.slots.get(scan as usize) else {
                     break;

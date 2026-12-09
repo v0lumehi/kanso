@@ -28,9 +28,8 @@ mod imp {
     use kanso_mtp::{AppState, MtpConfig, MtpResponder, MtpStatus, StatusSnapshot};
 
     use crate::ffi::{
-        r_description, r_failed, r_module, r_succeeded, setsysExit, setsysGetSerialNumber,
-        setsysInitialize, threadClose, threadCreate, threadStart, threadWaitForExit,
-        SetSysSerialNumber, Thread,
+        r_description, r_failed, r_module, r_succeeded, setsysExit, setsysGetSerialNumber, setsysInitialize,
+        threadClose, threadCreate, threadStart, threadWaitForExit, SetSysSerialNumber, Thread,
     };
     use crate::mtp_fs::SwitchMtpFs;
     use crate::paths::cstr_from_bytes;
@@ -72,11 +71,8 @@ mod imp {
     static MTP_STATUS: MtpStatus = MtpStatus::new();
     static MTP_STOP: AtomicBool = AtomicBool::new(false);
     static MTP_THREAD: PinnedCell<Thread> = PinnedCell::new(Thread::zeroed());
-    static SERVER: PinnedCell<ServerState> = PinnedCell::new(ServerState {
-        active: false,
-        thread_alive: false,
-        worker_ctx: core::ptr::null_mut(),
-    });
+    static SERVER: PinnedCell<ServerState> =
+        PinnedCell::new(ServerState { active: false, thread_alive: false, worker_ctx: core::ptr::null_mut() });
 
     extern "C" fn mtp_worker_fn(arg: *mut c_void) {
         if arg.is_null() {
@@ -145,10 +141,7 @@ mod imp {
             MTP_STOP.store(false, Ordering::Release);
 
             let serial = read_console_serial();
-            let cfg = MtpConfig {
-                serial: serial.clone(),
-                ..MtpConfig::default()
-            };
+            let cfg = MtpConfig { serial: serial.clone(), ..MtpConfig::default() };
 
             let Ok(responder) = MtpResponder::try_new(cfg, &MTP_STATUS) else {
                 let msg = String::from("Failed to initialize MTP buffers");
@@ -173,11 +166,7 @@ mod imp {
                 return Err(msg);
             }
 
-            let ctx_ptr = Box::into_raw(Box::new(MtpWorkerCtx {
-                responder,
-                tp,
-                fs: SwitchMtpFs,
-            }));
+            let ctx_ptr = Box::into_raw(Box::new(MtpWorkerCtx { responder, tp, fs: SwitchMtpFs }));
 
             let mut rc = threadCreate(
                 MTP_THREAD.as_ptr(),

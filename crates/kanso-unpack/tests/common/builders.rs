@@ -3,18 +3,15 @@ use kanso_unpack::{aes128_ctr_apply, xts_decrypt_nintendo, Aes128Ctx};
 use super::zstd_codec::zstd_compress_raw_rle;
 
 pub const TEST_HK: [u8; 32] = [
-    0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0x18, 0x19, 0x1a, 0x1b, 0x1c, 0x1d, 0x1e, 0x1f,
-    0x20, 0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27, 0x28, 0x29, 0x2a, 0x2b, 0x2c, 0x2d, 0x2e, 0x2f,
+    0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0x18, 0x19, 0x1a, 0x1b, 0x1c, 0x1d, 0x1e, 0x1f, 0x20, 0x21, 0x22,
+    0x23, 0x24, 0x25, 0x26, 0x27, 0x28, 0x29, 0x2a, 0x2b, 0x2c, 0x2d, 0x2e, 0x2f,
 ];
-pub const TEST_TK_KEK: [u8; 16] = [
-    0x30, 0x31, 0x32, 0x33, 0x34, 0x35, 0x36, 0x37, 0x38, 0x39, 0x3a, 0x3b, 0x3c, 0x3d, 0x3e, 0x3f,
-];
-pub const TEST_KAK: [u8; 16] = [
-    0x40, 0x41, 0x42, 0x43, 0x44, 0x45, 0x46, 0x47, 0x48, 0x49, 0x4a, 0x4b, 0x4c, 0x4d, 0x4e, 0x4f,
-];
-pub const TEST_CTR_KEY: [u8; 16] = [
-    0x55, 0x66, 0x77, 0x88, 0x99, 0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff, 0x00, 0x11, 0x22, 0x33, 0x44,
-];
+pub const TEST_TK_KEK: [u8; 16] =
+    [0x30, 0x31, 0x32, 0x33, 0x34, 0x35, 0x36, 0x37, 0x38, 0x39, 0x3a, 0x3b, 0x3c, 0x3d, 0x3e, 0x3f];
+pub const TEST_KAK: [u8; 16] =
+    [0x40, 0x41, 0x42, 0x43, 0x44, 0x45, 0x46, 0x47, 0x48, 0x49, 0x4a, 0x4b, 0x4c, 0x4d, 0x4e, 0x4f];
+pub const TEST_CTR_KEY: [u8; 16] =
+    [0x55, 0x66, 0x77, 0x88, 0x99, 0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff, 0x00, 0x11, 0x22, 0x33, 0x44];
 
 pub fn w_u32le(buf: &mut [u8], off: usize, v: u32) {
     buf[off..off + 4].copy_from_slice(&v.to_le_bytes());
@@ -24,12 +21,7 @@ pub fn w_u64le(buf: &mut [u8], off: usize, v: u64) {
     buf[off..off + 8].copy_from_slice(&v.to_le_bytes());
 }
 
-pub fn xts_encrypt_nintendo(
-    hk: &[u8; 32],
-    data: &mut [u8],
-    sector_size: usize,
-    first_sector: u64,
-) {
+pub fn xts_encrypt_nintendo(hk: &[u8; 32], data: &mut [u8], sector_size: usize, first_sector: u64) {
     let k1 = Aes128Ctx::new(hk[..16].try_into().unwrap());
     let k2 = Aes128Ctx::new(hk[16..].try_into().unwrap());
     for (sec_idx, sector) in (first_sector..).zip(data.chunks_mut(sector_size)) {
@@ -116,11 +108,7 @@ pub fn build_multi_romfs(items: &[(&str, &[u8])]) -> Vec<u8> {
     let mut cur_data = 0usize;
     for (i, (name, data)) in items.iter().enumerate() {
         let entry_len = 0x20 + name.len();
-        let next = if i + 1 < items.len() {
-            (cur_fm + entry_len) as u32
-        } else {
-            u32::MAX
-        };
+        let next = if i + 1 < items.len() { (cur_fm + entry_len) as u32 } else { u32::MAX };
         let off = fm_off + cur_fm;
         w_u32le(&mut r, off + 4, next);
         w_u64le(&mut r, off + 8, cur_data as u64);
@@ -206,12 +194,7 @@ pub fn make_program_nca_ex(
     nca
 }
 
-pub fn make_program_nca(
-    tid: u64,
-    exefs_main: &[u8],
-    romfs_bytes: &[u8],
-    rights_id: Option<&[u8; 16]>,
-) -> Vec<u8> {
+pub fn make_program_nca(tid: u64, exefs_main: &[u8], romfs_bytes: &[u8], rights_id: Option<&[u8; 16]>) -> Vec<u8> {
     let items = [("main", exefs_main), ("main.npdm", b"META".as_slice())];
     make_program_nca_ex(tid, &items, Some(romfs_bytes), rights_id)
 }
@@ -460,12 +443,7 @@ pub fn make_bktr_update_nca_ex(
     aes128_ctr_apply(&ctr, &uu0, usec0_s as u64, &mut unca[usec0_s..usec0_s + usec0_l]);
     unca[usec1_s..usec1_s + patch_data.len()].copy_from_slice(patch_data);
     if ranges.first().is_some_and(|r| r.1 == 0) {
-        aes128_ctr_apply(
-            &ctr,
-            &uu1,
-            usec1_s as u64,
-            &mut unca[usec1_s..usec1_s + patch_data.len()],
-        );
+        aes128_ctr_apply(&ctr, &uu1, usec1_s as u64, &mut unca[usec1_s..usec1_s + patch_data.len()]);
     }
 
     let mut itbl = itbl_plain;

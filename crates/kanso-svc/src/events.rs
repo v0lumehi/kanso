@@ -110,7 +110,8 @@ impl EventTable {
     /// the table). The result of the call for the game: 0, or [`RESULT_OUT_OF_RESOURCE`] when the table is full,
     /// or [`RESULT_INVALID_HANDLE`] when a value is 0, equal or already in use.
     pub fn create(&mut self, writable: u32, readable: u32) -> u32 {
-        if writable == 0 || readable == 0 || writable == readable || self.is_event(writable) || self.is_event(readable) {
+        if writable == 0 || readable == 0 || writable == readable || self.is_event(writable) || self.is_event(readable)
+        {
             return RESULT_INVALID_HANDLE;
         }
         if self.free_handle_slots() < 2 {

@@ -39,8 +39,7 @@ pub const NATIVE_OK: &[&str] = &[
     "_ZN2nn7friends6FriendC1Ev",
 ];
 
-static FRIENDS_NOTIFY_EVENT: SpinLock<Option<Box<[u8; 64]>>> =
-    SpinLock::new_ranked(None, "FRIENDS_NOTIFY_EVENT", 35);
+static FRIENDS_NOTIFY_EVENT: SpinLock<Option<Box<[u8; 64]>>> = SpinLock::new_ranked(None, "FRIENDS_NOTIFY_EVENT", 35);
 static FRIENDS_NOTIFY_ADDR: AtomicU64 = AtomicU64::new(0);
 
 #[inline]
@@ -140,9 +139,7 @@ unsafe extern "C" fn shim_friends_CheckListAvailability(out: *mut bool) -> u32 {
 }
 
 /// `NotificationQueue::GetSystemEvent()`: a `SystemEventType*` that never fires.
-unsafe extern "C" fn shim_friends_NotificationQueue_GetSystemEvent(
-    _this: *mut c_void,
-) -> *mut c_void {
+unsafe extern "C" fn shim_friends_NotificationQueue_GetSystemEvent(_this: *mut c_void) -> *mut c_void {
     init_lazy_system_event(&FRIENDS_NOTIFY_EVENT, &FRIENDS_NOTIFY_ADDR)
 }
 
@@ -174,11 +171,7 @@ unsafe extern "C" fn shim_bcat_UnmountDeliveryCacheStorage() {}
 
 /// `EnumerateDeliveryCacheDirectory(int*, DirectoryName*, int)`: no directories, fails
 /// (the storage cannot be mounted).
-unsafe extern "C" fn shim_bcat_EnumerateDeliveryCacheDirectory(
-    count: *mut i32,
-    _out: *mut c_void,
-    _n: c_int,
-) -> u32 {
+unsafe extern "C" fn shim_bcat_EnumerateDeliveryCacheDirectory(count: *mut i32, _out: *mut c_void, _n: c_int) -> u32 {
     put_i32(count, 0);
     RES_FAIL
 }
@@ -241,11 +234,7 @@ unsafe extern "C" fn shim_ssl_Connection_GetVerifyCertErrors(
 }
 
 /// `Connection::SetServerCertBuffer(char*, u32)`: no connection exists, fails.
-unsafe extern "C" fn shim_ssl_Connection_SetServerCertBuffer(
-    _this: *mut c_void,
-    _buf: *mut c_char,
-    _size: u32,
-) -> u32 {
+unsafe extern "C" fn shim_ssl_Connection_SetServerCertBuffer(_this: *mut c_void, _buf: *mut c_char, _size: u32) -> u32 {
     RES_FAIL
 }
 
@@ -351,14 +340,8 @@ pub fn register_online(linker: &mut Linker) {
     }
 
     // nn::friends
-    reg(
-        "_ZN2nn7friends12SetAllocatorEPFPvmEPFvS1_mE",
-        shim_friends_SetAllocator as *const () as usize,
-    );
-    reg(
-        "_ZN2nn7friends12AsyncContext7HasDoneEPb",
-        shim_friends_AsyncContext_HasDone as *const () as usize,
-    );
+    reg("_ZN2nn7friends12SetAllocatorEPFPvmEPFvS1_mE", shim_friends_SetAllocator as *const () as usize);
+    reg("_ZN2nn7friends12AsyncContext7HasDoneEPb", shim_friends_AsyncContext_HasDone as *const () as usize);
     reg(
         "_ZN2nn7friends13GetFriendListEPiPNS0_6FriendEiiRKNS0_12FriendFilterE",
         shim_friends_GetFriendList as *const () as usize,
@@ -367,8 +350,14 @@ pub fn register_online(linker: &mut Linker) {
         "_ZN2nn7friends13GetFriendListEPiPNS0_6FriendERKNS_7account3UidEiiRKNS0_12FriendFilterE",
         shim_friends_GetFriendList as *const () as usize,
     );
-    reg("_ZN2nn7friends13GetFriendListEPiPNS_7account23NetworkServiceAccountIdEiiRKNS0_12FriendFilterE", shim_friends_GetFriendList as *const () as usize);
-    reg("_ZN2nn7friends13GetFriendListEPiPNS_7account23NetworkServiceAccountIdERKNS2_3UidEiiRKNS0_12FriendFilterE", shim_friends_GetFriendList as *const () as usize);
+    reg(
+        "_ZN2nn7friends13GetFriendListEPiPNS_7account23NetworkServiceAccountIdEiiRKNS0_12FriendFilterE",
+        shim_friends_GetFriendList as *const () as usize,
+    );
+    reg(
+        "_ZN2nn7friends13GetFriendListEPiPNS_7account23NetworkServiceAccountIdERKNS2_3UidEiiRKNS0_12FriendFilterE",
+        shim_friends_GetFriendList as *const () as usize,
+    );
     reg(
         "_ZN2nn7friends18GetBlockedUserListEPiPNS_7account23NetworkServiceAccountIdEii",
         shim_friends_GetBlockedUserList as *const () as usize,
@@ -377,10 +366,7 @@ pub fn register_online(linker: &mut Linker) {
         "_ZN2nn7friends18GetBlockedUserListEPiPNS_7account23NetworkServiceAccountIdERKNS2_3UidEii",
         shim_friends_GetBlockedUserListUid as *const () as usize,
     );
-    reg(
-        "_ZN2nn7friends27CheckFriendListAvailabilityEPb",
-        shim_friends_CheckListAvailability as *const () as usize,
-    );
+    reg("_ZN2nn7friends27CheckFriendListAvailabilityEPb", shim_friends_CheckListAvailability as *const () as usize);
     reg(
         "_ZN2nn7friends27CheckFriendListAvailabilityEPbRKNS_7account3UidE",
         shim_friends_CheckListAvailability as *const () as usize,
@@ -403,28 +389,16 @@ pub fn register_online(linker: &mut Linker) {
     );
 
     // nn::pctl
-    reg(
-        "_ZN2nn4pctl25TryBeginFreeCommunicationEb",
-        shim_pctl_TryBeginFreeCommunication as *const () as usize,
-    );
+    reg("_ZN2nn4pctl25TryBeginFreeCommunicationEb", shim_pctl_TryBeginFreeCommunication as *const () as usize);
 
     // nn::bcat
-    reg(
-        "_ZN2nn4bcat27UnmountDeliveryCacheStorageEv",
-        shim_bcat_UnmountDeliveryCacheStorage as *const () as usize,
-    );
+    reg("_ZN2nn4bcat27UnmountDeliveryCacheStorageEv", shim_bcat_UnmountDeliveryCacheStorage as *const () as usize);
     reg(
         "_ZN2nn4bcat31EnumerateDeliveryCacheDirectoryEPiPNS0_13DirectoryNameEi",
         shim_bcat_EnumerateDeliveryCacheDirectory as *const () as usize,
     );
-    reg(
-        "_ZN2nn4bcat17DeliveryCacheFile4ReadEPmlPvm",
-        shim_bcat_DeliveryCacheFile_Read as *const () as usize,
-    );
-    reg(
-        "_ZN2nn4bcat17DeliveryCacheFile7GetSizeEv",
-        shim_bcat_DeliveryCacheFile_GetSize as *const () as usize,
-    );
+    reg("_ZN2nn4bcat17DeliveryCacheFile4ReadEPmlPvm", shim_bcat_DeliveryCacheFile_Read as *const () as usize);
+    reg("_ZN2nn4bcat17DeliveryCacheFile7GetSizeEv", shim_bcat_DeliveryCacheFile_GetSize as *const () as usize);
     reg(
         "_ZN2nn4bcat22DeliveryCacheDirectory4ReadEPiPNS0_27DeliveryCacheDirectoryEntryEi",
         shim_bcat_DeliveryCacheDirectory_Read as *const () as usize,
@@ -439,14 +413,8 @@ pub fn register_online(linker: &mut Linker) {
         "_ZN2nn3ssl7Context15ImportServerPkiEPmPKcjNS0_17CertificateFormatE",
         shim_ssl_Context_ImportFail as *const () as usize,
     );
-    reg(
-        "_ZN2nn3ssl7Context15ImportClientPkiEPmPKcS4_jj",
-        shim_ssl_Context_ImportFail as *const () as usize,
-    );
-    reg(
-        "_ZN2nn3ssl7Context9ImportCrlEPmPKcj",
-        shim_ssl_Context_ImportFail as *const () as usize,
-    );
+    reg("_ZN2nn3ssl7Context15ImportClientPkiEPmPKcS4_jj", shim_ssl_Context_ImportFail as *const () as usize);
+    reg("_ZN2nn3ssl7Context9ImportCrlEPmPKcj", shim_ssl_Context_ImportFail as *const () as usize);
     reg(
         "_ZN2nn3ssl10Connection19GetVerifyCertErrorsEPNS_6ResultEPjS4_j",
         shim_ssl_Connection_GetVerifyCertErrors as *const () as usize,
@@ -557,10 +525,7 @@ mod tests {
         for sym in ALL {
             assert!(linker.resolve_symbol(sym).1, "missing shim {sym}");
         }
-        assert!(
-            !linker.resolve_symbol("_ZN2nn7friends6FriendC1Ev").1,
-            "Friend::Friend() stays native"
-        );
+        assert!(!linker.resolve_symbol("_ZN2nn7friends6FriendC1Ev").1, "Friend::Friend() stays native");
         let count = OK_SYMS.len() + FAIL_SYMS.len() + NOTHING_SYMS.len() + 26;
         assert_eq!(count, ALL.len());
         assert_eq!(ALL.len(), 84);
@@ -571,10 +536,7 @@ mod tests {
         let mut sys = Linker::new();
         crate::shims::sys::register_sys(&mut sys, false);
         for sym in ALL {
-            assert!(
-                !sys.resolve_symbol(sym).1,
-                "{sym} already registered by sys.rs"
-            );
+            assert!(!sys.resolve_symbol(sym).1, "{sym} already registered by sys.rs");
         }
     }
 
@@ -586,10 +548,7 @@ mod tests {
             assert_eq!(count, 0);
 
             count = 7;
-            assert_eq!(
-                shim_friends_GetBlockedUserList(&mut count, core::ptr::null_mut(), 0, 10),
-                RES_OK
-            );
+            assert_eq!(shim_friends_GetBlockedUserList(&mut count, core::ptr::null_mut(), 0, 10), RES_OK);
             assert_eq!(count, 0);
 
             count = 7;
@@ -612,10 +571,7 @@ mod tests {
 
             let mut done = false;
             let mut ctx = [0u8; 16];
-            assert_eq!(
-                shim_friends_AsyncContext_HasDone(ctx.as_mut_ptr() as *mut c_void, &mut done),
-                RES_OK
-            );
+            assert_eq!(shim_friends_AsyncContext_HasDone(ctx.as_mut_ptr() as *mut c_void, &mut done), RES_OK);
             assert!(done);
             assert_eq!(ctx, [0u8; 16], "the context is not written");
 
@@ -629,10 +585,7 @@ mod tests {
 
             // Null out-params are tolerated.
             assert_eq!(shim_friends_GetFriendList(core::ptr::null_mut()), RES_FAIL);
-            assert_eq!(
-                shim_friends_CheckListAvailability(core::ptr::null_mut()),
-                RES_OK
-            );
+            assert_eq!(shim_friends_CheckListAvailability(core::ptr::null_mut()), RES_OK);
 
             let e1 = shim_friends_NotificationQueue_GetSystemEvent(core::ptr::null_mut());
             let e2 = shim_friends_NotificationQueue_GetSystemEvent(core::ptr::null_mut());
@@ -652,10 +605,7 @@ mod tests {
             assert!(!shim_pctl_TryBeginFreeCommunication(false));
 
             let mut count = 3i32;
-            assert_eq!(
-                shim_bcat_EnumerateDeliveryCacheDirectory(&mut count, core::ptr::null_mut(), 8),
-                RES_FAIL
-            );
+            assert_eq!(shim_bcat_EnumerateDeliveryCacheDirectory(&mut count, core::ptr::null_mut(), 8), RES_FAIL);
             assert_eq!(count, 0);
 
             let mut obj = [0u8; 16];
@@ -663,13 +613,7 @@ mod tests {
             let mut read = 9u64;
             let mut buf = [0xAAu8; 8];
             assert_eq!(
-                shim_bcat_DeliveryCacheFile_Read(
-                    this,
-                    &mut read,
-                    0,
-                    buf.as_mut_ptr() as *mut c_void,
-                    8
-                ),
+                shim_bcat_DeliveryCacheFile_Read(this, &mut read, 0, buf.as_mut_ptr() as *mut c_void, 8),
                 RES_FAIL
             );
             assert_eq!(read, 0);
@@ -677,10 +621,7 @@ mod tests {
             assert_eq!(shim_bcat_DeliveryCacheFile_GetSize(this), 0);
 
             count = 3;
-            assert_eq!(
-                shim_bcat_DeliveryCacheDirectory_Read(this, &mut count, core::ptr::null_mut(), 4),
-                RES_FAIL
-            );
+            assert_eq!(shim_bcat_DeliveryCacheDirectory_Read(this, &mut count, core::ptr::null_mut(), 4), RES_FAIL);
             assert_eq!(count, 0);
             assert_eq!(shim_bcat_DeliveryCacheDirectory_GetCount(this), 0);
             online_nothing(this);
@@ -694,23 +635,14 @@ mod tests {
             let mut n = 4u32;
             let mut total = 4u32;
             assert_eq!(
-                shim_ssl_Connection_GetVerifyCertErrors(
-                    this,
-                    results.as_mut_ptr(),
-                    &mut n,
-                    &mut total,
-                    2
-                ),
+                shim_ssl_Connection_GetVerifyCertErrors(this, results.as_mut_ptr(), &mut n, &mut total, 2),
                 RES_FAIL
             );
             assert_eq!((n, total), (0, 0));
             assert_eq!(results, [0x1234u32; 2]);
 
             let mut cert = [0 as c_char; 4];
-            assert_eq!(
-                shim_ssl_Connection_SetServerCertBuffer(this, cert.as_mut_ptr(), 4),
-                RES_FAIL
-            );
+            assert_eq!(shim_ssl_Connection_SetServerCertBuffer(this, cert.as_mut_ptr(), 4), RES_FAIL);
         }
     }
 }

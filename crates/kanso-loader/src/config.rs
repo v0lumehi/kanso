@@ -12,10 +12,7 @@ pub struct LoaderGameConfig {
 
 impl Default for LoaderGameConfig {
     fn default() -> Self {
-        Self {
-            memory_mb: 0,
-            log_enabled: true,
-        }
+        Self { memory_mb: 0, log_enabled: true }
     }
 }
 
@@ -66,11 +63,7 @@ pub fn parse_npdm_info(npdm: &[u8]) -> Option<NpdmInfo> {
     } else {
         0
     };
-    Some(NpdmInfo {
-        title_id,
-        system_resource_size,
-        main_thread_stack_size,
-    })
+    Some(NpdmInfo { title_id, system_resource_size, main_thread_stack_size })
 }
 
 #[cfg(test)]

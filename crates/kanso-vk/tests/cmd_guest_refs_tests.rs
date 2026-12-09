@@ -15,12 +15,7 @@ fn refs_of(cmd: &OvkCmd) -> Vec<GuestRef> {
 }
 
 fn one(field: &'static str, value: u64, kind: GuestRefKind) -> GuestRef {
-    GuestRef {
-        field,
-        index: None,
-        value,
-        kind,
-    }
+    GuestRef { field, index: None, value, kind }
 }
 
 #[test]
@@ -29,59 +24,21 @@ fn guest_refs_for_deferred_binds_and_program() {
     let find = |tag: u16| cmds.iter().find(|c| cmd_tag(c) == tag).cloned().unwrap();
 
     let ubo = refs_of(&find(22));
-    assert_eq!(
-        ubo,
-        [one(
-            "ranges_ptr",
-            0x7F_1234_5000,
-            GuestRefKind::LiveBufRanges { skip: 0, count: 4 }
-        )]
-    );
+    assert_eq!(ubo, [one("ranges_ptr", 0x7F_1234_5000, GuestRefKind::LiveBufRanges { skip: 0, count: 4 })]);
     assert_eq!(ubo[0].kind.live_bytes(), Some(64));
 
     let ssbo = refs_of(&find(24));
-    assert_eq!(
-        ssbo,
-        [one(
-            "ranges_ptr",
-            0x7F_2222_0000,
-            GuestRefKind::LiveBufRanges { skip: 0, count: 2 }
-        )]
-    );
+    assert_eq!(ssbo, [one("ranges_ptr", 0x7F_2222_0000, GuestRefKind::LiveBufRanges { skip: 0, count: 2 })]);
 
     let tex = refs_of(&find(26));
-    assert_eq!(
-        tex,
-        [one(
-            "handles_ptr",
-            0x7F_3333_0008,
-            GuestRefKind::LiveTexHandles { skip: 0, count: 3 }
-        )]
-    );
+    assert_eq!(tex, [one("handles_ptr", 0x7F_3333_0008, GuestRefKind::LiveTexHandles { skip: 0, count: 3 })]);
     assert_eq!(tex[0].kind.live_bytes(), Some(24));
 
-    let neg = OvkCmd::BindTexDeferred {
-        stage: 0,
-        first: 0,
-        count: -5,
-        handles_ptr: 1,
-        tex_base: 0,
-        samp_base: 0,
-    };
-    assert_eq!(
-        refs_of(&neg)[0].kind,
-        GuestRefKind::LiveTexHandles { skip: 0, count: 0 }
-    );
+    let neg = OvkCmd::BindTexDeferred { stage: 0, first: 0, count: -5, handles_ptr: 1, tex_base: 0, samp_base: 0 };
+    assert_eq!(refs_of(&neg)[0].kind, GuestRefKind::LiveTexHandles { skip: 0, count: 0 });
 
     let prog = refs_of(&find(12));
-    assert_eq!(
-        prog,
-        [one(
-            "prog",
-            0x0000_0080_1234_5670,
-            GuestRefKind::ProgramObject
-        )]
-    );
+    assert_eq!(prog, [one("prog", 0x0000_0080_1234_5670, GuestRefKind::ProgramObject)]);
 }
 
 #[test]
@@ -94,19 +51,9 @@ fn guest_refs_for_other_commands() {
     assert_eq!(rts.len(), 3, "two colors (num_colors = 2) and depth");
     assert_eq!(rts[1].index, Some(1));
     assert_eq!(rts[1].value, 0x8000_2000);
-    assert_eq!(
-        rts[2],
-        one("depth", 0x8000_9000, GuestRefKind::TextureObject)
-    );
+    assert_eq!(rts[2], one("depth", 0x8000_9000, GuestRefKind::TextureObject));
 
-    assert_eq!(
-        refs_of(&find(40)),
-        [one(
-            "index_addr",
-            0xB_0000_0000,
-            gpu(Some(1200), Access::Read)
-        )]
-    );
+    assert_eq!(refs_of(&find(40)), [one("index_addr", 0xB_0000_0000, gpu(Some(1200), Access::Read))]);
     assert_eq!(
         refs_of(&find(34)),
         [
@@ -114,10 +61,7 @@ fn guest_refs_for_other_commands() {
             one("dst_addr", 0x9_1000_0000, gpu(Some(777), Access::Write)),
         ]
     );
-    assert_eq!(
-        refs_of(&find(53)),
-        [one("addr", 0xE_0000_0010, gpu(Some(16), Access::Write))]
-    );
+    assert_eq!(refs_of(&find(53)), [one("addr", 0xE_0000_0010, gpu(Some(16), Access::Write))]);
     assert_eq!(refs_of(&find(25))[0].kind, GuestRefKind::CombinedTexHandle);
     assert_eq!(refs_of(&find(28))[0].kind, GuestRefKind::SamplerSlot);
     assert!(refs_of(&find(39)).is_empty());
@@ -157,12 +101,7 @@ fn deferred_window_matches_the_entries_replay_reads() {
     assert_eq!(deferred_window(0, i32::MIN, i32::MAX, 16), (0, 0));
 
     // A game that binds 1000 entries from slot 10 has only 6 read.
-    let big = OvkCmd::BindUboDeferred {
-        stage: 1,
-        first: 10,
-        count: 1000,
-        ranges_ptr: 0x7F_0000_1000,
-    };
+    let big = OvkCmd::BindUboDeferred { stage: 1, first: 10, count: 1000, ranges_ptr: 0x7F_0000_1000 };
     let r = refs_of(&big);
     assert_eq!(r[0].kind, GuestRefKind::LiveBufRanges { skip: 0, count: 6 });
     assert_eq!(r[0].kind.live_bytes(), Some(96));
@@ -176,10 +115,7 @@ fn deferred_window_matches_the_entries_replay_reads() {
         tex_base: 0,
         samp_base: 0,
     };
-    assert_eq!(
-        refs_of(&neg)[0].kind,
-        GuestRefKind::LiveTexHandles { skip: 2, count: 3 }
-    );
+    assert_eq!(refs_of(&neg)[0].kind, GuestRefKind::LiveTexHandles { skip: 2, count: 3 });
 }
 
 /// Replay (`upload_slice_cached_locked`, `bind_shader_descriptor_set_locked`)
@@ -188,26 +124,12 @@ fn deferred_window_matches_the_entries_replay_reads() {
 #[test]
 fn buffer_bind_with_size_zero_has_no_known_length() {
     let gpu = |len, access| GuestRefKind::GpuRange { len, access };
-    let vb = |size| OvkCmd::BindVtxBuf {
-        idx: 1,
-        addr: 0xA_0000_0100,
-        size,
-    };
+    let vb = |size| OvkCmd::BindVtxBuf { idx: 1, addr: 0xA_0000_0100, size };
     assert_eq!(refs_of(&vb(0))[0].kind, gpu(None, Access::Read));
     assert_eq!(refs_of(&vb(64))[0].kind, gpu(Some(64), Access::Read));
-    let ubo = OvkCmd::BindUbo {
-        stage: 0,
-        slot: 2,
-        addr: 0xA_0000_0200,
-        size: 0,
-    };
+    let ubo = OvkCmd::BindUbo { stage: 0, slot: 2, addr: 0xA_0000_0200, size: 0 };
     assert_eq!(refs_of(&ubo)[0].kind, gpu(None, Access::Read));
-    let ssbo = OvkCmd::BindSsbo {
-        stage: 2,
-        slot: 0,
-        addr: 0xA_0000_0300,
-        size: 0,
-    };
+    let ssbo = OvkCmd::BindSsbo { stage: 2, slot: 0, addr: 0xA_0000_0300, size: 0 };
     assert_eq!(refs_of(&ssbo)[0].kind, gpu(None, Access::ReadWrite));
 }
 
@@ -247,53 +169,23 @@ fn state_guest_refs_lists_only_live_entries() {
     let got = refs(&st);
     let gpu = |len, access| GuestRefKind::GpuRange { len, access };
     let has = |field: &str, index: u32, value: u64, kind: GuestRefKind| {
-        got.iter().any(|r| {
-            r.field == field && r.index == Some(index) && r.value == value && r.kind == kind
-        })
+        got.iter().any(|r| r.field == field && r.index == Some(index) && r.value == value && r.kind == kind)
     };
     assert!(has("colors", 0, 0x8000_1000, GuestRefKind::TextureObject));
     assert!(has("colors", 1, 0x8000_2000, GuestRefKind::TextureObject));
-    assert!(
-        !got.iter().any(|r| r.value == 0x8000_3000),
-        "past num_colors"
-    );
+    assert!(!got.iter().any(|r| r.value == 0x8000_3000), "past num_colors");
     assert!(has("depth", 0, 0x8000_9000, GuestRefKind::TextureObject));
     assert!(has("prog_vs", 0, 0x80_1000, GuestRefKind::ProgramObject));
     assert!(has("prog_cs", 0, 0x80_2000, GuestRefKind::ProgramObject));
     assert!(!got.iter().any(|r| r.field == "prog_gs"));
-    assert!(has(
-        "vb_addr",
-        3,
-        0xA_0000_0000,
-        gpu(Some(4096), Access::Read)
-    ));
+    assert!(has("vb_addr", 3, 0xA_0000_0000, gpu(Some(4096), Access::Read)));
     assert!(has("vb_addr", 4, 0xA_0001_0000, gpu(None, Access::Read)));
-    assert!(has(
-        "ubo_addr",
-        16 + 5,
-        0xB_0000_0000,
-        gpu(Some(256), Access::Read)
-    ));
-    assert!(has(
-        "ssbo_addr",
-        32,
-        0xC_0000_0000,
-        gpu(None, Access::ReadWrite)
-    ));
-    assert!(has(
-        "tex_handle",
-        64 + 7,
-        300 | (40 << 32),
-        GuestRefKind::CombinedTexHandle
-    ));
+    assert!(has("ubo_addr", 16 + 5, 0xB_0000_0000, gpu(Some(256), Access::Read)));
+    assert!(has("ssbo_addr", 32, 0xC_0000_0000, gpu(None, Access::ReadWrite)));
+    assert!(has("tex_handle", 64 + 7, 300 | (40 << 32), GuestRefKind::CombinedTexHandle));
     assert!(!got.iter().any(|r| r.value == 999));
     assert!(has("sep_tex_handle", 100, 301, GuestRefKind::TexSlot));
-    assert!(has(
-        "sep_samp_handle",
-        3 * 128 + 1,
-        41,
-        GuestRefKind::SamplerSlot
-    ));
+    assert!(has("sep_samp_handle", 3 * 128 + 1, 41, GuestRefKind::SamplerSlot));
     assert!(has("img_handle", 2 * 32 + 31, 302, GuestRefKind::TexSlot));
     assert_eq!(got.len(), 14);
 }

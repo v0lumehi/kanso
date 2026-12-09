@@ -263,8 +263,5 @@ pub fn decorate_non_uniform_block_arrays(words: &[u32]) -> Option<NonUniformPatc
         out.extend_from_slice(&[(3 << 16) | u32::from(OP_DECORATE), id, DECORATION_NON_UNIFORM]);
     }
     out.extend_from_slice(&words[decl_at..]);
-    Some(NonUniformPatch {
-        words: out,
-        chains: to_decorate.len() as u32,
-    })
+    Some(NonUniformPatch { words: out, chains: to_decorate.len() as u32 })
 }

@@ -107,12 +107,7 @@ pub struct GuestRef {
 }
 
 const fn r(field: &'static str, value: u64, kind: GuestRefKind) -> GuestRef {
-    GuestRef {
-        field,
-        index: None,
-        value,
-        kind,
-    }
+    GuestRef { field, index: None, value, kind }
 }
 
 const fn gpu(len: Option<u64>, access: Access) -> GuestRefKind {
@@ -141,11 +136,7 @@ pub const fn deferred_window(stage: usize, first: i32, count: i32, slots: usize)
     let first = first as i64;
     let lo = if first < 0 { -first } else { 0 };
     let hi_slots = slots as i64 - first;
-    let hi = if (count as i64) < hi_slots {
-        count as i64
-    } else {
-        hi_slots
-    };
+    let hi = if (count as i64) < hi_slots { count as i64 } else { hi_slots };
     if hi <= lo {
         (0, 0)
     } else {
@@ -186,20 +177,10 @@ pub fn guest_refs(cmd: &OvkCmd, f: &mut dyn FnMut(GuestRef)) {
     use Access::{Read, ReadWrite, Write};
     use GuestRefKind::*;
     match *cmd {
-        OvkCmd::SetRenderTargets {
-            colors,
-            num_colors,
-            depth,
-            ..
-        } => {
+        OvkCmd::SetRenderTargets { colors, num_colors, depth, .. } => {
             let n = num_colors.min(OVK_MAX_COLOR_TARGETS);
             for (i, &c) in colors.iter().enumerate().take(n) {
-                f(GuestRef {
-                    field: "colors",
-                    index: Some(i as u32),
-                    value: c,
-                    kind: TextureObject,
-                });
+                f(GuestRef { field: "colors", index: Some(i as u32), value: c, kind: TextureObject });
             }
             f(r("depth", depth, TextureObject));
         }
@@ -207,67 +188,34 @@ pub fn guest_refs(cmd: &OvkCmd, f: &mut dyn FnMut(GuestRef)) {
         OvkCmd::BindVtxBuf { addr, size, .. } => f(r("addr", addr, gpu(bind_len(size), Read))),
         OvkCmd::BindUbo { addr, size, .. } => f(r("addr", addr, gpu(bind_len(size), Read))),
         OvkCmd::BindSsbo { addr, size, .. } => f(r("addr", addr, gpu(bind_len(size), ReadWrite))),
-        OvkCmd::BindUboDeferred {
-            stage,
-            first,
-            count,
-            ranges_ptr,
-        } => {
+        OvkCmd::BindUboDeferred { stage, first, count, ranges_ptr } => {
             let (skip, count) = deferred_window(stage, first, count, OVK_MAX_UBOS);
             f(r("ranges_ptr", ranges_ptr, LiveBufRanges { skip, count }))
         }
-        OvkCmd::BindSsboDeferred {
-            stage,
-            first,
-            count,
-            ranges_ptr,
-        } => {
+        OvkCmd::BindSsboDeferred { stage, first, count, ranges_ptr } => {
             let (skip, count) = deferred_window(stage, first, count, OVK_MAX_SSBOS);
             f(r("ranges_ptr", ranges_ptr, LiveBufRanges { skip, count }))
         }
         OvkCmd::BindTex { handle, .. } => f(r("handle", handle, CombinedTexHandle)),
-        OvkCmd::BindTexDeferred {
-            stage,
-            first,
-            count,
-            handles_ptr,
-            ..
-        } => {
+        OvkCmd::BindTexDeferred { stage, first, count, handles_ptr, .. } => {
             let (skip, count) = deferred_window(stage, first, count, OVK_MAX_TEX_BINDS);
-            f(r(
-                "handles_ptr",
-                handles_ptr,
-                LiveTexHandles { skip, count },
-            ))
+            f(r("handles_ptr", handles_ptr, LiveTexHandles { skip, count }))
         }
-        OvkCmd::BindSepTex { handle, .. } | OvkCmd::BindImg { handle, .. } => {
-            f(r("handle", handle, TexSlot))
-        }
+        OvkCmd::BindSepTex { handle, .. } | OvkCmd::BindImg { handle, .. } => f(r("handle", handle, TexSlot)),
         OvkCmd::BindSepSamp { handle, .. } => f(r("handle", handle, SamplerSlot)),
-        OvkCmd::CopyBufToTex {
-            src_addr, dst_tex, ..
-        } => {
+        OvkCmd::CopyBufToTex { src_addr, dst_tex, .. } => {
             f(r("src_addr", src_addr, gpu(None, Read)));
             f(r("dst_tex", dst_tex, TextureObject));
         }
-        OvkCmd::CopyTexToTex {
-            src_tex, dst_tex, ..
-        } => {
+        OvkCmd::CopyTexToTex { src_tex, dst_tex, .. } => {
             f(r("src_tex", src_tex, TextureObject));
             f(r("dst_tex", dst_tex, TextureObject));
         }
-        OvkCmd::CopyTexToBuf {
-            src_tex, dst_addr, ..
-        } => {
+        OvkCmd::CopyTexToBuf { src_tex, dst_addr, .. } => {
             f(r("src_tex", src_tex, TextureObject));
             f(r("dst_addr", dst_addr, gpu(None, Write)));
         }
-        OvkCmd::CopyBufToBuf {
-            src_addr,
-            dst_addr,
-            size,
-            ..
-        } => {
+        OvkCmd::CopyBufToBuf { src_addr, dst_addr, size, .. } => {
             f(r("src_addr", src_addr, gpu(Some(size), Read)));
             f(r("dst_addr", dst_addr, gpu(Some(size), Write)));
         }
@@ -278,29 +226,16 @@ pub fn guest_refs(cmd: &OvkCmd, f: &mut dyn FnMut(GuestRef)) {
         OvkCmd::ClearTex { tex, .. } => f(r("tex", tex, TextureObject)),
         OvkCmd::ClearBuf { addr, size, .. } => f(r("addr", addr, gpu(Some(size), Write))),
         OvkCmd::DrawTex { handle, .. } => f(r("handle", handle, CombinedTexHandle)),
-        OvkCmd::DrawElements {
-            index_type,
-            count,
-            index_addr,
-            ..
-        } => {
+        OvkCmd::DrawElements { index_type, count, index_addr, .. } => {
             let len = count_u32(count) as u64 * index_size(index_type);
             f(r("index_addr", index_addr, gpu(Some(len), Read)));
         }
-        OvkCmd::DrawArraysIndirect { indirect_addr, .. } => {
-            f(r("indirect_addr", indirect_addr, gpu(Some(16), Read)))
-        }
-        OvkCmd::DrawElementsIndirect {
-            index_addr,
-            indirect_addr,
-            ..
-        } => {
+        OvkCmd::DrawArraysIndirect { indirect_addr, .. } => f(r("indirect_addr", indirect_addr, gpu(Some(16), Read))),
+        OvkCmd::DrawElementsIndirect { index_addr, indirect_addr, .. } => {
             f(r("index_addr", index_addr, gpu(None, Read)));
             f(r("indirect_addr", indirect_addr, gpu(Some(20), Read)));
         }
-        OvkCmd::DispatchComputeIndirect { indirect_addr } => {
-            f(r("indirect_addr", indirect_addr, gpu(Some(12), Read)))
-        }
+        OvkCmd::DispatchComputeIndirect { indirect_addr } => f(r("indirect_addr", indirect_addr, gpu(Some(12), Read))),
         OvkCmd::SetRenderEnableConditional { addr, .. } => f(r("addr", addr, gpu(Some(8), Read))),
         OvkCmd::Downsample { src, dst } => {
             f(r("src", src, TextureObject));

@@ -16,10 +16,7 @@ pub const fn for_api(api: GraphicsApi) -> PartialProfile {
             vk_unaligned_stride_fix: Some(Fact::carried_over(false)),
             ..PartialProfile::EMPTY
         },
-        GraphicsApi::Vulkan => PartialProfile {
-            graphics_api: Some(GraphicsApi::Vulkan),
-            ..PartialProfile::EMPTY
-        },
+        GraphicsApi::Vulkan => PartialProfile { graphics_api: Some(GraphicsApi::Vulkan), ..PartialProfile::EMPTY },
         GraphicsApi::Switch2Native => PartialProfile {
             graphics_api: Some(GraphicsApi::Switch2Native),
             pin_default_core0: Some(Fact::carried_over(false)),
@@ -27,10 +24,7 @@ pub const fn for_api(api: GraphicsApi) -> PartialProfile {
             shrink_heap_for_phys_mb: Some(Fact::carried_over(0)),
             ..PartialProfile::EMPTY
         },
-        GraphicsApi::OpenGl => PartialProfile {
-            graphics_api: Some(GraphicsApi::OpenGl),
-            ..PartialProfile::EMPTY
-        },
+        GraphicsApi::OpenGl => PartialProfile { graphics_api: Some(GraphicsApi::OpenGl), ..PartialProfile::EMPTY },
         GraphicsApi::Unknown => PartialProfile::EMPTY,
     }
 }

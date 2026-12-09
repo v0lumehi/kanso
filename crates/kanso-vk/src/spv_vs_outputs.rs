@@ -8,7 +8,9 @@
 use alloc::vec;
 use alloc::vec::Vec;
 
-use crate::spv::{SPV_EXEC_VERTEX, SPV_MAGIC, SPV_OP_DECORATE, SPV_OP_ENTRY_POINT, SPV_OP_TYPE_POINTER, SPV_OP_VARIABLE};
+use crate::spv::{
+    SPV_EXEC_VERTEX, SPV_MAGIC, SPV_OP_DECORATE, SPV_OP_ENTRY_POINT, SPV_OP_TYPE_POINTER, SPV_OP_VARIABLE,
+};
 
 const OP_LINE: u16 = 8;
 const OP_TYPE_FLOAT: u16 = 22;
@@ -184,11 +186,7 @@ pub fn init_vertex_vec4_outputs(words: &mut Vec<u32>) -> u32 {
                 let vec_id = words[i + 1] as usize;
                 let elem_id = words[i + 2];
                 let count = words[i + 3];
-                if count == 4
-                    && flags
-                        .get(elem_id as usize)
-                        .is_some_and(|f| f & FLAG_IS_F32 != 0)
-                {
+                if count == 4 && flags.get(elem_id as usize).is_some_and(|f| f & FLAG_IS_F32 != 0) {
                     if let Some(slot) = vec4_elem.get_mut(vec_id) {
                         *slot = elem_id;
                     }
@@ -198,9 +196,7 @@ pub fn init_vertex_vec4_outputs(words: &mut Vec<u32>) -> u32 {
                 let ptr_id = words[i + 1] as usize;
                 let storage = words[i + 2];
                 let pointee = words[i + 3];
-                if storage == SC_OUTPUT
-                    && vec4_elem.get(pointee as usize).copied().unwrap_or(0) != 0
-                {
+                if storage == SC_OUTPUT && vec4_elem.get(pointee as usize).copied().unwrap_or(0) != 0 {
                     if let Some(slot) = out_ptr_pointee.get_mut(ptr_id) {
                         *slot = pointee;
                     }
@@ -210,14 +206,10 @@ pub fn init_vertex_vec4_outputs(words: &mut Vec<u32>) -> u32 {
                 let ty_id = words[i + 1];
                 let const_id = words[i + 2];
                 let bits = words[i + 3];
-                if flags
-                    .get(ty_id as usize)
-                    .is_some_and(|f| f & FLAG_IS_F32 != 0)
-                {
+                if flags.get(ty_id as usize).is_some_and(|f| f & FLAG_IS_F32 != 0) {
                     if bits == F32_ZERO_BITS && !f0_consts.iter().any(|&(t, _)| t == ty_id) {
                         f0_consts.push((ty_id, const_id));
-                    } else if bits == F32_ONE_BITS && !f1_consts.iter().any(|&(t, _)| t == ty_id)
-                    {
+                    } else if bits == F32_ONE_BITS && !f1_consts.iter().any(|&(t, _)| t == ty_id) {
                         f1_consts.push((ty_id, const_id));
                     }
                 }

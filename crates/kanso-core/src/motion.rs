@@ -11,13 +11,7 @@ pub struct AnimValue {
 
 impl AnimValue {
     pub const fn new(initial: f32, duration: f32) -> Self {
-        Self {
-            current: initial,
-            target: initial,
-            start: initial,
-            elapsed: duration,
-            duration,
-        }
+        Self { current: initial, target: initial, start: initial, elapsed: duration, duration }
     }
 
     pub fn set_immediate(&mut self, value: f32) {
@@ -73,13 +67,7 @@ impl SpringValue {
         let d = duration.max(0.05);
         let omega = core::f32::consts::TAU / d;
         let zeta = (1.0 - bounce).clamp(0.15, 1.2);
-        Self {
-            value: initial,
-            target: initial,
-            velocity: 0.0,
-            omega,
-            zeta,
-        }
+        Self { value: initial, target: initial, velocity: 0.0, omega, zeta }
     }
 
     pub fn set_immediate(&mut self, value: f32) {

@@ -1,22 +1,19 @@
 use kanso_vk::cmd_ir::{OVK_MAX_IMG_BINDS, OVK_MAX_SEP_TEX, OVK_MAX_TEX_BINDS};
 use kanso_vk::nvn_shadow::{NvnTexViewShadow, IDENTITY_SWIZZLE};
 use kanso_vk::pass::{
-    augment_surface_formats, clamp_swapchain_create, filter_extensions, find_mem_type,
-    image_barrier_masks, mask_physical_device_features, nvn_target_to_vk_view_type,
-    patch_reported_surface_caps, pick_nonchunked_type, pick_swap_format, plan_tex_slot_view,
-    record_gfx_pipe_diag, resolve_storage_image_handle, select_storage_image_view,
-    slot_view_storage_ok, texture_storage_ok, DeviceFeaturePolicy, Extent2D, GfxPipeDiag,
-    MemoryTypeInfo, StorageImageHandle, StorageImageViewChoice, SurfaceCaps, SurfaceFormat,
-    SwapchainClampInput, TexSlotViewPlan, VkImageViewType, FEATURE_COUNT,
-    FEATURE_GEOMETRY_SHADER, VK_ACCESS_COLOR_ATTACHMENT_READ_BIT,
+    augment_surface_formats, clamp_swapchain_create, filter_extensions, find_mem_type, image_barrier_masks,
+    mask_physical_device_features, nvn_target_to_vk_view_type, patch_reported_surface_caps, pick_nonchunked_type,
+    pick_swap_format, plan_tex_slot_view, record_gfx_pipe_diag, resolve_storage_image_handle,
+    select_storage_image_view, slot_view_storage_ok, texture_storage_ok, DeviceFeaturePolicy, Extent2D, GfxPipeDiag,
+    MemoryTypeInfo, StorageImageHandle, StorageImageViewChoice, SurfaceCaps, SurfaceFormat, SwapchainClampInput,
+    TexSlotViewPlan, VkImageViewType, FEATURE_COUNT, FEATURE_GEOMETRY_SHADER, VK_ACCESS_COLOR_ATTACHMENT_READ_BIT,
     VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT, VK_ACCESS_SHADER_WRITE_BIT,
     VK_ACCESS_TRANSFER_WRITE_BIT, VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR, VK_FORMAT_B8G8R8A8_UNORM,
     VK_FORMAT_R8G8B8A8_UNORM, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_GENERAL,
     VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-    VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, VK_MEMORY_PROPERTY_HOST_CACHED_BIT,
-    VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT,
-    VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-    VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+    VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, VK_MEMORY_PROPERTY_HOST_CACHED_BIT, VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+    VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+    VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
     VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR, VK_SURFACE_TRANSFORM_INHERIT_BIT_KHR,
 };
 
@@ -25,10 +22,7 @@ fn swap_format_augmentation_and_extension_filtering() {
     let empty: [SurfaceFormat; 0] = [];
     assert_eq!(pick_swap_format(&empty, 44), 44);
 
-    let fmts = [SurfaceFormat {
-        format: 50,
-        color_space: 0,
-    }];
+    let fmts = [SurfaceFormat { format: 50, color_space: 0 }];
     assert_eq!(pick_swap_format(&fmts, 44), 50);
     assert_eq!(pick_swap_format(&fmts, 50), 50);
 
@@ -39,10 +33,7 @@ fn swap_format_augmentation_and_extension_filtering() {
 
     let req = ["VK_KHR_swapchain", "VK_NV_bogus", "VK_EXT_depth_clip_control"];
     let sup = ["VK_EXT_depth_clip_control", "VK_KHR_swapchain"];
-    assert_eq!(
-        filter_extensions(&req, &sup, 64),
-        vec!["VK_KHR_swapchain", "VK_EXT_depth_clip_control"]
-    );
+    assert_eq!(filter_extensions(&req, &sup, 64), vec!["VK_KHR_swapchain", "VK_EXT_depth_clip_control"]);
     assert_eq!(filter_extensions(&req, &sup, 1), vec!["VK_KHR_swapchain"]);
 }
 
@@ -68,18 +59,9 @@ fn surface_caps_patching_and_swapchain_clamp() {
     let mut caps = SurfaceCaps {
         min_image_count: 4,
         max_image_count: 0,
-        current_extent: Extent2D {
-            width: 1920,
-            height: 1080,
-        },
-        min_image_extent: Extent2D {
-            width: 640,
-            height: 360,
-        },
-        max_image_extent: Extent2D {
-            width: 3840,
-            height: 2160,
-        },
+        current_extent: Extent2D { width: 1920, height: 1080 },
+        min_image_extent: Extent2D { width: 640, height: 360 },
+        max_image_extent: Extent2D { width: 3840, height: 2160 },
         supported_transforms: 0,
         current_transform: VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR,
         supported_composite_alpha: 0,
@@ -93,10 +75,7 @@ fn surface_caps_patching_and_swapchain_clamp() {
     let clamped = clamp_swapchain_create(
         &caps,
         &SwapchainClampInput {
-            req_extent: Extent2D {
-                width: 1280,
-                height: 720,
-            },
+            req_extent: Extent2D { width: 1280, height: 720 },
             req_min_images: 2,
             req_composite_alpha: 0x80,
             req_pre_transform: 0x80,
@@ -111,10 +90,7 @@ fn surface_caps_patching_and_swapchain_clamp() {
 #[test]
 fn memory_type_selection_barriers_storage_image_and_diag() {
     let types = [
-        MemoryTypeInfo {
-            property_flags: VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,
-            heap_index: 0,
-        },
+        MemoryTypeInfo { property_flags: VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, heap_index: 0 },
         MemoryTypeInfo {
             property_flags: VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT
                 | VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT
@@ -133,27 +109,15 @@ fn memory_type_selection_barriers_storage_image_and_diag() {
     // >8 MiB nonchunked type prefers WC-coherent (index 2, non-cached) on same heap.
     assert_eq!(pick_nonchunked_type(&types, 0), 2);
 
-    let m = image_barrier_masks(
-        VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-        VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-    );
+    let m = image_barrier_masks(VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
     assert_eq!(m.src_stage, VK_PIPELINE_STAGE_TRANSFER_BIT);
     assert_eq!(m.src_access, VK_ACCESS_TRANSFER_WRITE_BIT);
     assert_eq!(m.dst_stage, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT);
-    assert_eq!(
-        m.dst_access,
-        VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT
-    );
+    assert_eq!(m.dst_access, VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT);
 
-    let gm = image_barrier_masks(
-        VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-        VK_IMAGE_LAYOUT_GENERAL,
-    );
+    let gm = image_barrier_masks(VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_GENERAL);
     assert_ne!(gm.dst_stage & VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0);
-    assert_eq!(
-        gm.dst_access,
-        VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT
-    );
+    assert_eq!(gm.dst_access, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
     assert_eq!(gm.src_access, VK_ACCESS_SHADER_READ_BIT);
     assert_ne!(gm.src_stage & VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0);
 
@@ -215,10 +179,7 @@ fn regression_find_mem_type_33_entries_and_storage_view_rules() {
     let mut many = [MemoryTypeInfo::default(); 33];
     many[31].property_flags = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
     assert_eq!(find_mem_type(&many, 0, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT), 0);
-    assert_eq!(
-        find_mem_type(&many, 1u32 << 31, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT),
-        31
-    );
+    assert_eq!(find_mem_type(&many, 1u32 << 31, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT), 31);
 
     // Storage texture eligibility (`ovk_vk_tex.c:116-121`).
     assert!(texture_storage_ok(false, false, false, true));
@@ -235,9 +196,7 @@ fn regression_find_mem_type_33_entries_and_storage_view_rules() {
     // Non-3D view (e.g. 2D or 2DArray) of a 3D texture (target=2, depth=32, layers=1) uses max_ly = depth!
     let mut v2d = NvnTexViewShadow::default();
     v2d.set_target(4); // 2D_ARRAY
-    let plan_2d_of_3d = plan_tex_slot_view(
-        2, 32, 4, 1, IDENTITY_SWIZZLE, 0, false, false, false, true, &v2d, true,
-    );
+    let plan_2d_of_3d = plan_tex_slot_view(2, 32, 4, 1, IDENTITY_SWIZZLE, 0, false, false, false, true, &v2d, true);
     assert_eq!(
         plan_2d_of_3d,
         TexSlotViewPlan {
@@ -255,30 +214,16 @@ fn regression_find_mem_type_33_entries_and_storage_view_rules() {
     // 3D view of a 3D texture uses layers (1), and custom swizzle disables slot storage_ok.
     let mut v3d_swiz = NvnTexViewShadow::default();
     v3d_swiz.set_swizzle([5, 4, 3, 2]);
-    let plan_3d = plan_tex_slot_view(
-        2, 32, 1, 1, IDENTITY_SWIZZLE, 0, false, false, false, true, &v3d_swiz, true,
-    );
+    let plan_3d = plan_tex_slot_view(2, 32, 1, 1, IDENTITY_SWIZZLE, 0, false, false, false, true, &v3d_swiz, true);
     assert_eq!(plan_3d.view_type, nvn_target_to_vk_view_type(2));
     assert_eq!(plan_3d.layer_count, 1);
     assert!(!plan_3d.storage_ok);
 
     // Storage image descriptor view selection (`ovk_vk_draw.c:297-300`).
-    assert_eq!(
-        select_storage_image_view(true, true, false, true, true, true),
-        StorageImageViewChoice::SlotView
-    );
-    assert_eq!(
-        select_storage_image_view(true, true, false, true, true, false),
-        StorageImageViewChoice::BaseTexView
-    );
-    assert_eq!(
-        select_storage_image_view(true, false, false, false, false, false),
-        StorageImageViewChoice::Dummy
-    );
-    assert_eq!(
-        select_storage_image_view(true, true, true, false, false, false),
-        StorageImageViewChoice::Dummy
-    );
+    assert_eq!(select_storage_image_view(true, true, false, true, true, true), StorageImageViewChoice::SlotView);
+    assert_eq!(select_storage_image_view(true, true, false, true, true, false), StorageImageViewChoice::BaseTexView);
+    assert_eq!(select_storage_image_view(true, false, false, false, false, false), StorageImageViewChoice::Dummy);
+    assert_eq!(select_storage_image_view(true, true, true, false, false, false), StorageImageViewChoice::Dummy);
 }
 
 #[test]

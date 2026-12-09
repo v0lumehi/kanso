@@ -1,7 +1,6 @@
 use kanso_vk::pipe_gaps::{
-    bump_saturating, check_cache_blob, commit_new_file, format_gaps, CacheBlobCheck, CommitFs,
-    CommitName, GapEvent, GapTable, PipeTotals, SaveGate, GAP_SLOTS, STAGE_FRAGMENT,
-    STAGE_GEOMETRY, STAGE_VERTEX,
+    bump_saturating, check_cache_blob, commit_new_file, format_gaps, CacheBlobCheck, CommitFs, CommitName, GapEvent,
+    GapTable, PipeTotals, SaveGate, GAP_SLOTS, STAGE_FRAGMENT, STAGE_GEOMETRY, STAGE_VERTEX,
 };
 
 fn key(n: u64) -> [u8; 8] {
@@ -24,10 +23,7 @@ fn gaps_are_sorted_merged_and_counted() {
     assert_eq!(e[1].key, key(0x10));
     assert_eq!(e[1].drops, 2);
     assert_eq!(e[1].degraded, 1);
-    assert_eq!(
-        e[1].stage_mask,
-        (1 << STAGE_FRAGMENT) | (1 << STAGE_GEOMETRY)
-    );
+    assert_eq!(e[1].stage_mask, (1 << STAGE_FRAGMENT) | (1 << STAGE_GEOMETRY));
     assert_eq!(e[2].lookups, 1);
     assert_eq!(e[2].stage_mask, 0);
 }
@@ -103,34 +99,13 @@ fn blob(hsz: u32, ver: u32, vendor: u32, dev: u32, uuid: [u8; 16]) -> Vec<u8> {
 #[test]
 fn cache_header_is_checked() {
     let u = [7u8; 16];
-    assert_eq!(
-        check_cache_blob(&[0; 10], 1, 2, &u),
-        CacheBlobCheck::TooShort
-    );
-    assert_eq!(
-        check_cache_blob(&blob(32, 1, 0x10de, 2, u), 0x10de, 2, &u),
-        CacheBlobCheck::Ok
-    );
-    assert_eq!(
-        check_cache_blob(&blob(16, 1, 0x10de, 2, u), 0x10de, 2, &u),
-        CacheBlobCheck::BadHeaderSize
-    );
-    assert_eq!(
-        check_cache_blob(&blob(32, 2, 0x10de, 2, u), 0x10de, 2, &u),
-        CacheBlobCheck::BadVersion
-    );
-    assert_eq!(
-        check_cache_blob(&blob(32, 1, 0x10de, 3, u), 0x10de, 2, &u),
-        CacheBlobCheck::OtherDevice
-    );
-    assert_eq!(
-        check_cache_blob(&blob(32, 1, 0x10de, 2, [8; 16]), 0x10de, 2, &u),
-        CacheBlobCheck::OtherDriverBuild
-    );
-    assert_eq!(
-        check_cache_blob(&blob(32, 1, 5, 6, [8; 16]), 0, 0, &u),
-        CacheBlobCheck::Ok
-    );
+    assert_eq!(check_cache_blob(&[0; 10], 1, 2, &u), CacheBlobCheck::TooShort);
+    assert_eq!(check_cache_blob(&blob(32, 1, 0x10de, 2, u), 0x10de, 2, &u), CacheBlobCheck::Ok);
+    assert_eq!(check_cache_blob(&blob(16, 1, 0x10de, 2, u), 0x10de, 2, &u), CacheBlobCheck::BadHeaderSize);
+    assert_eq!(check_cache_blob(&blob(32, 2, 0x10de, 2, u), 0x10de, 2, &u), CacheBlobCheck::BadVersion);
+    assert_eq!(check_cache_blob(&blob(32, 1, 0x10de, 3, u), 0x10de, 2, &u), CacheBlobCheck::OtherDevice);
+    assert_eq!(check_cache_blob(&blob(32, 1, 0x10de, 2, [8; 16]), 0x10de, 2, &u), CacheBlobCheck::OtherDriverBuild);
+    assert_eq!(check_cache_blob(&blob(32, 1, 5, 6, [8; 16]), 0, 0, &u), CacheBlobCheck::Ok);
 }
 
 #[test]
@@ -214,25 +189,15 @@ fn commit_keeps_a_complete_file_at_every_kill_point() {
     const NEW: u32 = 9;
     // (Dst, Tmp) before the save: nothing, a normal file, a save ended before its last rename,
     // and a save ended between the two renames (Tmp newer than Dst).
-    let starts = [
-        (None, None),
-        (Some(1), None),
-        (None, Some(1)),
-        (Some(1), Some(2)),
-    ];
+    let starts = [(None, None), (Some(1), None), (None, Some(1)), (Some(1), Some(2))];
     for replace_ok in [false, true] {
         for (dst, tmp) in starts {
             for kill_after in 0..=8 {
-                let mut fs = FakeFs {
-                    files: [Some(NEW), tmp, dst],
-                    ops_left: kill_after,
-                    replace_ok,
-                };
+                let mut fs = FakeFs { files: [Some(NEW), tmp, dst], ops_left: kill_after, replace_ok };
                 let before = dst.or(tmp);
                 let ok = commit_new_file(&mut fs);
                 let after = fs.loaded();
-                let what =
-                    format!("replace_ok={replace_ok} start={dst:?}/{tmp:?} kill={kill_after}");
+                let what = format!("replace_ok={replace_ok} start={dst:?}/{tmp:?} kill={kill_after}");
                 // The loader never loses the file it had, and never gets an older one.
                 assert!(after >= before, "{what}: {before:?} -> {after:?}");
                 if ok {

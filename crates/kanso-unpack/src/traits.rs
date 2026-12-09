@@ -77,9 +77,7 @@ pub(crate) fn read_exact_at<F: UnpackFile>(
     if dst.is_empty() {
         return Ok(());
     }
-    let pos = base_off
-        .checked_add(rel_off)
-        .ok_or(UnpackError::Overflow("file offset"))?;
+    let pos = base_off.checked_add(rel_off).ok_or(UnpackError::Overflow("file offset"))?;
     file.seek(pos)?;
     let mut done = 0usize;
     while done < dst.len() {
@@ -88,14 +86,9 @@ pub(crate) fn read_exact_at<F: UnpackFile>(
         };
         let n = file.read(slice)?;
         if n == 0 {
-            return Err(UnpackError::Io(format!(
-                "Unexpected EOF at offset {pos} (read {done}/{})",
-                dst.len()
-            )));
+            return Err(UnpackError::Io(format!("Unexpected EOF at offset {pos} (read {done}/{})", dst.len())));
         }
-        done = done
-            .checked_add(n)
-            .ok_or(UnpackError::Overflow("read count"))?;
+        done = done.checked_add(n).ok_or(UnpackError::Overflow("read count"))?;
     }
     Ok(())
 }
@@ -111,9 +104,7 @@ pub(crate) fn write_all<F: UnpackFile>(file: &mut F, src: &[u8]) -> Result<(), U
         if n == 0 {
             return Err(UnpackError::Io(String::from("Write returned zero bytes")));
         }
-        done = done
-            .checked_add(n)
-            .ok_or(UnpackError::Overflow("write count"))?;
+        done = done.checked_add(n).ok_or(UnpackError::Overflow("write count"))?;
     }
     Ok(())
 }

@@ -14,11 +14,7 @@ use std::fmt::Write as _;
 
 use kanso_nvn::nvn_names;
 
-const SOURCES: [&str; 3] = [
-    include_str!("cmdbuf.rs"),
-    include_str!("device.rs"),
-    include_str!("tex.rs"),
-];
+const SOURCES: [&str; 3] = [include_str!("cmdbuf.rs"), include_str!("device.rs"), include_str!("tex.rs")];
 
 /// Registered names that are not in the NVN list, and why. Every other registered name must be in the list.
 const NOT_IN_LIST: &[(&str, &str)] = &[(
@@ -153,9 +149,7 @@ fn registrations() -> BTreeMap<&'static str, &'static str> {
                 continue;
             };
             let after = after.trim_start();
-            let end = after
-                .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
-                .unwrap_or(after.len());
+            let end = after.find(|c: char| !(c.is_ascii_alphanumeric() || c == '_')).unwrap_or(after.len());
             let ident = &after[..end];
             if !ident.is_empty() && after[end..].trim_start().starts_with("as ") {
                 out.insert(name, ident);
@@ -210,9 +204,7 @@ fn class_of_function(ident: &str) -> Class {
 fn registered_names() -> Vec<&'static str> {
     super::ensure_proc_table();
     let g = super::PROC_TABLE.lock();
-    g.as_ref()
-        .map(|m| m.keys().copied().collect())
-        .unwrap_or_default()
+    g.as_ref().map(|m| m.keys().copied().collect()).unwrap_or_default()
 }
 
 /// Every name of the list with its class.
@@ -224,8 +216,7 @@ pub(super) fn classify() -> Vec<(&'static str, Class)> {
             let class = if !registered.contains(n) {
                 Class::Missing
             } else {
-                regs.get(n)
-                    .map_or(Class::Implemented, |f| class_of_function(f))
+                regs.get(n).map_or(Class::Implemented, |f| class_of_function(f))
             };
             (n, class)
         })
@@ -250,10 +241,7 @@ pub(super) fn coverage_report() -> String {
         by_object.entry(object_of(n)).or_default()[c as usize] += 1;
     }
     let _ = writeln!(s, "## By NVN object\n");
-    let _ = writeln!(
-        s,
-        "| object | implemented | no-op | constant fake | missing |\n|---|---|---|---|---|"
-    );
+    let _ = writeln!(s, "| object | implemented | no-op | constant fake | missing |\n|---|---|---|---|---|");
     for (o, v) in &by_object {
         let _ = writeln!(s, "| {o} | {} | {} | {} | {} |", v[0], v[1], v[2], v[3]);
     }
@@ -304,14 +292,8 @@ mod tests {
     fn the_allow_list_has_no_stale_entries() {
         let reg = registered_names();
         for (n, _) in NOT_IN_LIST {
-            assert!(
-                reg.contains(n),
-                "{n} is no longer registered; remove it from NOT_IN_LIST"
-            );
-            assert!(
-                nvn_names::index_of(n).is_none(),
-                "{n} is in the list now; remove it from NOT_IN_LIST"
-            );
+            assert!(reg.contains(n), "{n} is no longer registered; remove it from NOT_IN_LIST");
+            assert!(nvn_names::index_of(n).is_none(), "{n} is in the list now; remove it from NOT_IN_LIST");
         }
     }
 
@@ -322,14 +304,8 @@ mod tests {
         assert_eq!(class("nvnCommandBufferBarrier"), Some(Class::NoOp));
         assert_eq!(class("nvnQueueFinalize"), Some(Class::NoOp));
         assert_eq!(class("nvnDeviceInstallDebugCallback"), Some(Class::NoOp));
-        assert_eq!(
-            class("nvnQueueGetTotalCommandMemoryUsed"),
-            Some(Class::Constant)
-        );
-        assert_eq!(
-            class("nvnCommandBufferDrawArrays"),
-            Some(Class::Implemented)
-        );
+        assert_eq!(class("nvnQueueGetTotalCommandMemoryUsed"), Some(Class::Constant));
+        assert_eq!(class("nvnCommandBufferDrawArrays"), Some(Class::Implemented));
         assert_eq!(class("nvnDlssNetworkInitialize"), Some(Class::Missing));
     }
 

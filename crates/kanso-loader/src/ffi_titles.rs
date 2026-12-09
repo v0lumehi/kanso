@@ -7,11 +7,7 @@ use kanso_titles::resolve_profile;
 /// # Safety
 /// `out` must be null or point to writable `RuntimeProfile`-sized storage.
 #[no_mangle]
-pub unsafe extern "C" fn kanso_titles_resolve_profile(
-    title_id: u64,
-    is_switch2: bool,
-    out: *mut RuntimeProfile,
-) {
+pub unsafe extern "C" fn kanso_titles_resolve_profile(title_id: u64, is_switch2: bool, out: *mut RuntimeProfile) {
     if !out.is_null() {
         ptr::write_unaligned(out, resolve_profile(title_id, is_switch2));
     }

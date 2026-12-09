@@ -8,8 +8,8 @@ use alloc::vec::Vec;
 
 use crate::engine::{EngineHost, FrameStore};
 use crate::surface::{
-    block_linear_needs_zero, plane_layout_size, read_plane_with, vic_pitch, write_plane_with, write_row_bl,
-    Layout, MAX_BLOCK_HEIGHT,
+    block_linear_needs_zero, plane_layout_size, read_plane_with, vic_pitch, write_plane_with, write_row_bl, Layout,
+    MAX_BLOCK_HEIGHT,
 };
 use crate::video::DecodedFrame;
 
@@ -367,7 +367,11 @@ fn write_output_bufs(
                             buf[s + wb..s + pitch].fill(0);
                         }
                     }
-                    if host.write(luma_iova, buf) { Ok(()) } else { Err("output surface not writable") }
+                    if host.write(luma_iova, buf) {
+                        Ok(())
+                    } else {
+                        Err("output surface not writable")
+                    }
                 }
                 Layout::BlockLinear { block_height } => {
                     let bh = block_height as usize;
@@ -383,7 +387,11 @@ fn write_output_bufs(
                             return Err("output surface not writable");
                         }
                     }
-                    if host.write(luma_iova, span) { Ok(()) } else { Err("output surface not writable") }
+                    if host.write(luma_iova, span) {
+                        Ok(())
+                    } else {
+                        Err("output surface not writable")
+                    }
                 }
             }
         }
@@ -423,15 +431,7 @@ fn write_output_bufs(
                 return Err("output luma not writable");
             }
             let lay = layout(o.block_kind, o.block_height, uv_stride)?;
-            if !write_plane_with(
-                host,
-                (offsets[1] as u64) << 8,
-                uv_stride,
-                ch,
-                lay,
-                &plane1[..uv_stride * ch],
-                tmp,
-            ) {
+            if !write_plane_with(host, (offsets[1] as u64) << 8, uv_stride, ch, lay, &plane1[..uv_stride * ch], tmp) {
                 return Err("output chroma not writable");
             }
             Ok(())

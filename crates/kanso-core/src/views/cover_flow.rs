@@ -59,17 +59,7 @@ pub fn draw_cover_flow(
     }
 
     // 2. Top Bar ("YOUR GAMES   1 of N" + glass chips)
-    let top_bar = draw_top_bar(
-        dl,
-        fonts,
-        input,
-        usb,
-        HomeMode::CoverFlow,
-        games.len(),
-        selected,
-        top_focus,
-        inset,
-    );
+    let top_bar = draw_top_bar(dl, fonts, input, usb, HomeMode::CoverFlow, games.len(), selected, top_focus, inset);
 
     if games.is_empty() {
         let hints = draw_hint_bar(
@@ -78,16 +68,8 @@ pub fn draw_cover_flow(
             h - 76.0,
             inset,
             &[
-                HintItem {
-                    key: "-",
-                    label: "Apps",
-                    primary: false,
-                },
-                HintItem {
-                    key: "+",
-                    label: "Settings",
-                    primary: false,
-                },
+                HintItem { key: "-", label: "Apps", primary: false },
+                HintItem { key: "+", label: "Settings", primary: false },
             ],
             &[],
         );
@@ -117,9 +99,7 @@ pub fn draw_cover_flow(
     let center_y = cover_top + cover_h * 0.5;
 
     // Draw back-to-front so centered card overlaps neighbours cleanly
-    let mut order: Vec<(usize, f32)> = (0..games.len())
-        .map(|i| (i, (i as f32 - flow_pos).abs()))
-        .collect();
+    let mut order: Vec<(usize, f32)> = (0..games.len()).map(|i| (i, (i as f32 - flow_pos).abs())).collect();
     order.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(core::cmp::Ordering::Equal));
 
     let mut card_hits = Vec::new();
@@ -147,11 +127,7 @@ pub fn draw_cover_flow(
         let card_radius = cover_w * 0.03;
 
         let game = &games[idx];
-        let saturation = if game.status == GameStatus::Ready || idx == selected {
-            1.0
-        } else {
-            0.25
-        };
+        let saturation = if game.status == GameStatus::Ready || idx == selected { 1.0 } else { 0.25 };
 
         if let Some(&tex) = textures.get(idx) {
             dl.image_perspective_y(
@@ -174,13 +150,7 @@ pub fn draw_cover_flow(
             let flat = Rect::new(cx - card_w * 0.5, cy - card_h * 0.5, card_w, card_h);
             draw_status_chip(dl, fonts, flat.x + 14.0, flat.y + 14.0, game, false);
             if top_focus.is_none() {
-                dl.stroked_rect(
-                    flat,
-                    card_radius,
-                    Color::rgba_u8(0, 0, 0, 0),
-                    color::ACCENT.with_alpha(0.9),
-                    3.0,
-                );
+                dl.stroked_rect(flat, card_radius, Color::rgba_u8(0, 0, 0, 0), color::ACCENT.with_alpha(0.9), 3.0);
             }
             if !game.has_artwork() {
                 dl.text_box(
@@ -220,11 +190,7 @@ pub fn draw_cover_flow(
         ty += 38.0;
     }
 
-    let play_label = if game.status == GameStatus::Ready {
-        "Play"
-    } else {
-        "Unpack"
-    };
+    let play_label = if game.status == GameStatus::Ready { "Play" } else { "Unpack" };
 
     // 5. Bottom Hint Bar
     let hints = draw_hint_bar(
@@ -233,26 +199,10 @@ pub fn draw_cover_flow(
         h - 76.0,
         inset,
         &[
-            HintItem {
-                key: "A",
-                label: play_label,
-                primary: true,
-            },
-            HintItem {
-                key: "Y",
-                label: "Game Details",
-                primary: false,
-            },
-            HintItem {
-                key: "-",
-                label: "Apps",
-                primary: false,
-            },
-            HintItem {
-                key: "+",
-                label: "Settings",
-                primary: false,
-            },
+            HintItem { key: "A", label: play_label, primary: true },
+            HintItem { key: "Y", label: "Game Details", primary: false },
+            HintItem { key: "-", label: "Apps", primary: false },
+            HintItem { key: "+", label: "Settings", primary: false },
         ],
         &[],
     );

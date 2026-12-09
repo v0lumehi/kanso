@@ -105,10 +105,12 @@ fn print_mem(batch: &CapBatch, addr: u64, len: usize) {
 /// each program has, so that `spirv-dis` or `spirv-cross` can show what a draw runs.
 fn write_spirv(batch: &CapBatch, dir: &Path) -> Result<(), String> {
     fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    let hex = |hash: &[u8; 8]| hash.iter().fold(String::new(), |mut t, b| {
-        let _ = write!(t, "{b:02x}");
-        t
-    });
+    let hex = |hash: &[u8; 8]| {
+        hash.iter().fold(String::new(), |mut t, b| {
+            let _ = write!(t, "{b:02x}");
+            t
+        })
+    };
     for sp in &batch.spirv {
         let file = dir.join(format!("{}.spv", hex(&sp.hash)));
         fs::write(&file, sp.code).map_err(|e| format!("{}: {e}", file.display()))?;
@@ -175,9 +177,21 @@ fn print_batch(path: &Path, with_cmds: bool, mem: &[(u64, usize)], spirv_dir: Op
             "  state at the start: depth clamp {} rasterizer discard {} render enable {} primitive restart {} \
              polygon 0x{:x} depth 0x{:x} depth bias factor {} units {} clamp {} depth bounds {} {}..{} \
              depth range {} {}..{}",
-            st.depth_clamp, st.rasterizer_discard, st.render_enable, st.prim_restart, st.poly, st.depth_state,
-            st.depth_bias_factor, st.depth_bias_units, st.depth_bias_clamp, st.depth_bounds_enable,
-            st.depth_bounds_min, st.depth_bounds_max, st.has_depth_range, st.depth_near, st.depth_far
+            st.depth_clamp,
+            st.rasterizer_discard,
+            st.render_enable,
+            st.prim_restart,
+            st.poly,
+            st.depth_state,
+            st.depth_bias_factor,
+            st.depth_bias_units,
+            st.depth_bias_clamp,
+            st.depth_bounds_enable,
+            st.depth_bounds_min,
+            st.depth_bounds_max,
+            st.has_depth_range,
+            st.depth_near,
+            st.depth_far
         );
         for g in &batch.globals {
             println!("  global: {g:?}");
@@ -268,7 +282,11 @@ fn half_to_f32(h: u16) -> f32 {
         31 => f32::MAX,
         e => (1.0 + man / 1024.0) * 2f32.powi(i32::from(e) - 15),
     };
-    if sign == 1 { -v } else { v }
+    if sign == 1 {
+        -v
+    } else {
+        v
+    }
 }
 
 /// An unsigned float of 11 or 10 bits: 5 bits of exponent above `man_bits` bits of mantissa.

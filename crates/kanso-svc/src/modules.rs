@@ -101,10 +101,7 @@ impl Default for ModuleRegistry {
 impl ModuleRegistry {
     /// Creates an empty module registry.
     pub const fn new() -> Self {
-        Self {
-            entries: [None; MAX_MODULES],
-            count: 0,
-        }
+        Self { entries: [None; MAX_MODULES], count: 0 }
     }
 
     /// Clears all registered modules.
@@ -124,12 +121,7 @@ impl ModuleRegistry {
     }
 
     /// Registers a module range, truncating the name at 31 bytes if needed.
-    pub fn register(
-        &mut self,
-        name: &str,
-        game_base: u64,
-        map_span: usize,
-    ) -> Result<(), ModuleError> {
+    pub fn register(&mut self, name: &str, game_base: u64, map_span: usize) -> Result<(), ModuleError> {
         if name.is_empty() {
             return Err(ModuleError::EmptyName);
         }
@@ -150,12 +142,8 @@ impl ModuleRegistry {
             len += 1;
         }
 
-        self.entries[self.count] = Some(ModuleRange {
-            name: buf,
-            name_len: len as u8,
-            game_base: mask_addr_39(game_base),
-            map_span,
-        });
+        self.entries[self.count] =
+            Some(ModuleRange { name: buf, name_len: len as u8, game_base: mask_addr_39(game_base), map_span });
         self.count += 1;
         Ok(())
     }
@@ -188,16 +176,8 @@ impl ModuleRegistry {
     pub fn resolve_addr(&self, addr: u64) -> ResolvedAddr<'_> {
         let masked_addr = mask_addr_39(addr);
         match self.find(masked_addr) {
-            Some((name, offset)) => ResolvedAddr {
-                module_name: Some(name),
-                offset,
-                masked_addr,
-            },
-            None => ResolvedAddr {
-                module_name: None,
-                offset: 0,
-                masked_addr,
-            },
+            Some((name, offset)) => ResolvedAddr { module_name: Some(name), offset, masked_addr },
+            None => ResolvedAddr { module_name: None, offset: 0, masked_addr },
         }
     }
 
@@ -235,8 +215,7 @@ mod tests {
     fn masks_39bit_tags_and_resolves_module_offsets() {
         let mut reg = ModuleRegistry::new();
         reg.register("main", 0x0008_0000_0000, 0x0200_0000).unwrap();
-        reg.register("subsdk0", 0x0009_0000_0000, 0x0050_0000)
-            .unwrap();
+        reg.register("subsdk0", 0x0009_0000_0000, 0x0050_0000).unwrap();
 
         // Top bits (e.g. TBI / PAC tag) must be masked off cleanly (39-bit mask = 0x7F_FFFF_FFFF).
         let tagged = 0xAB00_0008_0001_2345u64;
@@ -263,35 +242,22 @@ mod tests {
         reg.register("rtld", 0x0071_0000_00, 0x10_0000).unwrap();
 
         // SetMemoryPermission(perm=1 == Read)
-        assert_eq!(
-            reg.check_rw_lock_request(0x02, 0x0071_0040_00, 1, 0),
-            Some(("rtld", 0x4000))
-        );
+        assert_eq!(reg.check_rw_lock_request(0x02, 0x0071_0040_00, 1, 0), Some(("rtld", 0x4000)));
         // SetMemoryPermission(perm=3 == RW) is not a lock
         assert_eq!(reg.check_rw_lock_request(0x02, 0x0071_0040_00, 3, 0), None);
         // SetMemoryAttribute with bit 0x10 in both mask and value
-        assert_eq!(
-            reg.check_rw_lock_request(0x03, 0x0071_0080_00, 0x10, 0x10),
-            Some(("rtld", 0x8000))
-        );
+        assert_eq!(reg.check_rw_lock_request(0x03, 0x0071_0080_00, 0x10, 0x10), Some(("rtld", 0x8000)));
     }
 
     #[test]
     fn validates_capacity_and_inputs() {
         let mut reg = ModuleRegistry::new();
-        assert_eq!(
-            reg.register("", 0x1000, 0x1000),
-            Err(ModuleError::EmptyName)
-        );
+        assert_eq!(reg.register("", 0x1000, 0x1000), Err(ModuleError::EmptyName));
         assert_eq!(reg.register("m", 0x1000, 0), Err(ModuleError::ZeroSpan));
         for i in 0..MAX_MODULES {
-            reg.register("mod", (i as u64 + 1) * 0x10_0000, 0x1000)
-                .unwrap();
+            reg.register("mod", (i as u64 + 1) * 0x10_0000, 0x1000).unwrap();
         }
-        assert_eq!(
-            reg.register("overflow", 0x9000_0000, 0x1000),
-            Err(ModuleError::RegistryFull)
-        );
+        assert_eq!(reg.register("overflow", 0x9000_0000, 0x1000), Err(ModuleError::RegistryFull));
         reg.clear();
         assert!(reg.is_empty());
     }

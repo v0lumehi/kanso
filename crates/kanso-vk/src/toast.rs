@@ -57,16 +57,7 @@ pub fn draw_rect(fb: &mut [u32], bw: i32, bh: i32, x: i32, y: i32, w: i32, h: i3
 }
 
 #[allow(clippy::too_many_arguments)]
-pub fn draw_text_2x(
-    fb: &mut [u32],
-    bw: i32,
-    bh: i32,
-    mut x: i32,
-    y: i32,
-    text: &str,
-    col: u32,
-    max_x: i32,
-) {
+pub fn draw_text_2x(fb: &mut [u32], bw: i32, bh: i32, mut x: i32, y: i32, text: &str, col: u32, max_x: i32) {
     for &b in text.as_bytes() {
         if i64::from(x) + 10 > i64::from(max_x) {
             break;
@@ -75,16 +66,7 @@ pub fn draw_text_2x(
         for (cx, &bits) in cols.iter().enumerate() {
             for cy in 0..7 {
                 if (bits & (1u8 << cy)) != 0 {
-                    draw_rect(
-                        fb,
-                        bw,
-                        bh,
-                        x.saturating_add((cx as i32) * 2),
-                        y.saturating_add(cy * 2),
-                        2,
-                        2,
-                        col,
-                    );
+                    draw_rect(fb, bw, bh, x.saturating_add((cx as i32) * 2), y.saturating_add(cy * 2), 2, 2, col);
                 }
             }
         }
@@ -130,11 +112,7 @@ impl ToastQueue {
         }
         let truncated: String = text.chars().take(63).collect();
         let frames = if duration_frames > 0 { duration_frames } else { 180 };
-        let msg = ToastMsg {
-            text: truncated,
-            frames,
-            accent,
-        };
+        let msg = ToastMsg { text: truncated, frames, accent };
         if self.current.frames == 0 || msg.text.starts_with("Compiling shaders") {
             self.current = msg;
             self.dirty = true;
@@ -186,16 +164,7 @@ pub fn rasterize_toast(fb: &mut [u32], msg: &ToastMsg) {
     draw_card_frame(fb, w, h, accent, 6);
     draw_text_2x(fb, w, h, 16, 17, "KANSO", accent, 82);
     draw_rect(fb, w, h, 84, 12, 2, h - 24, rgba_u32(52, 65, 90, 255));
-    draw_text_2x(
-        fb,
-        w,
-        h,
-        96,
-        17,
-        &msg.text,
-        rgba_u32(241, 245, 249, 255),
-        w - 10,
-    );
+    draw_text_2x(fb, w, h, 96, 17, &msg.text, rgba_u32(241, 245, 249, 255), w - 10);
 }
 
 #[derive(Clone, Debug)]
@@ -210,14 +179,7 @@ pub struct HudState {
 
 impl Default for HudState {
     fn default() -> Self {
-        Self {
-            text: String::new(),
-            hist: [0.0; HUD_HIST],
-            hist_pos: 0,
-            level: 0,
-            has_data: false,
-            dirty: false,
-        }
+        Self { text: String::new(), hist: [0.0; HUD_HIST], hist_pos: 0, level: 0, has_data: false, dirty: false }
     }
 }
 
@@ -254,26 +216,8 @@ pub fn rasterize_hud(fb: &mut [u32], hud: &HudState) {
         3
     });
     draw_card_frame(fb, w, h, accent, 4);
-    draw_text_2x(
-        fb,
-        w,
-        h,
-        12,
-        17,
-        &hud.text,
-        rgba_u32(241, 245, 249, 255),
-        358,
-    );
-    draw_rect(
-        fb,
-        w,
-        h,
-        362,
-        8,
-        (HUD_HIST * 2 + 4) as i32,
-        32,
-        rgba_u32(12, 16, 24, 255),
-    );
+    draw_text_2x(fb, w, h, 12, 17, &hud.text, rgba_u32(241, 245, 249, 255), 358);
+    draw_rect(fb, w, h, 362, 8, (HUD_HIST * 2 + 4) as i32, 32, rgba_u32(12, 16, 24, 255));
     for i in 0..HUD_HIST {
         let dt = hud.hist[(hud.hist_pos + i) % HUD_HIST];
         if dt <= 0.1 {
@@ -362,16 +306,7 @@ pub fn rasterize_log(fb: &mut [u32], lines: &[String]) {
     draw_text_2x(fb, w, h, 14, 8, "KANSO LIVE LOG", accent, 260);
     draw_rect(fb, w, h, 10, 26, w - 20, 1, rgba_u32(52, 65, 90, 255));
     for (i, line) in lines.iter().take(LOG_LINES).enumerate() {
-        draw_text_2x(
-            fb,
-            w,
-            h,
-            14,
-            32 + (i as i32) * 18,
-            line,
-            log_line_color(line),
-            w - 12,
-        );
+        draw_text_2x(fb, w, h, 14, 32 + (i as i32) * 18, line, log_line_color(line), w - 12);
     }
 }
 
@@ -400,22 +335,14 @@ pub fn overlay_blit_rect(
     let mut dh = (surf_h as f64 * sc as f64) as i64;
     let sw = i64::from(swap_w);
     let sh = i64::from(swap_h);
-    let mut dx = if align_right {
-        sw - margin - dw
-    } else {
-        margin
-    };
+    let mut dx = if align_right { sw - margin - dw } else { margin };
     if dx < 0 {
         dx = 0;
     }
     if dx.saturating_add(dw) > sw {
         dw = sw - dx;
     }
-    let mut dy = if align_bottom {
-        sh - margin - dh
-    } else {
-        margin
-    };
+    let mut dy = if align_bottom { sh - margin - dh } else { margin };
     if dy < 0 {
         dy = 0;
     }

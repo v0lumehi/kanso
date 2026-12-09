@@ -190,8 +190,7 @@ pub fn snapshot() -> Snapshot {
     let running = IN_BATCH.load(Ordering::Relaxed);
     Snapshot {
         batch: BATCH.load(Ordering::Relaxed),
-        running_ms: running
-            .then(|| ticks_to_ms(now.saturating_sub(BATCH_SINCE.load(Ordering::Relaxed)))),
+        running_ms: running.then(|| ticks_to_ms(now.saturating_sub(BATCH_SINCE.load(Ordering::Relaxed)))),
         phase: PHASE_NAMES.get(phase).copied().unwrap_or("?"),
         cmd_name: unpack(CMD_NAME.load(Ordering::Relaxed)),
         buf_at: BUF_AT.load(Ordering::Relaxed),
@@ -261,10 +260,7 @@ mod tests {
         let s = snapshot();
         assert!(s.running_ms.is_some());
         assert_eq!((s.buf_at, s.buf_total), (1, 2));
-        assert_eq!(
-            (s.phase, s.cmd_name, s.cmd_done, s.cmd_total, s.draws),
-            ("cmds", "DrawElements", 1, 3, 1)
-        );
+        assert_eq!((s.phase, s.cmd_name, s.cmd_done, s.cmd_total, s.draws), ("cmds", "DrawElements", 1, 3, 1));
         {
             let _wait = enter(Phase::SyncWait);
             assert_eq!(snapshot().phase, "sync");

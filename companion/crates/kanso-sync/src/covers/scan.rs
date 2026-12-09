@@ -1,8 +1,6 @@
 use std::collections::HashSet;
 
-use crate::classifier::{
-    canonical_base_tid, clean_display_title, extract_title_id, sanitize_title_component,
-};
+use crate::classifier::{canonical_base_tid, clean_display_title, extract_title_id, sanitize_title_component};
 use crate::nup::{parse_nacp_bytes, parse_npdm_tid, read_sd_nup_meta};
 use crate::storage::StorageBackend;
 
@@ -77,8 +75,8 @@ pub const PLATFORM_FOLDER_ALIASES: &[(&str, &str)] = &[
 const EXTRA_IGNORED_DIRS: &[&str] = &["games", "roms", "saves", "states", "exefs", "romfs"];
 
 const IGNORED_NON_ROM_EXTS: &[&str] = &[
-    ".sav", ".srm", ".state", ".rtc", ".cht", ".ips", ".bps", ".ups", ".txt", ".png", ".jpg",
-    ".jpeg", ".cfg", ".ini", ".dat", ".nfo",
+    ".sav", ".srm", ".state", ".rtc", ".cht", ".ips", ".bps", ".ups", ".txt", ".png", ".jpg", ".jpeg", ".cfg", ".ini",
+    ".dat", ".nfo",
 ];
 
 #[derive(Clone, Debug)]
@@ -97,19 +95,13 @@ pub struct DiscoveredGame {
 /// Infers a platform identifier (`switch`, `gba`, `snes`, etc.) from a filename extension.
 pub fn infer_platform_from_filename(name: &str) -> Option<&'static str> {
     let lower = name.to_ascii_lowercase();
-    PLATFORM_EXTS
-        .iter()
-        .find(|(ext, _)| lower.ends_with(ext))
-        .map(|(_, plat)| *plat)
+    PLATFORM_EXTS.iter().find(|(ext, _)| lower.ends_with(ext)).map(|(_, plat)| *plat)
 }
 
 /// Maps a folder name (e.g. `switch2`, `gc`, `genesis`) to its canonical platform string.
 pub fn platform_folder_alias(name: &str) -> Option<&'static str> {
     let low = name.to_ascii_lowercase();
-    PLATFORM_FOLDER_ALIASES
-        .iter()
-        .find(|(alias, _)| *alias == low)
-        .map(|(_, plat)| *plat)
+    PLATFORM_FOLDER_ALIASES.iter().find(|(alias, _)| *alias == low).map(|(_, plat)| *plat)
 }
 
 /// Returns `true` if `name` is a category/system container directory rather than a game title.
@@ -122,9 +114,7 @@ fn is_dlc_or_update(lower: &str, tid_raw: Option<&str>) -> bool {
     let is_dlc = lower.contains("[dlc") || lower.contains(" dlc") || lower.contains("_dlc_");
     let is_upd = lower.contains("[upd")
         || lower.contains("update")
-        || tid_raw
-            .and_then(|t| u64::from_str_radix(t, 16).ok())
-            .is_some_and(|v| (v & 0xFFF) == 0x800);
+        || tid_raw.and_then(|t| u64::from_str_radix(t, 16).ok()).is_some_and(|v| (v & 0xFFF) == 0x800);
     is_dlc || is_upd
 }
 
@@ -144,9 +134,7 @@ fn scan_dir_recursive(
     };
 
     let mut yielded = 0usize;
-    let has_exefs = entries
-        .iter()
-        .any(|e| e.is_dir && e.name.eq_ignore_ascii_case("exefs"));
+    let has_exefs = entries.iter().any(|e| e.is_dir && e.name.eq_ignore_ascii_case("exefs"));
     if has_exefs {
         let tid = backend
             .read_file(&format!("{dir_path}/exefs/main.npdm"))
@@ -161,18 +149,12 @@ fn scan_dir_recursive(
             .and_then(|b| parse_nacp_bytes(&b))
             .map(|(t, _, _)| sanitize_title_component(&t))
             .filter(|t| !t.is_empty() && t != "Untitled")
-            .unwrap_or_else(|| {
-                strip_edition_suffix(&clean_display_title(&format!("{folder_name}.dir")))
-            });
+            .unwrap_or_else(|| strip_edition_suffix(&clean_display_title(&format!("{folder_name}.dir"))));
         let icon = backend.read_file(&format!("{dir_path}/icon.jpg")).ok();
         out.push(DiscoveredGame {
             title_id: tid,
             clean_title: title.clone(),
-            raw_query: if folder_name.is_empty() {
-                title
-            } else {
-                folder_name.to_string()
-            },
+            raw_query: if folder_name.is_empty() { title } else { folder_name.to_string() },
             rom_system: None,
             embedded_icon: icon,
             disc_id: None,
@@ -192,8 +174,7 @@ fn scan_dir_recursive(
         let full = format!("{dir_path}/{}", entry.name);
         if entry.is_dir {
             let next_plat = platform_folder_alias(&low).or(default_platform);
-            let sub_yielded =
-                scan_dir_recursive(backend, &full, &entry.name, next_plat, depth + 1, out);
+            let sub_yielded = scan_dir_recursive(backend, &full, &entry.name, next_plat, depth + 1, out);
             yielded += sub_yielded;
             if sub_yielded == 0 && !is_ignored_category_dir(&entry.name) {
                 let plat = next_plat.unwrap_or("switch");
@@ -258,8 +239,7 @@ fn scan_dir_recursive(
             }
             // `.iso` maps to PSP by extension; the folder or the disc header says otherwise.
             let mut gc = None;
-            let plat = if default_platform == Some("gamecube") && gamecube::is_disc_image_name(&low)
-            {
+            let plat = if default_platform == Some("gamecube") && gamecube::is_disc_image_name(&low) {
                 Some("gamecube")
             } else if low.ends_with(".iso") && default_platform.is_none() && {
                 gc = gamecube::read_disc_info(backend, &full);
@@ -304,11 +284,7 @@ fn scan_dir_recursive(
 /// across Switch packages, unpacked `exefs` titles, `.nup` containers, and all 15 retro platforms.
 pub fn scan_library_on_backend(backend: &mut dyn StorageBackend) -> Vec<DiscoveredGame> {
     let mut raw = Vec::new();
-    for (root, default_plat) in [
-        ("/games", Some("switch")),
-        ("/kanso/games", Some("switch")),
-        ("/roms", None),
-    ] {
+    for (root, default_plat) in [("/games", Some("switch")), ("/kanso/games", Some("switch")), ("/roms", None)] {
         if backend.exists(root) {
             scan_dir_recursive(backend, root, "", default_plat, 0, &mut raw);
         }
@@ -318,11 +294,7 @@ pub fn scan_library_on_backend(backend: &mut dyn StorageBackend) -> Vec<Discover
     let mut deduped = Vec::with_capacity(raw.len());
     for g in raw {
         let slug = slugify(&g.clean_title);
-        let key_name = if slug.is_empty() {
-            g.raw_query.to_ascii_lowercase()
-        } else {
-            slug
-        };
+        let key_name = if slug.is_empty() { g.raw_query.to_ascii_lowercase() } else { slug };
         let key = (key_name, g.rom_system.clone());
         if seen.insert(key) {
             deduped.push(g);
@@ -339,26 +311,15 @@ mod tests {
 
     #[test]
     fn scans_all_retro_platforms_and_skips_dlc_and_updates() {
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
+        let nanos = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
         let dir = std::env::temp_dir().join(format!("kanso_scan_test_{nanos}"));
         std::fs::create_dir_all(dir.join("games/switch1/Celeste")).unwrap();
         std::fs::create_dir_all(dir.join("roms/gba")).unwrap();
         std::fs::create_dir_all(dir.join("roms/gc")).unwrap();
         std::fs::create_dir_all(dir.join("roms/genesis")).unwrap();
 
-        std::fs::write(
-            dir.join("games/switch1/Celeste/Celeste [01002B30028F6000][v0].nsz"),
-            b"x",
-        )
-        .unwrap();
-        std::fs::write(
-            dir.join("games/switch1/Celeste/Celeste [01002B30028F6800][v589824].nsz"),
-            b"x",
-        )
-        .unwrap();
+        std::fs::write(dir.join("games/switch1/Celeste/Celeste [01002B30028F6000][v0].nsz"), b"x").unwrap();
+        std::fs::write(dir.join("games/switch1/Celeste/Celeste [01002B30028F6800][v589824].nsz"), b"x").unwrap();
         std::fs::write(dir.join("roms/gba/Pokemon Unbound v2.1.1.1.gba"), b"x").unwrap();
         std::fs::write(dir.join("roms/gba/Pokemon Unbound v2.1.1.1.sav"), b"x").unwrap();
         std::fs::write(dir.join("roms/gc/Wind Waker.rvz"), b"x").unwrap();
@@ -368,18 +329,10 @@ mod tests {
         let items = scan_library_on_backend(&mut backend);
 
         assert_eq!(items.len(), 4);
-        assert!(items
-            .iter()
-            .any(|g| g.title_id.as_deref() == Some("01002b30028f6000")));
-        assert!(items
-            .iter()
-            .any(|g| g.rom_system.as_deref() == Some("gba") && g.clean_title == "Pokemon Unbound"));
-        assert!(items
-            .iter()
-            .any(|g| g.rom_system.as_deref() == Some("gamecube") && g.clean_title == "Wind Waker"));
-        assert!(items
-            .iter()
-            .any(|g| g.rom_system.as_deref() == Some("md") && g.clean_title == "Sonic 2"));
+        assert!(items.iter().any(|g| g.title_id.as_deref() == Some("01002b30028f6000")));
+        assert!(items.iter().any(|g| g.rom_system.as_deref() == Some("gba") && g.clean_title == "Pokemon Unbound"));
+        assert!(items.iter().any(|g| g.rom_system.as_deref() == Some("gamecube") && g.clean_title == "Wind Waker"));
+        assert!(items.iter().any(|g| g.rom_system.as_deref() == Some("md") && g.clean_title == "Sonic 2"));
 
         let _ = std::fs::remove_dir_all(&dir);
     }

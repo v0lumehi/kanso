@@ -148,11 +148,7 @@ impl ModInfo {
         self.items
             .iter()
             .filter(|m| {
-                m.enabled
-                    && matches!(
-                        m.kind,
-                        ModItemKind::RomFsFile | ModItemKind::RomFsDir | ModItemKind::ModPack
-                    )
+                m.enabled && matches!(m.kind, ModItemKind::RomFsFile | ModItemKind::RomFsDir | ModItemKind::ModPack)
             })
             .count()
     }
@@ -269,20 +265,12 @@ impl ScanCache {
         map
     }
 
-    fn emulator_for_rom(
-        &mut self,
-        fs: &dyn PlatformFs,
-        kind: GameKind,
-    ) -> Option<(&'static str, &'static str)> {
+    fn emulator_for_rom(&mut self, fs: &dyn PlatformFs, kind: GameKind) -> Option<(&'static str, &'static str)> {
         let key = kind as u8;
         if let Some(&cached) = self.emu_cache.get(&key) {
             return cached;
         }
-        let found = crate::layeredfs::find_emulator_for_rom(
-            fs,
-            kind,
-            crate::layeredfs::LaunchMode::Auto,
-        );
+        let found = crate::layeredfs::find_emulator_for_rom(fs, kind, crate::layeredfs::LaunchMode::Auto);
         self.emu_cache.insert(key, found);
         found
     }
@@ -379,14 +367,15 @@ fn canonical_merge_slug(title: &str) -> String {
 
 fn is_leaf_game_folder(parent_dir: &str) -> bool {
     let norm = parent_dir.trim_end_matches('/');
-    !norm.is_empty()
-        && !matches!(
-            norm,
-            "/games" | "/games/switch1" | "/games/switch2" | "/kanso/games"
-        )
+    !norm.is_empty() && !matches!(norm, "/games" | "/games/switch1" | "/games/switch2" | "/kanso/games")
 }
 
-fn is_better_primary(candidate_role: PackageRole, candidate_fmt: GameFormat, best_role: PackageRole, best_fmt: GameFormat) -> bool {
+fn is_better_primary(
+    candidate_role: PackageRole,
+    candidate_fmt: GameFormat,
+    best_role: PackageRole,
+    best_fmt: GameFormat,
+) -> bool {
     fn role_rank(r: PackageRole) -> u8 {
         match r {
             PackageRole::Base => 2,
@@ -404,8 +393,7 @@ fn is_better_primary(candidate_role: PackageRole, candidate_fmt: GameFormat, bes
             GameFormat::Nro => 0,
         }
     }
-    (role_rank(candidate_role), fmt_rank(candidate_fmt))
-        > (role_rank(best_role), fmt_rank(best_fmt))
+    (role_rank(candidate_role), fmt_rank(candidate_fmt)) > (role_rank(best_role), fmt_rank(best_fmt))
 }
 
 fn parse_numeric_version(v: &str) -> Option<u64> {
@@ -424,7 +412,11 @@ fn parse_numeric_version(v: &str) -> Option<u64> {
         acc = acc.saturating_mul(10000).saturating_add(num);
         parts += 1;
     }
-    if parts > 0 { Some(acc) } else { None }
+    if parts > 0 {
+        Some(acc)
+    } else {
+        None
+    }
 }
 
 fn is_newer_version(candidate: &str, current: &str) -> bool {
@@ -475,21 +467,14 @@ fn deduplicate_entries(fs: &dyn PlatformFs, cache: &ScanCache, items: Vec<Scanne
                 continue;
             }
         }
-        groups.push(MergedGroup {
-            base_tid,
-            slug,
-            items: vec![item],
-        });
+        groups.push(MergedGroup { base_tid, slug, items: vec![item] });
     }
 
     // Pass 2: Merge remaining groups by matching canonical slug (without conflicting non-zero TIDs)
     // or matching per-game leaf folder when an Update/DLC has no TID match.
     let mut merged: Vec<MergedGroup> = Vec::new();
     for group in groups {
-        let has_only_addon = group
-            .items
-            .iter()
-            .all(|i| matches!(i.role, PackageRole::Update | PackageRole::Dlc));
+        let has_only_addon = group.items.iter().all(|i| matches!(i.role, PackageRole::Update | PackageRole::Dlc));
         let group_leaf_dir = if group.items.len() == 1 && is_leaf_game_folder(&group.items[0].parent_dir) {
             Some(group.items[0].parent_dir.as_str())
         } else {
@@ -497,8 +482,7 @@ fn deduplicate_entries(fs: &dyn PlatformFs, cache: &ScanCache, items: Vec<Scanne
         };
 
         let target_idx = merged.iter().position(|existing| {
-            let compatible_tid =
-                existing.base_tid == 0 || group.base_tid == 0 || existing.base_tid == group.base_tid;
+            let compatible_tid = existing.base_tid == 0 || group.base_tid == 0 || existing.base_tid == group.base_tid;
             if !compatible_tid {
                 return false;
             }
@@ -586,9 +570,7 @@ fn deduplicate_entries(fs: &dyn PlatformFs, cache: &ScanCache, items: Vec<Scanne
 
             match other.role {
                 PackageRole::Update => {
-                    if primary.update_path.is_none()
-                        || is_newer_version(&other_entry.version, &best_update_ver)
-                    {
+                    if primary.update_path.is_none() || is_newer_version(&other_entry.version, &best_update_ver) {
                         primary.update_path = Some(other_entry.path);
                         best_update_ver = other_entry.version.clone();
                     }
@@ -614,11 +596,7 @@ fn deduplicate_entries(fs: &dyn PlatformFs, cache: &ScanCache, items: Vec<Scanne
                     find_cover_path_cached(fs, Some(cache), None, None, &tid_hex, &primary.title, None);
             }
             if primary.mods.is_none() {
-                let gdir = if primary.format == GameFormat::GameFolder {
-                    Some(primary.path.as_str())
-                } else {
-                    None
-                };
+                let gdir = if primary.format == GameFormat::GameFolder { Some(primary.path.as_str()) } else { None };
                 primary.mods = detect_mods_cached(fs, Some(cache), &tid_hex, gdir);
             }
         }
@@ -629,29 +607,17 @@ fn deduplicate_entries(fs: &dyn PlatformFs, cache: &ScanCache, items: Vec<Scanne
     out
 }
 
-fn scan_dir(
-    fs: &dyn PlatformFs,
-    cache: &ScanCache,
-    dir: &str,
-    depth: usize,
-    out: &mut Vec<ScannedItem>,
-) {
+fn scan_dir(fs: &dyn PlatformFs, cache: &ScanCache, dir: &str, depth: usize, out: &mut Vec<ScannedItem>) {
     if depth > 3 {
         return;
     }
     let items = fs.read_dir(dir);
     // Check if this directory itself is a LayeredFS-ready game folder (exefs/ or info.txt)
-    let looks_like_game_folder = depth > 0
-        && items
-            .iter()
-            .any(|e| (e.is_dir && e.name == "exefs") || (!e.is_dir && e.name == "info.txt"));
+    let looks_like_game_folder =
+        depth > 0 && items.iter().any(|e| (e.is_dir && e.name == "exefs") || (!e.is_dir && e.name == "info.txt"));
     if looks_like_game_folder {
         if let Some(entry) = parse_game_folder(fs, cache, dir, &items) {
-            out.push(ScannedItem {
-                entry,
-                role: PackageRole::Base,
-                parent_dir: String::from(dir),
-            });
+            out.push(ScannedItem { entry, role: PackageRole::Base, parent_dir: String::from(dir) });
             return;
         }
     }
@@ -664,11 +630,7 @@ fn scan_dir(
         let folder_name = dir.rsplit('/').next().unwrap_or("Game");
         let entry = entry_from_package(fs, cache, &first_part, folder_name, dir, &items, GameFormat::Nup);
         let role = classify_package(GameFormat::Nup, entry.title_id, folder_name);
-        out.push(ScannedItem {
-            entry,
-            role,
-            parent_dir: String::from(dir),
-        });
+        out.push(ScannedItem { entry, role, parent_dir: String::from(dir) });
         return;
     }
 
@@ -695,11 +657,7 @@ fn scan_dir(
             if let Some(fmt) = format {
                 let entry = entry_from_package(fs, cache, &full, &item.name, dir, &items, fmt);
                 let role = classify_package(fmt, entry.title_id, &item.name);
-                out.push(ScannedItem {
-                    entry,
-                    role,
-                    parent_dir: String::from(dir),
-                });
+                out.push(ScannedItem { entry, role, parent_dir: String::from(dir) });
             }
         }
     }
@@ -720,10 +678,8 @@ fn is_secondary_split_part(lower: &str) -> bool {
         if let Some(idx) = lower.rfind(sep) {
             let rest = &lower[idx + 1..];
             if rest.ends_with(".nup") || rest.ends_with(".nsp") || rest.ends_with(".nsz") {
-                let digits: String = rest
-                    .chars()
-                    .take_while(|c| c.is_ascii_digit() || c.is_ascii_alphabetic())
-                    .collect();
+                let digits: String =
+                    rest.chars().take_while(|c| c.is_ascii_digit() || c.is_ascii_alphabetic()).collect();
                 if digits == "00" || digits == "000" || digits == "001" || digits == "part1" || digits == "part01" {
                     return false;
                 }
@@ -739,20 +695,9 @@ fn is_secondary_split_part(lower: &str) -> bool {
 pub fn is_emulator_tool(entry: &GameEntry) -> bool {
     let lp = entry.path.to_ascii_lowercase();
     let lt = entry.title.to_ascii_lowercase();
-    [
-        "mgba",
-        "melonds",
-        "retroarch",
-        "ppsspp",
-        "snes9x",
-        "nes",
-        "flycast",
-        "dolphin",
-        "citra",
-        "duckstation",
-    ]
-    .iter()
-    .any(|kw| lp.contains(kw) || lt.contains(kw))
+    ["mgba", "melonds", "retroarch", "ppsspp", "snes9x", "nes", "flycast", "dolphin", "citra", "duckstation"]
+        .iter()
+        .any(|kw| lp.contains(kw) || lt.contains(kw))
 }
 
 pub fn scan_tools(fs: &dyn PlatformFs) -> Vec<GameEntry> {
@@ -838,24 +783,12 @@ fn scan_roms(fs: &dyn PlatformFs, cache: &mut ScanCache, out: &mut Vec<GameEntry
             let full = format!("{dir}/{}", item.name);
             let stem = clean_stem(&item.name);
             let (title, version) = split_rom_title_version(&stem);
-            let cover_path = find_cover_path_cached(
-                fs,
-                Some(cache),
-                Some(dir),
-                Some(&dir_items),
-                "",
-                &title,
-                Some(&stem),
-            );
+            let cover_path =
+                find_cover_path_cached(fs, Some(cache), Some(dir), Some(&dir_items), "", &title, Some(&stem));
             let emu = cache.emulator_for_rom(fs, kind);
-            let status = if emu.is_some() {
-                GameStatus::Ready
-            } else {
-                GameStatus::NeedsDonor
-            };
-            let emu_note = emu
-                .map(|(_, label)| format!("Via {label}"))
-                .unwrap_or_else(|| String::from("Emulator .nro missing"));
+            let status = if emu.is_some() { GameStatus::Ready } else { GameStatus::NeedsDonor };
+            let emu_note =
+                emu.map(|(_, label)| format!("Via {label}")).unwrap_or_else(|| String::from("Emulator .nro missing"));
             out.push(GameEntry {
                 id: full.clone(),
                 title_id: 0,
@@ -906,12 +839,7 @@ fn split_rom_title_version(stem: &str) -> (String, String) {
     (cleaned, String::new())
 }
 
-fn scan_homebrew(
-    fs: &dyn PlatformFs,
-    cache: Option<&ScanCache>,
-    switch_dir: &str,
-    out: &mut Vec<GameEntry>,
-) {
+fn scan_homebrew(fs: &dyn PlatformFs, cache: Option<&ScanCache>, switch_dir: &str, out: &mut Vec<GameEntry>) {
     let switch_items = fs.read_dir(switch_dir);
     for item in &switch_items {
         if item.name.starts_with('.') || item.name == "kanso" {
@@ -935,13 +863,7 @@ fn scan_homebrew(
                 out.push(entry_from_nro(fs, cache, Some(&sub_items), &nro_path, &best.name));
             }
         } else if item.name.to_ascii_lowercase().ends_with(".nro") {
-            out.push(entry_from_nro(
-                fs,
-                cache,
-                Some(&switch_items),
-                &full,
-                &item.name,
-            ));
+            out.push(entry_from_nro(fs, cache, Some(&switch_items), &full, &item.name));
         }
     }
 }
@@ -995,21 +917,12 @@ fn entry_from_nro(
     }
 }
 
-fn parse_game_folder(
-    fs: &dyn PlatformFs,
-    cache: &ScanCache,
-    dir: &str,
-    dir_items: &[DirEntry],
-) -> Option<GameEntry> {
+fn parse_game_folder(fs: &dyn PlatformFs, cache: &ScanCache, dir: &str, dir_items: &[DirEntry]) -> Option<GameEntry> {
     let mut title = dir.rsplit('/').next().unwrap_or("Game").to_string();
     let mut publisher = String::new();
     let mut version = String::new();
     let mut title_id = 0u64;
-    let mut kind = if dir.to_ascii_lowercase().contains("switch2") {
-        GameKind::Switch2
-    } else {
-        GameKind::Switch1
-    };
+    let mut kind = if dir.to_ascii_lowercase().contains("switch2") { GameKind::Switch2 } else { GameKind::Switch1 };
 
     if dir_items.iter().any(|e| !e.is_dir && e.name == "control.nacp") {
         if let Some(nacp_bytes) = fs.read_file(&format!("{dir}/control.nacp")) {
@@ -1060,8 +973,7 @@ fn parse_game_folder(
     }
 
     let tid_hex = format!("{title_id:016x}");
-    let cover_path =
-        find_cover_path_cached(fs, Some(cache), Some(dir), Some(dir_items), &tid_hex, &title, None);
+    let cover_path = find_cover_path_cached(fs, Some(cache), Some(dir), Some(dir_items), &tid_hex, &title, None);
     let mods = detect_mods_cached(fs, Some(cache), &tid_hex, Some(dir));
 
     Some(GameEntry {
@@ -1095,11 +1007,8 @@ fn entry_from_package(
     format: GameFormat,
 ) -> GameEntry {
     let lower_path = full_path.to_ascii_lowercase();
-    let kind = if format == GameFormat::Nup || lower_path.contains("switch2") {
-        GameKind::Switch2
-    } else {
-        GameKind::Switch1
-    };
+    let kind =
+        if format == GameFormat::Nup || lower_path.contains("switch2") { GameKind::Switch2 } else { GameKind::Switch1 };
 
     let mut title_id = extract_tid_from_name(filename).unwrap_or(0);
     let mut title = clean_package_title(filename);
@@ -1126,11 +1035,7 @@ fn entry_from_package(
     }
 
     let parent_name = parent_dir.rsplit('/').next().map(clean_package_title);
-    let lookup_tid = if (title_id & 0xFFF) == 0x800 {
-        title_id & !0xFFF
-    } else {
-        title_id
-    };
+    let lookup_tid = if (title_id & 0xFFF) == 0x800 { title_id & !0xFFF } else { title_id };
     let tid_hex = format!("{lookup_tid:016x}");
     let cover_path = find_cover_path_cached(
         fs,
@@ -1141,11 +1046,7 @@ fn entry_from_package(
         &title,
         parent_name.as_deref(),
     );
-    let mods = if lookup_tid != 0 {
-        detect_mods_cached(fs, Some(cache), &tid_hex, None)
-    } else {
-        None
-    };
+    let mods = if lookup_tid != 0 { detect_mods_cached(fs, Some(cache), &tid_hex, None) } else { None };
 
     // Every package is unpacked once into a game folder (a .nup too: the Kanso loader starts folders only).
     let status = GameStatus::NeedsExtract;
@@ -1231,7 +1132,11 @@ fn find_cover_path_cached(
                 .map(|e| format!("{}/{}", dir.trim_end_matches('/'), e.name))
         } else {
             let p = format!("{}/{}", dir.trim_end_matches('/'), name);
-            if fs.exists(&p) { Some(p) } else { None }
+            if fs.exists(&p) {
+                Some(p)
+            } else {
+                None
+            }
         }
     };
 
@@ -1244,10 +1149,7 @@ fn find_cover_path_cached(
         let lower = tid_hex.to_ascii_lowercase();
         let upper = tid_hex.to_ascii_uppercase();
         if let Some(c) = cache {
-            for (base, map) in [
-                ("/kanso/covers", &c.kanso_covers),
-                ("/nx2-flow/covers", &c.nx2flow_covers),
-            ] {
+            for (base, map) in [("/kanso/covers", &c.kanso_covers), ("/nx2-flow/covers", &c.nx2flow_covers)] {
                 for ext in ["jpg", "png"] {
                     let key = format!("{lower}.{ext}");
                     if let Some(orig) = map.get(&key) {
@@ -1300,12 +1202,7 @@ pub fn detect_mods(fs: &dyn PlatformFs, tid_hex: &str) -> Option<ModInfo> {
     detect_mods_cached(fs, None, tid_hex, None)
 }
 
-fn collect_files_rel(
-    fs: &dyn PlatformFs,
-    root: &str,
-    prefix: &str,
-    out: &mut Vec<(String, String)>,
-) {
+fn collect_files_rel(fs: &dyn PlatformFs, root: &str, prefix: &str, out: &mut Vec<(String, String)>) {
     collect_files_rel_capped(fs, root, prefix, out, usize::MAX);
 }
 
@@ -1327,11 +1224,7 @@ fn collect_files_rel_capped(
             continue;
         }
         let full = format!("{root}/{}", e.name);
-        let rel = if prefix.is_empty() {
-            e.name.clone()
-        } else {
-            format!("{prefix}/{}", e.name)
-        };
+        let rel = if prefix.is_empty() { e.name.clone() } else { format!("{prefix}/{}", e.name) };
         if e.is_dir {
             collect_files_rel_capped(fs, &full, &rel, out, limit);
         } else {
@@ -1345,10 +1238,7 @@ fn is_ips_filename(name: &str) -> bool {
     l.ends_with(".ips") || l.ends_with(".ips32")
 }
 
-fn load_mod_labels(
-    fs: &dyn PlatformFs,
-    mod_dir: &str,
-) -> BTreeMap<String, (String, Option<String>)> {
+fn load_mod_labels(fs: &dyn PlatformFs, mod_dir: &str) -> BTreeMap<String, (String, Option<String>)> {
     let mut map = BTreeMap::new();
     let path = format!("{mod_dir}/mods.ini");
     let Some(bytes) = fs.read_file(&path) else {
@@ -1373,14 +1263,7 @@ fn load_mod_labels(
         let (name, sub) = if let Some((n, s)) = val.split_once('|') {
             let n = n.trim();
             let s = s.trim();
-            (
-                String::from(n),
-                if s.is_empty() {
-                    None
-                } else {
-                    Some(String::from(s))
-                },
-            )
+            (String::from(n), if s.is_empty() { None } else { Some(String::from(s)) })
         } else {
             (String::from(val), None)
         };
@@ -1400,9 +1283,7 @@ fn load_game_nso_build_ids(fs: &dyn PlatformFs, game_dir: Option<&str>) -> Vec<(
     if !fs.is_dir(&exefs) {
         return out;
     }
-    for name in [
-        "main", "sdk", "rtld", "subsdk0", "subsdk1", "subsdk2", "subsdk3",
-    ] {
+    for name in ["main", "sdk", "rtld", "subsdk0", "subsdk1", "subsdk2", "subsdk3"] {
         let p = format!("{exefs}/{name}");
         if let Some(hdr) = fs.read_range(&p, 0, 0x60) {
             if let Some(bid) = crate::nso_patch::read_nso_build_id(&hdr) {
@@ -1424,10 +1305,7 @@ fn detect_mods_cached(
     }
     let tid_lower = tid_hex.to_ascii_lowercase();
     let sources: [(&str, Option<&BTreeMap<String, String>>); 2] = match cache {
-        Some(c) => [
-            ("/kanso", Some(&c.kanso_dirs)),
-            ("/nx2-flow", Some(&c.nx2flow_dirs)),
-        ],
+        Some(c) => [("/kanso", Some(&c.kanso_dirs)), ("/nx2-flow", Some(&c.nx2flow_dirs))],
         None => [("/kanso", None), ("/nx2-flow", None)],
     };
     let disabled = crate::layeredfs::load_disabled_mods(fs, &tid_lower);
@@ -1496,11 +1374,7 @@ fn detect_mods_cached(
                     let pack_exefs = fs
                         .read_dir(&format!("{pack_dir}/exefs"))
                         .into_iter()
-                        .filter(|f| {
-                            !f.is_dir
-                                && !f.name.starts_with('.')
-                                && !f.name.eq_ignore_ascii_case("main.npdm")
-                        })
+                        .filter(|f| !f.is_dir && !f.name.starts_with('.') && !f.name.eq_ignore_ascii_case("main.npdm"))
                         .count();
                     let pack_code = pack_ips + pack_exefs;
                     if pack_rom > 0 || pack_code > 0 {
@@ -1524,23 +1398,11 @@ fn detect_mods_cached(
 
         let exefs_root = format!("{base}/exefs");
         let patches_root = format!("{base}/exefs_patches");
-        let exefs_entries = if fs.is_dir(&exefs_root) {
-            fs.read_dir(&exefs_root)
-        } else {
-            Vec::new()
-        };
-        let patch_entries = if fs.is_dir(&patches_root) {
-            fs.read_dir(&patches_root)
-        } else {
-            Vec::new()
-        };
+        let exefs_entries = if fs.is_dir(&exefs_root) { fs.read_dir(&exefs_root) } else { Vec::new() };
+        let patch_entries = if fs.is_dir(&patches_root) { fs.read_dir(&patches_root) } else { Vec::new() };
         let has_any_code = exefs_entries.iter().any(|e| !e.name.starts_with('.'))
             || patch_entries.iter().any(|e| !e.name.starts_with('.'));
-        let build_ids = if has_any_code {
-            load_game_nso_build_ids(fs, game_dir)
-        } else {
-            Vec::new()
-        };
+        let build_ids = if has_any_code { load_game_nso_build_ids(fs, game_dir) } else { Vec::new() };
 
         for e in exefs_entries {
             if e.is_dir || e.name.starts_with('.') || e.name.eq_ignore_ascii_case("main.npdm") {
@@ -1554,10 +1416,7 @@ fn detect_mods_cached(
                     .find(|(_, bid)| crate::nso_patch::ips_name_matches_build_id(&e.name, bid))
                     .map(|(m, _)| m.as_str());
                 let (title, subtitle) = if let Some(m) = matched_mod {
-                    (
-                        format!("{m} ExeFS Patch"),
-                        format!("ExeFS IPS  ·  {}", e.name),
-                    )
+                    (format!("{m} ExeFS Patch"), format!("ExeFS IPS  ·  {}", e.name))
                 } else {
                     (e.name.clone(), String::from("ExeFS IPS Patch"))
                 };
@@ -1603,10 +1462,7 @@ fn detect_mods_cached(
                         .find(|(_, bid)| crate::nso_patch::ips_name_matches_build_id(&e.name, bid))
                         .map(|(m, _)| m.as_str());
                     let (title, subtitle) = if let Some(m) = matched_mod {
-                        (
-                            format!("{m} ExeFS Patch"),
-                            format!("ExeFS IPS  ·  {}", e.name),
-                        )
+                        (format!("{m} ExeFS Patch"), format!("ExeFS IPS  ·  {}", e.name))
                     } else {
                         (e.name.clone(), String::from("ExeFS IPS Patch"))
                     };
@@ -1629,9 +1485,8 @@ fn detect_mods_cached(
                         exefs_patches += dir_ips.len();
                         let mut mods_matched: Vec<&str> = Vec::new();
                         for (rel, _) in &dir_ips {
-                            if let Some((m, _)) = build_ids
-                                .iter()
-                                .find(|(_, bid)| crate::nso_patch::ips_name_matches_build_id(rel, bid))
+                            if let Some((m, _)) =
+                                build_ids.iter().find(|(_, bid)| crate::nso_patch::ips_name_matches_build_id(rel, bid))
                             {
                                 if !mods_matched.contains(&m.as_str()) {
                                     mods_matched.push(m.as_str());
@@ -1641,11 +1496,7 @@ fn detect_mods_cached(
                         let subtitle = if mods_matched.is_empty() {
                             format!("ExeFS IPS Set  ·  {} file(s)", dir_ips.len())
                         } else {
-                            format!(
-                                "ExeFS IPS ({})  ·  {} file(s)",
-                                mods_matched.join(", "),
-                                dir_ips.len()
-                            )
+                            format!("ExeFS IPS ({})  ·  {} file(s)", mods_matched.join(", "), dir_ips.len())
                         };
                         let id = format!("ipsdir:{}", e.name);
                         let enabled = !disabled.contains(&id);
@@ -1668,12 +1519,7 @@ fn detect_mods_cached(
             if !labels.is_empty() {
                 for item in &mut items {
                     let id_key = item.id.to_ascii_lowercase();
-                    let fname_key = item
-                        .source_path
-                        .rsplit('/')
-                        .next()
-                        .unwrap_or("")
-                        .to_ascii_lowercase();
+                    let fname_key = item.source_path.rsplit('/').next().unwrap_or("").to_ascii_lowercase();
                     if let Some((name, sub)) = labels.get(&id_key).or_else(|| labels.get(&fname_key)) {
                         item.name = name.clone();
                         if let Some(custom_sub) = sub {
@@ -1691,15 +1537,9 @@ fn detect_mods_cached(
                         ModItemKind::ExeFsPatchFile | ModItemKind::ExeFsPatchDir => 3,
                     }
                 }
-                (rank(a.kind), a.name.to_ascii_lowercase())
-                    .cmp(&(rank(b.kind), b.name.to_ascii_lowercase()))
+                (rank(a.kind), a.name.to_ascii_lowercase()).cmp(&(rank(b.kind), b.name.to_ascii_lowercase()))
             });
-            return Some(ModInfo {
-                mod_dir: base,
-                romfs_files,
-                exefs_patches,
-                items,
-            });
+            return Some(ModInfo { mod_dir: base, romfs_files, exefs_patches, items });
         }
     }
     None
@@ -1751,11 +1591,7 @@ pub fn parse_nacp(bytes: &[u8]) -> Option<NacpMetadata> {
     }
 
     let version = cstr_utf8(&bytes[0x3060..0x3070]);
-    Some(NacpMetadata {
-        title,
-        publisher,
-        version,
-    })
+    Some(NacpMetadata { title, publisher, version })
 }
 
 fn read_nacp_lang_entries(buf: &[u8], title: &mut String, publisher: &mut String) {
@@ -1798,7 +1634,11 @@ fn clean_package_title(filename: &str) -> String {
         }
     }
     let trimmed = out.trim().replace('_', " ");
-    if trimmed.is_empty() { stem } else { trimmed }
+    if trimmed.is_empty() {
+        stem
+    } else {
+        trimmed
+    }
 }
 
 fn extract_tid_from_name(name: &str) -> Option<u64> {
@@ -1908,7 +1748,9 @@ pub fn preview_sample_library() -> Vec<GameEntry> {
                         name: String::from("Majesty-Switch_P.pak"),
                         subtitle: String::from("RomFS  ·  Majesty/Content/Paks/Majesty-Switch_P.pak"),
                         kind: ModItemKind::RomFsFile,
-                        source_path: String::from("/nx2-flow/0100a3501946e000/mods/romfs/Majesty/Content/Paks/Majesty-Switch_P.pak"),
+                        source_path: String::from(
+                            "/nx2-flow/0100a3501946e000/mods/romfs/Majesty/Content/Paks/Majesty-Switch_P.pak",
+                        ),
                         rel_path: String::from("Majesty/Content/Paks/Majesty-Switch_P.pak"),
                         enabled: true,
                     },
@@ -1917,7 +1759,9 @@ pub fn preview_sample_library() -> Vec<GameEntry> {
                         name: String::from("main ExeFS Patch"),
                         subtitle: String::from("ExeFS IPS  ·  0D9649011312F62E93F6A5673A09D7E9.ips"),
                         kind: ModItemKind::ExeFsPatchFile,
-                        source_path: String::from("/nx2-flow/0100a3501946e000/exefs_patches/0D9649011312F62E93F6A5673A09D7E9.ips"),
+                        source_path: String::from(
+                            "/nx2-flow/0100a3501946e000/exefs_patches/0D9649011312F62E93F6A5673A09D7E9.ips",
+                        ),
                         rel_path: String::new(),
                         enabled: true,
                     },
@@ -1926,7 +1770,9 @@ pub fn preview_sample_library() -> Vec<GameEntry> {
                         name: String::from("sdk ExeFS Patch"),
                         subtitle: String::from("ExeFS IPS  ·  5BCF525F24EB28658A8D67AC27800D9B0EE9BDD5.ips"),
                         kind: ModItemKind::ExeFsPatchFile,
-                        source_path: String::from("/nx2-flow/0100a3501946e000/exefs_patches/5BCF525F24EB28658A8D67AC27800D9B0EE9BDD5.ips"),
+                        source_path: String::from(
+                            "/nx2-flow/0100a3501946e000/exefs_patches/5BCF525F24EB28658A8D67AC27800D9B0EE9BDD5.ips",
+                        ),
                         rel_path: String::new(),
                         enabled: true,
                     },
@@ -1998,7 +1844,9 @@ pub fn preview_sample_library() -> Vec<GameEntry> {
                         name: String::from("Kingship-Switch_P.pak"),
                         subtitle: String::from("RomFS  ·  Kingship/Content/Paks/Kingship-Switch_P.pak"),
                         kind: ModItemKind::RomFsFile,
-                        source_path: String::from("/nx2-flow/010057d006492000/mods/romfs/Kingship/Content/Paks/Kingship-Switch_P.pak"),
+                        source_path: String::from(
+                            "/nx2-flow/010057d006492000/mods/romfs/Kingship/Content/Paks/Kingship-Switch_P.pak",
+                        ),
                         rel_path: String::from("Kingship/Content/Paks/Kingship-Switch_P.pak"),
                         enabled: true,
                     },
@@ -2007,7 +1855,9 @@ pub fn preview_sample_library() -> Vec<GameEntry> {
                         name: String::from("main ExeFS Patch"),
                         subtitle: String::from("ExeFS IPS  ·  67DACC049CEEE8585B1583336C565B43.ips"),
                         kind: ModItemKind::ExeFsPatchFile,
-                        source_path: String::from("/nx2-flow/010057d006492000/exefs_patches/67DACC049CEEE8585B1583336C565B43.ips"),
+                        source_path: String::from(
+                            "/nx2-flow/010057d006492000/exefs_patches/67DACC049CEEE8585B1583336C565B43.ips",
+                        ),
                         rel_path: String::new(),
                         enabled: true,
                     },
@@ -2016,7 +1866,9 @@ pub fn preview_sample_library() -> Vec<GameEntry> {
                         name: String::from("sdk ExeFS Patch"),
                         subtitle: String::from("ExeFS IPS  ·  AE34E75D02925F4417B24499AD80C39412FC76DB.ips"),
                         kind: ModItemKind::ExeFsPatchFile,
-                        source_path: String::from("/nx2-flow/010057d006492000/exefs_patches/AE34E75D02925F4417B24499AD80C39412FC76DB.ips"),
+                        source_path: String::from(
+                            "/nx2-flow/010057d006492000/exefs_patches/AE34E75D02925F4417B24499AD80C39412FC76DB.ips",
+                        ),
                         rel_path: String::new(),
                         enabled: true,
                     },
@@ -2122,10 +1974,7 @@ mod tests {
 
     impl MockFs {
         fn new() -> Self {
-            Self {
-                dirs: Vec::new(),
-                files: Vec::new(),
-            }
+            Self { dirs: Vec::new(), files: Vec::new() }
         }
 
         fn add_dir(&mut self, path: &str) {
@@ -2167,11 +2016,7 @@ mod tests {
                 if let Some(rest) = d.strip_prefix(&prefix) {
                     if !rest.contains('/') && !rest.is_empty() && !seen.iter().any(|s| s == rest) {
                         seen.push(String::from(rest));
-                        entries.push(crate::platform::DirEntry {
-                            name: String::from(rest),
-                            is_dir: true,
-                            size: 0,
-                        });
+                        entries.push(crate::platform::DirEntry { name: String::from(rest), is_dir: true, size: 0 });
                     }
                 }
             }
@@ -2364,10 +2209,7 @@ mod tests {
         fs.add_file("/kanso/0100000011d90000/mods/romfs/StreamingAssets/lumi.bin", b"lumi");
         fs.add_file("/kanso/0100000011d90000/exefs/subsdk9", b"NSO0");
         fs.add_file("/kanso/0100000011d90000/exefs/main.npdm", b"META");
-        fs.add_file(
-            "/kanso/0100000011d90000/exefs_patches/D9E96F4B3B96215E.ips",
-            b"PATCHEOF",
-        );
+        fs.add_file("/kanso/0100000011d90000/exefs_patches/D9E96F4B3B96215E.ips", b"PATCHEOF");
         fs.add_file(
             "/kanso/0100000011d90000/mods.ini",
             b"# Friendly names\nsubsdk9 = Luminescent Code Module | ExLaunch subsdk9 hook\nlumi.bin = Luminescent Core Assets\nips:D9E96F4B3B96215E.ips = Luminescent ExeFS Patch\n",
@@ -2378,27 +2220,15 @@ mod tests {
         assert_eq!(info.exefs_patches, 2);
         assert_eq!(info.items.len(), 3);
 
-        let subsdk = info
-            .items
-            .iter()
-            .find(|m| m.kind == ModItemKind::ExeFsModule)
-            .expect("subsdk9 discovered");
+        let subsdk = info.items.iter().find(|m| m.kind == ModItemKind::ExeFsModule).expect("subsdk9 discovered");
         assert_eq!(subsdk.id, "exefs_mod:subsdk9");
         assert_eq!(subsdk.name, "Luminescent Code Module");
         assert_eq!(subsdk.subtitle, "ExLaunch subsdk9 hook");
 
-        let romfs_item = info
-            .items
-            .iter()
-            .find(|m| m.kind == ModItemKind::RomFsFile)
-            .unwrap();
+        let romfs_item = info.items.iter().find(|m| m.kind == ModItemKind::RomFsFile).unwrap();
         assert_eq!(romfs_item.name, "Luminescent Core Assets");
 
-        let ips_item = info
-            .items
-            .iter()
-            .find(|m| m.kind == ModItemKind::ExeFsPatchFile)
-            .unwrap();
+        let ips_item = info.items.iter().find(|m| m.kind == ModItemKind::ExeFsPatchFile).unwrap();
         assert_eq!(ips_item.name, "Luminescent ExeFS Patch");
     }
 }

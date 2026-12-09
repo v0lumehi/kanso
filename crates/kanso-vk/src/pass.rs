@@ -4,8 +4,8 @@ use alloc::vec::Vec;
 
 use crate::cmd_ir::{OVK_MAX_IMG_BINDS, OVK_MAX_SEP_TEX, OVK_MAX_TEX_BINDS};
 use crate::nvn_shadow::{
-    NvnTexViewShadow, OVK_VIEW_HAS_DS_MODE, OVK_VIEW_HAS_LAYERS, OVK_VIEW_HAS_LEVELS,
-    OVK_VIEW_HAS_SWIZZLE, OVK_VIEW_HAS_TARGET,
+    NvnTexViewShadow, OVK_VIEW_HAS_DS_MODE, OVK_VIEW_HAS_LAYERS, OVK_VIEW_HAS_LEVELS, OVK_VIEW_HAS_SWIZZLE,
+    OVK_VIEW_HAS_TARGET,
 };
 
 pub const FEATURE_COUNT: usize = 55;
@@ -151,16 +151,10 @@ pub fn augment_surface_formats(real: &[SurfaceFormat]) -> Vec<SurfaceFormat> {
         }
     }
     if !has_rgba && out.len() < 18 {
-        out.push(SurfaceFormat {
-            format: VK_FORMAT_R8G8B8A8_UNORM,
-            color_space: VK_COLOR_SPACE_SRGB_NONLINEAR_KHR,
-        });
+        out.push(SurfaceFormat { format: VK_FORMAT_R8G8B8A8_UNORM, color_space: VK_COLOR_SPACE_SRGB_NONLINEAR_KHR });
     }
     if !has_bgra && out.len() < 18 {
-        out.push(SurfaceFormat {
-            format: VK_FORMAT_B8G8R8A8_UNORM,
-            color_space: VK_COLOR_SPACE_SRGB_NONLINEAR_KHR,
-        });
+        out.push(SurfaceFormat { format: VK_FORMAT_B8G8R8A8_UNORM, color_space: VK_COLOR_SPACE_SRGB_NONLINEAR_KHR });
     }
     out
 }
@@ -202,11 +196,7 @@ pub fn mask_physical_device_features(
         }
         masked[i] = u32::from(requested[i] != 0 && supported[i] != 0);
     }
-    MaskedFeatures {
-        masked,
-        req_mask,
-        drop_mask,
-    }
+    MaskedFeatures { masked, req_mask, drop_mask }
 }
 
 pub fn patch_reported_surface_caps(caps: &mut SurfaceCaps) {
@@ -216,17 +206,13 @@ pub fn patch_reported_surface_caps(caps: &mut SurfaceCaps) {
     if caps.min_image_count > 2 {
         caps.min_image_count = 2;
     }
-    caps.supported_transforms |=
-        VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR | VK_SURFACE_TRANSFORM_INHERIT_BIT_KHR;
+    caps.supported_transforms |= VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR | VK_SURFACE_TRANSFORM_INHERIT_BIT_KHR;
     caps.supported_composite_alpha |= VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
 }
 
 pub use crate::pass_surface::report_switch1_surface_extent;
 
-pub fn clamp_swapchain_create(
-    caps: &SurfaceCaps,
-    input: &SwapchainClampInput,
-) -> SwapchainClampOutput {
+pub fn clamp_swapchain_create(caps: &SurfaceCaps, input: &SwapchainClampInput) -> SwapchainClampOutput {
     let mut ext = if caps.current_extent.width != u32::MAX && caps.current_extent.width > 0 {
         caps.current_extent
     } else {
@@ -260,12 +246,7 @@ pub fn clamp_swapchain_create(
         VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR
     };
 
-    SwapchainClampOutput {
-        extent: ext,
-        min_images: min_imgs,
-        composite_alpha,
-        pre_transform,
-    }
+    SwapchainClampOutput { extent: ext, min_images: min_imgs, composite_alpha, pre_transform }
 }
 
 pub fn find_mem_type(mem_types: &[MemoryTypeInfo], type_bits: u32, props: u32) -> u32 {
@@ -320,23 +301,15 @@ pub struct ImageBarrierMasks {
 
 pub const fn image_barrier_masks(old_layout: u32, new_layout: u32) -> ImageBarrierMasks {
     let (src_access, src_stage) = match old_layout {
-        VK_IMAGE_LAYOUT_UNDEFINED | VK_IMAGE_LAYOUT_PRESENT_SRC_KHR => {
-            (0, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT)
+        VK_IMAGE_LAYOUT_UNDEFINED | VK_IMAGE_LAYOUT_PRESENT_SRC_KHR => (0, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT),
+        VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL => (VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT),
+        VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL => (VK_ACCESS_TRANSFER_READ_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT),
+        VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL => {
+            (VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT)
         }
-        VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL => {
-            (VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT)
+        VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL => {
+            (VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT, VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT)
         }
-        VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL => {
-            (VK_ACCESS_TRANSFER_READ_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT)
-        }
-        VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL => (
-            VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
-            VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
-        ),
-        VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL => (
-            VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
-            VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT,
-        ),
         VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL => (
             VK_ACCESS_SHADER_READ_BIT,
             VK_PIPELINE_STAGE_VERTEX_SHADER_BIT
@@ -347,27 +320,18 @@ pub const fn image_barrier_masks(old_layout: u32, new_layout: u32) -> ImageBarri
             VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT,
             VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
         ),
-        _ => (
-            VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT,
-            VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
-        ),
+        _ => (VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT),
     };
     let (dst_access, dst_stage) = match new_layout {
-        VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL => {
-            (VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT)
-        }
-        VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL => {
-            (VK_ACCESS_TRANSFER_READ_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT)
-        }
+        VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL => (VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT),
+        VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL => (VK_ACCESS_TRANSFER_READ_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT),
         VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL => (
             VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
             VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
         ),
         VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL => (
-            VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT
-                | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
-            VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT
-                | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT,
+            VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
+            VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT,
         ),
         VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL => (
             VK_ACCESS_SHADER_READ_BIT,
@@ -380,17 +344,9 @@ pub const fn image_barrier_masks(old_layout: u32, new_layout: u32) -> ImageBarri
             VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
         ),
         VK_IMAGE_LAYOUT_PRESENT_SRC_KHR => (0, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT),
-        _ => (
-            VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT,
-            VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
-        ),
+        _ => (VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT),
     };
-    ImageBarrierMasks {
-        src_stage,
-        src_access,
-        dst_stage,
-        dst_access,
-    }
+    ImageBarrierMasks { src_stage, src_access, dst_stage, dst_access }
 }
 
 /// Resolves storage-image handle lookup order (`img -> sep_tex -> combined_tex`) (`ovk_vk_draw.c:293-295`).
@@ -543,7 +499,11 @@ pub const fn plan_tex_slot_view(
     let view_type = nvn_target_to_vk_view_type(eff_target);
     let max_lv = if tex_levels > 0 { tex_levels as u32 } else { 1 };
     let max_ly = if tex_target == 2 && !matches!(view_type, VkImageViewType::D3) {
-        if tex_depth > 0 { tex_depth as u32 } else { 1 }
+        if tex_depth > 0 {
+            tex_depth as u32
+        } else {
+            1
+        }
     } else if tex_layers > 0 {
         tex_layers as u32
     } else {
@@ -551,28 +511,64 @@ pub const fn plan_tex_slot_view(
     };
     let mut bl = if (view.flags & OVK_VIEW_HAS_LEVELS) != 0 { view.min_level as u32 } else { 0 };
     let mut nl = if (view.flags & OVK_VIEW_HAS_LEVELS) != 0 {
-        if view.num_levels != 0 { view.num_levels as u32 } else { 1 }
+        if view.num_levels != 0 {
+            view.num_levels as u32
+        } else {
+            1
+        }
     } else {
         max_lv
     };
     let mut by = if (view.flags & OVK_VIEW_HAS_LAYERS) != 0 { view.min_layer as u32 } else { 0 };
     let mut ny = if (view.flags & OVK_VIEW_HAS_LAYERS) != 0 {
-        if view.num_layers != 0 { view.num_layers as u32 } else { 1 }
+        if view.num_layers != 0 {
+            view.num_layers as u32
+        } else {
+            1
+        }
     } else {
         max_ly
     };
-    if bl >= max_lv { bl = max_lv - 1; }
-    if nl > max_lv - bl { nl = max_lv - bl; }
-    if by >= max_ly { by = max_ly - 1; }
-    if ny > max_ly - by { ny = max_ly - by; }
+    if bl >= max_lv {
+        bl = max_lv - 1;
+    }
+    if nl > max_lv - bl {
+        nl = max_lv - bl;
+    }
+    if by >= max_ly {
+        by = max_ly - 1;
+    }
+    if ny > max_ly - by {
+        ny = max_ly - by;
+    }
     let swizzle = if (view.flags & OVK_VIEW_HAS_SWIZZLE) != 0 { view.swizzle } else { tex_swizzle };
     let depth_stencil_mode = if (view.flags & OVK_VIEW_HAS_DS_MODE) != 0 { view.depth_stencil } else { tex_ds_mode };
-    let storage_ok = slot_view_storage_ok(tex_storage_ok, swizzle, is_depth, is_stencil, is_compressed, view_format_has_storage_feature);
-    TexSlotViewPlan { view_type, base_mip_level: bl, level_count: nl, base_array_layer: by, layer_count: ny, swizzle, depth_stencil_mode, storage_ok }
+    let storage_ok = slot_view_storage_ok(
+        tex_storage_ok,
+        swizzle,
+        is_depth,
+        is_stencil,
+        is_compressed,
+        view_format_has_storage_feature,
+    );
+    TexSlotViewPlan {
+        view_type,
+        base_mip_level: bl,
+        level_count: nl,
+        base_array_layer: by,
+        layer_count: ny,
+        swizzle,
+        depth_stencil_mode,
+        storage_ok,
+    }
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub enum StorageImageViewChoice { Dummy, BaseTexView, SlotView }
+pub enum StorageImageViewChoice {
+    Dummy,
+    BaseTexView,
+    SlotView,
+}
 
 /// Selects the `VkImageView` for a storage-image descriptor write (`ovk_vk_draw.c:297-300`).
 pub const fn select_storage_image_view(

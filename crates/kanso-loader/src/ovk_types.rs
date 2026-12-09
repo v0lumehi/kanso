@@ -14,12 +14,11 @@ use kanso_vk::origin::ClearKeeps;
 use kanso_vk::spv::ShaderBindingRecord;
 
 use crate::vk_ffi::{
-    VkBuffer, VkBufferView, VkCommandBuffer, VkCommandPool, VkDescriptorPool,
-    VkDescriptorSetLayout, VkDevice, VkDeviceMemory, VkFence, VkFormat, VkFramebuffer, VkImage,
-    VkImageLayout, VkImageView, VkInstance, VkPhysicalDevice, VkPhysicalDeviceMemoryProperties,
-    VkPhysicalDeviceProperties, VkPipeline, VkPipelineCache, VkPipelineLayout, VkQueryPool,
-    VkQueue, VkRenderPass, VkSampler, VkSemaphore, VkShaderModule, VkSurfaceKHR, VkSwapchainKHR,
-    VK_IMAGE_LAYOUT_UNDEFINED, VK_NULL_HANDLE,
+    VkBuffer, VkBufferView, VkCommandBuffer, VkCommandPool, VkDescriptorPool, VkDescriptorSetLayout, VkDevice,
+    VkDeviceMemory, VkFence, VkFormat, VkFramebuffer, VkImage, VkImageLayout, VkImageView, VkInstance,
+    VkPhysicalDevice, VkPhysicalDeviceMemoryProperties, VkPhysicalDeviceProperties, VkPipeline, VkPipelineCache,
+    VkPipelineLayout, VkQueryPool, VkQueue, VkRenderPass, VkSampler, VkSemaphore, VkShaderModule, VkSurfaceKHR,
+    VkSwapchainKHR, VK_IMAGE_LAYOUT_UNDEFINED, VK_NULL_HANDLE,
 };
 
 pub const OVK_MAX_SW_IMAGES: usize = 8;
@@ -275,14 +274,7 @@ impl Default for OunceProgram {
             hashes: [[0; 8]; 6],
             modules: [VK_NULL_HANDLE; 6],
             shaders: [core::ptr::null_mut(); 6],
-            c1_data: [
-                Vec::new(),
-                Vec::new(),
-                Vec::new(),
-                Vec::new(),
-                Vec::new(),
-                Vec::new(),
-            ],
+            c1_data: [Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new()],
         }
     }
 }

@@ -43,9 +43,9 @@ pub fn errno_reason(code: i32) -> String {
 mod imp {
     use super::*;
     use crate::ffi::{
-        close, closedir, errno, fstat, lseek, mkdir, open, opendir, read, readdir, rename, rmdir,
-        stat, unlink, write, CStat, DT_DIR, DT_LNK, DT_REG, EEXIST, O_CREAT, O_RDONLY, O_TRUNC,
-        O_WRONLY, SEEK_END, SEEK_SET, S_IFDIR, S_IFMT,
+        close, closedir, errno, fstat, lseek, mkdir, open, opendir, read, readdir, rename, rmdir, stat, unlink, write,
+        CStat, DT_DIR, DT_LNK, DT_REG, EEXIST, O_CREAT, O_RDONLY, O_TRUNC, O_WRONLY, SEEK_END, SEEK_SET, S_IFDIR,
+        S_IFMT,
     };
     use alloc::vec;
     use core::ffi::{c_char, c_void, CStr};
@@ -102,11 +102,7 @@ mod imp {
                 }
                 let d_type = (*ent).d_type;
                 if d_type == DT_DIR {
-                    out.push(DirEntry {
-                        name: String::from(name),
-                        is_dir: true,
-                        size: 0,
-                    });
+                    out.push(DirEntry { name: String::from(name), is_dir: true, size: 0 });
                 } else if d_type == DT_REG || d_type == DT_LNK {
                     let size = if with_sizes {
                         let full_c = to_cstr(&format!("{sd}/{name}"));
@@ -114,11 +110,7 @@ mod imp {
                     } else {
                         0
                     };
-                    out.push(DirEntry {
-                        name: String::from(name),
-                        is_dir: false,
-                        size,
-                    });
+                    out.push(DirEntry { name: String::from(name), is_dir: false, size });
                 } else {
                     let full = format!("{sd}/{name}");
                     let full_c = to_cstr(&full);
@@ -208,21 +200,13 @@ mod imp {
     pub fn sd_write_file(path: &str, data: &[u8]) -> bool {
         let sd = to_cstr(&to_sd_path(path));
         unsafe {
-            let fd = open(
-                sd.as_ptr() as *const c_char,
-                O_WRONLY | O_CREAT | O_TRUNC,
-                0o666u32,
-            );
+            let fd = open(sd.as_ptr() as *const c_char, O_WRONLY | O_CREAT | O_TRUNC, 0o666u32);
             if fd < 0 {
                 return false;
             }
             let mut wrote = 0usize;
             while wrote < data.len() {
-                let n = write(
-                    fd,
-                    data[wrote..].as_ptr() as *const c_void,
-                    data.len() - wrote,
-                );
+                let n = write(fd, data[wrote..].as_ptr() as *const c_void, data.len() - wrote);
                 if n <= 0 {
                     break;
                 }

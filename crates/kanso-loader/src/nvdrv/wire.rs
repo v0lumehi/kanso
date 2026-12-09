@@ -5,8 +5,8 @@ use alloc::vec::Vec;
 
 use kanso_nvdrv::request::{Buf, Reply};
 use kanso_svc::hipc::{
-    encode_cmif_reply_into, parse_cmif_session, parse_hipc, BufferKind, HipcReply, ParsedHipc,
-    TYPE_CLOSE, TYPE_CONTROL, TYPE_CONTROL_CONTEXT, TYPE_REQUEST, TYPE_REQUEST_CONTEXT,
+    encode_cmif_reply_into, parse_cmif_session, parse_hipc, BufferKind, HipcReply, ParsedHipc, TYPE_CLOSE,
+    TYPE_CONTROL, TYPE_CONTROL_CONTEXT, TYPE_REQUEST, TYPE_REQUEST_CONTEXT,
 };
 
 /// What one message of the client asks.
@@ -72,12 +72,8 @@ fn pick(mapped: Buf, pointer: Buf) -> Buf {
 
 /// The receive list (the C buffers) of a request, in order.
 fn receive_list(p: &ParsedHipc<'_>) -> Vec<(u64, u64)> {
-    let list: Vec<(u64, u64)> = p
-        .buffers
-        .iter()
-        .filter(|b| b.kind == BufferKind::ReceiveList)
-        .map(|b| (b.addr, b.size))
-        .collect();
+    let list: Vec<(u64, u64)> =
+        p.buffers.iter().filter(|b| b.kind == BufferKind::ReceiveList).map(|b| (b.addr, b.size)).collect();
     if list.is_empty() {
         // Mode 2: one receive buffer for all pointer outputs. With one output (the commands of nvdrv have one
         // or two) it is that output's buffer.
@@ -108,12 +104,8 @@ pub(crate) fn resolve_buffers(p: &ParsedHipc<'_>) -> (Vec<Buf>, Vec<Buf>, Shape)
         recv_mode: p.recv_list_mode,
         move_handles: p.move_handles.len(),
     };
-    let ins = (0..a.len().max(x.len()))
-        .map(|i| pick(buf(a.get(i).copied()), buf(x.get(i).copied())))
-        .collect();
-    let outs = (0..b.len().max(c.len()))
-        .map(|i| pick(buf(b.get(i).copied()), buf(c.get(i).copied())))
-        .collect();
+    let ins = (0..a.len().max(x.len())).map(|i| pick(buf(a.get(i).copied()), buf(x.get(i).copied()))).collect();
+    let outs = (0..b.len().max(c.len())).map(|i| pick(buf(b.get(i).copied()), buf(c.get(i).copied()))).collect();
     (ins, outs, shape)
 }
 
@@ -167,11 +159,8 @@ pub(crate) fn encode_reply(dst: &mut [u8], reply: &Reply) -> Option<usize> {
 
 /// Encodes a CMIF answer with `result`, `data` and the move handles `mv` into `dst`.
 pub(crate) fn encode_plain(dst: &mut [u8], result: u32, data: &[u8], mv: &[u32]) -> Option<usize> {
-    encode_cmif_reply_into(
-        dst,
-        &HipcReply { result, data, copy_handles: &[], move_handles: mv, domain_objects: None },
-    )
-    .ok()
+    encode_cmif_reply_into(dst, &HipcReply { result, data, copy_handles: &[], move_handles: mv, domain_objects: None })
+        .ok()
 }
 
 #[cfg(test)]
@@ -194,7 +183,9 @@ mod tests {
     fn abw_desc(m: &mut Vec<u8>, addr: u64, size: u64) {
         push(m, size as u32);
         push(m, addr as u32);
-        let hi = (((addr >> 36) as u32 & 0x3F_FFFF) << 2) | (((addr >> 32) as u32 & 0xF) << 28) | (((size >> 32) as u32 & 0xF) << 24);
+        let hi = (((addr >> 36) as u32 & 0x3F_FFFF) << 2)
+            | (((addr >> 32) as u32 & 0xF) << 28)
+            | (((size >> 32) as u32 & 0xF) << 24);
         push(m, hi);
     }
 

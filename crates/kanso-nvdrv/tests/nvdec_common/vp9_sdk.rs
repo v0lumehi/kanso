@@ -57,7 +57,11 @@ impl Bits<'_> {
 
     fn signed(&mut self, bits: u32) -> i32 {
         let value = self.get(bits) as i32;
-        if self.flag() { -value } else { value }
+        if self.flag() {
+            -value
+        } else {
+            value
+        }
     }
 }
 
@@ -228,7 +232,8 @@ impl Vp9Sdk {
         info.y_dc_delta_q = delta_q(&mut b);
         info.uv_dc_delta_q = delta_q(&mut b);
         info.uv_ac_delta_q = delta_q(&mut b);
-        info.lossless = info.base_q_idx == 0 && info.y_dc_delta_q == 0 && info.uv_dc_delta_q == 0 && info.uv_ac_delta_q == 0;
+        info.lossless =
+            info.base_q_idx == 0 && info.y_dc_delta_q == 0 && info.uv_dc_delta_q == 0 && info.uv_ac_delta_q == 0;
 
         // Segmentation.
         let mut seg_tree = [255u8; 7];
@@ -250,7 +255,9 @@ impl Vp9Sdk {
                 self.seg_enabled_features = [[false; 4]; 8];
                 self.seg_data = [[0; 4]; 8];
                 for segment in 0..8 {
-                    for (feature, (bits, signed)) in [(8, true), (6, true), (2, false), (0, false)].into_iter().enumerate() {
+                    for (feature, (bits, signed)) in
+                        [(8, true), (6, true), (2, false), (0, false)].into_iter().enumerate()
+                    {
                         if b.flag() {
                             self.seg_enabled_features[segment][feature] = true;
                             let value = b.get(bits) as i16;

@@ -12,8 +12,8 @@ pub mod ffi_nvn;
 pub mod ffi_switch;
 pub mod ffi_titles;
 pub mod heap_plan;
-pub mod movie_trace;
 pub mod host_args;
+pub mod movie_trace;
 pub mod nso;
 pub mod nso_loader;
 pub mod nvdrv;
@@ -41,9 +41,9 @@ pub use crate::entry::{
 pub use crate::shims::diag::abort;
 #[cfg(target_os = "none")]
 pub use crate::svc::{
-    kanso_call_on_big_stack, kanso_nvk_stack, kanso_own_stacks, kanso_own_used, kanso_svc_dispatch,
-    kanso_svc_entry, kanso_svc_get_watchdog_counts, kanso_svc_init, kanso_svc_register_module,
-    kanso_svc_set_heap_bounds, kanso_svc_set_verbose, kanso_svc_stubs,
+    kanso_call_on_big_stack, kanso_nvk_stack, kanso_own_stacks, kanso_own_used, kanso_svc_dispatch, kanso_svc_entry,
+    kanso_svc_get_watchdog_counts, kanso_svc_init, kanso_svc_register_module, kanso_svc_set_heap_bounds,
+    kanso_svc_set_verbose, kanso_svc_stubs,
 };
 
 use alloc::boxed::Box;
@@ -145,8 +145,7 @@ mod switch_rt {
             if layout.align() <= core::mem::align_of::<u128>() {
                 with_host_tls(|| realloc(ptr as *mut c_void, new_size.max(1))) as *mut u8
             } else {
-                let new_ptr =
-                    self.alloc(Layout::from_size_align_unchecked(new_size, layout.align()));
+                let new_ptr = self.alloc(Layout::from_size_align_unchecked(new_size, layout.align()));
                 if !new_ptr.is_null() {
                     core::ptr::copy_nonoverlapping(ptr, new_ptr, layout.size().min(new_size));
                     self.dealloc(ptr, layout);
@@ -197,8 +196,7 @@ pub struct CRomFsDirItem {
     pub file_size: u64,
 }
 
-pub type CRomFsReadFn =
-    unsafe extern "C" fn(ctx: *mut c_void, offset: u64, buf: *mut u8, len: usize) -> isize;
+pub type CRomFsReadFn = unsafe extern "C" fn(ctx: *mut c_void, offset: u64, buf: *mut u8, len: usize) -> isize;
 
 struct CCallbackReader {
     ctx: *mut c_void,
@@ -240,17 +238,7 @@ pub unsafe extern "C" fn kanso_loader_nso_to_nro0(
     err_buf: *mut c_char,
     err_cap: usize,
 ) -> bool {
-    kanso_loader_nso_to_nro0_zstd(
-        nso_ptr,
-        nso_len,
-        patch_ptrs,
-        patch_lens,
-        patch_count,
-        None,
-        out,
-        err_buf,
-        err_cap,
-    )
+    kanso_loader_nso_to_nro0_zstd(nso_ptr, nso_len, patch_ptrs, patch_lens, patch_count, None, out, err_buf, err_cap)
 }
 
 /// Converts raw `NSO0` bytes (including Switch 2 `ZBIC` segments via `zstd_fn`) into an `NRO0` buffer.
@@ -321,11 +309,7 @@ pub unsafe extern "C" fn kanso_loader_free_buf(ptr: *mut u8, len: usize) {
 /// # Safety
 /// `hdr_ptr` (`hdr_len` bytes) and `out_id` (`32` bytes) must be valid non-null pointers.
 #[no_mangle]
-pub unsafe extern "C" fn kanso_loader_read_nso_build_id(
-    hdr_ptr: *const u8,
-    hdr_len: usize,
-    out_id: *mut u8,
-) -> bool {
+pub unsafe extern "C" fn kanso_loader_read_nso_build_id(hdr_ptr: *const u8, hdr_len: usize, out_id: *mut u8) -> bool {
     if hdr_ptr.is_null() || out_id.is_null() {
         return false;
     }
@@ -340,10 +324,7 @@ pub unsafe extern "C" fn kanso_loader_read_nso_build_id(
 /// # Safety
 /// `ips_ptr` (`ips_len` bytes) and `build_id` (`32` bytes) must be valid when non-null.
 #[no_mangle]
-pub unsafe extern "C" fn kanso_loader_ips_matches_build_id(
-    filename: *const c_char,
-    build_id: *const u8,
-) -> bool {
+pub unsafe extern "C" fn kanso_loader_ips_matches_build_id(filename: *const c_char, build_id: *const u8) -> bool {
     if filename.is_null() || build_id.is_null() {
         return false;
     }
@@ -400,11 +381,7 @@ pub unsafe extern "C" fn kanso_linker_add_module(
 /// # Safety
 /// `linker` and NUL-terminated `name` must be valid non-null pointers.
 #[no_mangle]
-pub unsafe extern "C" fn kanso_linker_register_shim(
-    linker: *mut Linker,
-    symbol: *const c_char,
-    addr: usize,
-) {
+pub unsafe extern "C" fn kanso_linker_register_shim(linker: *mut Linker, symbol: *const c_char, addr: usize) {
     if linker.is_null() || symbol.is_null() {
         return;
     }
@@ -428,18 +405,17 @@ pub unsafe extern "C" fn kanso_linker_link_all_cb(
     if linker.is_null() || out_report.is_null() {
         return;
     }
-    let report =
-        (*linker).apply_relocations_with_progress(&mut |mod_name, mod_idx, mod_total, done| {
-            if let Some(cb) = progress_cb {
-                let mut buf = [0 as c_char; 40];
-                let bytes = mod_name.as_bytes();
-                let n = bytes.len().min(buf.len() - 1);
-                for i in 0..n {
-                    buf[i] = bytes[i] as c_char;
-                }
-                cb(buf.as_ptr(), mod_idx, mod_total, done);
+    let report = (*linker).apply_relocations_with_progress(&mut |mod_name, mod_idx, mod_total, done| {
+        if let Some(cb) = progress_cb {
+            let mut buf = [0 as c_char; 40];
+            let bytes = mod_name.as_bytes();
+            let n = bytes.len().min(buf.len() - 1);
+            for i in 0..n {
+                buf[i] = bytes[i] as c_char;
             }
-        });
+            cb(buf.as_ptr(), mod_idx, mod_total, done);
+        }
+    });
     *out_report = CLinkReport {
         modules_linked: report.modules_linked,
         relocs_applied: report.relocs_applied,
@@ -468,10 +444,7 @@ pub unsafe extern "C" fn kanso_linker_link_all(
 /// # Safety
 /// `linker` and NUL-terminated `name` must be valid pointers.
 #[no_mangle]
-pub unsafe extern "C" fn kanso_linker_lookup(
-    linker: *const Linker,
-    symbol: *const c_char,
-) -> usize {
+pub unsafe extern "C" fn kanso_linker_lookup(linker: *const Linker, symbol: *const c_char) -> usize {
     if linker.is_null() || symbol.is_null() {
         return 0;
     }
@@ -484,10 +457,7 @@ pub unsafe extern "C" fn kanso_linker_lookup(
 /// # Safety
 /// `linker` and NUL-terminated `name` must be valid pointers.
 #[no_mangle]
-pub unsafe extern "C" fn kanso_linker_lookup_module_symbol(
-    linker: *const Linker,
-    symbol: *const c_char,
-) -> usize {
+pub unsafe extern "C" fn kanso_linker_lookup_module_symbol(linker: *const Linker, symbol: *const c_char) -> usize {
     if linker.is_null() || symbol.is_null() {
         return 0;
     }
@@ -581,19 +551,9 @@ pub unsafe extern "C" fn kanso_linker_patch_nro_inline_shims(
     if linker.is_null() || nro_buf.is_null() || nro_len <= 0x1000 {
         return 0;
     }
-    let name = if mod_name.is_null() {
-        "module"
-    } else {
-        CStr::from_ptr(mod_name).to_str().unwrap_or("module")
-    };
+    let name = if mod_name.is_null() { "module" } else { CStr::from_ptr(mod_name).to_str().unwrap_or("module") };
     let slice = core::slice::from_raw_parts_mut(nro_buf, nro_len);
-    let report = (*linker).patch_nro_inline_shims(
-        name,
-        slice,
-        ro_start,
-        start_slot_off,
-        fallback_abort_addr,
-    );
+    let report = (*linker).patch_nro_inline_shims(name, slice, ro_start, start_slot_off, fallback_abort_addr);
     if !sample_buf.is_null() && sample_cap > 0 {
         let joined = report.sample.join(", ");
         copy_str_to_c(sample_buf, sample_cap, &joined);
@@ -704,11 +664,7 @@ pub unsafe extern "C" fn kanso_romfs_list_dir(
     if !out_items.is_null() {
         let take = children.len().min(max_items);
         for (i, ch) in children.iter().take(take).enumerate() {
-            let mut item = CRomFsDirItem {
-                name: [0u8; 256],
-                is_dir: ch.is_dir,
-                file_size: ch.file_size,
-            };
+            let mut item = CRomFsDirItem { name: [0u8; 256], is_dir: ch.is_dir, file_size: ch.file_size };
             let bytes = ch.name.as_bytes();
             let n = bytes.len().min(255);
             item.name[..n].copy_from_slice(&bytes[..n]);
@@ -849,11 +805,7 @@ pub unsafe extern "C" fn kanso_spvpack_open(
     match SpvPack::parse(slice.to_vec()) {
         Ok(pack) => {
             if !out_info.is_null() {
-                *out_info = CSpvPackInfo {
-                    entry_count: pack.entry_count(),
-                    _pad: 0,
-                    total_size: pack.total_size(),
-                };
+                *out_info = CSpvPackInfo { entry_count: pack.entry_count(), _pad: 0, total_size: pack.total_size() };
             }
             Box::into_raw(Box::new(pack))
         }
@@ -922,16 +874,9 @@ pub unsafe extern "C" fn kanso_spvpack_hash_shader(
     if out_hash.is_null() {
         return;
     }
-    let ctl = if control.is_null() || control_len == 0 {
-        &[]
-    } else {
-        core::slice::from_raw_parts(control, control_len)
-    };
-    let cd = if code.is_null() || code_len == 0 {
-        &[]
-    } else {
-        core::slice::from_raw_parts(code, code_len)
-    };
+    let ctl =
+        if control.is_null() || control_len == 0 { &[] } else { core::slice::from_raw_parts(control, control_len) };
+    let cd = if code.is_null() || code_len == 0 { &[] } else { core::slice::from_raw_parts(code, code_len) };
     let key = compute_shader_key(ctl, cd);
     core::ptr::copy_nonoverlapping(key.as_ptr(), out_hash, 8);
 }
@@ -972,11 +917,7 @@ pub unsafe extern "C" fn kanso_spvpack_hash_nvn_stage(
 /// # Safety
 /// `json` (`len` bytes) and `out` must be valid pointers for reading UTF-8 metadata and writing `CSwitch2PackConfig`.
 #[no_mangle]
-pub unsafe extern "C" fn kanso_spvpack_parse_meta(
-    json: *const u8,
-    len: usize,
-    out: *mut CSwitch2PackConfig,
-) -> bool {
+pub unsafe extern "C" fn kanso_spvpack_parse_meta(json: *const u8, len: usize, out: *mut CSwitch2PackConfig) -> bool {
     if json.is_null() || len == 0 || out.is_null() {
         return false;
     }

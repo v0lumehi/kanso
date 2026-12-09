@@ -1,15 +1,15 @@
 //! Tests for `kanso_svc::svc_table`: what the loader does with each SVC of a Switch 1 game on Switch 2.
 
 use kanso_svc::svc_table::{
-    action_word, fallthrough, svc_entry, svc_full_name, Fallthrough, Proof, SvcAction, SvcOnce, SVC_COUNT,
-    RESULT_INVALID_HANDLE, RESULT_NOT_IMPLEMENTED,
+    action_word, fallthrough, svc_entry, svc_full_name, Fallthrough, Proof, SvcAction, SvcOnce, RESULT_INVALID_HANDLE,
+    RESULT_NOT_IMPLEMENTED, SVC_COUNT,
 };
 
 /// SVCs that games made through the dispatcher and that the kernel answered (run logs in `build/runs`).
 /// None of them may be refused: a refusal would break a game that runs today.
 const SEEN_IN_GAME_RUNS: &[u32] = &[
-    0x03, 0x04, 0x05, 0x06, 0x08, 0x09, 0x0A, 0x0B, 0x0C, 0x0D, 0x0E, 0x0F, 0x13, 0x15, 0x16, 0x17, 0x18,
-    0x19, 0x1A, 0x1B, 0x1C, 0x1D, 0x1F, 0x21, 0x25, 0x29, 0x2C, 0x2D, 0x34, 0x35,
+    0x03, 0x04, 0x05, 0x06, 0x08, 0x09, 0x0A, 0x0B, 0x0C, 0x0D, 0x0E, 0x0F, 0x13, 0x15, 0x16, 0x17, 0x18, 0x19, 0x1A,
+    0x1B, 0x1C, 0x1D, 0x1F, 0x21, 0x25, 0x29, 0x2C, 0x2D, 0x34, 0x35,
 ];
 
 /// Allowed without proof ("unchecked"). A new entry here must be a choice, so the list is fixed.
@@ -106,8 +106,7 @@ fn every_allowed_call_has_a_proof_and_the_unchecked_list_is_fixed() {
 
 #[test]
 fn emulated_calls_never_reach_the_kernel() {
-    let emulated: Vec<u32> =
-        (0..SVC_COUNT as u32).filter(|&n| svc_entry(n).action == SvcAction::Emulated).collect();
+    let emulated: Vec<u32> = (0..SVC_COUNT as u32).filter(|&n| svc_entry(n).action == SvcAction::Emulated).collect();
     assert_eq!(emulated, EMULATED);
     for &n in EMULATED {
         // An emulated call falls through only when its arm did not know the handle.

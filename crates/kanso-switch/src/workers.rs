@@ -79,14 +79,12 @@ mod imp {
     use kanso_core::image::RgbaImage;
     use kanso_core::platform::{UnpackState as CoreUnpackState, UnpackStatus};
     use kanso_unpack::{
-        run_nup_unpack, run_unpack, CancelToken, ProgressSink, UnpackProgress,
-        UnpackState as DomainUnpackState,
+        run_nup_unpack, run_unpack, CancelToken, ProgressSink, UnpackProgress, UnpackState as DomainUnpackState,
     };
 
     use crate::ffi::{
-        condvar_init, condvar_wait, condvar_wake_one, mutexLock, mutexUnlock, mutex_init,
-        r_failed, r_succeeded, threadClose, threadCreate, threadStart, threadWaitForExit, CondVar,
-        Mutex, Thread,
+        condvar_init, condvar_wait, condvar_wake_one, mutexLock, mutexUnlock, mutex_init, r_failed, r_succeeded,
+        threadClose, threadCreate, threadStart, threadWaitForExit, CondVar, Mutex, Thread,
     };
     use crate::fs::sd_read_file;
     use crate::unpack_io::{SwitchUnpackFs, SwitchZstdCodec};
@@ -194,15 +192,8 @@ mod imp {
 
         let mut sink = LockedProgressSink;
         if base.to_ascii_lowercase().ends_with(".nup") {
-            let _ = run_nup_unpack(
-                &base,
-                &out_dir,
-                "sdmc:",
-                &SwitchUnpackFs,
-                &SwitchZstdCodec,
-                &mut sink,
-                &UNPACK_CANCEL,
-            );
+            let _ =
+                run_nup_unpack(&base, &out_dir, "sdmc:", &SwitchUnpackFs, &SwitchZstdCodec, &mut sink, &UNPACK_CANCEL);
             return;
         }
         let _ = run_unpack(
@@ -240,11 +231,7 @@ mod imp {
         }
     }
 
-    pub fn start_unpack(
-        base_path: &str,
-        update_path: Option<&str>,
-        out_dir: &str,
-    ) -> Result<(), String> {
+    pub fn start_unpack(base_path: &str, update_path: Option<&str>, out_dir: &str) -> Result<(), String> {
         if base_path.is_empty() || out_dir.is_empty() {
             return Err(String::from("Failed to start unpacker (-1)"));
         }
@@ -342,10 +329,8 @@ mod imp {
                 error: shared.prog.error.clone(),
                 out_dir: shared.prog.out_dir.clone(),
             };
-            let is_terminal = matches!(
-                st,
-                DomainUnpackState::Done | DomainUnpackState::Failed | DomainUnpackState::Cancelled
-            );
+            let is_terminal =
+                matches!(st, DomainUnpackState::Done | DomainUnpackState::Failed | DomainUnpackState::Cancelled);
             if is_terminal {
                 let alive = shared.thread_alive;
                 shared.prog.state = DomainUnpackState::Idle;
@@ -479,12 +464,7 @@ mod imp {
         }
     }
 
-    pub fn submit_cover_decode(
-        gen: u32,
-        slot: usize,
-        path: Option<&str>,
-        embedded: Option<&[u8]>,
-    ) -> bool {
+    pub fn submit_cover_decode(gen: u32, slot: usize, path: Option<&str>, embedded: Option<&[u8]>) -> bool {
         unsafe {
             mutexLock(COVER_MTX.as_ptr());
             let st = COVER_STATE.get_mut();

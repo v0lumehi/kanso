@@ -21,20 +21,17 @@ use kanso_nvn::vspace::with_global_vspace;
 
 use crate::elf_link::Linker;
 use crate::ovk_types::{
-    OunceCmdBuf, OunceDescPool, OuncePool, OunceProgram, OunceTexture, OunceWindow, OvkNvnTables,
-    OvkVkCore,
+    OunceCmdBuf, OunceDescPool, OuncePool, OunceProgram, OunceTexture, OunceWindow, OvkNvnTables, OvkVkCore,
 };
 use crate::prof::SpinLock;
 use crate::shims::core::{kanso_shims_tls_enter, kanso_shims_tls_exit, log_rust};
 use crate::shims::fs::cstr_bytes;
 
-pub static NVN_TABLES: SpinLock<OvkNvnTables> =
-    SpinLock::new_ranked(OvkNvnTables::new(), "NVN_TABLES", 35);
+pub static NVN_TABLES: SpinLock<OvkNvnTables> = SpinLock::new_ranked(OvkNvnTables::new(), "NVN_TABLES", 35);
 /// Where a texture and a program were found last. Read and written with `NVN_TABLES` held.
 static TEXTURE_INDEX: lookup::KeyIndex = lookup::KeyIndex::new();
 static PROGRAM_INDEX: lookup::KeyIndex = lookup::KeyIndex::new();
-static PROC_TABLE: SpinLock<Option<BTreeMap<&'static str, usize>>> =
-    SpinLock::new_ranked(None, "PROC_TABLE", 35);
+static PROC_TABLE: SpinLock<Option<BTreeMap<&'static str, usize>>> = SpinLock::new_ranked(None, "PROC_TABLE", 35);
 static UNIMPL_PROCS: SpinLock<alloc::vec::Vec<String>> =
     SpinLock::new_ranked(alloc::vec::Vec::new(), "UNIMPL_PROCS", 35);
 
@@ -97,10 +94,7 @@ fn ensure_proc_table() {
             tex::register_tex_procs(&mut map);
             cmdbuf::register_cmdbuf_procs(&mut map);
 
-            let mut state_buf = [OvkProcEntry {
-                name: core::ptr::null(),
-                fn_ptr: null_mut(),
-            }; 128];
+            let mut state_buf = [OvkProcEntry { name: core::ptr::null(), fn_ptr: null_mut() }; 128];
             let n_state = unsafe { fill_state_procs(&mut state_buf) };
             for entry in state_buf.iter().take(n_state) {
                 if !entry.name.is_null() && !entry.fn_ptr.is_null() {
@@ -117,10 +111,7 @@ fn ensure_proc_table() {
 /// # Safety
 /// `dev` and `name` must follow the `nvnDeviceGetProcAddress` ABI (`name` is a valid NUL-terminated C string).
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn kanso_ouncevk_get_proc_address(
-    _device: *mut c_void,
-    name: *const c_char,
-) -> *mut c_void {
+pub unsafe extern "C" fn kanso_ouncevk_get_proc_address(_device: *mut c_void, name: *const c_char) -> *mut c_void {
     if name.is_null() {
         return null_mut();
     }
@@ -149,10 +140,7 @@ pub unsafe extern "C" fn kanso_ouncevk_get_proc_address(
             }
         };
         if added {
-            crate::shims::core::log_rust_locked(format_args!(
-                "[ouncevk] nvnGetProc fallback stub: {}",
-                ns
-            ));
+            crate::shims::core::log_rust_locked(format_args!("[ouncevk] nvnGetProc fallback stub: {}", ns));
         }
         kanso_shims_tls_exit(guard);
     }
@@ -174,11 +162,8 @@ pub unsafe extern "C" fn kanso_ouncevk_get_proc_address(
 pub unsafe extern "C" fn kanso_ouncevk_bootstrap_loader(name: *const c_char) -> *mut c_void {
     static LOGGED: AtomicBool = AtomicBool::new(false);
     if !LOGGED.swap(true, core::sync::atomic::Ordering::Relaxed) {
-        let s = if name.is_null() {
-            "<null>"
-        } else {
-            core::str::from_utf8(cstr_bytes(name, 128)).unwrap_or("<non-utf8>")
-        };
+        let s =
+            if name.is_null() { "<null>" } else { core::str::from_utf8(cstr_bytes(name, 128)).unwrap_or("<non-utf8>") };
         log_rust(format_args!("[ouncevk] nvnBootstrapLoader({})", s));
     }
     crate::ovk_vk::ovk_vk_ensure_nvn_device();
@@ -196,11 +181,7 @@ pub unsafe extern "C" fn kanso_ouncevk_bootstrap_loader(name: *const c_char) -> 
 /// Must be called from the NVN bootstrap loader before/with valid `NVNdevice` initialization.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn kanso_ouncevk_init(tid_hex: *const c_char) -> bool {
-    let tid_s = if tid_hex.is_null() {
-        ""
-    } else {
-        core::str::from_utf8(cstr_bytes(tid_hex, 24)).unwrap_or("")
-    };
+    let tid_s = if tid_hex.is_null() { "" } else { core::str::from_utf8(cstr_bytes(tid_hex, 24)).unwrap_or("") };
     let guard = kanso_shims_tls_enter();
     let ok = crate::ovk_vk::init::init(tid_s);
     kanso_shims_tls_exit(guard);
@@ -225,11 +206,7 @@ pub(crate) unsafe fn ovk_find_pool(key: *const c_void) -> *mut OuncePool {
     }
     let k = key as usize as u64;
     let mut tbl = NVN_TABLES.lock();
-    tbl.pools
-        .iter_mut()
-        .find(|p| p.in_use && p.key_obj == k)
-        .map(|p| &mut **p as *mut OuncePool)
-        .unwrap_or(null_mut())
+    tbl.pools.iter_mut().find(|p| p.in_use && p.key_obj == k).map(|p| &mut **p as *mut OuncePool).unwrap_or(null_mut())
 }
 
 pub(crate) unsafe fn ovk_find_texture(key: *const c_void) -> *mut OunceTexture {
@@ -255,17 +232,10 @@ pub(crate) unsafe fn ovk_find_texture(key: *const c_void) -> *mut OunceTexture {
 /// object the game finalized last is still found, as before).
 ///
 /// The caller holds `NVN_TABLES`.
-pub(crate) fn texture_record_at(
-    textures: &[alloc::boxed::Box<OunceTexture>],
-    k: u64,
-) -> Option<usize> {
+pub(crate) fn texture_record_at(textures: &[alloc::boxed::Box<OunceTexture>], k: u64) -> Option<usize> {
     TEXTURE_INDEX
         .find(textures, k, |t| t.in_use && !t.finalized && t.key_obj == k)
-        .or_else(|| {
-            textures
-                .iter()
-                .position(|t| t.in_use && t.finalized && t.key_obj == k)
-        })
+        .or_else(|| textures.iter().position(|t| t.in_use && t.finalized && t.key_obj == k))
 }
 
 pub(crate) unsafe fn ovk_find_window(key: *const c_void) -> *mut OunceWindow {
@@ -403,29 +373,12 @@ mod tests {
         for name in must_have {
             let mut z = alloc::vec::Vec::from(name.as_bytes());
             z.push(0);
-            let p = unsafe {
-                kanso_ouncevk_get_proc_address(
-                    null_mut(),
-                    CStr::from_bytes_with_nul(&z).unwrap().as_ptr(),
-                )
-            };
+            let p =
+                unsafe { kanso_ouncevk_get_proc_address(null_mut(), CStr::from_bytes_with_nul(&z).unwrap().as_ptr()) };
             assert!(!p.is_null(), "missing proc {}", name);
-            assert_ne!(
-                p as usize, shim_nvn_unimpl_zero as *const () as usize,
-                "stubbed proc {}",
-                name
-            );
-            assert_ne!(
-                p as usize, shim_nvn_unimpl_true as *const () as usize,
-                "stubbed proc {}",
-                name
-            );
-            assert_ne!(
-                Some(p as usize),
-                coverage::stub_address(name),
-                "proc {} gets a coverage stub",
-                name
-            );
+            assert_ne!(p as usize, shim_nvn_unimpl_zero as *const () as usize, "stubbed proc {}", name);
+            assert_ne!(p as usize, shim_nvn_unimpl_true as *const () as usize, "stubbed proc {}", name);
+            assert_ne!(Some(p as usize), coverage::stub_address(name), "proc {} gets a coverage stub", name);
         }
     }
 }

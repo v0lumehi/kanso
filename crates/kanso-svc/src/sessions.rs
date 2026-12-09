@@ -135,10 +135,7 @@ pub struct DomainObjectTable {
 impl DomainObjectTable {
     /// Creates a disabled domain table.
     pub const fn new() -> Self {
-        Self {
-            enabled: false,
-            objects: Vec::new(),
-        }
+        Self { enabled: false, objects: Vec::new() }
     }
 
     /// Returns whether this session has been converted to a domain.
@@ -252,11 +249,7 @@ impl SessionRegistry {
     pub fn new() -> Self {
         let mut slots = Vec::with_capacity(MAX_SESSIONS);
         slots.resize_with(MAX_SESSIONS, || None);
-        Self {
-            slots,
-            cursor: 0,
-            active_count: 0,
-        }
+        Self { slots, cursor: 0, active_count: 0 }
     }
 
     /// Clears all tracked sessions and resets the eviction cursor.
@@ -322,11 +315,7 @@ impl SessionRegistry {
         let name_str = core::str::from_utf8(&name_buf[..usize::from(name_len)]).unwrap_or("");
         let kind = ServiceKind::from_name(name_str);
 
-        if let Some(existing) = self
-            .slots
-            .iter()
-            .position(|s| s.as_ref().is_some_and(|meta| meta.handle == handle))
-        {
+        if let Some(existing) = self.slots.iter().position(|s| s.as_ref().is_some_and(|meta| meta.handle == handle)) {
             if let Some(meta) = &mut self.slots[existing] {
                 meta.name = name_buf;
                 meta.name_len = name_len;
@@ -344,10 +333,7 @@ impl SessionRegistry {
             for _ in 0..MAX_SESSIONS {
                 let idx = self.cursor % MAX_SESSIONS;
                 self.cursor = self.cursor.wrapping_add(1);
-                if self.slots[idx]
-                    .as_ref()
-                    .is_some_and(|meta| !meta.is_pinned())
-                {
+                if self.slots[idx].as_ref().is_some_and(|meta| !meta.is_pinned()) {
                     evicted = Some(idx);
                     break;
                 }
@@ -387,10 +373,7 @@ impl SessionRegistry {
         if handle == 0 {
             return None;
         }
-        self.slots
-            .iter()
-            .flatten()
-            .find(|meta| meta.handle == handle)
+        self.slots.iter().flatten().find(|meta| meta.handle == handle)
     }
 
     /// Looks up mutable metadata for `handle`.
@@ -398,10 +381,7 @@ impl SessionRegistry {
         if handle == 0 {
             return None;
         }
-        self.slots
-            .iter_mut()
-            .flatten()
-            .find(|meta| meta.handle == handle)
+        self.slots.iter_mut().flatten().find(|meta| meta.handle == handle)
     }
 
     /// Returns the registered name for `handle`, or `"?"` if unknown.
@@ -422,11 +402,7 @@ impl SessionRegistry {
     }
 
     /// Closes/removes `object_id` from `handle`'s domain table.
-    pub fn remove_domain_object(
-        &mut self,
-        handle: u32,
-        object_id: u32,
-    ) -> Result<(), SessionError> {
+    pub fn remove_domain_object(&mut self, handle: u32, object_id: u32) -> Result<(), SessionError> {
         let meta = self.get_mut(handle).ok_or(SessionError::SessionNotFound)?;
         meta.domain.remove(object_id)
     }
@@ -439,10 +415,7 @@ mod tests {
     #[test]
     fn registers_formats_and_forgets_sessions() {
         let mut reg = SessionRegistry::new();
-        assert_eq!(
-            reg.register(0, "sm:", None, None),
-            Err(SessionError::InvalidHandle)
-        );
+        assert_eq!(reg.register(0, "sm:", None, None), Err(SessionError::InvalidHandle));
         reg.register(0x10, "sm:", None, None).unwrap();
         reg.register(0x20, "fsp-srv", None, Some(25)).unwrap();
         reg.register(0x30, "~nA", Some("nifm:u"), None).unwrap();
@@ -482,20 +455,14 @@ mod tests {
         for i in 1..=(MAX_SESSIONS as u32) {
             reg.register(i, "fsp", None, None).unwrap();
         }
-        assert_eq!(
-            reg.register(9999, "nifm:u", None, None),
-            Err(SessionError::RegistryFull)
-        );
+        assert_eq!(reg.register(9999, "nifm:u", None, None), Err(SessionError::RegistryFull));
     }
 
     #[test]
     fn tracks_domain_objects_with_bounds() {
         let mut reg = SessionRegistry::new();
         reg.register(0x40, "appletOE", None, None).unwrap();
-        assert_eq!(
-            reg.add_domain_object(0x40, 2),
-            Err(SessionError::DomainDisabled)
-        );
+        assert_eq!(reg.add_domain_object(0x40, 2), Err(SessionError::DomainDisabled));
 
         reg.enable_domain(0x40, APPLET_ROOT_OBJ).unwrap();
         assert!(reg.get(0x40).unwrap().domain.contains(APPLET_ROOT_OBJ));
@@ -504,9 +471,6 @@ mod tests {
 
         reg.remove_domain_object(0x40, 0x200).unwrap();
         assert!(!reg.get(0x40).unwrap().domain.contains(0x200));
-        assert_eq!(
-            reg.remove_domain_object(0x40, 0x200),
-            Err(SessionError::ObjectNotFound)
-        );
+        assert_eq!(reg.remove_domain_object(0x40, 0x200), Err(SessionError::ObjectNotFound));
     }
 }

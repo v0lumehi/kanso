@@ -133,13 +133,8 @@ pub struct RuntimeProfile {
 
 impl GraphicsApi {
     /// Every API, in discriminant order.
-    pub const ALL: [GraphicsApi; 5] = [
-        GraphicsApi::Unknown,
-        GraphicsApi::Nvn,
-        GraphicsApi::Vulkan,
-        GraphicsApi::Switch2Native,
-        GraphicsApi::OpenGl,
-    ];
+    pub const ALL: [GraphicsApi; 5] =
+        [GraphicsApi::Unknown, GraphicsApi::Nvn, GraphicsApi::Vulkan, GraphicsApi::Switch2Native, GraphicsApi::OpenGl];
 
     /// The API of a raw discriminant (a value that crossed the C boundary); an unknown one is `Unknown`.
     pub const fn from_u8(v: u8) -> Self {

@@ -1,9 +1,9 @@
 mod common;
 
-use common::{MockFs, MockTransport, open_test_session};
+use common::{open_test_session, MockFs, MockTransport};
 use kanso_mtp::{
-    ALL_HANDLES, AppState, DatasetBuf, DatasetReader, FsError, MtpStatus, OBJ_ROOT, ObjectFormat,
-    ObjectInfo, Opcode, ResponseCode, STORAGE_ID, StepOutcome, TransportError,
+    AppState, DatasetBuf, DatasetReader, FsError, MtpStatus, ObjectFormat, ObjectInfo, Opcode, ResponseCode,
+    StepOutcome, TransportError, ALL_HANDLES, OBJ_ROOT, STORAGE_ID,
 };
 
 fn encode_truncated_object_info(format: u16, csize: u32, name: &str) -> Vec<u8> {
@@ -124,11 +124,8 @@ fn send_object_info_staging_retry_and_upload_lifecycle() {
 
     // 3. Truncated ObjectInfo (no trailing dates/keywords) + sanitized name + staging collision retry
     let upload_bytes = b"switch-homebrew-payload-0123456789";
-    let trunc_info = encode_truncated_object_info(
-        ObjectFormat::Undefined as u16,
-        upload_bytes.len() as u32,
-        "bad:name?.nsp ",
-    );
+    let trunc_info =
+        encode_truncated_object_info(ObjectFormat::Undefined as u16, upload_bytes.len() as u32, "bad:name?.nsp ");
     tp.push_cmd(Opcode::SendObjectInfo as u16, 4, &[STORAGE_ID, dumps_h]);
     tp.push_data(Opcode::SendObjectInfo as u16, 4, &trunc_info);
     assert_eq!(r.step(&mut fs, &mut tp), StepOutcome::Continue);

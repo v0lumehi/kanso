@@ -89,17 +89,7 @@ pub fn draw_top_bar(
                 String::from("0 games")
             };
             let cy = fonts.center_y_in(y, h, 18.0, FontWeight::Medium);
-            dl.text_box(
-                counter,
-                inset + hw + 14.0,
-                cy,
-                18.0,
-                0.0,
-                color::TEXT_SECONDARY,
-                160.0,
-                1,
-                TextAlign::Left,
-            );
+            dl.text_box(counter, inset + hw + 14.0, cy, 18.0, 0.0, color::TEXT_SECONDARY, 160.0, 1, TextAlign::Left);
         }
     }
 
@@ -114,11 +104,7 @@ pub fn draw_top_bar(
     let bat_rect = draw_battery_pill(dl, fonts, input, right_x, y, h);
 
     // 2. Left pill: View Toggle ([🏠 Home  L/R] / [◫ Cover Flow  L/R])
-    let mode_text = if mode == HomeMode::ConsoleHome {
-        "Cover Flow"
-    } else {
-        "Home"
-    };
+    let mode_text = if mode == HomeMode::ConsoleHome { "Cover Flow" } else { "Home" };
     let mode_tw = fonts.measure_line(mode_text, pill_text_size, 0.0, FontWeight::Medium);
     let lr_kw = fonts.measure_line("L/R", 13.0, 0.0, FontWeight::SemiBold) + 16.0;
     let mode_icon_w = if mode == HomeMode::CoverFlow { 20.0 } else { 22.0 };
@@ -152,19 +138,8 @@ pub fn draw_top_bar(
         1,
         TextAlign::Left,
     );
-    let lr_rect = Rect::new(
-        mode_rect.right() - 16.0 - lr_kw,
-        mode_rect.y + (h - 28.0) * 0.5,
-        lr_kw,
-        28.0,
-    );
-    dl.stroked_rect(
-        lr_rect,
-        14.0,
-        Color::rgba_u8(255, 255, 255, 22),
-        color::GLASS_BORDER,
-        1.0,
-    );
+    let lr_rect = Rect::new(mode_rect.right() - 16.0 - lr_kw, mode_rect.y + (h - 28.0) * 0.5, lr_kw, 28.0);
+    dl.stroked_rect(lr_rect, 14.0, Color::rgba_u8(255, 255, 255, 22), color::GLASS_BORDER, 1.0);
     let lr_ty = fonts.center_y_in(lr_rect.y, lr_rect.h, 13.0, FontWeight::SemiBold);
     dl.text_weighted(
         "L/R",
@@ -181,9 +156,7 @@ pub fn draw_top_bar(
 
     draw_usb_pill(dl, fonts, usb, mode_rect.x - pill_gap, y, h);
 
-    TopBarHits {
-        toggle_mode: mode_rect,
-    }
+    TopBarHits { toggle_mode: mode_rect }
 }
 
 pub fn draw_usb_pill(
@@ -194,10 +167,7 @@ pub fn draw_usb_pill(
     y: f32,
     h: f32,
 ) -> Option<Rect> {
-    if !matches!(
-        usb.state,
-        UsbMtpState::Connected | UsbMtpState::Session | UsbMtpState::Transferring
-    ) {
+    if !matches!(usb.state, UsbMtpState::Connected | UsbMtpState::Session | UsbMtpState::Transferring) {
         return None;
     }
 
@@ -206,16 +176,8 @@ pub fn draw_usb_pill(
     let transferring = usb.state == UsbMtpState::Transferring;
     let session_active = matches!(usb.state, UsbMtpState::Session | UsbMtpState::Transferring);
     let is_usb3 = usb.speed_mps >= 1024;
-    let dot_col = if transferring || is_usb3 {
-        color::ACCENT
-    } else {
-        color::STATUS_READY
-    };
-    let icon_col = if is_usb3 {
-        color::ACCENT
-    } else {
-        color::TEXT_PRIMARY
-    };
+    let dot_col = if transferring || is_usb3 { color::ACCENT } else { color::STATUS_READY };
+    let icon_col = if is_usb3 { color::ACCENT } else { color::TEXT_PRIMARY };
     let border_col = if transferring || is_usb3 {
         color::ACCENT.with_alpha(0.75)
     } else if session_active {
@@ -235,11 +197,7 @@ pub fn draw_usb_pill(
         } else {
             draw_usb_glyph(dl, ix, iy, icon_col);
         }
-        dl.rect(
-            Rect::new(usb_rect.right() - 15.0, usb_rect.y + 10.0, 7.0, 7.0),
-            3.5,
-            dot_col,
-        );
+        dl.rect(Rect::new(usb_rect.right() - 15.0, usb_rect.y + 10.0, 7.0, 7.0), 3.5, dot_col);
         return Some(usb_rect);
     }
 
@@ -300,11 +258,7 @@ pub fn draw_battery_pill(
     let pill_text_size = 20.0;
     let pill_fill = Color::rgba_u8(0x16, 0x16, 0x19, 0xD4);
     let pill_border = Color::rgba_u8(0xFF, 0xFF, 0xFF, 0x26);
-    let bat_label = if let Some(bat) = input.battery_percent {
-        format!("{bat}%")
-    } else {
-        String::from("--%")
-    };
+    let bat_label = if let Some(bat) = input.battery_percent { format!("{bat}%") } else { String::from("--%") };
     let bat_tw = fonts.measure_line(&bat_label, pill_text_size, 0.0, FontWeight::Medium);
     let bat_icon_w = 29.0;
     let bat_w = 20.0 + bat_icon_w + 12.0 + bat_tw + 22.0;
@@ -380,25 +334,14 @@ fn draw_usb3_bolt_glyph(dl: &mut DrawList, x: f32, y: f32, col: Color) {
         } else {
             x + 11.2 + (16.2 - 11.2) * ((t - 0.85) / 0.15)
         };
-        dl.rect(
-            Rect::new(lx, y + 3.0 + i as f32, (rx - lx).max(1.4), 1.25),
-            0.4,
-            col,
-        );
+        dl.rect(Rect::new(lx, y + 3.0 + i as f32, (rx - lx).max(1.4), 1.25), 0.4, col);
     }
     for i in 0..=8 {
         let t = i as f32 / 8.0;
-        let lx = if t < 0.12 {
-            x + 5.8 + (10.6 - 5.8) * (t / 0.12)
-        } else {
-            x + 10.6 + (8.6 - 10.6) * ((t - 0.12) / 0.88)
-        };
+        let lx =
+            if t < 0.12 { x + 5.8 + (10.6 - 5.8) * (t / 0.12) } else { x + 10.6 + (8.6 - 10.6) * ((t - 0.12) / 0.88) };
         let rx = x + 16.2 + (9.8 - 16.2) * t;
-        dl.rect(
-            Rect::new(lx, y + 11.0 + i as f32, (rx - lx).max(1.4), 1.25),
-            0.4,
-            col,
-        );
+        dl.rect(Rect::new(lx, y + 11.0 + i as f32, (rx - lx).max(1.4), 1.25), 0.4, col);
     }
 }
 
@@ -418,30 +361,12 @@ fn draw_home_glyph(dl: &mut DrawList, x: f32, y: f32, col: Color) {
     dl.rect(Rect::new(x + 14.8, y + 8.0, 2.0, 10.5), 1.0, col);
     dl.rect(Rect::new(x + 3.2, y + 16.5, 13.6, 2.0), 1.0, col);
     // Outlined doorway
-    dl.stroked_rect(
-        Rect::new(x + 7.4, y + 11.2, 5.2, 7.2),
-        1.2,
-        Color::rgba_u8(0, 0, 0, 0),
-        col,
-        1.5,
-    );
+    dl.stroked_rect(Rect::new(x + 7.4, y + 11.2, 5.2, 7.2), 1.2, Color::rgba_u8(0, 0, 0, 0), col, 1.5);
 }
 
 fn draw_coverflow_glyph(dl: &mut DrawList, x: f32, y: f32, col: Color) {
-    dl.stroked_rect(
-        Rect::new(x, y + 3.0, 5.0, 10.0),
-        1.2,
-        Color::rgba_u8(0, 0, 0, 0),
-        col.with_alpha(0.68),
-        1.6,
-    );
-    dl.stroked_rect(
-        Rect::new(x + 6.5, y + 1.0, 9.0, 14.0),
-        2.0,
-        Color::rgba_u8(0, 0, 0, 0),
-        col,
-        1.8,
-    );
+    dl.stroked_rect(Rect::new(x, y + 3.0, 5.0, 10.0), 1.2, Color::rgba_u8(0, 0, 0, 0), col.with_alpha(0.68), 1.6);
+    dl.stroked_rect(Rect::new(x + 6.5, y + 1.0, 9.0, 14.0), 2.0, Color::rgba_u8(0, 0, 0, 0), col, 1.8);
     dl.stroked_rect(
         Rect::new(x + 17.0, y + 3.0, 5.0, 10.0),
         1.2,
@@ -451,26 +376,9 @@ fn draw_coverflow_glyph(dl: &mut DrawList, x: f32, y: f32, col: Color) {
     );
 }
 
-fn draw_battery_glyph(
-    dl: &mut DrawList,
-    x: f32,
-    y: f32,
-    pct: Option<u8>,
-    charging: bool,
-    outline_col: Color,
-) {
-    dl.stroked_rect(
-        Rect::new(x, y, 25.5, 14.0),
-        3.5,
-        Color::rgba_u8(0, 0, 0, 0),
-        outline_col.with_alpha(0.88),
-        1.8,
-    );
-    dl.rect(
-        Rect::new(x + 26.5, y + 4.0, 2.5, 6.0),
-        1.2,
-        outline_col.with_alpha(0.75),
-    );
+fn draw_battery_glyph(dl: &mut DrawList, x: f32, y: f32, pct: Option<u8>, charging: bool, outline_col: Color) {
+    dl.stroked_rect(Rect::new(x, y, 25.5, 14.0), 3.5, Color::rgba_u8(0, 0, 0, 0), outline_col.with_alpha(0.88), 1.8);
+    dl.rect(Rect::new(x + 26.5, y + 4.0, 2.5, 6.0), 1.2, outline_col.with_alpha(0.75));
     if let Some(p) = pct {
         let level = p.min(100) as f32 / 100.0;
         let fill_w = (19.5 * level).max(2.5);
@@ -485,14 +393,7 @@ fn draw_battery_glyph(
     }
 }
 
-pub fn draw_status_chip(
-    dl: &mut DrawList,
-    fonts: &mut FontAtlas,
-    x: f32,
-    y: f32,
-    game: &GameEntry,
-    dot_only: bool,
-) {
+pub fn draw_status_chip(dl: &mut DrawList, fonts: &mut FontAtlas, x: f32, y: f32, game: &GameEntry, dot_only: bool) {
     let dot_col = match game.status {
         GameStatus::Ready => color::STATUS_READY,
         GameStatus::NeedsExtract => color::STATUS_WARNING,
@@ -500,13 +401,7 @@ pub fn draw_status_chip(
     };
 
     if dot_only {
-        dl.stroked_rect(
-            Rect::new(x, y, 24.0, 24.0),
-            12.0,
-            color::CHIP_DARK,
-            color::GLASS_BORDER,
-            1.0,
-        );
+        dl.stroked_rect(Rect::new(x, y, 24.0, 24.0), 12.0, color::CHIP_DARK, color::GLASS_BORDER, 1.0);
         dl.rect(Rect::new(x + 6.5, y + 6.5, 11.0, 11.0), 5.5, dot_col);
         return;
     }
@@ -518,7 +413,18 @@ pub fn draw_status_chip(
     dl.stroked_rect(Rect::new(x, y, w, h), radius::CHIP + 4.0, color::CHIP_DARK, color::GLASS_BORDER, 1.0);
     dl.rect(Rect::new(x + 11.0, y + 9.0, 10.0, 10.0), 5.0, dot_col);
     let ty = fonts.center_y_in(y, h, 14.0, FontWeight::SemiBold);
-    dl.text_weighted(label, x + 27.0, ty, 14.0, 0.2, FontWeight::SemiBold, color::TEXT_PRIMARY, tw + 8.0, 1, TextAlign::Left);
+    dl.text_weighted(
+        label,
+        x + 27.0,
+        ty,
+        14.0,
+        0.2,
+        FontWeight::SemiBold,
+        color::TEXT_PRIMARY,
+        tw + 8.0,
+        1,
+        TextAlign::Left,
+    );
 }
 
 pub fn draw_tag_pill(
@@ -533,16 +439,8 @@ pub fn draw_tag_pill(
     let w = tw + 22.0;
     let h = 28.0;
     let x = right_x - w;
-    let fill = if emphasized {
-        color::ACCENT.with_alpha(0.18)
-    } else {
-        color::CHIP_DARK
-    };
-    let border = if emphasized {
-        color::ACCENT.with_alpha(0.45)
-    } else {
-        color::GLASS_BORDER
-    };
+    let fill = if emphasized { color::ACCENT.with_alpha(0.18) } else { color::CHIP_DARK };
+    let border = if emphasized { color::ACCENT.with_alpha(0.45) } else { color::GLASS_BORDER };
     let text_col = if emphasized { color::ACCENT } else { color::TEXT_PRIMARY };
     dl.stroked_rect(Rect::new(x, y, w, h), radius::CHIP + 2.0, fill, border, 1.0);
     let ty = fonts.center_y_in(y, h, 14.0, FontWeight::SemiBold);
@@ -620,10 +518,32 @@ fn draw_single_hint(
     let key_ty = fonts.center_y_in(key_rect.y, key_rect.h, 14.0, FontWeight::SemiBold);
     if item.primary {
         dl.rect(key_rect, 14.0, color::ACCENT_ON.with_alpha(0.16));
-        dl.text_weighted(item.key, key_rect.x, key_ty, 14.0, 0.0, FontWeight::SemiBold, color::ACCENT_ON, key_w, 1, TextAlign::Center);
+        dl.text_weighted(
+            item.key,
+            key_rect.x,
+            key_ty,
+            14.0,
+            0.0,
+            FontWeight::SemiBold,
+            color::ACCENT_ON,
+            key_w,
+            1,
+            TextAlign::Center,
+        );
     } else {
         dl.stroked_rect(key_rect, 14.0, Color::rgba_u8(255, 255, 255, 20), color::GLASS_BORDER, 1.0);
-        dl.text_weighted(item.key, key_rect.x, key_ty, 14.0, 0.0, FontWeight::SemiBold, color::TEXT_PRIMARY, key_w, 1, TextAlign::Center);
+        dl.text_weighted(
+            item.key,
+            key_rect.x,
+            key_ty,
+            14.0,
+            0.0,
+            FontWeight::SemiBold,
+            color::TEXT_PRIMARY,
+            key_w,
+            1,
+            TextAlign::Center,
+        );
     }
 
     let text_col = if item.primary { color::ACCENT_ON } else { color::TEXT_PRIMARY.with_alpha(0.88) };
@@ -644,12 +564,7 @@ fn draw_single_hint(
     w
 }
 
-pub fn draw_stats_card(
-    dl: &mut DrawList,
-    fonts: &mut FontAtlas,
-    rect: Rect,
-    items: &[(&str, &str)],
-) {
+pub fn draw_stats_card(dl: &mut DrawList, fonts: &mut FontAtlas, rect: Rect, items: &[(&str, &str)]) {
     dl.stroked_rect(rect, radius::CONSOLE_CARD, color::SURFACE, color::SEPARATOR, 1.0);
     if items.is_empty() {
         return;
@@ -667,11 +582,7 @@ pub fn draw_stats_card(
     for (i, (label, val)) in items.iter().enumerate() {
         let cx = rect.x + col_w * i as f32 + space::L;
         if i > 0 {
-            dl.rect(
-                Rect::new(rect.x + col_w * i as f32, rect.y + 18.0, 1.0, rect.h - 36.0),
-                0.0,
-                color::SEPARATOR,
-            );
+            dl.rect(Rect::new(rect.x + col_w * i as f32, rect.y + 18.0, 1.0, rect.h - 36.0), 0.0, color::SEPARATOR);
         }
         dl.text_box(
             *label,
@@ -716,21 +627,8 @@ pub fn draw_grouped_row(
     focused: bool,
     destructive: bool,
 ) -> Rect {
-    let tone = if destructive {
-        RowTone::Destructive
-    } else {
-        RowTone::Normal
-    };
-    draw_grouped_row_with_tone(
-        dl,
-        fonts,
-        rect,
-        title,
-        subtitle,
-        trailing_value,
-        focused,
-        tone,
-    )
+    let tone = if destructive { RowTone::Destructive } else { RowTone::Normal };
+    draw_grouped_row_with_tone(dl, fonts, rect, title, subtitle, trailing_value, focused, tone)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -745,9 +643,7 @@ pub fn draw_grouped_row_with_tone(
     tone: RowTone,
 ) -> Rect {
     let fill = match tone {
-        RowTone::Destructive => {
-            color::STATUS_ERROR_FILL.with_alpha(if focused { 0.35 } else { 0.16 })
-        }
+        RowTone::Destructive => color::STATUS_ERROR_FILL.with_alpha(if focused { 0.35 } else { 0.16 }),
         RowTone::Inactive => {
             if focused {
                 color::SURFACE_RAISED.with_alpha(0.72)
@@ -793,17 +689,7 @@ pub fn draw_grouped_row_with_tone(
     let left_x = rect.x + space::L;
     if subtitle.is_empty() {
         let ty = fonts.center_y_in(rect.y, rect.h, console::BODY_SIZE, FontWeight::Medium);
-        dl.text_box(
-            title,
-            left_x,
-            ty,
-            console::BODY_SIZE,
-            0.0,
-            title_col,
-            rect.w - 280.0,
-            1,
-            TextAlign::Left,
-        );
+        dl.text_box(title, left_x, ty, console::BODY_SIZE, 0.0, title_col, rect.w - 280.0, 1, TextAlign::Left);
     } else {
         let (y1, y2) = fonts.pair_y_in(
             rect.y,
@@ -814,56 +700,16 @@ pub fn draw_grouped_row_with_tone(
             FontWeight::Medium,
             7.0,
         );
-        dl.text_box(
-            title,
-            left_x,
-            y1,
-            console::BODY_SIZE,
-            0.0,
-            title_col,
-            rect.w - 300.0,
-            1,
-            TextAlign::Left,
-        );
-        dl.text_box(
-            subtitle,
-            left_x,
-            y2,
-            console::CALLOUT_SIZE,
-            0.0,
-            subtitle_col,
-            rect.w - 300.0,
-            1,
-            TextAlign::Left,
-        );
+        dl.text_box(title, left_x, y1, console::BODY_SIZE, 0.0, title_col, rect.w - 300.0, 1, TextAlign::Left);
+        dl.text_box(subtitle, left_x, y2, console::CALLOUT_SIZE, 0.0, subtitle_col, rect.w - 300.0, 1, TextAlign::Left);
     }
 
     if let Some(val) = trailing_value {
         let val_ty = fonts.center_y_in(rect.y, rect.h, console::BODY_SIZE, FontWeight::Medium);
-        dl.text_box(
-            val,
-            rect.right() - 280.0,
-            val_ty,
-            console::BODY_SIZE,
-            0.0,
-            val_col,
-            256.0,
-            1,
-            TextAlign::Right,
-        );
+        dl.text_box(val, rect.right() - 280.0, val_ty, console::BODY_SIZE, 0.0, val_col, 256.0, 1, TextAlign::Right);
     } else {
         let chev_ty = fonts.center_y_in(rect.y, rect.h, 22.0, FontWeight::Medium);
-        dl.text_box(
-            ">",
-            rect.right() - 46.0,
-            chev_ty,
-            22.0,
-            0.0,
-            subtitle_col,
-            24.0,
-            1,
-            TextAlign::Right,
-        );
+        dl.text_box(">", rect.right() - 46.0, chev_ty, 22.0, 0.0, subtitle_col, 24.0, 1, TextAlign::Right);
     }
     rect
 }
@@ -981,13 +827,7 @@ pub fn draw_modal_dialog_ex(
             dl.rect(box_rect, 6.0, color::ACCENT);
             draw_check_glyph(dl, box_rect.x + 5.0, box_rect.y + 7.0, color::ACCENT_ON);
         } else {
-            dl.stroked_rect(
-                box_rect,
-                6.0,
-                Color::rgba_u8(0, 0, 0, 0),
-                color::GLASS_BORDER,
-                1.8,
-            );
+            dl.stroked_rect(box_rect, 6.0, Color::rgba_u8(0, 0, 0, 0), color::GLASS_BORDER, 1.8);
         }
         let lbl_ty = fonts.center_y_in(chk_rect.y, chk_rect.h, 18.0, FontWeight::Medium);
         dl.text_weighted(
@@ -1057,17 +897,15 @@ pub fn draw_modal_dialog_ex(
             }
         } else {
             let border = if is_focused {
-                if destructive { color::STATUS_ERROR } else { color::ACCENT }
+                if destructive {
+                    color::STATUS_ERROR
+                } else {
+                    color::ACCENT
+                }
             } else {
                 color::GLASS_BORDER
             };
-            dl.stroked_rect(
-                br,
-                btn_h * 0.5,
-                fill,
-                border,
-                if is_focused { console::FOCUS_RING } else { 1.0 },
-            );
+            dl.stroked_rect(br, btn_h * 0.5, fill, border, if is_focused { console::FOCUS_RING } else { 1.0 });
         }
         let ty = fonts.center_y_in(br.y, br.h, console::BODY_SIZE, FontWeight::SemiBold);
         dl.text_weighted(
@@ -1086,11 +924,7 @@ pub fn draw_modal_dialog_ex(
         bx += bw + space::M;
     }
 
-    ModalHits {
-        card,
-        checkbox: chk_hit,
-        buttons: hits,
-    }
+    ModalHits { card, checkbox: chk_hit, buttons: hits }
 }
 
 fn draw_check_glyph(dl: &mut DrawList, x: f32, y: f32, col: Color) {
@@ -1173,11 +1007,7 @@ pub fn draw_progress_modal(
 
     let track = Rect::new(card.x + pad, cy, inner_w, bar_h);
     dl.stroked_rect(track, bar_h * 0.5, color::SURFACE_RAISED, color::SEPARATOR, 1.0);
-    let frac = if bytes_total > 0 {
-        (bytes_done as f32 / bytes_total as f32).clamp(0.0, 1.0)
-    } else {
-        0.0
-    };
+    let frac = if bytes_total > 0 { (bytes_done as f32 / bytes_total as f32).clamp(0.0, 1.0) } else { 0.0 };
     if frac > 0.005 {
         let fill_w = (inner_w * frac).max(bar_h);
         dl.rect(Rect::new(track.x, track.y, fill_w, bar_h), bar_h * 0.5, color::ACCENT);
@@ -1204,13 +1034,7 @@ pub fn draw_progress_modal(
 
     let btn_w = 180.0;
     let br = Rect::new(card.x + (card.w - btn_w) * 0.5, card.bottom() - pad - btn_h, btn_w, btn_h);
-    dl.stroked_rect(
-        br,
-        btn_h * 0.5,
-        color::SURFACE_RAISED,
-        color::ACCENT,
-        console::FOCUS_RING,
-    );
+    dl.stroked_rect(br, btn_h * 0.5, color::SURFACE_RAISED, color::ACCENT, console::FOCUS_RING);
     let label = if cancelling { "Stopping..." } else { "Cancel" };
     let ty = fonts.center_y_in(br.y, br.h, console::BODY_SIZE, FontWeight::SemiBold);
     dl.text_weighted(
@@ -1226,11 +1050,7 @@ pub fn draw_progress_modal(
         TextAlign::Center,
     );
 
-    ModalHits {
-        card,
-        checkbox: None,
-        buttons: alloc::vec![br],
-    }
+    ModalHits { card, checkbox: None, buttons: alloc::vec![br] }
 }
 
 pub fn draw_toast(dl: &mut DrawList, fonts: &mut FontAtlas, msg: &str) {
@@ -1242,7 +1062,17 @@ pub fn draw_toast(dl: &mut DrawList, fonts: &mut FontAtlas, msg: &str) {
     let rect = Rect::new((dl.width - w) * 0.5, 108.0, w, h);
     dl.stroked_rect(rect, 24.0, color::SURFACE_RAISED, color::ACCENT.with_alpha(0.6), 1.5);
     let ty = fonts.center_y_in(rect.y, rect.h, console::CALLOUT_SIZE, FontWeight::Medium);
-    dl.text_box(msg, rect.x + 16.0, ty, console::CALLOUT_SIZE, 0.0, color::TEXT_PRIMARY, w - 32.0, 1, TextAlign::Center);
+    dl.text_box(
+        msg,
+        rect.x + 16.0,
+        ty,
+        console::CALLOUT_SIZE,
+        0.0,
+        color::TEXT_PRIMARY,
+        w - 32.0,
+        1,
+        TextAlign::Center,
+    );
 }
 
 /// The screen the menu leaves on the display while a game or an app starts. `console_mark` is the console of
@@ -1279,13 +1109,7 @@ pub fn draw_launch_screen(
     if let Some(tex) = texture {
         dl.image_flat(tex, card_rect, rad, 1.0, 1.0, 0.0);
     }
-    dl.stroked_rect(
-        card_rect,
-        rad,
-        Color::rgba_u8(0, 0, 0, 0),
-        color::ACCENT.with_alpha(0.32),
-        2.0,
-    );
+    dl.stroked_rect(card_rect, rad, Color::rgba_u8(0, 0, 0, 0), color::ACCENT.with_alpha(0.32), 2.0);
 
     let title_y = card_rect.bottom() + 34.0;
     let text_w = (w * 0.75).min(1100.0);
@@ -1322,11 +1146,7 @@ pub fn draw_launch_screen(
     let track_h = 5.0;
     let track_x = (w - track_w) * 0.5;
     let track_y = sub_y + 38.0;
-    dl.rect(
-        Rect::new(track_x, track_y, track_w, track_h),
-        track_h * 0.5,
-        Color::rgba_u8(0xFF, 0xFF, 0xFF, 0x24),
-    );
+    dl.rect(Rect::new(track_x, track_y, track_w, track_h), track_h * 0.5, Color::rgba_u8(0xFF, 0xFF, 0xFF, 0x24));
 
     let mut cycle = if elapsed > 0.0 { elapsed * 1.45 } else { 0.0 };
     while cycle >= 2.0 {
@@ -1336,11 +1156,7 @@ pub fn draw_launch_screen(
     let eased = t * t * (3.0 - 2.0 * t);
     let bar_w = 84.0;
     let bar_x = track_x + (track_w - bar_w) * eased;
-    dl.rect(
-        Rect::new(bar_x, track_y, bar_w, track_h),
-        track_h * 0.5,
-        color::ACCENT,
-    );
+    dl.rect(Rect::new(bar_x, track_y, bar_w, track_h), track_h * 0.5, color::ACCENT);
 
     // At the lower right, in the row where the cover flow shows it: the logo stays in its place when a game
     // starts.
@@ -1381,18 +1197,7 @@ pub fn draw_console_mark(
         _ => &[],
     };
     let mut draw = |text: alloc::string::String, col: Color| {
-        dl.text_weighted(
-            text,
-            right_x - mark_w,
-            y,
-            size,
-            0.0,
-            FontWeight::Medium,
-            col,
-            mark_w,
-            1,
-            TextAlign::Right,
-        );
+        dl.text_weighted(text, right_x - mark_w, y, size, 0.0, FontWeight::Medium, col, mark_w, 1, TextAlign::Right);
     };
     if layers.is_empty() {
         draw(alloc::string::String::from(mark), tone);
@@ -1403,12 +1208,7 @@ pub fn draw_console_mark(
     }
 }
 
-pub fn draw_startup_screen(
-    dl: &mut DrawList,
-    _fonts: &mut FontAtlas,
-    status: &str,
-    progress: f32,
-) {
+pub fn draw_startup_screen(dl: &mut DrawList, _fonts: &mut FontAtlas, status: &str, progress: f32) {
     let w = dl.width;
     let h = dl.height;
 
@@ -1433,17 +1233,9 @@ pub fn draw_startup_screen(
     let track_h = 5.0;
     let track_x = (w - track_w) * 0.5;
     let track_y = wordmark_y + 84.0;
-    dl.rect(
-        Rect::new(track_x, track_y, track_w, track_h),
-        track_h * 0.5,
-        Color::rgba_u8(0xFF, 0xFF, 0xFF, 0x22),
-    );
+    dl.rect(Rect::new(track_x, track_y, track_w, track_h), track_h * 0.5, Color::rgba_u8(0xFF, 0xFF, 0xFF, 0x22));
     let fill_w = (track_w * progress.clamp(0.04, 1.0)).max(track_h);
-    dl.rect(
-        Rect::new(track_x, track_y, fill_w, track_h),
-        track_h * 0.5,
-        color::ACCENT,
-    );
+    dl.rect(Rect::new(track_x, track_y, fill_w, track_h), track_h * 0.5, color::ACCENT);
 
     dl.text_weighted(
         status,
@@ -1459,11 +1251,7 @@ pub fn draw_startup_screen(
     );
 }
 
-pub fn draw_usb_hud(
-    dl: &mut DrawList,
-    _fonts: &mut FontAtlas,
-    usb: &UsbMtpStatus,
-) {
+pub fn draw_usb_hud(dl: &mut DrawList, _fonts: &mut FontAtlas, usb: &UsbMtpStatus) {
     if usb.state != UsbMtpState::Transferring {
         return;
     }
@@ -1479,13 +1267,7 @@ pub fn draw_usb_hud(
     let card_x = w - space::GUTTER - card_w;
     let card_y = h - 76.0 - card_h - 14.0;
     let card_rect = Rect::new(card_x, card_y, card_w, card_h);
-    dl.stroked_rect(
-        card_rect,
-        radius::CARD,
-        Color::rgba_u8(0x14, 0x14, 0x18, 0xEC),
-        color::GLASS_BORDER,
-        1.2,
-    );
+    dl.stroked_rect(card_rect, radius::CARD, Color::rgba_u8(0x14, 0x14, 0x18, 0xEC), color::GLASS_BORDER, 1.2);
 
     let dir_txt = match usb.dir {
         UsbMtpDir::ToSwitch => "Copying to Switch",
@@ -1524,11 +1306,7 @@ pub fn draw_usb_hud(
         );
     }
 
-    let file_label = if usb.name.is_empty() {
-        "Transferring file..."
-    } else {
-        usb.name.as_str()
-    };
+    let file_label = if usb.name.is_empty() { "Transferring file..." } else { usb.name.as_str() };
     dl.text_weighted(
         file_label,
         card_x + 18.0,

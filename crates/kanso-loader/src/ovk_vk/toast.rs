@@ -6,8 +6,8 @@ use core::ffi::{c_char, c_void};
 use core::ptr::{null, null_mut};
 
 use kanso_vk::toast::{
-    rasterize_hud, rasterize_toast, HudState, ToastQueue, HUD_H, HUD_W, LOG_COLS, LOG_H, LOG_LINES,
-    LOG_W, TOAST_H, TOAST_W,
+    rasterize_hud, rasterize_toast, HudState, ToastQueue, HUD_H, HUD_W, LOG_COLS, LOG_H, LOG_LINES, LOG_W, TOAST_H,
+    TOAST_W,
 };
 
 use crate::ovk_nvn::OVK_VK;
@@ -16,24 +16,21 @@ use crate::prof::SpinLock;
 use crate::shims::core::{kanso_shims_tls_enter, kanso_shims_tls_exit};
 use crate::shims::fs::cstr_bytes;
 use crate::vk_ffi::{
-    vkAllocateMemory, vkBindBufferMemory, vkBindImageMemory, vkCmdBlitImage,
-    vkCmdCopyBufferToImage, vkCmdPipelineBarrier, vkCreateBuffer, vkCreateImage, vkDestroyBuffer,
-    vkDestroyImage, vkFreeMemory, vkGetBufferMemoryRequirements, vkGetImageMemoryRequirements,
-    vkMapMemory, vkUnmapMemory, VkBuffer, VkBufferCreateInfo, VkBufferImageCopy, VkCommandBuffer,
-    VkDeviceMemory, VkExtent3D, VkImage, VkImageBlit, VkImageCreateInfo, VkImageLayout,
-    VkImageMemoryBarrier, VkImageSubresourceLayers, VkImageSubresourceRange, VkMemoryAllocateInfo,
-    VkMemoryRequirements, VkOffset3D, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
-    VK_ACCESS_TRANSFER_READ_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
-    VK_FILTER_LINEAR, VK_FORMAT_R8G8B8A8_UNORM, VK_IMAGE_ASPECT_COLOR_BIT,
-    VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-    VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_TILING_LINEAR,
-    VK_IMAGE_TILING_OPTIMAL, VK_IMAGE_TYPE_2D, VK_IMAGE_USAGE_TRANSFER_DST_BIT,
-    VK_IMAGE_USAGE_TRANSFER_SRC_BIT, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,
-    VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT, VK_NULL_HANDLE,
-    VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
-    VK_QUEUE_FAMILY_IGNORED, VK_SAMPLE_COUNT_1_BIT, VK_SHARING_MODE_EXCLUSIVE,
-    VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
-    VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER, VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, VK_SUCCESS,
+    vkAllocateMemory, vkBindBufferMemory, vkBindImageMemory, vkCmdBlitImage, vkCmdCopyBufferToImage,
+    vkCmdPipelineBarrier, vkCreateBuffer, vkCreateImage, vkDestroyBuffer, vkDestroyImage, vkFreeMemory,
+    vkGetBufferMemoryRequirements, vkGetImageMemoryRequirements, vkMapMemory, vkUnmapMemory, VkBuffer,
+    VkBufferCreateInfo, VkBufferImageCopy, VkCommandBuffer, VkDeviceMemory, VkExtent3D, VkImage, VkImageBlit,
+    VkImageCreateInfo, VkImageLayout, VkImageMemoryBarrier, VkImageSubresourceLayers, VkImageSubresourceRange,
+    VkMemoryAllocateInfo, VkMemoryRequirements, VkOffset3D, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+    VK_ACCESS_TRANSFER_READ_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, VK_FILTER_LINEAR,
+    VK_FORMAT_R8G8B8A8_UNORM, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
+    VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_UNDEFINED,
+    VK_IMAGE_TILING_LINEAR, VK_IMAGE_TILING_OPTIMAL, VK_IMAGE_TYPE_2D, VK_IMAGE_USAGE_TRANSFER_DST_BIT,
+    VK_IMAGE_USAGE_TRANSFER_SRC_BIT, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+    VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT, VK_NULL_HANDLE, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+    VK_PIPELINE_STAGE_TRANSFER_BIT, VK_QUEUE_FAMILY_IGNORED, VK_SAMPLE_COUNT_1_BIT, VK_SHARING_MODE_EXCLUSIVE,
+    VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
+    VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, VK_SUCCESS,
 };
 
 struct OvkOverlaySurf {
@@ -77,13 +74,7 @@ pub(crate) struct StaticLogRing {
 
 impl StaticLogRing {
     pub(crate) const fn new() -> Self {
-        Self {
-            lines: [[0u8; LOG_COLS]; LOG_LINES],
-            lens: [0u8; LOG_LINES],
-            head: 0,
-            count: 0,
-            dirty: false,
-        }
+        Self { lines: [[0u8; LOG_COLS]; LOG_LINES], lens: [0u8; LOG_LINES], head: 0, count: 0, dirty: false }
     }
 
     pub(crate) fn push_bytes(&mut self, line: &[u8]) {
@@ -134,8 +125,7 @@ impl StaticLogRing {
     }
 }
 
-static LOG_RING: SpinLock<StaticLogRing> =
-    SpinLock::new_ranked(StaticLogRing::new(), "LOG_RING", 40);
+static LOG_RING: SpinLock<StaticLogRing> = SpinLock::new_ranked(StaticLogRing::new(), "LOG_RING", 40);
 
 struct ToastSys {
     toast_q: ToastQueue,
@@ -220,11 +210,7 @@ unsafe fn ensure_surf_locked(surf: &mut OvkOverlaySurf, w: u32, h: u32) -> bool 
         flags: 0,
         imageType: VK_IMAGE_TYPE_2D,
         format: VK_FORMAT_R8G8B8A8_UNORM,
-        extent: VkExtent3D {
-            width: w,
-            height: h,
-            depth: 1,
-        },
+        extent: VkExtent3D { width: w, height: h, depth: 1 },
         mipLevels: 1,
         arrayLayers: 1,
         samples: VK_SAMPLE_COUNT_1_BIT,
@@ -278,10 +264,8 @@ unsafe fn ensure_surf_locked(surf: &mut OvkOverlaySurf, w: u32, h: u32) -> bool 
     }
     let mut breq = VkMemoryRequirements::default();
     vkGetBufferMemoryRequirements(dev, sbuf, &mut breq);
-    let mt_buf = find_mem_type(
-        breq.memoryTypeBits,
-        VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
-    );
+    let mt_buf =
+        find_mem_type(breq.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
     if mt_buf < 0 {
         vkDestroyBuffer(dev, sbuf, null());
         vkDestroyImage(dev, img, null());
@@ -407,20 +391,9 @@ unsafe fn upload_and_blit_surf(
                 layerCount: 1,
             },
             imageOffset: VkOffset3D { x: 0, y: 0, z: 0 },
-            imageExtent: VkExtent3D {
-                width: surf.w,
-                height: surf.h,
-                depth: 1,
-            },
+            imageExtent: VkExtent3D { width: surf.w, height: surf.h, depth: 1 },
         };
-        vkCmdCopyBufferToImage(
-            cmd,
-            surf.stage_buf,
-            surf.img,
-            VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-            1,
-            &region,
-        );
+        vkCmdCopyBufferToImage(cmd, surf.stage_buf, surf.img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
         bar.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
         bar.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
         bar.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
@@ -451,32 +424,14 @@ unsafe fn upload_and_blit_surf(
             baseArrayLayer: 0,
             layerCount: 1,
         },
-        srcOffsets: [
-            VkOffset3D { x: 0, y: 0, z: 0 },
-            VkOffset3D {
-                x: surf.w as i32,
-                y: surf.h as i32,
-                z: 1,
-            },
-        ],
+        srcOffsets: [VkOffset3D { x: 0, y: 0, z: 0 }, VkOffset3D { x: surf.w as i32, y: surf.h as i32, z: 1 }],
         dstSubresource: VkImageSubresourceLayers {
             aspectMask: VK_IMAGE_ASPECT_COLOR_BIT,
             mipLevel: 0,
             baseArrayLayer: 0,
             layerCount: 1,
         },
-        dstOffsets: [
-            VkOffset3D {
-                x: dst_x,
-                y: dst_y,
-                z: 0,
-            },
-            VkOffset3D {
-                x: dst_x + dst_w,
-                y: dst_y + dst_h,
-                z: 1,
-            },
-        ],
+        dstOffsets: [VkOffset3D { x: dst_x, y: dst_y, z: 0 }, VkOffset3D { x: dst_x + dst_w, y: dst_y + dst_h, z: 1 }],
     };
     vkCmdBlitImage(
         cmd,
@@ -490,12 +445,7 @@ unsafe fn upload_and_blit_surf(
     );
 }
 
-fn rasterize_static_log_ring(
-    fb: &mut [u32],
-    lines: &[[u8; LOG_COLS]; LOG_LINES],
-    lens: &[u8; LOG_LINES],
-    cnt: usize,
-) {
+fn rasterize_static_log_ring(fb: &mut [u32], lines: &[[u8; LOG_COLS]; LOG_LINES], lens: &[u8; LOG_LINES], cnt: usize) {
     let w = LOG_W as i32;
     let h = LOG_H as i32;
     kanso_vk::toast::draw_card_frame(fb, w, h, kanso_vk::toast::rgba_u32(56, 189, 248, 255), 4);
@@ -563,33 +513,17 @@ pub(crate) unsafe fn render_overlays_before_present(
             need_dst_barrier = true;
         }
 
-        let scale = if swap_w >= 1920 {
-            1.0f32
-        } else {
-            (swap_w as f32 / 1920.0).max(0.5)
-        };
+        let scale = if swap_w >= 1920 { 1.0f32 } else { (swap_w as f32 / 1920.0).max(0.5) };
 
         if let Some(msg) = toast_msg {
             if ensure_surf_locked(&mut sys.toast_surf, TOAST_W as u32, TOAST_H as u32) {
                 if toast_upload {
-                    let fb = core::slice::from_raw_parts_mut(
-                        sys.toast_surf.stage_ptr,
-                        TOAST_W * TOAST_H,
-                    );
+                    let fb = core::slice::from_raw_parts_mut(sys.toast_surf.stage_ptr, TOAST_W * TOAST_H);
                     rasterize_toast(fb, &msg);
                 }
                 let dw = ((TOAST_W as f32) * scale) as i32;
                 let dh = ((TOAST_H as f32) * scale) as i32;
-                upload_and_blit_surf(
-                    cmd,
-                    &mut sys.toast_surf,
-                    swap_img,
-                    24,
-                    24,
-                    dw,
-                    dh,
-                    toast_upload,
-                );
+                upload_and_blit_surf(cmd, &mut sys.toast_surf, swap_img, 24, 24, dw, dh, toast_upload);
             }
         }
 
@@ -628,13 +562,7 @@ pub(crate) unsafe fn render_overlays_before_present(
             upload_and_blit_surf(cmd, &mut sys.log_surf, swap_img, 16, dy, dw, dh, up);
         }
     });
-    let _ = (
-        need_dst_barrier,
-        VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
-        VK_IMAGE_TILING_LINEAR,
-        vec![0u8; 0],
-        Vec::<u8>::new(),
-    );
+    let _ = (need_dst_barrier, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, VK_IMAGE_TILING_LINEAR, vec![0u8; 0], Vec::<u8>::new());
 }
 
 pub(crate) unsafe fn toast_shutdown() {

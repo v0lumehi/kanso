@@ -78,18 +78,12 @@ mod tests {
 
     #[test]
     fn state_procs_are_all_in_the_list() {
-        let mut buf = [OvkProcEntry {
-            name: core::ptr::null(),
-            fn_ptr: core::ptr::null_mut(),
-        }; 128];
+        let mut buf = [OvkProcEntry { name: core::ptr::null(), fn_ptr: core::ptr::null_mut() }; 128];
         let n = unsafe { fill_state_procs(&mut buf) };
         assert!(n > 0);
         for e in &buf[..n] {
             let s = unsafe { CStr::from_ptr(e.name) }.to_str().unwrap_or("");
-            assert!(
-                index_of(s).is_some(),
-                "state proc {s} is not in the NVN list"
-            );
+            assert!(index_of(s).is_some(), "state proc {s} is not in the NVN list");
         }
     }
 }

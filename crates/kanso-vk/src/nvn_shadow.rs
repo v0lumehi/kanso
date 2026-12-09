@@ -451,11 +451,7 @@ pub enum ResolvedCpuRange {
 
 /// Resolves a guest GPU address into a host CPU address & available byte count:
 /// 1) active physical pools, 2) virtual pool mapping fallback, 3) direct guest range (`0x100_0000..0x80_0000_0000`).
-pub fn resolve_cpu_ptr_range<F>(
-    gpu_addr: u64,
-    pools: &[PoolCpuRange],
-    vmap_lookup: F,
-) -> Option<ResolvedCpuRange>
+pub fn resolve_cpu_ptr_range<F>(gpu_addr: u64, pools: &[PoolCpuRange], vmap_lookup: F) -> Option<ResolvedCpuRange>
 where
     F: FnOnce(u64) -> Option<(u64, usize)>,
 {
@@ -481,11 +477,7 @@ where
         }
     }
     if (0x0100_0000..0x80_0000_0000).contains(&gpu_addr) {
-        return Some(ResolvedCpuRange::DirectGuest {
-            cpu_addr: gpu_addr,
-            avail: 0x10_0000,
-        });
+        return Some(ResolvedCpuRange::DirectGuest { cpu_addr: gpu_addr, avail: 0x10_0000 });
     }
     None
 }
-

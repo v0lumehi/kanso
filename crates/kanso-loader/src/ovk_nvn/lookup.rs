@@ -35,10 +35,7 @@ impl Default for KeyIndex {
 
 impl KeyIndex {
     pub const fn new() -> Self {
-        Self {
-            keys: [const { AtomicU64::new(0) }; SLOTS],
-            at: [const { AtomicU32::new(0) }; SLOTS],
-        }
+        Self { keys: [const { AtomicU64::new(0) }; SLOTS], at: [const { AtomicU32::new(0) }; SLOTS] }
     }
 
     /// The two places of `key`.
@@ -75,8 +72,7 @@ impl KeyIndex {
                 let old_key = self.keys[first].load(Ordering::Relaxed);
                 if old_key != key && old_key != 0 {
                     self.keys[second].store(old_key, Ordering::Relaxed);
-                    self.at[second]
-                        .store(self.at[first].load(Ordering::Relaxed), Ordering::Relaxed);
+                    self.at[second].store(self.at[first].load(Ordering::Relaxed), Ordering::Relaxed);
                 }
                 self.at[first].store(at as u32, Ordering::Relaxed);
                 self.keys[first].store(key, Ordering::Relaxed);
@@ -169,16 +165,10 @@ mod tests {
     fn more_objects_than_places_still_give_the_answer_of_the_search() {
         let ix = new_index();
         // Addresses as a game's heap gives them: 0x130 bytes apart.
-        let table: Vec<Obj> = (0..3 * SLOTS as u64)
-            .map(|k| obj(0x21_0000_0000 + k * 0x130))
-            .collect();
+        let table: Vec<Obj> = (0..3 * SLOTS as u64).map(|k| obj(0x21_0000_0000 + k * 0x130)).collect();
         for round in 0..2 {
             for o in table.iter().step_by(7) {
-                assert_eq!(
-                    find(&ix, &table, o.key),
-                    scan(&table, o.key),
-                    "round {round}"
-                );
+                assert_eq!(find(&ix, &table, o.key), scan(&table, o.key), "round {round}");
             }
         }
         assert_eq!(find(&ix, &table, 0x21_0000_0001), None);
@@ -189,31 +179,18 @@ mod tests {
     fn the_objects_of_a_frame_stay_remembered_next_to_each_other() {
         let ix = new_index();
         // 2000 programs, the count the lookup was written for.
-        let table: Vec<Obj> = (0..2000u64)
-            .map(|k| obj(0x21_4000_0000 + k * 0x1a8))
-            .collect();
+        let table: Vec<Obj> = (0..2000u64).map(|k| obj(0x21_4000_0000 + k * 0x1a8)).collect();
         for o in &table {
             find(&ix, &table, o.key);
         }
-        let searched = table
-            .iter()
-            .filter(|o| looked_at(&ix, &table, o.key) > 2)
-            .count();
-        assert!(
-            searched * 50 <= table.len(),
-            "{searched} of {} keys were searched again",
-            table.len()
-        );
+        let searched = table.iter().filter(|o| looked_at(&ix, &table, o.key) > 2).count();
+        assert!(searched * 50 <= table.len(), "{searched} of {} keys were searched again", table.len());
     }
 
     /// `count` keys that share one pair of places.
     fn keys_of_one_pair(count: usize) -> Vec<u64> {
         let pair = KeyIndex::places(0x21_0000_0000).0;
-        (0..)
-            .map(|k| 0x21_0000_0000 + k * 0x10)
-            .filter(|&key| KeyIndex::places(key).0 == pair)
-            .take(count)
-            .collect()
+        (0..).map(|k| 0x21_0000_0000 + k * 0x10).filter(|&key| KeyIndex::places(key).0 == pair).take(count).collect()
     }
 
     #[test]

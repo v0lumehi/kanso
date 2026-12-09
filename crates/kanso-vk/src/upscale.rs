@@ -14,11 +14,7 @@ pub enum UpscaleMode {
 }
 
 /// Selects the active swapchain upscaler pipeline mode (`ovk_vk_upscale.c:382-394`).
-pub fn pass_select_upscaler(
-    cfg: &RuntimeConfig,
-    tensor_ready: bool,
-    fp16_enabled: bool,
-) -> UpscaleMode {
+pub fn pass_select_upscaler(cfg: &RuntimeConfig, tensor_ready: bool, fp16_enabled: bool) -> UpscaleMode {
     if cfg.custom_upscaler != CustomUpscaler::Auto {
         return match cfg.custom_upscaler {
             CustomUpscaler::Bilinear => UpscaleMode::Off,
@@ -148,11 +144,7 @@ pub fn upscale_select_mode(
 
 /// Computes FSR1 RCAS sharpness attenuation constant (`ovk_vk_upscale.c:449-450`).
 pub fn rcas_attenuation(cfg: &RuntimeConfig) -> f32 {
-    let sh_in = if cfg.gfx_preset == GraphicsPreset::Custom {
-        cfg.custom_fsr_sharp
-    } else {
-        0.25
-    };
+    let sh_in = if cfg.gfx_preset == GraphicsPreset::Custom { cfg.custom_fsr_sharp } else { 0.25 };
     if sh_in >= 0.4 {
         core::f32::consts::FRAC_1_SQRT_2
     } else if sh_in >= 0.2 {
@@ -198,11 +190,7 @@ pub fn calc_tex_extent(
 ) -> TexExtentOutput {
     let w = if t.width > 0 { t.width as u32 } else { 1 };
     let h = if t.height > 0 { t.height as u32 } else { 1 };
-    let unscaled = TexExtentOutput {
-        width: w,
-        height: h,
-        scaled: false,
-    };
+    let unscaled = TexExtentOutput { width: w, height: h, scaled: false };
 
     if t.pin_native
         || t.is_linear
@@ -216,16 +204,8 @@ pub fn calc_tex_extent(
         return unscaled;
     }
 
-    let is_rt = t.is_window_tex
-        || t.is_depth
-        || t.is_stencil
-        || (t.pool_flags & 0x01) != 0
-        || (t.flags & 0x04) != 0;
-    if !is_rt
-        || matches!(
-            cfg.gfx_preset,
-            GraphicsPreset::Performance | GraphicsPreset::PixelArt | GraphicsPreset::Off
-        )
+    let is_rt = t.is_window_tex || t.is_depth || t.is_stencil || (t.pool_flags & 0x01) != 0 || (t.flags & 0x04) != 0;
+    if !is_rt || matches!(cfg.gfx_preset, GraphicsPreset::Performance | GraphicsPreset::PixelArt | GraphicsPreset::Off)
     {
         return unscaled;
     }
@@ -234,12 +214,13 @@ pub fn calc_tex_extent(
     let s = if cfg.gfx_preset == GraphicsPreset::Custom && cfg.custom_render_scale > 0.0 {
         cfg.custom_render_scale
     } else if cfg.gfx_preset == GraphicsPreset::Custom
-        && matches!(
-            cfg.custom_upscaler,
-            CustomUpscaler::Tensor3D | CustomUpscaler::Tensor2D
-        )
+        && matches!(cfg.custom_upscaler, CustomUpscaler::Tensor3D | CustomUpscaler::Tensor2D)
     {
-        if uhd && h <= 760 { 1.5 } else { 1.0 }
+        if uhd && h <= 760 {
+            1.5
+        } else {
+            1.0
+        }
     } else if cfg.gfx_preset == GraphicsPreset::Quality {
         if uhd {
             if h <= 760 {
@@ -255,7 +236,11 @@ pub fn calc_tex_extent(
             1.0
         }
     } else if cfg.gfx_preset == GraphicsPreset::Auto && (tensor_ready || coop_mat_enabled) {
-        if uhd && h <= 760 { 1.5 } else { 1.0 }
+        if uhd && h <= 760 {
+            1.5
+        } else {
+            1.0
+        }
     } else if uhd {
         if h <= 760 {
             2.0
@@ -285,11 +270,7 @@ pub fn calc_tex_extent(
         sh = 2160;
     }
     if sw > w || sh > h {
-        TexExtentOutput {
-            width: sw,
-            height: sh,
-            scaled: true,
-        }
+        TexExtentOutput { width: sw, height: sh, scaled: true }
     } else {
         unscaled
     }

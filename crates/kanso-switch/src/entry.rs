@@ -4,9 +4,8 @@ use kanso_core::app::KansoApp;
 use kanso_gl::renderer::GlRenderer;
 
 use crate::ffi::{
-    appletMainLoop, arm_get_system_tick, arm_ticks_to_ns, hidInitializeTouchScreen,
-    padConfigureInput, pad_initialize_default, psmExit, psmInitialize, r_succeeded, PadState,
-    HID_NPAD_STYLE_SET_NPAD_STANDARD,
+    appletMainLoop, arm_get_system_tick, arm_ticks_to_ns, hidInitializeTouchScreen, padConfigureInput,
+    pad_initialize_default, psmExit, psmInitialize, r_succeeded, PadState, HID_NPAD_STYLE_SET_NPAD_STANDARD,
 };
 use crate::fs::SwitchFs;
 use crate::gl::{build_gles_api, EglState};
@@ -65,14 +64,7 @@ pub extern "C" fn main(_argc: i32, _argv: *const *const u8) -> i32 {
         prev_tick = now_tick;
         let dt = clamp_frame_dt(ns);
 
-        let frame_input = poll_frame_input(
-            &mut input_state,
-            &mut pad,
-            dt,
-            egl.cur_w,
-            egl.cur_h,
-            has_psm,
-        );
+        let frame_input = poll_frame_input(&mut input_state, &mut pad, dt, egl.cur_w, egl.cur_h, has_psm);
 
         app.update(&frame_input, &fs, &sys);
         if let Some(total) = app.pending_texture_reset.take() {
@@ -86,13 +78,7 @@ pub extern "C" fn main(_argc: i32, _argv: *const *const u8) -> i32 {
             let texs = renderer.sync_textures(&app.cover_images);
             app.apply_synced_textures(texs);
         }
-        renderer.render(
-            &app.draw_list,
-            &mut app.fonts,
-            egl.cur_w as i32,
-            egl.cur_h as i32,
-            0,
-        );
+        renderer.render(&app.draw_list, &mut app.fonts, egl.cur_w as i32, egl.cur_h as i32, 0);
 
         if !sys::should_exit() {
             autolaunch.poll(dt);

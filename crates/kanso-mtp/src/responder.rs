@@ -3,20 +3,17 @@
 use crate::dataset::DatasetBuf;
 use crate::objdb::ObjectDb;
 use crate::ops_session::{
-    op_close_session, op_get_device_info, op_get_device_prop_desc, op_get_device_prop_value,
-    op_get_num_objects, op_get_object_handles, op_get_object_info, op_get_object_prop_desc,
-    op_get_object_prop_list, op_get_object_prop_value, op_get_object_props_supported,
-    op_get_object_references, op_get_storage_ids, op_get_storage_info, op_open_session,
-    op_set_device_prop_value, op_set_object_prop_value, op_set_object_references,
+    op_close_session, op_get_device_info, op_get_device_prop_desc, op_get_device_prop_value, op_get_num_objects,
+    op_get_object_handles, op_get_object_info, op_get_object_prop_desc, op_get_object_prop_list,
+    op_get_object_prop_value, op_get_object_props_supported, op_get_object_references, op_get_storage_ids,
+    op_get_storage_info, op_open_session, op_set_device_prop_value, op_set_object_prop_value, op_set_object_references,
 };
 use crate::ops_upload::{op_send_object, op_send_object_info, op_write_unsupported};
 use crate::ops_xfer::{
-    op_copy_object, op_delete_object, op_get_object, op_get_partial_object,
-    op_get_partial_object64, op_move_object,
+    op_copy_object, op_delete_object, op_get_object, op_get_partial_object, op_get_partial_object64, op_move_object,
 };
 use crate::packet::{
-    CMD_BUF_SZ, CONTAINER_HEADER_SIZE, CommandRequest, Opcode, ResponseCode, ResponseContainer,
-    XFER_TIMEOUT_MS,
+    CommandRequest, Opcode, ResponseCode, ResponseContainer, CMD_BUF_SZ, CONTAINER_HEADER_SIZE, XFER_TIMEOUT_MS,
 };
 use crate::status::{AppState, MtpStatus};
 use crate::stream::drain_data;
@@ -237,28 +234,15 @@ impl<'a> MtpResponder<'a> {
     ) -> Result<(), TransportError> {
         let Some(op) = Opcode::from_u16(rq.code).filter(|&op| is_dispatched_op(op)) else {
             if Opcode::has_data_out(rq.code) {
-                drain_data(
-                    tp,
-                    self.status,
-                    &mut self.state.buf0,
-                    &mut self.state.buf1,
-                )?;
+                drain_data(tp, self.status, &mut self.state.buf0, &mut self.state.buf1)?;
             }
             rs.code = ResponseCode::OperationNotSupported as u16;
             return Ok(());
         };
 
-        if !self.state.session_open
-            && op != Opcode::GetDeviceInfo
-            && op != Opcode::OpenSession
-        {
+        if !self.state.session_open && op != Opcode::GetDeviceInfo && op != Opcode::OpenSession {
             if Opcode::has_data_out(rq.code) {
-                drain_data(
-                    tp,
-                    self.status,
-                    &mut self.state.buf0,
-                    &mut self.state.buf1,
-                )?;
+                drain_data(tp, self.status, &mut self.state.buf0, &mut self.state.buf1)?;
             }
             rs.code = ResponseCode::SessionNotOpen as u16;
             return Ok(());
@@ -277,27 +261,17 @@ impl<'a> MtpResponder<'a> {
             Opcode::GetObjectInfo => op_get_object_info(state, status, fs, tp, rq, rs),
             Opcode::GetObject => op_get_object(state, status, fs, tp, rq, rs),
             Opcode::GetPartialObject => op_get_partial_object(state, status, fs, tp, rq, rs),
-            Opcode::AndroidGetPartialObject64 => {
-                op_get_partial_object64(state, status, fs, tp, rq, rs)
-            }
+            Opcode::AndroidGetPartialObject64 => op_get_partial_object64(state, status, fs, tp, rq, rs),
             Opcode::DeleteObject => op_delete_object(state, status, fs, tp, rq, rs),
             Opcode::SendObjectInfo => op_send_object_info(state, status, fs, tp, rq, rs),
             Opcode::SendObject => op_send_object(state, status, fs, tp, rs),
             Opcode::MoveObject => op_move_object(state, status, fs, rq, rs),
             Opcode::CopyObject => op_copy_object(state, status, fs, tp, rq, rs),
-            Opcode::GetObjectPropsSupported => {
-                op_get_object_props_supported(state, status, tp, rq, rs)
-            }
+            Opcode::GetObjectPropsSupported => op_get_object_props_supported(state, status, tp, rq, rs),
             Opcode::GetObjectPropDesc => op_get_object_prop_desc(state, status, tp, rq, rs),
-            Opcode::GetObjectPropValue => {
-                op_get_object_prop_value(state, status, fs, tp, rq, rs)
-            }
-            Opcode::SetObjectPropValue => {
-                op_set_object_prop_value(state, status, fs, tp, rq, rs)
-            }
-            Opcode::GetObjectPropList => {
-                op_get_object_prop_list(state, status, fs, tp, rq, rs)
-            }
+            Opcode::GetObjectPropValue => op_get_object_prop_value(state, status, fs, tp, rq, rs),
+            Opcode::SetObjectPropValue => op_set_object_prop_value(state, status, fs, tp, rq, rs),
+            Opcode::GetObjectPropList => op_get_object_prop_list(state, status, fs, tp, rq, rs),
             Opcode::GetObjectReferences => op_get_object_references(state, status, tp, rq, rs),
             Opcode::SetObjectReferences => op_set_object_references(state, status, tp, rs),
             Opcode::GetDevicePropDesc => op_get_device_prop_desc(state, status, tp, rq, rs),
@@ -308,14 +282,8 @@ impl<'a> MtpResponder<'a> {
         }
     }
 
-    fn send_response<T: MtpTransport>(
-        &mut self,
-        tp: &mut T,
-        rs: &ResponseContainer,
-    ) -> Result<(), TransportError> {
-        let len = rs
-            .encode(&mut self.state.resp_buf)
-            .map_err(|_| TransportError::Io(0))?;
+    fn send_response<T: MtpTransport>(&mut self, tp: &mut T, rs: &ResponseContainer) -> Result<(), TransportError> {
+        let len = rs.encode(&mut self.state.resp_buf).map_err(|_| TransportError::Io(0))?;
         tp.write(&self.state.resp_buf[..len], XFER_TIMEOUT_MS)?;
         Ok(())
     }

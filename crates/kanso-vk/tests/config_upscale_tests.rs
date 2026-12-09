@@ -1,11 +1,11 @@
 use kanso_vk::config::{
-    compute_window_dims, effective_present_interval, fnv1a64, parse_caps_line, parse_runtime_line,
-    parse_settings_line, title_file_paths, operation_mode_for_game, parse_runtime_text, CapsInfo, CustomUpscaler, GraphicsPreset, OutputRes, PackConfig,
-    RuntimeConfig, SettingsConfig, WindowDims,
+    compute_window_dims, effective_present_interval, fnv1a64, operation_mode_for_game, parse_caps_line,
+    parse_runtime_line, parse_runtime_text, parse_settings_line, title_file_paths, CapsInfo, CustomUpscaler,
+    GraphicsPreset, OutputRes, PackConfig, RuntimeConfig, SettingsConfig, WindowDims,
 };
 use kanso_vk::upscale::{
-    calc_tex_extent, pass_select_upscaler, rcas_attenuation, upscale_select_mode, TexExtentInput,
-    TexExtentOutput, UpscaleMode,
+    calc_tex_extent, pass_select_upscaler, rcas_attenuation, upscale_select_mode, TexExtentInput, TexExtentOutput,
+    UpscaleMode,
 };
 
 #[test]
@@ -35,12 +35,7 @@ fn config_parsing_window_dims_and_present_interval() {
 
     assert_eq!(
         compute_window_dims(&cfg),
-        WindowDims {
-            handheld_w: 1920,
-            handheld_h: 1080,
-            docked_w: 1920,
-            docked_h: 1080,
-        }
+        WindowDims { handheld_w: 1920, handheld_h: 1080, docked_w: 1920, docked_h: 1080 }
     );
 
     let mut caps = CapsInfo::default();
@@ -74,26 +69,14 @@ fn upscaler_selection_and_rcas_attenuation() {
     let mut cfg = RuntimeConfig::default();
     assert_eq!(pass_select_upscaler(&cfg, true, true), UpscaleMode::Tensor3D);
     assert_eq!(pass_select_upscaler(&cfg, false, true), UpscaleMode::Fsr1);
-    assert_eq!(
-        pass_select_upscaler(&cfg, false, false),
-        UpscaleMode::PixelSharp
-    );
+    assert_eq!(pass_select_upscaler(&cfg, false, false), UpscaleMode::PixelSharp);
 
-    assert_eq!(
-        upscale_select_mode(&cfg, true, true, true, 1280, 720, 3840, 2160),
-        UpscaleMode::Tensor3D
-    );
+    assert_eq!(upscale_select_mode(&cfg, true, true, true, 1280, 720, 3840, 2160), UpscaleMode::Tensor3D);
     // Equal or downscale guard forces Off.
-    assert_eq!(
-        upscale_select_mode(&cfg, true, true, true, 3840, 2160, 3840, 2160),
-        UpscaleMode::Off
-    );
+    assert_eq!(upscale_select_mode(&cfg, true, true, true, 3840, 2160, 3840, 2160), UpscaleMode::Off);
     // Quality preset bypasses swapchain upscaler.
     cfg.gfx_preset = GraphicsPreset::Quality;
-    assert_eq!(
-        upscale_select_mode(&cfg, true, true, true, 1280, 720, 3840, 2160),
-        UpscaleMode::Off
-    );
+    assert_eq!(upscale_select_mode(&cfg, true, true, true, 1280, 720, 3840, 2160), UpscaleMode::Off);
 
     cfg.gfx_preset = GraphicsPreset::Custom;
     cfg.custom_fsr_sharp = 0.5;
@@ -118,30 +101,18 @@ fn calc_tex_extent_guards_and_scaling() {
     // UHD + Auto without tensor -> 2.0x (2560x1440)
     assert_eq!(
         calc_tex_extent(&base, &cfg, 2160, false, false),
-        TexExtentOutput {
-            width: 2560,
-            height: 1440,
-            scaled: true
-        }
+        TexExtentOutput { width: 2560, height: 1440, scaled: true }
     );
     // UHD + Auto with tensor -> 1.5x (1920x1080)
     assert_eq!(
         calc_tex_extent(&base, &cfg, 2160, true, false),
-        TexExtentOutput {
-            width: 1920,
-            height: 1080,
-            scaled: true
-        }
+        TexExtentOutput { width: 1920, height: 1080, scaled: true }
     );
     // Quality UHD at 720p -> 3.0x (3840x2160)
     cfg.gfx_preset = GraphicsPreset::Quality;
     assert_eq!(
         calc_tex_extent(&base, &cfg, 2160, false, false),
-        TexExtentOutput {
-            width: 3840,
-            height: 2160,
-            scaled: true
-        }
+        TexExtentOutput { width: 3840, height: 2160, scaled: true }
     );
 
     // Pin native / linear / compressed / non-RT / <640x360 stay unscaled.
@@ -151,14 +122,8 @@ fn calc_tex_extent_guards_and_scaling() {
     let mut lin = base;
     lin.is_linear = true;
     assert!(!calc_tex_extent(&lin, &cfg, 2160, false, false).scaled);
-    let mut non_rt = TexExtentInput {
-        width: 1280,
-        height: 720,
-        target: 1,
-        levels: 1,
-        layers: 1,
-        ..TexExtentInput::default()
-    };
+    let mut non_rt =
+        TexExtentInput { width: 1280, height: 720, target: 1, levels: 1, layers: 1, ..TexExtentInput::default() };
     assert!(!calc_tex_extent(&non_rt, &cfg, 2160, false, false).scaled);
     non_rt.is_depth = true;
     assert!(calc_tex_extent(&non_rt, &cfg, 2160, false, false).scaled);

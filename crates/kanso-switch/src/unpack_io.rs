@@ -8,19 +8,14 @@ mod imp {
     use alloc::vec::Vec;
     use core::ffi::{c_char, c_int, c_void, CStr};
 
-    use kanso_unpack::{
-        DirEntry, OpenMode, UnpackError, UnpackFile, UnpackFs, ZstdCodec, ZstdDStream,
-    };
+    use kanso_unpack::{DirEntry, OpenMode, UnpackError, UnpackFile, UnpackFs, ZstdCodec, ZstdDStream};
 
     use crate::ffi::{
-        close, errno, fstat, fsync, lseek, open, read, stat, unlink, write, CStat, ZstdInBuffer,
-        ZstdOutBuffer, ZSTD_createDStream, ZSTD_decompress, ZSTD_decompressStream,
-        ZSTD_freeDStream, ZSTD_getErrorName, ZSTD_initDStream, ZSTD_isError, ENOENT, O_CREAT,
-        O_RDONLY, O_RDWR, O_TRUNC, O_WRONLY, SEEK_CUR, SEEK_END, SEEK_SET,
+        close, errno, fstat, fsync, lseek, open, read, stat, unlink, write, CStat, ZSTD_createDStream, ZSTD_decompress,
+        ZSTD_decompressStream, ZSTD_freeDStream, ZSTD_getErrorName, ZSTD_initDStream, ZSTD_isError, ZstdInBuffer,
+        ZstdOutBuffer, ENOENT, O_CREAT, O_RDONLY, O_RDWR, O_TRUNC, O_WRONLY, SEEK_CUR, SEEK_END, SEEK_SET,
     };
-    use crate::fs::{
-        sd_create_dir_all, sd_exists, sd_read_dir, sd_remove_dir_all, to_cstr, to_sd_path,
-    };
+    use crate::fs::{sd_create_dir_all, sd_exists, sd_read_dir, sd_remove_dir_all, to_cstr, to_sd_path};
 
     pub struct SwitchUnpackFile {
         fd: c_int,
@@ -95,18 +90,12 @@ mod imp {
                 }
                 let cur = lseek(self.fd, 0, SEEK_CUR);
                 if cur < 0 {
-                    return Err(UnpackError::Io(format!(
-                        "lseek(SEEK_CUR) failed (errno={})",
-                        errno()
-                    )));
+                    return Err(UnpackError::Io(format!("lseek(SEEK_CUR) failed (errno={})", errno())));
                 }
                 let end = lseek(self.fd, 0, SEEK_END);
                 let _ = lseek(self.fd, cur, SEEK_SET);
                 if end < 0 {
-                    return Err(UnpackError::Io(format!(
-                        "lseek(SEEK_END) failed (errno={})",
-                        errno()
-                    )));
+                    return Err(UnpackError::Io(format!("lseek(SEEK_END) failed (errno={})", errno())));
                 }
                 Ok(end as u64)
             }
@@ -136,10 +125,7 @@ mod imp {
             let fd = unsafe { open(sd.as_ptr() as *const c_char, flags, 0o666u32) };
             if fd < 0 {
                 let err = unsafe { errno() };
-                Err(UnpackError::Io(format!(
-                    "Failed to open {}: errno={err}",
-                    to_sd_path(path)
-                )))
+                Err(UnpackError::Io(format!("Failed to open {}: errno={err}", to_sd_path(path))))
             } else {
                 Ok(SwitchUnpackFile { fd })
             }
@@ -155,10 +141,7 @@ mod imp {
             if sd_create_dir_all(path) {
                 Ok(())
             } else {
-                Err(UnpackError::Io(format!(
-                    "Failed to create directory {}",
-                    to_sd_path(path)
-                )))
+                Err(UnpackError::Io(format!("Failed to create directory {}", to_sd_path(path))))
             }
         }
 
@@ -168,11 +151,7 @@ mod imp {
             if rc == 0 || unsafe { errno() } == ENOENT {
                 Ok(())
             } else {
-                Err(UnpackError::Io(format!(
-                    "unlink {} failed (errno={})",
-                    to_sd_path(path),
-                    unsafe { errno() }
-                )))
+                Err(UnpackError::Io(format!("unlink {} failed (errno={})", to_sd_path(path), unsafe { errno() })))
             }
         }
 
@@ -184,11 +163,7 @@ mod imp {
         fn read_dir(&self, path: &str) -> Result<Vec<DirEntry>, UnpackError> {
             let entries = sd_read_dir(path)
                 .into_iter()
-                .map(|e| DirEntry {
-                    name: e.name,
-                    is_dir: e.is_dir,
-                    size: e.size,
-                })
+                .map(|e| DirEntry { name: e.name, is_dir: e.is_dir, size: e.size })
                 .collect();
             Ok(entries)
         }
@@ -239,16 +214,9 @@ mod imp {
             if self.ptr.is_null() {
                 return Err(UnpackError::Zstd(String::from("Null ZSTD_DStream")));
             }
-            let mut in_buf = ZstdInBuffer {
-                src: input.as_ptr() as *const c_void,
-                size: input.len(),
-                pos: *in_pos,
-            };
-            let mut out_buf = ZstdOutBuffer {
-                dst: output.as_mut_ptr() as *mut c_void,
-                size: output.len(),
-                pos: *out_pos,
-            };
+            let mut in_buf = ZstdInBuffer { src: input.as_ptr() as *const c_void, size: input.len(), pos: *in_pos };
+            let mut out_buf =
+                ZstdOutBuffer { dst: output.as_mut_ptr() as *mut c_void, size: output.len(), pos: *out_pos };
             let rc = unsafe { ZSTD_decompressStream(self.ptr, &mut out_buf, &mut in_buf) };
             *in_pos = in_buf.pos;
             *out_pos = out_buf.pos;
@@ -266,12 +234,7 @@ mod imp {
 
         fn decompress_into(&self, src: &[u8], dst: &mut [u8]) -> Result<usize, UnpackError> {
             let rc = unsafe {
-                ZSTD_decompress(
-                    dst.as_mut_ptr() as *mut c_void,
-                    dst.len(),
-                    src.as_ptr() as *const c_void,
-                    src.len(),
-                )
+                ZSTD_decompress(dst.as_mut_ptr() as *mut c_void, dst.len(), src.as_ptr() as *const c_void, src.len())
             };
             if unsafe { ZSTD_isError(rc) } != 0 {
                 return Err(UnpackError::Zstd(unsafe { zstd_error_str(rc) }));
@@ -282,9 +245,7 @@ mod imp {
         fn create_dstream(&self) -> Result<Self::Stream, UnpackError> {
             let ptr = unsafe { ZSTD_createDStream() };
             if ptr.is_null() {
-                return Err(UnpackError::Zstd(String::from(
-                    "ZSTD_createDStream returned null",
-                )));
+                return Err(UnpackError::Zstd(String::from("ZSTD_createDStream returned null")));
             }
             let rc = unsafe { ZSTD_initDStream(ptr) };
             if unsafe { ZSTD_isError(rc) } != 0 {

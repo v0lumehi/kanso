@@ -6,9 +6,9 @@ use std::hint::black_box;
 use std::time::Instant;
 
 use kanso_nvdrv::engine::FrameStore;
-use kanso_nvdrv::video::DecodedFrame;
 use kanso_nvdrv::vic::config::fmt;
 use kanso_nvdrv::vic::Vic;
+use kanso_nvdrv::video::DecodedFrame;
 use vic_common::*;
 
 const CFG: u64 = 0x1000;
@@ -94,12 +94,7 @@ fn bench_nv12_1080_to_1088_pitch() {
     let mut c = Cfg::new();
     c.out(fmt::Y8_V8U8_N420, 1920, 1088, 0, 0);
     c.slot(fmt::Y8_V8U8_N420, 1920, 1088, 1920, 1, 1, 1920, 1088);
-    run_bench(
-        "nv12_1080_to_1088_pitch",
-        &c.0,
-        [OUT_Y, OUT_UV, 0],
-        OUT_Y as usize..(OUT_UV as usize + 2048 * 544),
-    );
+    run_bench("nv12_1080_to_1088_pitch", &c.0, [OUT_Y, OUT_UV, 0], OUT_Y as usize..(OUT_UV as usize + 2048 * 544));
 }
 
 #[test]
@@ -108,12 +103,7 @@ fn bench_nv12_1080_to_1080_pitch() {
     let mut c = Cfg::new();
     c.out(fmt::Y8_V8U8_N420, 1920, 1080, 0, 0);
     c.slot(fmt::Y8_V8U8_N420, 1920, 1080, 1920, 1, 1, 1920, 1080);
-    run_bench(
-        "nv12_1080_to_1080_pitch",
-        &c.0,
-        [OUT_Y, OUT_UV, 0],
-        OUT_Y as usize..(OUT_UV as usize + 2048 * 540),
-    );
+    run_bench("nv12_1080_to_1080_pitch", &c.0, [OUT_Y, OUT_UV, 0], OUT_Y as usize..(OUT_UV as usize + 2048 * 540));
 }
 
 #[test]
@@ -138,10 +128,5 @@ fn bench_rgba_1080_to_1088_bl_matrix() {
     put(&mut c.0, m, 168, 20, mask20(0));
     put(&mut c.0, m, 232, 20, mask20(-284_000));
     put(&mut c.0, m, 127, 1, 1);
-    run_bench(
-        "rgba_1080_to_1088_bl_matrix",
-        &c.0,
-        [OUT_Y, 0, 0],
-        OUT_Y as usize..(OUT_Y as usize + 1920 * 4 * 1088),
-    );
+    run_bench("rgba_1080_to_1088_bl_matrix", &c.0, [OUT_Y, 0, 0], OUT_Y as usize..(OUT_Y as usize + 1920 * 4 * 1088));
 }

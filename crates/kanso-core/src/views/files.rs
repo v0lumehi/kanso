@@ -6,14 +6,11 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use crate::draw::{DrawCmd, DrawList, Rect, TextAlign, TextureId};
-use crate::file_browser::{
-    display_path, format_size, is_protected, join_path, parent_path, FileBrowser, FilesDialog,
-};
+use crate::file_browser::{display_path, format_size, is_protected, join_path, parent_path, FileBrowser, FilesDialog};
 use crate::font::FontAtlas;
 use crate::tokens::{color, console, space};
 use crate::views::common::{
-    draw_grouped_row_with_tone, draw_hint_bar, draw_modal_dialog, draw_stats_card, HintItem,
-    ModalHits, RowTone,
+    draw_grouped_row_with_tone, draw_hint_bar, draw_modal_dialog, draw_stats_card, HintItem, ModalHits, RowTone,
 };
 
 pub struct FilesHits {
@@ -100,14 +97,20 @@ pub fn draw_files_page(
         dl,
         fonts,
         Rect::new(gutter, 290.0, card_w, 88.0),
-        &[
-            ("Folders", folders_str.as_str()),
-            ("Files", files_str.as_str()),
-            ("Item", pos_str.as_str()),
-        ],
+        &[("Folders", folders_str.as_str()), ("Files", files_str.as_str()), ("Item", pos_str.as_str())],
     );
 
-    dl.text_box("Location", gutter, 402.0, console::FOOTNOTE_SIZE, 0.0, color::TEXT_SECONDARY, card_w, 1, TextAlign::Left);
+    dl.text_box(
+        "Location",
+        gutter,
+        402.0,
+        console::FOOTNOTE_SIZE,
+        0.0,
+        color::TEXT_SECONDARY,
+        card_w,
+        1,
+        TextAlign::Left,
+    );
     dl.text_box(
         display_path(&browser.dir),
         gutter,
@@ -121,17 +124,7 @@ pub fn draw_files_page(
     );
     if let Some(st) = &browser.status {
         let col = if st.is_error { color::STATUS_ERROR } else { color::STATUS_READY };
-        dl.text_box(
-            st.text.as_str(),
-            gutter,
-            496.0,
-            console::CALLOUT_SIZE,
-            0.0,
-            col,
-            card_w,
-            4,
-            TextAlign::Left,
-        );
+        dl.text_box(st.text.as_str(), gutter, 496.0, console::CALLOUT_SIZE, 0.0, col, card_w, 4, TextAlign::Left);
     }
 
     // Right column list
@@ -157,11 +150,7 @@ pub fn draw_files_page(
         let max_list_h = (hint_y - 20.0 - cy).max(row_h);
         let max_vis = (((max_list_h + row_gap) / step) as usize).max(1);
         let total = browser.entries.len();
-        let start = if total <= max_vis {
-            0
-        } else {
-            browser.focused.saturating_sub(max_vis / 2).min(total - max_vis)
-        };
+        let start = if total <= max_vis { 0 } else { browser.focused.saturating_sub(max_vis / 2).min(total - max_vis) };
         let end = (start + max_vis).min(total);
         for idx in start..end {
             let Some(e) = browser.entries.get(idx) else {
@@ -254,10 +243,7 @@ fn draw_files_dialog(dl: &mut DrawList, fonts: &mut FontAtlas, browser: &FileBro
             let body = if stopping {
                 format!("Stopping... {} item(s) removed.", job.report.removed)
             } else {
-                format!(
-                    "{} item(s) removed so far. Do not turn off the console.",
-                    job.report.removed
-                )
+                format!("{} item(s) removed so far. Do not turn off the console.", job.report.removed)
             };
             let sub = display_path(&job.target.path);
             Some(draw_modal_dialog(

@@ -223,48 +223,25 @@ pub const HANDHELD_SCREEN_H: u32 = 1080;
 pub fn compute_window_dims(cfg: &RuntimeConfig) -> WindowDims {
     if cfg.gfx_preset == GraphicsPreset::Custom {
         if cfg.custom_output_res == OutputRes::P1080 {
-            return WindowDims {
-                handheld_w: 1920,
-                handheld_h: 1080,
-                docked_w: 1920,
-                docked_h: 1080,
-            };
+            return WindowDims { handheld_w: 1920, handheld_h: 1080, docked_w: 1920, docked_h: 1080 };
         }
         if cfg.custom_output_res == OutputRes::P720 {
-            return WindowDims {
-                handheld_w: 1280,
-                handheld_h: 720,
-                docked_w: 1280,
-                docked_h: 720,
-            };
+            return WindowDims { handheld_w: 1280, handheld_h: 720, docked_w: 1280, docked_h: 720 };
         }
     }
-    let sc = if cfg.pack.resolution_scale > 0.0 {
-        cfg.pack.resolution_scale
-    } else {
-        1.0
-    };
+    let sc = if cfg.pack.resolution_scale > 0.0 { cfg.pack.resolution_scale } else { 1.0 };
     // The console's own screen shows a window that is smaller than the screen in its top left corner; it
     // does not scale it. The window thus has the size of the screen, also for a title without a shader pack
     // (scale 1). The game's picture keeps its own size and is scaled to the window when a frame is shown.
     let (hh_w, hh_h) = (HANDHELD_SCREEN_W, HANDHELD_SCREEN_H);
     let dk_w = ((cfg.pack.docked_width as f32 * sc + 0.5) as u32).min(3840);
     let dk_h = ((cfg.pack.docked_height as f32 * sc + 0.5) as u32).min(2160);
-    WindowDims {
-        handheld_w: hh_w,
-        handheld_h: hh_h,
-        docked_w: dk_w,
-        docked_h: dk_h,
-    }
+    WindowDims { handheld_w: hh_w, handheld_h: hh_h, docked_w: dk_w, docked_h: dk_h }
 }
 
 /// Updates observed game interval / stock FPS and resolves effective present interval
 /// (`ovk_nvn_device.c:116-125`).
-pub fn effective_present_interval(
-    caps: &mut CapsInfo,
-    pack: &PackConfig,
-    game_interval: i32,
-) -> u32 {
+pub fn effective_present_interval(caps: &mut CapsInfo, pack: &PackConfig, game_interval: i32) -> u32 {
     if game_interval >= 0 {
         caps.observed_game_interval = game_interval;
         if game_interval >= 2 && caps.stock_fps == 0 {
@@ -303,8 +280,5 @@ pub fn fnv1a64(data: &[u8]) -> u64 {
 /// never saw the settings the menu wrote (seen on the device: the upscaler was set to off in the menu and the
 /// game ran with the default one).
 pub fn title_file_paths(tid_hex: &str, name: &str) -> [alloc::string::String; 2] {
-    [
-        alloc::format!("sdmc:/kanso/{tid_hex}/switch2/{name}"),
-        alloc::format!("sdmc:/kanso/{tid_hex}/{name}"),
-    ]
+    [alloc::format!("sdmc:/kanso/{tid_hex}/switch2/{name}"), alloc::format!("sdmc:/kanso/{tid_hex}/{name}")]
 }

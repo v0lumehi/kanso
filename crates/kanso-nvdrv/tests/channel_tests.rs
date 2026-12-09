@@ -32,14 +32,7 @@ fn env() -> Env {
     let ctrl = open_ok(&mut drv, &mut plat, "/dev/nvhost-ctrl");
     let nvdec = open_ok(&mut drv, &mut plat, "/dev/nvhost-nvdec");
     let vic = open_ok(&mut drv, &mut plat, "/dev/nvhost-vic");
-    Env {
-        drv,
-        plat,
-        nvmap,
-        ctrl,
-        nvdec,
-        vic,
-    }
+    Env { drv, plat, nvmap, ctrl, nvdec, vic }
 }
 
 impl Env {
@@ -64,12 +57,7 @@ impl Env {
             args.extend(words(&[*h, 0]));
         }
         let (r, out) = self.io(fd, rw_code(kind_nr, args.len()), &args);
-        (
-            r,
-            (0..handles.len())
-                .map(|i| word_at(&out, 4 + i * 2))
-                .collect(),
-        )
+        (r, (0..handles.len()).map(|i| word_at(&out, 4 + i * 2)).collect())
     }
 }
 
@@ -82,12 +70,8 @@ struct Submit {
 
 impl Submit {
     fn bytes(&self) -> Vec<u8> {
-        let mut a = words(&[
-            self.cmdbufs.len() as u32,
-            self.relocs.len() as u32,
-            self.incrs.len() as u32,
-            self.fences as u32,
-        ]);
+        let mut a =
+            words(&[self.cmdbufs.len() as u32, self.relocs.len() as u32, self.incrs.len() as u32, self.fences as u32]);
         for c in &self.cmdbufs {
             a.extend(words(&[c.0, c.1, c.2]));
         }
@@ -107,21 +91,13 @@ impl Submit {
         let args = self.bytes();
         let (r, out) = e.io(fd, rw_code(nr, args.len()), &args);
         let start = args.len() / 4 - self.fences;
-        (
-            r,
-            (0..self.fences).map(|i| word_at(&out, start + i)).collect(),
-        )
+        (r, (0..self.fences).map(|i| word_at(&out, start + i)).collect())
     }
 }
 
 fn simple(handle: u32, words_count: u32, incrs: Vec<(u32, u32)>) -> Submit {
     let fences = incrs.len();
-    Submit {
-        cmdbufs: vec![(handle, 0, words_count)],
-        relocs: vec![],
-        incrs,
-        fences,
-    }
+    Submit { cmdbufs: vec![(handle, 0, words_count)], relocs: vec![], incrs, fences }
 }
 
 #[test]
@@ -131,18 +107,10 @@ fn iova_space_maps_page_aligned_ranges_above_the_base() {
     let b = s.map(0x90_0000_0000, 0x100).unwrap();
     assert_eq!((a, b), (IOVA_BASE, IOVA_BASE + 0x2000));
     assert_eq!(s.translate(a + 0x10, 0x10), Some(0x80_0000_0010));
-    assert_eq!(
-        s.translate(a + 0x17F0, 0x20),
-        None,
-        "past the end of the range"
-    );
+    assert_eq!(s.translate(a + 0x17F0, 0x20), None, "past the end of the range");
     assert_eq!(s.translate(b + 0xF0, 0x10), Some(0x90_0000_00F0));
     assert!(s.unmap(a));
-    assert_eq!(
-        s.map(0xA0_0000_0000, 0x2000),
-        Some(IOVA_BASE),
-        "the hole is used again"
-    );
+    assert_eq!(s.map(0xA0_0000_0000, 0x2000), Some(IOVA_BASE), "the hole is used again");
     assert_eq!(s.map(0, 0), None);
     assert_eq!(s.map(0, 0x1_0000_0000), None, "bigger than the space");
 }
@@ -176,11 +144,7 @@ fn map_buffer_gives_a_stable_32_bit_device_address() {
     assert!(iovas[0] as u64 >= IOVA_BASE && iovas[0] % 0x1000 == 0);
     assert!(iovas[1] >= iovas[0] + 0x3000, "no overlap");
     let (_, again) = e.map(e.vic, 0x25, &[h2, h1]);
-    assert_eq!(
-        again,
-        vec![iovas[1], iovas[0]],
-        "the same address on every channel"
-    );
+    assert_eq!(again, vec![iovas[1], iovas[0]], "the same address on every channel");
     let (r, _) = e.map(nvdec, 0x0A, &[h1]);
     assert_eq!(r, result::SUCCESS);
     let (r, _) = e.map(nvdec, 0x26, &[h1]);
@@ -210,8 +174,7 @@ fn submit_runs_the_stream_increments_and_answers_the_fences() {
     let sp = e.syncpoint(nvdec, 0);
     let h = e.handle(0x1000, GAME_AT);
     // SETCLASS NVDEC, then THI INCR_SYNCPT (cond 1 = op done) twice.
-    e.plat
-        .put_words(GAME_AT, &[0xF0 << 6, 0x2000_0002, 0x100 | sp, 0x100 | sp]);
+    e.plat.put_words(GAME_AT, &[0xF0 << 6, 0x2000_0002, 0x100 | sp, 0x100 | sp]);
     let (r, fences) = simple(h, 4, vec![(sp, 2)]).run(&mut e, nvdec, 0x01);
     assert_eq!(r, result::SUCCESS);
     assert_eq!(fences, vec![2]);
@@ -244,8 +207,7 @@ fn submit_signals_an_event_that_waits_for_its_fence() {
     let (r, _) = e.io(ctrl, EVENT_WAIT_ASYNC, &words(&[sp, 1, 1000, 4]));
     assert_eq!(r, result::TIMEOUT);
     let h = e.handle(0x1000, GAME_AT);
-    e.plat
-        .put_words(GAME_AT, &[0xF0 << 6, 0x2000_0001, 0x100 | sp]);
+    e.plat.put_words(GAME_AT, &[0xF0 << 6, 0x2000_0001, 0x100 | sp]);
     simple(h, 3, vec![(sp, 1)]).run(&mut e, nvdec, 0x01);
     assert_eq!(e.plat.signaled, vec![0x100]);
 }
@@ -256,14 +218,8 @@ fn submit_applies_the_relocations() {
     let nvdec = e.nvdec;
     let cmd = e.handle(0x1000, GAME_AT);
     let target = e.handle(0x2000, GAME_AT + 0x8000);
-    e.plat
-        .put_words(GAME_AT, &[0xF0 << 6, 0x1010_0002, 0x20, 0xDEAD_BEEF]);
-    let s = Submit {
-        cmdbufs: vec![(cmd, 0, 4)],
-        relocs: vec![(cmd, 12, target, 0x100, 8)],
-        incrs: vec![],
-        fences: 0,
-    };
+    e.plat.put_words(GAME_AT, &[0xF0 << 6, 0x1010_0002, 0x20, 0xDEAD_BEEF]);
+    let s = Submit { cmdbufs: vec![(cmd, 0, 4)], relocs: vec![(cmd, 12, target, 0x100, 8)], incrs: vec![], fences: 0 };
     let (r, _) = s.run(&mut e, nvdec, 0x01);
     assert_eq!(r, result::SUCCESS);
     let iova = e.drv.nvmap().get(target).unwrap().iova.unwrap();
@@ -275,14 +231,8 @@ fn a_relocation_to_a_bad_handle_is_logged_and_left_alone() {
     let mut e = env();
     let nvdec = e.nvdec;
     let cmd = e.handle(0x1000, GAME_AT);
-    e.plat
-        .put_words(GAME_AT, &[0xF0 << 6, 0x1010_0002, 0x20, 0xDEAD_BEEF]);
-    let s = Submit {
-        cmdbufs: vec![(cmd, 0, 4)],
-        relocs: vec![(cmd, 12, 77, 0, 8)],
-        incrs: vec![],
-        fences: 0,
-    };
+    e.plat.put_words(GAME_AT, &[0xF0 << 6, 0x1010_0002, 0x20, 0xDEAD_BEEF]);
+    let s = Submit { cmdbufs: vec![(cmd, 0, 4)], relocs: vec![(cmd, 12, 77, 0, 8)], incrs: vec![], fences: 0 };
     let (r, _) = s.run(&mut e, nvdec, 0x01);
     assert_eq!(r, result::SUCCESS);
     assert_eq!(e.plat.word(GAME_AT + 12), 0xDEAD_BEEF);
@@ -298,12 +248,7 @@ fn submit_with_trace_logs_and_dumps_the_words() {
     let h = e.handle(0x1000, GAME_AT);
     let stream = [0xF0 << 6, 0x2000_0001, 0x100 | sp];
     e.plat.put_words(GAME_AT, &stream);
-    let s = Submit {
-        cmdbufs: vec![(h, 0, 3), (h, 4, 2)],
-        relocs: vec![],
-        incrs: vec![(sp, 1)],
-        fences: 1,
-    };
+    let s = Submit { cmdbufs: vec![(h, 0, 3), (h, 4, 2)], relocs: vec![], incrs: vec![(sp, 1)], fences: 1 };
     s.run(&mut e, nvdec, 0x01);
     assert_eq!(e.plat.dumps.len(), 1);
     assert_eq!(e.plat.dumps[0].0, "submit_0001_nvdec.bin");
@@ -319,21 +264,11 @@ fn bad_submits_are_refused_before_anything_runs() {
     let nvdec = e.nvdec;
     let sp = e.syncpoint(nvdec, 0);
     let h = e.handle(0x1000, GAME_AT);
-    e.plat
-        .put_words(GAME_AT, &[0xF0 << 6, 0x2000_0001, 0x100 | sp]);
+    e.plat.put_words(GAME_AT, &[0xF0 << 6, 0x2000_0001, 0x100 | sp]);
     let (r, _) = simple(99, 3, vec![(sp, 1)]).run(&mut e, nvdec, 0x01);
     assert_eq!(r, result::BAD_VALUE, "unknown handle");
-    let s = Submit {
-        cmdbufs: vec![(h, 0xFF8, 3)],
-        relocs: vec![],
-        incrs: vec![(sp, 1)],
-        fences: 1,
-    };
-    assert_eq!(
-        s.run(&mut e, nvdec, 0x01).0,
-        result::BAD_VALUE,
-        "past the end of the handle"
-    );
+    let s = Submit { cmdbufs: vec![(h, 0xFF8, 3)], relocs: vec![], incrs: vec![(sp, 1)], fences: 1 };
+    assert_eq!(s.run(&mut e, nvdec, 0x01).0, result::BAD_VALUE, "past the end of the handle");
     let (r, _) = simple(h, 3, vec![(500, 1)]).run(&mut e, nvdec, 0x01);
     assert_eq!(r, result::BAD_VALUE, "syncpoint out of range");
     assert_eq!(e.read(sp), 0);
@@ -351,17 +286,10 @@ fn nvjpg_has_no_engine_and_logs_its_methods_once() {
     let mut e = env();
     let nvjpg = open_ok(&mut e.drv, &mut e.plat, "/dev/nvhost-nvjpg");
     let h = e.handle(0x1000, GAME_AT);
-    e.plat.put_words(
-        GAME_AT,
-        &[0xC0 << 6, 0x1010_0002, 0x20, 0x1, 0x1010_0002, 0x20, 0x1],
-    );
+    e.plat.put_words(GAME_AT, &[0xC0 << 6, 0x1010_0002, 0x20, 0x1, 0x1010_0002, 0x20, 0x1]);
     let (r, _) = simple(h, 7, vec![]).run(&mut e, nvjpg, 0x01);
     assert_eq!(r, result::SUCCESS);
-    assert_eq!(
-        e.plat.logged("class 0xc0 (no engine)"),
-        2,
-        "methods 0x10 and 0x11, once each"
-    );
+    assert_eq!(e.plat.logged("class 0xc0 (no engine)"), 2, "methods 0x10 and 0x11, once each");
 }
 
 #[test]
@@ -371,18 +299,7 @@ fn an_unreached_wait_inside_the_stream_is_logged_and_the_stream_goes_on() {
     let sp = e.syncpoint(nvdec, 0);
     let h = e.handle(0x1000, GAME_AT);
     // Host class: wait for sp >= 5, then THI increment.
-    e.plat.put_words(
-        GAME_AT,
-        &[
-            1 << 6,
-            0x304E_0005,
-            5,
-            sp,
-            0xF0 << 6,
-            0x2000_0001,
-            0x100 | sp,
-        ],
-    );
+    e.plat.put_words(GAME_AT, &[1 << 6, 0x304E_0005, 5, sp, 0xF0 << 6, 0x2000_0001, 0x100 | sp]);
     simple(h, 7, vec![(sp, 1)]).run(&mut e, nvdec, 0x01);
     assert_eq!(e.read(sp), 1);
     assert_eq!(e.plat.logged("stream waits for syncpoint"), 1);
@@ -392,28 +309,13 @@ fn an_unreached_wait_inside_the_stream_is_logged_and_the_stream_goes_on() {
 fn the_small_channel_ioctls() {
     let mut e = env();
     let (nvdec, nvmap) = (e.nvdec, e.nvmap);
-    assert_eq!(
-        e.io(nvdec, SET_NVMAP_FD, &words(&[nvmap])).0,
-        result::SUCCESS
-    );
-    assert_eq!(
-        e.io(nvdec, SET_SUBMIT_TIMEOUT, &words(&[100])).0,
-        result::SUCCESS
-    );
+    assert_eq!(e.io(nvdec, SET_NVMAP_FD, &words(&[nvmap])).0, result::SUCCESS);
+    assert_eq!(e.io(nvdec, SET_SUBMIT_TIMEOUT, &words(&[100])).0, result::SUCCESS);
     let (r, out) = e.io(nvdec, GET_CLK_RATE, &words(&[0, 2]));
     assert_eq!(r, result::SUCCESS);
     assert_ne!(word_at(&out, 0), 0);
-    assert_eq!(
-        e.io(nvdec, SET_CLK_RATE, &words(&[1234, 2])).0,
-        result::SUCCESS
-    );
-    assert_eq!(
-        word_at(&e.io(nvdec, GET_CLK_RATE, &words(&[0, 2])).1, 0),
-        1234
-    );
+    assert_eq!(e.io(nvdec, SET_CLK_RATE, &words(&[1234, 2])).0, result::SUCCESS);
+    assert_eq!(word_at(&e.io(nvdec, GET_CLK_RATE, &words(&[0, 2])).1, 0), 1234);
     assert_eq!(e.io(nvdec, 0x4004_4803, &words(&[5000])).0, result::SUCCESS);
-    assert_eq!(
-        e.io(nvdec, 0xC010_4809, &[0; 16]).0,
-        result::NOT_IMPLEMENTED
-    );
+    assert_eq!(e.io(nvdec, 0xC010_4809, &[0; 16]).0, result::NOT_IMPLEMENTED);
 }

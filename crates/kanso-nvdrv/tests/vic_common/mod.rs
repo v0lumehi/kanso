@@ -5,10 +5,10 @@
 use core::fmt;
 
 use kanso_nvdrv::engine::{Engine, EngineHost, FrameStore};
-use kanso_nvdrv::video::{Codec, DecodeError, DecodedFrame};
 use kanso_nvdrv::vic::config::CONFIG_SIZE;
 use kanso_nvdrv::vic::regs;
 use kanso_nvdrv::vic::Vic;
+use kanso_nvdrv::video::{Codec, DecodeError, DecodedFrame};
 
 pub struct Mem {
     pub bytes: Vec<u8>,
@@ -127,7 +127,14 @@ impl Cfg {
 }
 
 /// Writes the registers and executes. Addresses are device addresses (multiples of 256).
-pub fn run(vic: &mut Vic, host: &mut Mem, frames: &mut FrameStore, config_iova: u64, slot_planes: [u64; 3], out_planes: [u64; 3]) {
+pub fn run(
+    vic: &mut Vic,
+    host: &mut Mem,
+    frames: &mut FrameStore,
+    config_iova: u64,
+    slot_planes: [u64; 3],
+    out_planes: [u64; 3],
+) {
     vic.write_method(regs::SET_APPLICATION_ID, 1, host, frames);
     vic.write_method(regs::SET_CONFIG_STRUCT_OFFSET, (config_iova >> 8) as u32, host, frames);
     for (p, a) in slot_planes.iter().enumerate() {

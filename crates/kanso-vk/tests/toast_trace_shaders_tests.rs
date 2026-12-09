@@ -1,20 +1,18 @@
 use kanso_vk::font5x7::{glyph_columns, FONT_5X7};
 use kanso_vk::shaders::{
-    k_ovk_fsr1_easu_spv, k_ovk_fsr1_rcas_spv, k_ovk_pixel_sharp_spv, k_ovk_tensor_comp_fs_spv,
-    k_ovk_tensor_conv0_spv, k_ovk_tensor_conv56x12_spv, k_ovk_tensor_conv8x4_spv,
-    k_ovk_upscale_vs_spv, k_websr_m_3d_fp16, k_websr_m_an_fp16, WEBSR_M_B0_OFF, WEBSR_M_BLAST_OFF,
-    WEBSR_M_MID_BASE_OFF, WEBSR_M_MID_BIAS_OFF, WEBSR_M_MID_STRIDE, WEBSR_M_MODEL_BYTES,
-    WEBSR_M_MODEL_STRIDE, WEBSR_M_W0_OFF, WEBSR_M_WLAST_OFF,
+    k_ovk_fsr1_easu_spv, k_ovk_fsr1_rcas_spv, k_ovk_pixel_sharp_spv, k_ovk_tensor_comp_fs_spv, k_ovk_tensor_conv0_spv,
+    k_ovk_tensor_conv56x12_spv, k_ovk_tensor_conv8x4_spv, k_ovk_upscale_vs_spv, k_websr_m_3d_fp16, k_websr_m_an_fp16,
+    WEBSR_M_B0_OFF, WEBSR_M_BLAST_OFF, WEBSR_M_MID_BASE_OFF, WEBSR_M_MID_BIAS_OFF, WEBSR_M_MID_STRIDE,
+    WEBSR_M_MODEL_BYTES, WEBSR_M_MODEL_STRIDE, WEBSR_M_W0_OFF, WEBSR_M_WLAST_OFF,
 };
 use kanso_vk::spv::{SPV_EXEC_GL_COMPUTE, SPV_EXEC_VERTEX, SPV_MAGIC};
 use kanso_vk::toast::{
-    draw_rect, draw_text_2x, log_line_color, overlay_blit_rect, rasterize_hud, rasterize_log,
-    rasterize_toast, rgba_u32, HudState, LogRing, OverlayBlitRect, ToastQueue, HUD_H, HUD_W,
-    LOG_H, LOG_LINES, LOG_W, TOAST_H, TOAST_W,
+    draw_rect, draw_text_2x, log_line_color, overlay_blit_rect, rasterize_hud, rasterize_log, rasterize_toast,
+    rgba_u32, HudState, LogRing, OverlayBlitRect, ToastQueue, HUD_H, HUD_W, LOG_H, LOG_LINES, LOG_W, TOAST_H, TOAST_W,
 };
 use kanso_vk::trace::{
-    dump_shader_name, f32_is_bad, TrPipe, TraceCollector, TraceCpuView, TracePresentAction,
-    VK_INDEX_TYPE_UINT16, VK_WHOLE_SIZE,
+    dump_shader_name, f32_is_bad, TrPipe, TraceCollector, TraceCpuView, TracePresentAction, VK_INDEX_TYPE_UINT16,
+    VK_WHOLE_SIZE,
 };
 
 struct MemMapView<'a> {
@@ -35,16 +33,7 @@ fn font_and_toast_hud_log_rasterization() {
     assert_eq!(glyph_columns(b'\n'), glyph_columns(b'?'));
 
     let mut fb = vec![0u32; TOAST_W * TOAST_H];
-    draw_text_2x(
-        &mut fb,
-        TOAST_W as i32,
-        TOAST_H as i32,
-        0,
-        0,
-        "KANSO",
-        0xFFFF_FFFF,
-        100,
-    );
+    draw_text_2x(&mut fb, TOAST_W as i32, TOAST_H as i32, 0, 0, "KANSO", 0xFFFF_FFFF, 100);
     assert!(fb.contains(&0xFFFF_FFFF));
 
     let mut tq = ToastQueue::new();
@@ -76,12 +65,7 @@ fn font_and_toast_hud_log_rasterization() {
 
     assert_eq!(
         overlay_blit_rect(TOAST_W as u32, TOAST_H as u32, 3840, 2160, false, false),
-        Some(OverlayBlitRect {
-            x: 48,
-            y: 48,
-            w: 1240,
-            h: 96
-        })
+        Some(OverlayBlitRect { x: 48, y: 48, w: 1240, h: 96 })
     );
 }
 
@@ -89,10 +73,7 @@ fn font_and_toast_hud_log_rasterization() {
 fn trace_collector_captures_frame_900_with_bad_float_detection() {
     let mut tc = TraceCollector::new(true);
     assert_eq!(tc.on_present(899), TracePresentAction::None);
-    assert!(matches!(
-        tc.on_present(900),
-        TracePresentAction::Started { cap_idx: 1, frame_num: 900 }
-    ));
+    assert!(matches!(tc.on_present(900), TracePresentAction::Started { cap_idx: 1, frame_num: 900 }));
 
     assert_eq!(dump_shader_name(3, 2), "spv_003_gs.spv");
     assert!(f32_is_bad(f32::NAN) && f32_is_bad(2.0e6) && !f32_is_bad(1.5));
@@ -118,14 +99,7 @@ fn trace_collector_captures_frame_900_with_bad_float_detection() {
     tc.create_buf(10, 4096, 0xFF);
     tc.bind_buf(10, 1, 0);
     tc.create_shader(50, &[SPV_MAGIC, 0x10500, 0, 10, 0, (3 << 16) | 15, SPV_EXEC_VERTEX, 1]);
-    let mut pipe = TrPipe {
-        pipe: 99,
-        topo: 3,
-        vb_cnt: 1,
-        va_cnt: 1,
-        vs_idx: tc.find_shd_idx(50),
-        ..TrPipe::default()
-    };
+    let mut pipe = TrPipe { pipe: 99, topo: 3, vb_cnt: 1, va_cnt: 1, vs_idx: tc.find_shd_idx(50), ..TrPipe::default() };
     pipe.vb_stride[0] = 12;
     pipe.va_fmt[0] = 106; // vec3
     tc.create_gfx_pipe(pipe);
@@ -183,10 +157,7 @@ fn generated_shaders_and_websr_weights_invariants() {
         assert!(spv.len() >= 5);
         assert_eq!(spv[0], SPV_MAGIC);
     }
-    assert_eq!(
-        kanso_vk::spv::detect_spv_execution_model(k_ovk_tensor_conv0_spv),
-        Some(SPV_EXEC_GL_COMPUTE)
-    );
+    assert_eq!(kanso_vk::spv::detect_spv_execution_model(k_ovk_tensor_conv0_spv), Some(SPV_EXEC_GL_COMPUTE));
 }
 
 #[test]
@@ -198,17 +169,8 @@ fn regression_toast_extreme_dims_and_trace_u64_max_offsets() {
     draw_rect(&mut fb, 16, 16, 0, 0, i32::MAX, i32::MAX, 0xDEAD_BEEF);
     assert!(fb.iter().all(|&px| px == 0xDEAD_BEEF));
 
-    let blit = overlay_blit_rect(u32::MAX, 100, 1920, 1080, false, false)
-        .expect("clamped overlay blit");
-    assert_eq!(
-        blit,
-        OverlayBlitRect {
-            x: 24,
-            y: 24,
-            w: 1896,
-            h: 100
-        }
-    );
+    let blit = overlay_blit_rect(u32::MAX, 100, 1920, 1080, false, false).expect("clamped overlay blit");
+    assert_eq!(blit, OverlayBlitRect { x: 24, y: 24, w: 1896, h: 100 });
     assert!(blit.x + blit.w <= 1920);
     assert!(blit.y + blit.h <= 1080);
 
@@ -219,13 +181,7 @@ fn regression_toast_extreme_dims_and_trace_u64_max_offsets() {
     tc.map_mem(1, 0, VK_WHOLE_SIZE, 0x1000);
     tc.create_buf(10, 4096, 0xFF);
     tc.bind_buf(10, 1, 0);
-    let mut pipe = TrPipe {
-        pipe: 99,
-        topo: 3,
-        vb_cnt: 1,
-        va_cnt: 1,
-        ..TrPipe::default()
-    };
+    let mut pipe = TrPipe { pipe: 99, topo: 3, vb_cnt: 1, va_cnt: 1, ..TrPipe::default() };
     pipe.vb_stride[0] = 16;
     pipe.va_fmt[0] = 106;
     tc.create_gfx_pipe(pipe);
@@ -237,10 +193,7 @@ fn regression_toast_extreme_dims_and_trace_u64_max_offsets() {
     tc.cmd_bind_ds(0, &[77], &[u32::MAX]);
     let view = MemMapView { data: &[0u8; 64] };
     tc.cmd_draw_indexed(&view, 6, 1, 4, 10, 0);
-    assert!(matches!(
-        tc.on_present(901),
-        TracePresentAction::Finished { draws: 1, .. }
-    ));
+    assert!(matches!(tc.on_present(901), TracePresentAction::Finished { draws: 1, .. }));
 }
 
 #[test]

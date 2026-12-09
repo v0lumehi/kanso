@@ -1,17 +1,16 @@
 use kanso_vk::mem::{
-    align_up_u64, MemReq, SlabAllocPlan, SlabAllocator, MAX_MEM_SLABS, MAX_SPANS_PER_SLAB,
-    MEM_SLAB_SIZE, MIN_IMAGE_ALIGN,
+    align_up_u64, MemReq, SlabAllocPlan, SlabAllocator, MAX_MEM_SLABS, MAX_SPANS_PER_SLAB, MEM_SLAB_SIZE,
+    MIN_IMAGE_ALIGN,
 };
 use kanso_vk::spv::{
     desc_type_for_kind, detect_spv_execution_model, detect_spv_stage, find_texel_buffer_bindings,
-    patch_fragment_spv_descriptor_set, patch_spv_descriptor_set, vk_shader_stage_bit,
-    ShaderBindingRecord, SPV_DIM_BUFFER, SPV_EXEC_FRAGMENT, SPV_EXEC_GEOMETRY, SPV_EXEC_GL_COMPUTE,
-    SPV_EXEC_VERTEX, SPV_MAGIC, SPV_OP_DECORATE, SPV_OP_TYPE_ARRAY, SPV_OP_TYPE_IMAGE,
-    SPV_OP_TYPE_POINTER, SPV_OP_VARIABLE, SPV_SC_UNIFORM_CONSTANT,
-    VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE,
-    VK_DESCRIPTOR_TYPE_SAMPLER, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
-    VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
-    VK_SHADER_STAGE_COMPUTE_BIT, VK_SHADER_STAGE_FRAGMENT_BIT, VK_SHADER_STAGE_VERTEX_BIT,
+    patch_fragment_spv_descriptor_set, patch_spv_descriptor_set, vk_shader_stage_bit, ShaderBindingRecord,
+    SPV_DIM_BUFFER, SPV_EXEC_FRAGMENT, SPV_EXEC_GEOMETRY, SPV_EXEC_GL_COMPUTE, SPV_EXEC_VERTEX, SPV_MAGIC,
+    SPV_OP_DECORATE, SPV_OP_TYPE_ARRAY, SPV_OP_TYPE_IMAGE, SPV_OP_TYPE_POINTER, SPV_OP_VARIABLE,
+    SPV_SC_UNIFORM_CONSTANT, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE,
+    VK_DESCRIPTOR_TYPE_SAMPLER, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,
+    VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, VK_SHADER_STAGE_COMPUTE_BIT, VK_SHADER_STAGE_FRAGMENT_BIT,
+    VK_SHADER_STAGE_VERTEX_BIT,
 };
 
 #[test]
@@ -21,19 +20,8 @@ fn slab_allocator_alignment_carve_coalesce_and_hysteresis() {
     assert_eq!(align_up_u64(257, 0), 257);
 
     let mut alloc = SlabAllocator::<u32>::new();
-    let p0 = alloc.plan_alloc(MemReq {
-        size: 0,
-        alignment: 64,
-        mem_type: 1,
-    });
-    let SlabAllocPlan::NeedNewSlab {
-        slab_idx,
-        size,
-        cap,
-        dedicated,
-        ..
-    } = p0
-    else {
+    let p0 = alloc.plan_alloc(MemReq { size: 0, alignment: 64, mem_type: 1 });
+    let SlabAllocPlan::NeedNewSlab { slab_idx, size, cap, dedicated, .. } = p0 else {
         panic!("expected NeedNewSlab");
     };
     assert_eq!(size, MIN_IMAGE_ALIGN);
@@ -41,18 +29,8 @@ fn slab_allocator_alignment_carve_coalesce_and_hysteresis() {
     assert!(!dedicated);
     assert!(alloc.commit_new_slab(slab_idx, 1, 100, size, cap, dedicated));
 
-    let p1 = alloc.plan_alloc(MemReq {
-        size: 1024,
-        alignment: 512,
-        mem_type: 1,
-    });
-    let SlabAllocPlan::Suballocated {
-        mem,
-        off: off1,
-        slab_idx: s1,
-        size: sz1,
-    } = p1
-    else {
+    let p1 = alloc.plan_alloc(MemReq { size: 1024, alignment: 512, mem_type: 1 });
+    let SlabAllocPlan::Suballocated { mem, off: off1, slab_idx: s1, size: sz1 } = p1 else {
         panic!("expected Suballocated");
     };
     assert_eq!(mem, 100);
@@ -61,20 +39,8 @@ fn slab_allocator_alignment_carve_coalesce_and_hysteresis() {
     assert_eq!(sz1, 1024);
 
     // Next aligned allocation at 256 carves the leading [256..512) hole.
-    let p2 = alloc.plan_alloc(MemReq {
-        size: 256,
-        alignment: 256,
-        mem_type: 1,
-    });
-    assert_eq!(
-        p2,
-        SlabAllocPlan::Suballocated {
-            mem: 100,
-            off: 256,
-            slab_idx,
-            size: 256
-        }
-    );
+    let p2 = alloc.plan_alloc(MemReq { size: 256, alignment: 256, mem_type: 1 });
+    assert_eq!(p2, SlabAllocPlan::Suballocated { mem: 100, off: 256, slab_idx, size: 256 });
 
     // Freeing [0..256) and [512..1536) leaves [256..512) occupied, then freeing [256..512)
     // coalesces both sides. Wait until slab drops to 0 allocs -> kept under <= 2 empty hysteresis.
@@ -90,19 +56,8 @@ fn slab_allocator_empty_hysteresis_and_dedicated_release() {
     let mut alloc = SlabAllocator::<u32>::new();
 
     // Dedicated allocation > 8 MiB releases immediately on free.
-    let big = alloc.plan_alloc(MemReq {
-        size: MEM_SLAB_SIZE + 4096,
-        alignment: 4096,
-        mem_type: 0,
-    });
-    let SlabAllocPlan::NeedNewSlab {
-        slab_idx: big_idx,
-        size,
-        cap,
-        dedicated,
-        ..
-    } = big
-    else {
+    let big = alloc.plan_alloc(MemReq { size: MEM_SLAB_SIZE + 4096, alignment: 4096, mem_type: 0 });
+    let SlabAllocPlan::NeedNewSlab { slab_idx: big_idx, size, cap, dedicated, .. } = big else {
         panic!("expected NeedNewSlab");
     };
     assert!(dedicated);
@@ -113,19 +68,8 @@ fn slab_allocator_empty_hysteresis_and_dedicated_release() {
     // Three pooled slabs of 5 MiB each -> cannot share one 8 MiB slab.
     let mut indices = [0u16; 3];
     for (i, slot) in indices.iter_mut().enumerate() {
-        let plan = alloc.plan_alloc(MemReq {
-            size: 5 * 1024 * 1024,
-            alignment: 256,
-            mem_type: 2,
-        });
-        let SlabAllocPlan::NeedNewSlab {
-            slab_idx,
-            size,
-            cap,
-            dedicated,
-            ..
-        } = plan
-        else {
+        let plan = alloc.plan_alloc(MemReq { size: 5 * 1024 * 1024, alignment: 256, mem_type: 2 });
+        let SlabAllocPlan::NeedNewSlab { slab_idx, size, cap, dedicated, .. } = plan else {
             panic!("expected new slab");
         };
         assert!(alloc.commit_new_slab(slab_idx, 2, 10 + i as u32, size, cap, dedicated));
@@ -146,56 +90,23 @@ fn slab_allocator_empty_hysteresis_and_dedicated_release() {
 fn slab_allocator_span_limit_and_out_of_slabs() {
     let mut alloc = SlabAllocator::<u32>::new();
     for i in 0..MAX_MEM_SLABS {
-        let p = alloc.plan_alloc(MemReq {
-            size: MEM_SLAB_SIZE + 256,
-            alignment: 256,
-            mem_type: 0,
-        });
-        let SlabAllocPlan::NeedNewSlab {
-            slab_idx,
-            size,
-            cap,
-            dedicated,
-            ..
-        } = p
-        else {
+        let p = alloc.plan_alloc(MemReq { size: MEM_SLAB_SIZE + 256, alignment: 256, mem_type: 0 });
+        let SlabAllocPlan::NeedNewSlab { slab_idx, size, cap, dedicated, .. } = p else {
             panic!("expected NeedNewSlab");
         };
         assert!(alloc.commit_new_slab(slab_idx, 0, i as u32 + 1, size, cap, dedicated));
     }
-    assert_eq!(
-        alloc.plan_alloc(MemReq {
-            size: 1024,
-            alignment: 256,
-            mem_type: 0
-        }),
-        SlabAllocPlan::OutOfSlabs
-    );
+    assert_eq!(alloc.plan_alloc(MemReq { size: 1024, alignment: 256, mem_type: 0 }), SlabAllocPlan::OutOfSlabs);
 
     let mut alloc2 = SlabAllocator::<u32>::new();
-    let p = alloc2.plan_alloc(MemReq {
-        size: 256,
-        alignment: 256,
-        mem_type: 0,
-    });
-    let SlabAllocPlan::NeedNewSlab {
-        slab_idx,
-        size,
-        cap,
-        dedicated,
-        ..
-    } = p
-    else {
+    let p = alloc2.plan_alloc(MemReq { size: 256, alignment: 256, mem_type: 0 });
+    let SlabAllocPlan::NeedNewSlab { slab_idx, size, cap, dedicated, .. } = p else {
         panic!("expected slab");
     };
     assert!(alloc2.commit_new_slab(slab_idx, 0, 1, size, cap, dedicated));
     // Carve alternating holes until MAX_SPANS_PER_SLAB is reached.
     for k in 1..(MAX_SPANS_PER_SLAB * 2) {
-        let _ = alloc2.plan_alloc(MemReq {
-            size: 256,
-            alignment: 256,
-            mem_type: 0,
-        });
+        let _ = alloc2.plan_alloc(MemReq { size: 256, alignment: 256, mem_type: 0 });
         if k % 2 == 1 {
             alloc2.free(slab_idx as i16, (k as u64) * 256, 256);
         }
@@ -209,10 +120,7 @@ fn spv_descriptor_patching_stage_detection_and_bindings() {
     assert_eq!(desc_type_for_kind(1), VK_DESCRIPTOR_TYPE_STORAGE_BUFFER);
     assert_eq!(desc_type_for_kind(2), VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE);
     assert_eq!(desc_type_for_kind(3), VK_DESCRIPTOR_TYPE_SAMPLER);
-    assert_eq!(
-        desc_type_for_kind(4),
-        VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER
-    );
+    assert_eq!(desc_type_for_kind(4), VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER);
     assert_eq!(desc_type_for_kind(5), VK_DESCRIPTOR_TYPE_STORAGE_IMAGE);
     assert_eq!(desc_type_for_kind(255), VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER);
 
@@ -316,27 +224,14 @@ fn a_binding_record_names_the_table_of_its_texture_and_its_separate_sampler() {
 #[test]
 fn regression_slab_free_u64_max_and_spv_wc1_entry_point() {
     let mut alloc = SlabAllocator::<u32>::new();
-    let SlabAllocPlan::NeedNewSlab {
-        slab_idx,
-        size,
-        cap,
-        dedicated,
-        ..
-    } = alloc.plan_alloc(MemReq {
-        size: 1024,
-        alignment: 256,
-        mem_type: 0,
-    })
+    let SlabAllocPlan::NeedNewSlab { slab_idx, size, cap, dedicated, .. } =
+        alloc.plan_alloc(MemReq { size: 1024, alignment: 256, mem_type: 0 })
     else {
         panic!("expected NeedNewSlab");
     };
     assert!(alloc.commit_new_slab(slab_idx, 0, 1, size, cap, dedicated));
     assert!(matches!(
-        alloc.plan_alloc(MemReq {
-            size: 1024,
-            alignment: 256,
-            mem_type: 0,
-        }),
+        alloc.plan_alloc(MemReq { size: 1024, alignment: 256, mem_type: 0 }),
         SlabAllocPlan::Suballocated { .. }
     ));
     // alloc_count >= 2: freeing (off=1, size=u64::MAX) must not panic on off + size overflow.
@@ -352,27 +247,16 @@ fn regression_slab_free_u64_max_and_spv_wc1_entry_point() {
 #[test]
 fn slab_allocator_rejects_double_free_and_preserves_live_bytes_on_max_release() {
     let mut alloc = SlabAllocator::<u32>::new();
-    let SlabAllocPlan::NeedNewSlab {
-        slab_idx,
-        size,
-        cap,
-        dedicated,
-        ..
-    } = alloc.plan_alloc(MemReq {
-        size: 0x1000,
-        alignment: 256,
-        mem_type: 0,
-    })
+    let SlabAllocPlan::NeedNewSlab { slab_idx, size, cap, dedicated, .. } =
+        alloc.plan_alloc(MemReq { size: 0x1000, alignment: 256, mem_type: 0 })
     else {
         panic!("expected NeedNewSlab");
     };
     assert!(alloc.commit_new_slab(slab_idx, 0, 10, size, cap, dedicated));
 
-    let SlabAllocPlan::Suballocated { off: live_off, .. } = alloc.plan_alloc(MemReq {
-        size: 0x1000,
-        alignment: 256,
-        mem_type: 0,
-    }) else {
+    let SlabAllocPlan::Suballocated { off: live_off, .. } =
+        alloc.plan_alloc(MemReq { size: 0x1000, alignment: 256, mem_type: 0 })
+    else {
         panic!("expected Suballocated");
     };
     assert_eq!(live_off, 0x1000);
@@ -385,27 +269,16 @@ fn slab_allocator_rejects_double_free_and_preserves_live_bytes_on_max_release() 
     assert_eq!(alloc.free(slab_idx as i16, 0x800, 0x800), None);
     assert_eq!(alloc.slab(slab_idx as usize).expect("slab").alloc_count, 1);
 
-    let SlabAllocPlan::Suballocated { off: next_off, .. } = alloc.plan_alloc(MemReq {
-        size: 0x2000,
-        alignment: 256,
-        mem_type: 0,
-    }) else {
+    let SlabAllocPlan::Suballocated { off: next_off, .. } =
+        alloc.plan_alloc(MemReq { size: 0x2000, alignment: 256, mem_type: 0 })
+    else {
         panic!("expected Suballocated");
     };
     assert_eq!(next_off, 0x2000, "must not alias live [0x1000..0x2000)");
 
     // Dedicated u64::MAX slab release must recompute slab_bytes from remaining live slabs.
-    let SlabAllocPlan::NeedNewSlab {
-        slab_idx: max_idx,
-        size: max_sz,
-        cap: max_cap,
-        dedicated: max_ded,
-        ..
-    } = alloc.plan_alloc(MemReq {
-        size: u64::MAX,
-        alignment: 256,
-        mem_type: 0,
-    })
+    let SlabAllocPlan::NeedNewSlab { slab_idx: max_idx, size: max_sz, cap: max_cap, dedicated: max_ded, .. } =
+        alloc.plan_alloc(MemReq { size: u64::MAX, alignment: 256, mem_type: 0 })
     else {
         panic!("expected NeedNewSlab for u64::MAX");
     };

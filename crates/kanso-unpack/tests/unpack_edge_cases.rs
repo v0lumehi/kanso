@@ -3,13 +3,13 @@ mod common;
 use std::sync::Arc;
 
 use common::builders::{
-    build_pfs0, format_test_prod_keys, make_control_nca_ex, make_program_nca, make_program_nca_ex,
-    nca_to_ncz_ex, w_u32le, w_u64le, xts_encrypt_nintendo, TEST_CTR_KEY, TEST_HK, TEST_KAK,
+    build_pfs0, format_test_prod_keys, make_control_nca_ex, make_program_nca, make_program_nca_ex, nca_to_ncz_ex,
+    w_u32le, w_u64le, xts_encrypt_nintendo, TEST_CTR_KEY, TEST_HK, TEST_KAK,
 };
 use common::mem_fs::MemFs;
 use common::zstd_codec::{zstd_compress_raw_rle, TestZstdCodec};
 use kanso_unpack::{
-    aes128_ctr_apply, run_unpack, Aes128Ctx, CancelToken, UnpackFs, UnpackError, UnpackProgress, UnpackState,
+    aes128_ctr_apply, run_unpack, Aes128Ctx, CancelToken, UnpackError, UnpackFs, UnpackProgress, UnpackState,
 };
 
 #[test]
@@ -104,18 +104,8 @@ fn test_ncz_block_v1_multiblock_cache_raw_copy_and_packed() {
     fs.write_file("/packed_v1.nsz", &build_pfs0(&[("prog.ncz", &ncz)]));
     let mut prog = UnpackProgress::default();
     let cancel = CancelToken::new();
-    run_unpack(
-        "/packed_v1.nsz",
-        None,
-        "/out_v1",
-        None,
-        "",
-        &fs,
-        &zstd,
-        &mut prog,
-        &cancel,
-    )
-    .expect("NCZBLOCK v1 packed unpack must succeed");
+    run_unpack("/packed_v1.nsz", None, "/out_v1", None, "", &fs, &zstd, &mut prog, &cancel)
+        .expect("NCZBLOCK v1 packed unpack must succeed");
 
     assert_eq!(fs.read_file("/out_v1/exefs/main").as_deref(), Some(main_payload.as_slice()));
     assert_eq!(fs.read_file("/out_v1/romfs.bin").as_deref(), Some(rom.as_slice()));
@@ -245,12 +235,7 @@ fn test_bktr_plain_range_and_ncz_update() {
     // Patch payload: [0..0x2000) plain=1 (0x55), [0x2000..0x4000) encrypted with gen=3 (0x99)
     unca[usec1_s..usec1_s + 0x2000].fill(0x55);
     unca[usec1_s + 0x2000..usec1_s + 0x4000].fill(0x99);
-    aes128_ctr_apply(
-        &ctr,
-        &uu1_gen3,
-        (usec1_s + 0x2000) as u64,
-        &mut unca[usec1_s + 0x2000..usec1_s + 0x4000],
-    );
+    aes128_ctr_apply(&ctr, &uu1_gen3, (usec1_s + 0x2000) as u64, &mut unca[usec1_s + 0x2000..usec1_s + 0x4000]);
 
     let mut itbl = vec![0u8; ind_tbl_len];
     w_u32le(&mut itbl, 4, 1);
@@ -322,12 +307,7 @@ fn test_traversal_code_only_compressed_nacp_and_icon() {
 
     let p_nca = make_program_nca_ex(
         0x0100_DDD0_0000_0000,
-        &[
-            ("../escape", b"BAD"),
-            ("sub/file", b"BAD"),
-            ("bad\\path", b"BAD"),
-            ("main", b"CODE_ONLY_MAIN"),
-        ],
+        &[("../escape", b"BAD"), ("sub/file", b"BAD"), ("bad\\path", b"BAD"), ("main", b"CODE_ONLY_MAIN")],
         None, // code-only: no RomFS section!
         None,
     );
@@ -370,8 +350,7 @@ fn test_midstream_cancel_and_error_rollback() {
     fs.trigger_cancel_on_write("romfs.bin", Arc::clone(&cancel), 2);
 
     let mut prog = UnpackProgress::default();
-    let err = run_unpack("/mid.nsp", None, "/out_mid", None, "", &fs, &zstd, &mut prog, &cancel)
-        .unwrap_err();
+    let err = run_unpack("/mid.nsp", None, "/out_mid", None, "", &fs, &zstd, &mut prog, &cancel).unwrap_err();
     assert_eq!(err, UnpackError::Cancelled);
     assert_eq!(prog.state, UnpackState::Cancelled);
     assert!(!fs.exists("/out_mid/exefs"));
@@ -384,8 +363,7 @@ fn test_midstream_cancel_and_error_rollback() {
     fs2.write_file("/err.nsp", &nsp);
     fs2.trigger_fail_on_write("romfs.bin");
     let cancel2 = CancelToken::new();
-    let err2 = run_unpack("/err.nsp", None, "/out_err", None, "", &fs2, &zstd, &mut prog, &cancel2)
-        .unwrap_err();
+    let err2 = run_unpack("/err.nsp", None, "/out_err", None, "", &fs2, &zstd, &mut prog, &cancel2).unwrap_err();
     assert!(matches!(err2, UnpackError::Io(_)));
     assert_eq!(prog.state, UnpackState::Failed);
     assert!(!fs2.exists("/out_err/exefs"));
@@ -455,18 +433,8 @@ fn test_solid_ncz_packed_ram_fallback_and_keystore_search() {
     fs.write_file("sdmc:/packed_solid.nsz", &build_pfs0(&[("prog.ncz", &ncz)]));
     let mut prog = UnpackProgress::default();
     let cancel = CancelToken::new();
-    run_unpack(
-        "/packed_solid.nsz",
-        None,
-        "/out_solid_ram",
-        None,
-        "sdmc:",
-        &fs,
-        &zstd,
-        &mut prog,
-        &cancel,
-    )
-    .expect("Packed solid RAM fallback must succeed");
+    run_unpack("/packed_solid.nsz", None, "/out_solid_ram", None, "sdmc:", &fs, &zstd, &mut prog, &cancel)
+        .expect("Packed solid RAM fallback must succeed");
 
     assert_eq!(fs.read_file("sdmc:/out_solid_ram/exefs/main").as_deref(), Some(main_payload.as_slice()));
     assert_eq!(fs.read_file("sdmc:/out_solid_ram/romfs.bin").as_deref(), Some(rom.as_slice()));

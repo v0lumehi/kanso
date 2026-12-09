@@ -74,16 +74,7 @@ fn build_shader(exec_model: u32, include_existing_01: bool, with_fn_var: bool) -
     m.extend(inst(OP_MEMORY_MODEL, &[0, 1]));
     m.extend(inst(
         OP_ENTRY_POINT,
-        &[
-            exec_model,
-            main_id,
-            u32::from_le_bytes(*b"main"),
-            0,
-            out_pos,
-            out_loc0,
-            out_loc1_comp,
-            out_loc2_scalar,
-        ],
+        &[exec_model, main_id, u32::from_le_bytes(*b"main"), 0, out_pos, out_loc0, out_loc1_comp, out_loc2_scalar],
     ));
     m.extend(inst(OP_DECORATE, &[out_pos, DEC_BUILT_IN, 0]));
     m.extend(inst(OP_DECORATE, &[out_loc0, DEC_LOCATION, 0]));

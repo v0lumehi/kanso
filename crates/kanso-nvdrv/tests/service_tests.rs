@@ -11,23 +11,10 @@ use kanso_nvdrv::service::{NvDrv, CURRENT_PROCESS_HANDLE, RESULT_UNKNOWN_COMMAND
 #[test]
 fn open_gives_fds_for_the_known_devices() {
     let (mut drv, mut plat) = (NvDrv::new(), FakePlat::new());
-    let paths = [
-        "/dev/nvmap",
-        "/dev/nvhost-ctrl",
-        "/dev/nvhost-nvdec",
-        "/dev/nvhost-vic",
-        "/dev/nvhost-nvjpg",
-    ];
-    let fds: Vec<u32> = paths
-        .iter()
-        .map(|p| open_ok(&mut drv, &mut plat, p))
-        .collect();
+    let paths = ["/dev/nvmap", "/dev/nvhost-ctrl", "/dev/nvhost-nvdec", "/dev/nvhost-vic", "/dev/nvhost-nvjpg"];
+    let fds: Vec<u32> = paths.iter().map(|p| open_ok(&mut drv, &mut plat, p)).collect();
     assert_eq!(fds, vec![1, 2, 3, 4, 5]);
-    assert_eq!(
-        plat.logged("nvhost-nvjpg"),
-        1,
-        "nvjpg has no engine: logged"
-    );
+    assert_eq!(plat.logged("nvhost-nvjpg"), 1, "nvjpg has no engine: logged");
 }
 
 #[test]
@@ -71,13 +58,7 @@ fn ioctl_on_a_bad_fd() {
     assert_eq!(r, result::BAD_PARAMETER);
     let (r, _) = ioctl(&mut drv, &mut plat, 7, NVMAP_CREATE, &words(&[0x1000, 0]));
     assert_eq!(r, result::NOT_IMPLEMENTED);
-    let (r, _) = ioctl(
-        &mut drv,
-        &mut plat,
-        0xFFFF_FFFF,
-        NVMAP_CREATE,
-        &words(&[0x1000, 0]),
-    );
+    let (r, _) = ioctl(&mut drv, &mut plat, 0xFFFF_FFFF, NVMAP_CREATE, &words(&[0x1000, 0]));
     assert_eq!(r, result::BAD_PARAMETER);
 }
 
@@ -86,23 +67,10 @@ fn ioctl_with_a_buffer_smaller_than_the_struct_answers_invalid_size() {
     let (mut drv, mut plat) = (NvDrv::new(), FakePlat::new());
     let fd = open_ok(&mut drv, &mut plat, "/dev/nvmap");
     plat.put(IN_AT, &words(&[0x1000, 0]));
-    let in_bufs = [Buf {
-        addr: IN_AT,
-        size: 4,
-    }];
-    let out_bufs = [Buf {
-        addr: OUT_AT,
-        size: 8,
-    }];
+    let in_bufs = [Buf { addr: IN_AT, size: 4 }];
+    let out_bufs = [Buf { addr: OUT_AT, size: 8 }];
     let data = words(&[fd, NVMAP_CREATE]);
-    let req = Request {
-        cmd: 1,
-        data: &data,
-        in_bufs: &in_bufs,
-        out_bufs: &out_bufs,
-        copy_handles: &[],
-        pid: None,
-    };
+    let req = Request { cmd: 1, data: &data, in_bufs: &in_bufs, out_bufs: &out_bufs, copy_handles: &[], pid: None };
     let rep = drv.handle(&req, &mut plat);
     assert_eq!(rep.data, words(&[result::INVALID_SIZE]));
     assert!(drv.nvmap().is_empty());
@@ -112,27 +80,11 @@ fn ioctl_with_a_buffer_smaller_than_the_struct_answers_invalid_size() {
 fn ioctl_with_buffers_outside_memory_answers_invalid_address() {
     let (mut drv, mut plat) = (NvDrv::new(), FakePlat::new());
     let fd = open_ok(&mut drv, &mut plat, "/dev/nvmap");
-    let in_bufs = [Buf {
-        addr: 0x10,
-        size: 8,
-    }];
-    let out_bufs = [Buf {
-        addr: OUT_AT,
-        size: 8,
-    }];
+    let in_bufs = [Buf { addr: 0x10, size: 8 }];
+    let out_bufs = [Buf { addr: OUT_AT, size: 8 }];
     let data = words(&[fd, NVMAP_CREATE]);
-    let req = Request {
-        cmd: 1,
-        data: &data,
-        in_bufs: &in_bufs,
-        out_bufs: &out_bufs,
-        copy_handles: &[],
-        pid: None,
-    };
-    assert_eq!(
-        drv.handle(&req, &mut plat).data,
-        words(&[result::INVALID_ADDRESS])
-    );
+    let req = Request { cmd: 1, data: &data, in_bufs: &in_bufs, out_bufs: &out_bufs, copy_handles: &[], pid: None };
+    assert_eq!(drv.handle(&req, &mut plat).data, words(&[result::INVALID_ADDRESS]));
 }
 
 #[test]
@@ -140,14 +92,7 @@ fn ioctl2_and_ioctl3_work_like_ioctl() {
     let (mut drv, mut plat) = (NvDrv::new(), FakePlat::new());
     let fd = open_ok(&mut drv, &mut plat, "/dev/nvmap");
     for cmd_id in [1, 11, 12] {
-        let (r, out) = ioctl_cmd(
-            &mut drv,
-            &mut plat,
-            cmd_id,
-            fd,
-            NVMAP_CREATE,
-            &words(&[0x2000, 0]),
-        );
+        let (r, out) = ioctl_cmd(&mut drv, &mut plat, cmd_id, fd, NVMAP_CREATE, &words(&[0x2000, 0]));
         assert_eq!(r, result::SUCCESS);
         assert_ne!(word_at(&out, 1), 0);
     }
@@ -175,25 +120,13 @@ fn initialize_closes_no_handle_of_the_game() {
     // (same process). The SDK closes the transfer memory itself after Initialize; a close by the service made
     // that close fail and the SDK abort with 0xe401.
     let (mut drv, mut plat) = (NvDrv::new(), FakePlat::new());
-    let rep = cmd(
-        &mut drv,
-        &mut plat,
-        3,
-        &words(&[0x30_0000, 0]),
-        &[CURRENT_PROCESS_HANDLE, 0x4321],
-    );
+    let rep = cmd(&mut drv, &mut plat, 3, &words(&[0x30_0000, 0]), &[CURRENT_PROCESS_HANDLE, 0x4321]);
     assert_eq!(rep.result, 0);
     assert_eq!(rep.data, words(&[result::SUCCESS]));
     assert!(plat.closed.is_empty(), "the transfer memory belongs to the game");
 
     let mut plat = FakePlat::new();
-    cmd(
-        &mut drv,
-        &mut plat,
-        3,
-        &words(&[0x30_0000, 0]),
-        &[0x1111, CURRENT_PROCESS_HANDLE],
-    );
+    cmd(&mut drv, &mut plat, 3, &words(&[0x30_0000, 0]), &[0x1111, CURRENT_PROCESS_HANDLE]);
     assert!(plat.closed.is_empty(), "pseudo handle is never closed");
 }
 
@@ -201,17 +134,10 @@ fn initialize_closes_no_handle_of_the_game() {
 fn the_other_commands_answer_in_their_layout() {
     let (mut drv, mut plat) = (NvDrv::new(), FakePlat::new());
     let rep = cmd(&mut drv, &mut plat, 6, &[], &[]);
-    assert_eq!(
-        rep.data.len(),
-        0x24,
-        "GetStatus: 0x20 bytes, then the NvResult"
-    );
+    assert_eq!(rep.data.len(), 0x24, "GetStatus: 0x20 bytes, then the NvResult");
     assert_eq!(word_at(&rep.data, 8), result::SUCCESS);
     for c in [7, 8] {
-        assert_eq!(
-            cmd(&mut drv, &mut plat, c, &[0; 8], &[]).data,
-            words(&[result::SUCCESS])
-        );
+        assert_eq!(cmd(&mut drv, &mut plat, c, &[0; 8], &[]).data, words(&[result::SUCCESS]));
     }
     for c in [9, 13] {
         let rep = cmd(&mut drv, &mut plat, c, &[1, 0, 0, 0], &[]);

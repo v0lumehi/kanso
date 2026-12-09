@@ -4,8 +4,8 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use futures_lite::future::block_on;
-use nusb::transfer::{RequestBuffer, TransferError};
 use nusb::Interface;
+use nusb::transfer::{RequestBuffer, TransferError};
 
 pub const SWITCH_MTP_VID: u16 = 0x057E;
 pub const SWITCH_MTP_PID: u16 = 0x201D;
@@ -41,15 +41,8 @@ pub trait StorageBackend {
 
 pub fn normalize_sd_path(path: &str) -> String {
     let trimmed = path.trim().trim_start_matches("sdmc:");
-    let parts: Vec<&str> = trimmed
-        .split('/')
-        .filter(|s| !s.is_empty() && *s != ".")
-        .collect();
-    if parts.is_empty() {
-        String::from("/")
-    } else {
-        format!("/{}", parts.join("/"))
-    }
+    let parts: Vec<&str> = trimmed.split('/').filter(|s| !s.is_empty() && *s != ".").collect();
+    if parts.is_empty() { String::from("/") } else { format!("/{}", parts.join("/")) }
 }
 
 pub struct SdCardBackend {
@@ -79,11 +72,7 @@ impl SdCardBackend {
     fn resolve_fs(&self, sd_path: &str) -> PathBuf {
         let norm = normalize_sd_path(sd_path);
         let rel = norm.trim_start_matches('/');
-        if rel.is_empty() {
-            self.root.clone()
-        } else {
-            self.root.join(rel)
-        }
+        if rel.is_empty() { self.root.clone() } else { self.root.join(rel) }
     }
 }
 
@@ -101,9 +90,7 @@ impl StorageBackend for SdCardBackend {
     }
 
     fn file_size(&mut self, sd_path: &str) -> Option<u64> {
-        std::fs::metadata(self.resolve_fs(sd_path))
-            .ok()
-            .map(|m| m.len())
+        std::fs::metadata(self.resolve_fs(sd_path)).ok().map(|m| m.len())
     }
 
     fn read_file(&mut self, sd_path: &str) -> Result<Vec<u8>, String> {
@@ -115,8 +102,7 @@ impl StorageBackend for SdCardBackend {
         use std::io::{Read, Seek, SeekFrom};
         let p = self.resolve_fs(sd_path);
         let mut f = std::fs::File::open(&p).map_err(|e| format!("Read {}: {e}", p.display()))?;
-        f.seek(SeekFrom::Start(offset))
-            .map_err(|e| format!("Seek {}: {e}", p.display()))?;
+        f.seek(SeekFrom::Start(offset)).map_err(|e| format!("Seek {}: {e}", p.display()))?;
         let mut buf = vec![0u8; len];
         let mut filled = 0;
         while filled < len {
@@ -145,12 +131,7 @@ impl StorageBackend for SdCardBackend {
                 continue;
             };
             let name = entry.file_name().to_string_lossy().into_owned();
-            out.push(DirEntryInfo {
-                name,
-                is_dir: meta.is_dir(),
-                size: meta.len(),
-                handle: 0,
-            });
+            out.push(DirEntryInfo { name, is_dir: meta.is_dir(), size: meta.len(), handle: 0 });
         }
         Ok(out)
     }
@@ -158,8 +139,7 @@ impl StorageBackend for SdCardBackend {
     fn write_file_bytes(&mut self, sd_path: &str, data: &[u8]) -> Result<(), String> {
         let p = self.resolve_fs(sd_path);
         if let Some(parent) = p.parent() {
-            std::fs::create_dir_all(parent)
-                .map_err(|e| format!("Mkdir {}: {e}", parent.display()))?;
+            std::fs::create_dir_all(parent).map_err(|e| format!("Mkdir {}: {e}", parent.display()))?;
         }
         std::fs::write(&p, data).map_err(|e| format!("Write {}: {e}", p.display()))
     }
@@ -173,21 +153,17 @@ impl StorageBackend for SdCardBackend {
     ) -> Result<(), String> {
         let p = self.resolve_fs(sd_path);
         if let Some(parent) = p.parent() {
-            std::fs::create_dir_all(parent)
-                .map_err(|e| format!("Mkdir {}: {e}", parent.display()))?;
+            std::fs::create_dir_all(parent).map_err(|e| format!("Mkdir {}: {e}", parent.display()))?;
         }
         let mut out = std::fs::File::create(&p).map_err(|e| format!("Create {}: {e}", p.display()))?;
         let mut buf = vec![0u8; 512 * 1024];
         let mut written = 0u64;
         loop {
-            let n = reader
-                .read(&mut buf)
-                .map_err(|e| format!("Read source: {e}"))?;
+            let n = reader.read(&mut buf).map_err(|e| format!("Read source: {e}"))?;
             if n == 0 {
                 break;
             }
-            out.write_all(&buf[..n])
-                .map_err(|e| format!("Write {}: {e}", p.display()))?;
+            out.write_all(&buf[..n]).map_err(|e| format!("Write {}: {e}", p.display()))?;
             written += n as u64;
             on_progress(written, size);
         }
@@ -200,9 +176,7 @@ pub fn looks_like_switch_sd(path: &Path) -> bool {
     if !path.is_dir() {
         return false;
     }
-    ["kaihen", "switch", "games", "Nintendo", "atmosphere"]
-        .iter()
-        .any(|d| path.join(d).is_dir())
+    ["kaihen", "switch", "games", "Nintendo", "atmosphere"].iter().any(|d| path.join(d).is_dir())
 }
 
 pub fn detect_sd_mounts() -> Vec<PathBuf> {
@@ -253,11 +227,8 @@ pub fn usb_reenumerate_switch() -> Result<(), String> {
         .map_err(|e| format!("USB enumeration failed: {e}"))?
         .find(|d| d.vendor_id() == SWITCH_MTP_VID && d.product_id() == SWITCH_MTP_PID)
         .ok_or_else(|| String::from("Switch 2 USB MTP device (057e:201d) not connected"))?;
-    let dev = info
-        .open()
-        .map_err(|e| format!("Cannot open Switch 2 USB device: {e}"))?;
-    dev.reset()
-        .map_err(|e| format!("USB reset of the Switch 2 failed: {e}"))?;
+    let dev = info.open().map_err(|e| format!("Cannot open Switch 2 USB device: {e}"))?;
+    dev.reset().map_err(|e| format!("USB reset of the Switch 2 failed: {e}"))?;
     drop(dev);
     let deadline = Instant::now() + Duration::from_secs(15);
     std::thread::sleep(Duration::from_millis(500));
@@ -291,9 +262,7 @@ fn timers() -> &'static Timers {
     static TIMERS: std::sync::OnceLock<Timers> = std::sync::OnceLock::new();
     TIMERS.get_or_init(|| {
         // The thread waits in `timers()` until this init is done.
-        let _ = std::thread::Builder::new()
-            .name(String::from("kanso-usb-timer"))
-            .spawn(timer_loop);
+        let _ = std::thread::Builder::new().name(String::from("kanso-usb-timer")).spawn(timer_loop);
         Default::default()
     })
 }
@@ -313,11 +282,7 @@ fn timer_loop() {
         });
         let next = t.entries.values().map(|(at, _)| *at).min();
         t = match next {
-            Some(at) => {
-                cv.wait_timeout(t, at.saturating_duration_since(now))
-                    .unwrap_or_else(|e| e.into_inner())
-                    .0
-            }
+            Some(at) => cv.wait_timeout(t, at.saturating_duration_since(now)).unwrap_or_else(|e| e.into_inner()).0,
             None => cv.wait(t).unwrap_or_else(|e| e.into_inner()),
         };
     }
@@ -347,10 +312,7 @@ impl Drop for Deadline {
 
 impl std::future::Future for Deadline {
     type Output = ();
-    fn poll(
-        mut self: std::pin::Pin<&mut Self>,
-        cx: &mut std::task::Context<'_>,
-    ) -> std::task::Poll<()> {
+    fn poll(mut self: std::pin::Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> std::task::Poll<()> {
         if Instant::now() >= self.at {
             return std::task::Poll::Ready(());
         }
@@ -380,13 +342,10 @@ const USB_CANCEL_LIMIT: Duration = Duration::from_secs(5);
 macro_rules! next_complete_within {
     ($q:expr, $limit:expr) => {{
         let q = &mut $q;
-        let done = block_on(futures_lite::future::or(
-            async { Some(q.next_complete().await) },
-            async {
-                Deadline::new(Instant::now() + $limit).await;
-                None
-            },
-        ));
+        let done = block_on(futures_lite::future::or(async { Some(q.next_complete().await) }, async {
+            Deadline::new(Instant::now() + $limit).await;
+            None
+        }));
         if done.is_none() {
             q.cancel_all();
             // The drain has its own limit: a cancel that the system does not complete must not
@@ -414,10 +373,7 @@ macro_rules! next_complete_within {
 
 pub fn is_usb_mtp_available() -> bool {
     nusb::list_devices()
-        .map(|devs| {
-            devs.into_iter()
-                .any(|d| d.vendor_id() == SWITCH_MTP_VID && d.product_id() == SWITCH_MTP_PID)
-        })
+        .map(|devs| devs.into_iter().any(|d| d.vendor_id() == SWITCH_MTP_VID && d.product_id() == SWITCH_MTP_PID))
         .unwrap_or(false)
 }
 
@@ -466,14 +422,10 @@ impl UsbMtpBackend {
             _ => String::from("USB 2.0"),
         };
 
-        let dev = info
-            .open()
-            .map_err(|e| format!("Cannot open Switch 2 USB device: {e}"))?;
+        let dev = info.open().map_err(|e| format!("Cannot open Switch 2 USB device: {e}"))?;
 
         let (intf_num, ep_out, ep_in, max_packet) = {
-            let cfg = dev
-                .active_configuration()
-                .map_err(|e| format!("No active USB configuration: {e}"))?;
+            let cfg = dev.active_configuration().map_err(|e| format!("No active USB configuration: {e}"))?;
             let mut found = None;
             for ig in cfg.interfaces() {
                 for alt in ig.alt_settings() {
@@ -506,9 +458,7 @@ impl UsbMtpBackend {
             found.ok_or_else(|| String::from("No MTP bulk IN/OUT endpoints found"))?
         };
 
-        let intf = dev
-            .claim_interface(intf_num)
-            .map_err(|e| format!("Cannot claim USB interface {intf_num}: {e}"))?;
+        let intf = dev.claim_interface(intf_num).map_err(|e| format!("Cannot claim USB interface {intf_num}: {e}"))?;
 
         let mut dir_handles = HashMap::new();
         dir_handles.insert(String::from("/"), ROOT_HANDLE);
@@ -545,18 +495,13 @@ impl UsbMtpBackend {
         pkt.extend_from_slice(&1u32.to_le_bytes());
         let mut out = self.intf.bulk_out_queue(self.ep_out);
         out.submit(pkt);
-        let sent = next_complete_within!(out, LIMIT)
-            .ok_or("MTP OpenSession: the Switch 2 did not accept the command")?;
-        sent.status.map_err(|e| {
-            format!("MTP OpenSession write failed: {}", self.clear_if_stall(self.ep_out, e))
-        })?;
+        let sent =
+            next_complete_within!(out, LIMIT).ok_or("MTP OpenSession: the Switch 2 did not accept the command")?;
+        sent.status.map_err(|e| format!("MTP OpenSession write failed: {}", self.clear_if_stall(self.ep_out, e)))?;
         let mut inq = self.intf.bulk_in_queue(self.ep_in);
         inq.submit(RequestBuffer::new(512));
-        let got = next_complete_within!(inq, LIMIT)
-            .ok_or("MTP OpenSession: the Switch 2 did not answer")?;
-        got.status.map_err(|e| {
-            format!("MTP OpenSession read failed: {}", self.clear_if_stall(self.ep_in, e))
-        })?;
+        let got = next_complete_within!(inq, LIMIT).ok_or("MTP OpenSession: the Switch 2 did not answer")?;
+        got.status.map_err(|e| format!("MTP OpenSession read failed: {}", self.clear_if_stall(self.ep_in, e)))?;
         let d = got.data;
         let ct = d.get(4..6).map_or(0, |b| u16::from_le_bytes([b[0], b[1]]));
         let code = d.get(6..8).map_or(0, |b| u16::from_le_bytes([b[0], b[1]]));
@@ -579,21 +524,13 @@ impl UsbMtpBackend {
         err
     }
 
-    fn submit_out_chunk(
-        &self,
-        q: &mut nusb::transfer::Queue<Vec<u8>>,
-        chunk: Vec<u8>,
-    ) -> Result<(), String> {
+    fn submit_out_chunk(&self, q: &mut nusb::transfer::Queue<Vec<u8>>, chunk: Vec<u8>) -> Result<(), String> {
         q.submit(chunk);
         let comp = next_complete_within!(*q, USB_IDLE_LIMIT).ok_or_else(|| {
             self.session_lost();
-            format!(
-                "USB bulk write: the Switch 2 took no data for {} s",
-                USB_IDLE_LIMIT.as_secs()
-            )
+            format!("USB bulk write: the Switch 2 took no data for {} s", USB_IDLE_LIMIT.as_secs())
         })?;
-        comp.status
-            .map_err(|e| format!("USB bulk write failed: {}", self.clear_if_stall(self.ep_out, e)))
+        comp.status.map_err(|e| format!("USB bulk write failed: {}", self.clear_if_stall(self.ep_out, e)))
     }
 
     fn write_bulk(&self, data: &[u8]) -> Result<(), String> {
@@ -612,14 +549,10 @@ impl UsbMtpBackend {
         q.submit(RequestBuffer::new(262_144));
         let no_answer = || {
             self.session_lost();
-            format!(
-                "USB bulk read: no answer from the Switch 2 for {} s",
-                USB_IDLE_LIMIT.as_secs()
-            )
+            format!("USB bulk read: no answer from the Switch 2 for {} s", USB_IDLE_LIMIT.as_secs())
         };
         let comp = next_complete_within!(q, USB_IDLE_LIMIT).ok_or_else(no_answer)?;
-        comp.status
-            .map_err(|e| format!("USB bulk read failed: {}", self.clear_if_stall(self.ep_in, e)))?;
+        comp.status.map_err(|e| format!("USB bulk read failed: {}", self.clear_if_stall(self.ep_in, e)))?;
         let first = comp.data;
         if first.len() < 12 {
             return Err(format!("Short MTP header: {} bytes", first.len()));
@@ -635,8 +568,7 @@ impl UsbMtpBackend {
         while full.len() < total {
             q.submit(RequestBuffer::new(262_144));
             let c2 = next_complete_within!(q, USB_IDLE_LIMIT).ok_or_else(no_answer)?;
-            c2.status
-                .map_err(|e| format!("USB bulk read chunk failed: {}", self.clear_if_stall(self.ep_in, e)))?;
+            c2.status.map_err(|e| format!("USB bulk read chunk failed: {}", self.clear_if_stall(self.ep_in, e)))?;
             if c2.data.is_empty() {
                 break;
             }
@@ -726,11 +658,7 @@ impl UsbMtpBackend {
     }
 
     fn mtp_send_sizes(size: u64) -> (u32, u32) {
-        if size <= u32::MAX as u64 - 13 {
-            (size as u32, (12 + size) as u32)
-        } else {
-            (0xFFFF_FFFF, 0xFFFF_FFFF)
-        }
+        if size <= u32::MAX as u64 - 13 { (size as u32, (12 + size) as u32) } else { (0xFFFF_FFFF, 0xFFFF_FFFF) }
     }
 
     fn mtp_needs_zlp(size: u64, max_packet: usize) -> bool {
@@ -774,15 +702,7 @@ impl UsbMtpBackend {
                             .take_while(|&u| u != 0)
                             .collect();
                         let name = String::from_utf16_lossy(&units);
-                        map.insert(
-                            name.clone(),
-                            DirEntryInfo {
-                                name,
-                                is_dir: fmt == 0x3001,
-                                size: sz,
-                                handle: h,
-                            },
-                        );
+                        map.insert(name.clone(), DirEntryInfo { name, is_dir: fmt == 0x3001, size: sz, handle: h });
                     }
                 }
             }
@@ -812,11 +732,7 @@ impl UsbMtpBackend {
         let mut cur_path = String::from("/");
         let mut cur_h = ROOT_HANDLE;
         for part in norm.split('/').filter(|s| !s.is_empty()) {
-            cur_path = if cur_path == "/" {
-                format!("/{part}")
-            } else {
-                format!("{cur_path}/{part}")
-            };
+            cur_path = if cur_path == "/" { format!("/{part}") } else { format!("{cur_path}/{part}") };
             if let Some(&h) = self.dir_handles.get(&cur_path) {
                 cur_h = h;
                 continue;
@@ -839,12 +755,7 @@ impl UsbMtpBackend {
                 if let Some(m) = self.dir_entries.get_mut(&cur_h) {
                     m.insert(
                         part.to_string(),
-                        DirEntryInfo {
-                            name: part.to_string(),
-                            is_dir: true,
-                            size: 0,
-                            handle: new_h,
-                        },
+                        DirEntryInfo { name: part.to_string(), is_dir: true, size: 0, handle: new_h },
                     );
                 }
                 self.dir_entries.insert(new_h, HashMap::new());
@@ -858,12 +769,7 @@ impl UsbMtpBackend {
     fn resolve_entry(&mut self, sd_path: &str) -> Result<Option<DirEntryInfo>, String> {
         let norm = normalize_sd_path(sd_path);
         if norm == "/" {
-            return Ok(Some(DirEntryInfo {
-                name: String::from("/"),
-                is_dir: true,
-                size: 0,
-                handle: ROOT_HANDLE,
-            }));
+            return Ok(Some(DirEntryInfo { name: String::from("/"), is_dir: true, size: 0, handle: ROOT_HANDLE }));
         }
         let mut cur_h = ROOT_HANDLE;
         let parts: Vec<&str> = norm.split('/').filter(|s| !s.is_empty()).collect();
@@ -966,17 +872,11 @@ impl StorageBackend for UsbMtpBackend {
 
     fn file_size(&mut self, sd_path: &str) -> Option<u64> {
         let info = self.resolve_entry(sd_path).ok().flatten()?;
-        if info.is_dir {
-            None
-        } else {
-            self.get_size64(info.handle).ok().or(Some(info.size))
-        }
+        if info.is_dir { None } else { self.get_size64(info.handle).ok().or(Some(info.size)) }
     }
 
     fn read_file(&mut self, sd_path: &str) -> Result<Vec<u8>, String> {
-        let info = self
-            .resolve_entry(sd_path)?
-            .ok_or_else(|| format!("Not found on Switch 2: {sd_path}"))?;
+        let info = self.resolve_entry(sd_path)?.ok_or_else(|| format!("Not found on Switch 2: {sd_path}"))?;
         self.cmd(0x1009, &[info.handle])?;
         let (ct, code, data) = self.recv()?;
         if ct == 3 {
@@ -993,9 +893,7 @@ impl StorageBackend for UsbMtpBackend {
         if len == 0 {
             return Ok(Vec::new());
         }
-        let info = self
-            .resolve_entry(sd_path)?
-            .ok_or_else(|| format!("Not found on Switch 2: {sd_path}"))?;
+        let info = self.resolve_entry(sd_path)?.ok_or_else(|| format!("Not found on Switch 2: {sd_path}"))?;
         if info.size > 0 && info.size < u32::MAX as u64 && offset >= info.size {
             return Ok(Vec::new());
         }
@@ -1011,10 +909,7 @@ impl StorageBackend for UsbMtpBackend {
         // 64-bit variant (handle, offset low, offset high, length).
         match u32::try_from(offset) {
             Ok(off32) => self.cmd(0x101B, &[info.handle, off32, len32])?,
-            Err(_) => self.cmd(
-                0x95C1,
-                &[info.handle, offset as u32, (offset >> 32) as u32, len32],
-            )?,
+            Err(_) => self.cmd(0x95C1, &[info.handle, offset as u32, (offset >> 32) as u32, len32])?,
         };
         let (ct, code, data) = self.recv()?;
         if ct == 3 {
@@ -1032,9 +927,7 @@ impl StorageBackend for UsbMtpBackend {
     }
 
     fn list_dir(&mut self, sd_path: &str) -> Result<Vec<DirEntryInfo>, String> {
-        let info = self
-            .resolve_entry(sd_path)?
-            .ok_or_else(|| format!("Directory missing: {sd_path}"))?;
+        let info = self.resolve_entry(sd_path)?.ok_or_else(|| format!("Directory missing: {sd_path}"))?;
         Ok(self.ls_handle(info.handle)?.values().cloned().collect())
     }
 
@@ -1135,28 +1028,17 @@ mod tests {
         let assoc = u16::from_le_bytes(buf[42..44].try_into().unwrap());
         assert_eq!(parent, 7);
         assert_eq!(assoc, 0);
-        let decoded: Vec<u16> = buf[53..53 + name.len() * 2]
-            .chunks_exact(2)
-            .map(|c| u16::from_le_bytes([c[0], c[1]]))
-            .collect();
+        let decoded: Vec<u16> =
+            buf[53..53 + name.len() * 2].chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
         assert_eq!(String::from_utf16(&decoded).unwrap(), name);
     }
 
     #[test]
     fn mtp_send_sizes_handles_4gib_boundary_without_overflow() {
         assert_eq!(UsbMtpBackend::mtp_send_sizes(1234), (1234, 1246));
-        assert_eq!(
-            UsbMtpBackend::mtp_send_sizes(u32::MAX as u64 - 13),
-            (u32::MAX - 13, u32::MAX - 1)
-        );
-        assert_eq!(
-            UsbMtpBackend::mtp_send_sizes(u32::MAX as u64 - 12),
-            (0xFFFF_FFFF, 0xFFFF_FFFF)
-        );
-        assert_eq!(
-            UsbMtpBackend::mtp_send_sizes(18 * 1024 * 1024 * 1024u64),
-            (0xFFFF_FFFF, 0xFFFF_FFFF)
-        );
+        assert_eq!(UsbMtpBackend::mtp_send_sizes(u32::MAX as u64 - 13), (u32::MAX - 13, u32::MAX - 1));
+        assert_eq!(UsbMtpBackend::mtp_send_sizes(u32::MAX as u64 - 12), (0xFFFF_FFFF, 0xFFFF_FFFF));
+        assert_eq!(UsbMtpBackend::mtp_send_sizes(18 * 1024 * 1024 * 1024u64), (0xFFFF_FFFF, 0xFFFF_FFFF));
     }
 
     #[test]

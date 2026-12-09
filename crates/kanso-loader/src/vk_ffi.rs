@@ -1,9 +1,4 @@
-#![allow(
-    dead_code,
-    non_camel_case_types,
-    non_snake_case,
-    non_upper_case_globals
-)]
+#![allow(dead_code, non_camel_case_types, non_snake_case, non_upper_case_globals)]
 
 use core::ffi::{c_char, c_float, c_void};
 use core::mem::{offset_of, size_of};
@@ -221,24 +216,16 @@ pub const VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2: VkStructureType = 100005
 pub const VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR: VkStructureType = 1000001000;
 pub const VK_STRUCTURE_TYPE_PRESENT_INFO_KHR: VkStructureType = 1000001001;
 pub const VK_STRUCTURE_TYPE_VI_SURFACE_CREATE_INFO_NN: VkStructureType = 1000062000;
-pub const VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_DRAW_PARAMETERS_FEATURES: VkStructureType =
-    1000063000;
-pub const VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_FLOAT16_INT8_FEATURES: VkStructureType =
-    1000082000;
+pub const VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_DRAW_PARAMETERS_FEATURES: VkStructureType = 1000063000;
+pub const VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_FLOAT16_INT8_FEATURES: VkStructureType = 1000082000;
 pub const VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_16BIT_STORAGE_FEATURES: VkStructureType = 1000083000;
 pub const VK_STRUCTURE_TYPE_IMAGE_VIEW_USAGE_CREATE_INFO: VkStructureType = 1000117002;
-pub const VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_MEMORY_MODEL_FEATURES: VkStructureType =
-    1000211000;
-pub const VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DEPTH_CLIP_CONTROL_FEATURES_EXT: VkStructureType =
-    1000355000;
-pub const VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_DEPTH_CLIP_CONTROL_CREATE_INFO_EXT: VkStructureType =
-    1000355001;
-pub const VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTENDED_DYNAMIC_STATE_FEATURES_EXT: VkStructureType =
-    1000267000;
-pub const VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DEPTH_CLAMP_ZERO_ONE_FEATURES_EXT: VkStructureType =
-    1000421000;
-pub const VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COOPERATIVE_MATRIX_FEATURES_KHR: VkStructureType =
-    1000506000;
+pub const VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_MEMORY_MODEL_FEATURES: VkStructureType = 1000211000;
+pub const VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DEPTH_CLIP_CONTROL_FEATURES_EXT: VkStructureType = 1000355000;
+pub const VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_DEPTH_CLIP_CONTROL_CREATE_INFO_EXT: VkStructureType = 1000355001;
+pub const VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTENDED_DYNAMIC_STATE_FEATURES_EXT: VkStructureType = 1000267000;
+pub const VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DEPTH_CLAMP_ZERO_ONE_FEATURES_EXT: VkStructureType = 1000421000;
+pub const VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COOPERATIVE_MATRIX_FEATURES_KHR: VkStructureType = 1000506000;
 pub const VK_STRUCTURE_TYPE_COOPERATIVE_MATRIX_PROPERTIES_KHR: VkStructureType = 1000506001;
 
 // Formats
@@ -1861,28 +1848,13 @@ const _: () = {
     assert!(size_of::<VkQueueFamilyProperties>() == 24);
     assert!(size_of::<VkExtensionProperties>() == 260);
     assert!(size_of::<VkPhysicalDeviceShaderDrawParametersFeatures>() == 24);
-    assert!(
-        offset_of!(
-            VkPhysicalDeviceShaderDrawParametersFeatures,
-            shaderDrawParameters
-        ) == 16
-    );
+    assert!(offset_of!(VkPhysicalDeviceShaderDrawParametersFeatures, shaderDrawParameters) == 16);
     assert!(size_of::<VkPhysicalDeviceDepthClipControlFeaturesEXT>() == 24);
     assert!(size_of::<VkPhysicalDeviceExtendedDynamicStateFeaturesEXT>() == 24);
-    assert!(
-        offset_of!(
-            VkPhysicalDeviceExtendedDynamicStateFeaturesEXT,
-            extendedDynamicState
-        ) == 16
-    );
+    assert!(offset_of!(VkPhysicalDeviceExtendedDynamicStateFeaturesEXT, extendedDynamicState) == 16);
     assert!(size_of::<VkPipelineViewportDepthClipControlCreateInfoEXT>() == 24);
     assert!(size_of::<VkPhysicalDeviceDepthClampZeroOneFeaturesEXT>() == 24);
-    assert!(
-        offset_of!(
-            VkPhysicalDeviceDepthClampZeroOneFeaturesEXT,
-            depthClampZeroOne
-        ) == 16
-    );
+    assert!(offset_of!(VkPhysicalDeviceDepthClampZeroOneFeaturesEXT, depthClampZeroOne) == 16);
     assert!(size_of::<VkPhysicalDeviceCooperativeMatrixFeaturesKHR>() == 24);
     assert!(size_of::<VkCooperativeMatrixPropertiesKHR>() == 56);
     assert!(offset_of!(VkCooperativeMatrixPropertiesKHR, scope) == 48);
@@ -1985,14 +1957,8 @@ unsafe extern "C" {
         pPropertyCount: *mut u32,
         pProperties: *mut VkExtensionProperties,
     ) -> VkResult;
-    pub fn vkGetPhysicalDeviceFeatures(
-        physicalDevice: VkPhysicalDevice,
-        pFeatures: *mut VkPhysicalDeviceFeatures,
-    );
-    pub fn vkGetPhysicalDeviceFeatures2(
-        physicalDevice: VkPhysicalDevice,
-        pFeatures: *mut VkPhysicalDeviceFeatures2,
-    );
+    pub fn vkGetPhysicalDeviceFeatures(physicalDevice: VkPhysicalDevice, pFeatures: *mut VkPhysicalDeviceFeatures);
+    pub fn vkGetPhysicalDeviceFeatures2(physicalDevice: VkPhysicalDevice, pFeatures: *mut VkPhysicalDeviceFeatures2);
     pub fn vkGetPhysicalDeviceProperties(
         physicalDevice: VkPhysicalDevice,
         pProperties: *mut VkPhysicalDeviceProperties,
@@ -2040,11 +2006,7 @@ unsafe extern "C" {
         pAllocator: *const VkAllocationCallbacks,
         pSurface: *mut VkSurfaceKHR,
     ) -> VkResult;
-    pub fn vkDestroySurfaceKHR(
-        instance: VkInstance,
-        surface: VkSurfaceKHR,
-        pAllocator: *const VkAllocationCallbacks,
-    );
+    pub fn vkDestroySurfaceKHR(instance: VkInstance, surface: VkSurfaceKHR, pAllocator: *const VkAllocationCallbacks);
     pub fn vkCreateDevice(
         physicalDevice: VkPhysicalDevice,
         pCreateInfo: *const VkDeviceCreateInfo,
@@ -2053,18 +2015,8 @@ unsafe extern "C" {
     ) -> VkResult;
     pub fn vkDestroyDevice(device: VkDevice, pAllocator: *const VkAllocationCallbacks);
     pub fn vkDeviceWaitIdle(device: VkDevice) -> VkResult;
-    pub fn vkGetDeviceQueue(
-        device: VkDevice,
-        queueFamilyIndex: u32,
-        queueIndex: u32,
-        pQueue: *mut VkQueue,
-    );
-    pub fn vkQueueSubmit(
-        queue: VkQueue,
-        submitCount: u32,
-        pSubmits: *const VkSubmitInfo,
-        fence: VkFence,
-    ) -> VkResult;
+    pub fn vkGetDeviceQueue(device: VkDevice, queueFamilyIndex: u32, queueIndex: u32, pQueue: *mut VkQueue);
+    pub fn vkQueueSubmit(queue: VkQueue, submitCount: u32, pSubmits: *const VkSubmitInfo, fence: VkFence) -> VkResult;
     pub fn vkQueueWaitIdle(queue: VkQueue) -> VkResult;
     pub fn vkQueuePresentKHR(queue: VkQueue, pPresentInfo: *const VkPresentInfoKHR) -> VkResult;
     pub fn vkCreateSwapchainKHR(
@@ -2073,11 +2025,7 @@ unsafe extern "C" {
         pAllocator: *const VkAllocationCallbacks,
         pSwapchain: *mut VkSwapchainKHR,
     ) -> VkResult;
-    pub fn vkDestroySwapchainKHR(
-        device: VkDevice,
-        swapchain: VkSwapchainKHR,
-        pAllocator: *const VkAllocationCallbacks,
-    );
+    pub fn vkDestroySwapchainKHR(device: VkDevice, swapchain: VkSwapchainKHR, pAllocator: *const VkAllocationCallbacks);
     pub fn vkGetSwapchainImagesKHR(
         device: VkDevice,
         swapchain: VkSwapchainKHR,
@@ -2098,11 +2046,7 @@ unsafe extern "C" {
         pAllocator: *const VkAllocationCallbacks,
         pMemory: *mut VkDeviceMemory,
     ) -> VkResult;
-    pub fn vkFreeMemory(
-        device: VkDevice,
-        memory: VkDeviceMemory,
-        pAllocator: *const VkAllocationCallbacks,
-    );
+    pub fn vkFreeMemory(device: VkDevice, memory: VkDeviceMemory, pAllocator: *const VkAllocationCallbacks);
     pub fn vkMapMemory(
         device: VkDevice,
         memory: VkDeviceMemory,
@@ -2128,11 +2072,7 @@ unsafe extern "C" {
         pAllocator: *const VkAllocationCallbacks,
         pBuffer: *mut VkBuffer,
     ) -> VkResult;
-    pub fn vkDestroyBuffer(
-        device: VkDevice,
-        buffer: VkBuffer,
-        pAllocator: *const VkAllocationCallbacks,
-    );
+    pub fn vkDestroyBuffer(device: VkDevice, buffer: VkBuffer, pAllocator: *const VkAllocationCallbacks);
     pub fn vkGetBufferMemoryRequirements(
         device: VkDevice,
         buffer: VkBuffer,
@@ -2150,11 +2090,7 @@ unsafe extern "C" {
         pAllocator: *const VkAllocationCallbacks,
         pImage: *mut VkImage,
     ) -> VkResult;
-    pub fn vkDestroyImage(
-        device: VkDevice,
-        image: VkImage,
-        pAllocator: *const VkAllocationCallbacks,
-    );
+    pub fn vkDestroyImage(device: VkDevice, image: VkImage, pAllocator: *const VkAllocationCallbacks);
     pub fn vkGetImageMemoryRequirements(
         device: VkDevice,
         image: VkImage,
@@ -2172,22 +2108,14 @@ unsafe extern "C" {
         pAllocator: *const VkAllocationCallbacks,
         pView: *mut VkImageView,
     ) -> VkResult;
-    pub fn vkDestroyImageView(
-        device: VkDevice,
-        imageView: VkImageView,
-        pAllocator: *const VkAllocationCallbacks,
-    );
+    pub fn vkDestroyImageView(device: VkDevice, imageView: VkImageView, pAllocator: *const VkAllocationCallbacks);
     pub fn vkCreateSampler(
         device: VkDevice,
         pCreateInfo: *const VkSamplerCreateInfo,
         pAllocator: *const VkAllocationCallbacks,
         pSampler: *mut VkSampler,
     ) -> VkResult;
-    pub fn vkDestroySampler(
-        device: VkDevice,
-        sampler: VkSampler,
-        pAllocator: *const VkAllocationCallbacks,
-    );
+    pub fn vkDestroySampler(device: VkDevice, sampler: VkSampler, pAllocator: *const VkAllocationCallbacks);
     pub fn vkCreateShaderModule(
         device: VkDevice,
         pCreateInfo: *const VkShaderModuleCreateInfo,
@@ -2278,22 +2206,14 @@ unsafe extern "C" {
         pAllocator: *const VkAllocationCallbacks,
         pRenderPass: *mut VkRenderPass,
     ) -> VkResult;
-    pub fn vkDestroyRenderPass(
-        device: VkDevice,
-        renderPass: VkRenderPass,
-        pAllocator: *const VkAllocationCallbacks,
-    );
+    pub fn vkDestroyRenderPass(device: VkDevice, renderPass: VkRenderPass, pAllocator: *const VkAllocationCallbacks);
     pub fn vkCreateFramebuffer(
         device: VkDevice,
         pCreateInfo: *const VkFramebufferCreateInfo,
         pAllocator: *const VkAllocationCallbacks,
         pFramebuffer: *mut VkFramebuffer,
     ) -> VkResult;
-    pub fn vkDestroyFramebuffer(
-        device: VkDevice,
-        framebuffer: VkFramebuffer,
-        pAllocator: *const VkAllocationCallbacks,
-    );
+    pub fn vkDestroyFramebuffer(device: VkDevice, framebuffer: VkFramebuffer, pAllocator: *const VkAllocationCallbacks);
     pub fn vkCreateGraphicsPipelines(
         device: VkDevice,
         pipelineCache: VkPipelineCache,
@@ -2310,22 +2230,14 @@ unsafe extern "C" {
         pAllocator: *const VkAllocationCallbacks,
         pPipelines: *mut VkPipeline,
     ) -> VkResult;
-    pub fn vkDestroyPipeline(
-        device: VkDevice,
-        pipeline: VkPipeline,
-        pAllocator: *const VkAllocationCallbacks,
-    );
+    pub fn vkDestroyPipeline(device: VkDevice, pipeline: VkPipeline, pAllocator: *const VkAllocationCallbacks);
     pub fn vkCreateCommandPool(
         device: VkDevice,
         pCreateInfo: *const VkCommandPoolCreateInfo,
         pAllocator: *const VkAllocationCallbacks,
         pCommandPool: *mut VkCommandPool,
     ) -> VkResult;
-    pub fn vkDestroyCommandPool(
-        device: VkDevice,
-        commandPool: VkCommandPool,
-        pAllocator: *const VkAllocationCallbacks,
-    );
+    pub fn vkDestroyCommandPool(device: VkDevice, commandPool: VkCommandPool, pAllocator: *const VkAllocationCallbacks);
     pub fn vkAllocateCommandBuffers(
         device: VkDevice,
         pAllocateInfo: *const VkCommandBufferAllocateInfo,
@@ -2342,21 +2254,14 @@ unsafe extern "C" {
         pBeginInfo: *const VkCommandBufferBeginInfo,
     ) -> VkResult;
     pub fn vkEndCommandBuffer(commandBuffer: VkCommandBuffer) -> VkResult;
-    pub fn vkResetCommandBuffer(
-        commandBuffer: VkCommandBuffer,
-        flags: VkCommandBufferResetFlags,
-    ) -> VkResult;
+    pub fn vkResetCommandBuffer(commandBuffer: VkCommandBuffer, flags: VkCommandBufferResetFlags) -> VkResult;
     pub fn vkCreateFence(
         device: VkDevice,
         pCreateInfo: *const VkFenceCreateInfo,
         pAllocator: *const VkAllocationCallbacks,
         pFence: *mut VkFence,
     ) -> VkResult;
-    pub fn vkDestroyFence(
-        device: VkDevice,
-        fence: VkFence,
-        pAllocator: *const VkAllocationCallbacks,
-    );
+    pub fn vkDestroyFence(device: VkDevice, fence: VkFence, pAllocator: *const VkAllocationCallbacks);
     pub fn vkWaitForFences(
         device: VkDevice,
         fenceCount: u32,
@@ -2372,22 +2277,14 @@ unsafe extern "C" {
         pAllocator: *const VkAllocationCallbacks,
         pSemaphore: *mut VkSemaphore,
     ) -> VkResult;
-    pub fn vkDestroySemaphore(
-        device: VkDevice,
-        semaphore: VkSemaphore,
-        pAllocator: *const VkAllocationCallbacks,
-    );
+    pub fn vkDestroySemaphore(device: VkDevice, semaphore: VkSemaphore, pAllocator: *const VkAllocationCallbacks);
     pub fn vkCreateQueryPool(
         device: VkDevice,
         pCreateInfo: *const VkQueryPoolCreateInfo,
         pAllocator: *const VkAllocationCallbacks,
         pQueryPool: *mut VkQueryPool,
     ) -> VkResult;
-    pub fn vkDestroyQueryPool(
-        device: VkDevice,
-        queryPool: VkQueryPool,
-        pAllocator: *const VkAllocationCallbacks,
-    );
+    pub fn vkDestroyQueryPool(device: VkDevice, queryPool: VkQueryPool, pAllocator: *const VkAllocationCallbacks);
     pub fn vkGetQueryPoolResults(
         device: VkDevice,
         queryPool: VkQueryPool,
@@ -2471,16 +2368,8 @@ unsafe extern "C" {
         depthBiasSlopeFactor: c_float,
     );
     pub fn vkCmdSetBlendConstants(commandBuffer: VkCommandBuffer, blendConstants: *const c_float);
-    pub fn vkCmdSetDepthBounds(
-        commandBuffer: VkCommandBuffer,
-        minDepthBounds: c_float,
-        maxDepthBounds: c_float,
-    );
-    pub fn vkCmdSetStencilCompareMask(
-        commandBuffer: VkCommandBuffer,
-        faceMask: u32,
-        compareMask: u32,
-    );
+    pub fn vkCmdSetDepthBounds(commandBuffer: VkCommandBuffer, minDepthBounds: c_float, maxDepthBounds: c_float);
+    pub fn vkCmdSetStencilCompareMask(commandBuffer: VkCommandBuffer, faceMask: u32, compareMask: u32);
     pub fn vkCmdSetStencilWriteMask(commandBuffer: VkCommandBuffer, faceMask: u32, writeMask: u32);
     pub fn vkCmdSetStencilReference(commandBuffer: VkCommandBuffer, faceMask: u32, reference: u32);
     pub fn vkCmdBindVertexBuffers(
@@ -2525,17 +2414,8 @@ unsafe extern "C" {
         drawCount: u32,
         stride: u32,
     );
-    pub fn vkCmdDispatch(
-        commandBuffer: VkCommandBuffer,
-        groupCountX: u32,
-        groupCountY: u32,
-        groupCountZ: u32,
-    );
-    pub fn vkCmdDispatchIndirect(
-        commandBuffer: VkCommandBuffer,
-        buffer: VkBuffer,
-        offset: VkDeviceSize,
-    );
+    pub fn vkCmdDispatch(commandBuffer: VkCommandBuffer, groupCountX: u32, groupCountY: u32, groupCountZ: u32);
+    pub fn vkCmdDispatchIndirect(commandBuffer: VkCommandBuffer, buffer: VkBuffer, offset: VkDeviceSize);
     pub fn vkCmdClearAttachments(
         commandBuffer: VkCommandBuffer,
         attachmentCount: u32,
@@ -2597,28 +2477,15 @@ unsafe extern "C" {
         pPropertyCount: *mut u32,
         pProperties: *mut VkExtensionProperties,
     ) -> VkResult;
-    pub fn vkEnumerateInstanceLayerProperties(
-        pPropertyCount: *mut u32,
-        pProperties: *mut c_void,
-    ) -> VkResult;
-    pub fn vkEnumeratePhysicalDeviceGroups(
-        instance: VkInstance,
-        pCount: *mut u32,
-        pProps: *mut c_void,
-    ) -> VkResult;
+    pub fn vkEnumerateInstanceLayerProperties(pPropertyCount: *mut u32, pProperties: *mut c_void) -> VkResult;
+    pub fn vkEnumeratePhysicalDeviceGroups(instance: VkInstance, pCount: *mut u32, pProps: *mut c_void) -> VkResult;
     pub fn vkEnumerateDeviceLayerProperties(
         physicalDevice: VkPhysicalDevice,
         pCount: *mut u32,
         pProps: *mut c_void,
     ) -> VkResult;
-    pub fn vkGetPhysicalDeviceProperties2(
-        physicalDevice: VkPhysicalDevice,
-        pProperties: *mut c_void,
-    );
-    pub fn vkGetPhysicalDeviceMemoryProperties2(
-        physicalDevice: VkPhysicalDevice,
-        pProps: *mut c_void,
-    );
+    pub fn vkGetPhysicalDeviceProperties2(physicalDevice: VkPhysicalDevice, pProperties: *mut c_void);
+    pub fn vkGetPhysicalDeviceMemoryProperties2(physicalDevice: VkPhysicalDevice, pProps: *mut c_void);
     pub fn vkGetPhysicalDeviceImageFormatProperties(
         physicalDevice: VkPhysicalDevice,
         format: VkFormat,
@@ -2628,49 +2495,19 @@ unsafe extern "C" {
         flags: u32,
         pProps: *mut c_void,
     ) -> VkResult;
-    pub fn vkQueueBindSparse(
-        queue: VkQueue,
-        bindInfoCount: u32,
-        pBindInfo: *const c_void,
-        fence: VkFence,
-    ) -> VkResult;
+    pub fn vkQueueBindSparse(queue: VkQueue, bindInfoCount: u32, pBindInfo: *const c_void, fence: VkFence) -> VkResult;
     pub fn vkCreateBufferView(
         device: VkDevice,
         pCreateInfo: *const c_void,
         pAllocator: *const VkAllocationCallbacks,
         pView: *mut u64,
     ) -> VkResult;
-    pub fn vkDestroyBufferView(
-        device: VkDevice,
-        bufferView: u64,
-        pAllocator: *const VkAllocationCallbacks,
-    );
-    pub fn vkBindBufferMemory2(
-        device: VkDevice,
-        bindInfoCount: u32,
-        pBindInfos: *const c_void,
-    ) -> VkResult;
-    pub fn vkBindImageMemory2(
-        device: VkDevice,
-        bindInfoCount: u32,
-        pBindInfos: *const c_void,
-    ) -> VkResult;
-    pub fn vkGetBufferMemoryRequirements2(
-        device: VkDevice,
-        pInfo: *const c_void,
-        pReqs: *mut c_void,
-    );
-    pub fn vkGetImageMemoryRequirements2(
-        device: VkDevice,
-        pInfo: *const c_void,
-        pReqs: *mut c_void,
-    );
-    pub fn vkGetImageSparseMemoryRequirements(
-        device: VkDevice,
-        image: VkImage,
-        pCount: *mut u32,
-        pReqs: *mut c_void,
-    );
+    pub fn vkDestroyBufferView(device: VkDevice, bufferView: u64, pAllocator: *const VkAllocationCallbacks);
+    pub fn vkBindBufferMemory2(device: VkDevice, bindInfoCount: u32, pBindInfos: *const c_void) -> VkResult;
+    pub fn vkBindImageMemory2(device: VkDevice, bindInfoCount: u32, pBindInfos: *const c_void) -> VkResult;
+    pub fn vkGetBufferMemoryRequirements2(device: VkDevice, pInfo: *const c_void, pReqs: *mut c_void);
+    pub fn vkGetImageMemoryRequirements2(device: VkDevice, pInfo: *const c_void, pReqs: *mut c_void);
+    pub fn vkGetImageSparseMemoryRequirements(device: VkDevice, image: VkImage, pCount: *mut u32, pReqs: *mut c_void);
     pub fn vkGetImageSubresourceLayout(
         device: VkDevice,
         image: VkImage,
@@ -2689,19 +2526,14 @@ unsafe extern "C" {
         pAllocator: *const VkAllocationCallbacks,
         pTemplate: *mut u64,
     ) -> VkResult;
-    pub fn vkDestroyDescriptorUpdateTemplate(
-        device: VkDevice,
-        template: u64,
-        pAllocator: *const VkAllocationCallbacks,
-    );
+    pub fn vkDestroyDescriptorUpdateTemplate(device: VkDevice, template: u64, pAllocator: *const VkAllocationCallbacks);
     pub fn vkUpdateDescriptorSetWithTemplate(
         device: VkDevice,
         descriptorSet: VkDescriptorSet,
         template: u64,
         pData: *const c_void,
     );
-    pub fn vkResetCommandPool(device: VkDevice, commandPool: VkCommandPool, flags: u32)
-        -> VkResult;
+    pub fn vkResetCommandPool(device: VkDevice, commandPool: VkCommandPool, flags: u32) -> VkResult;
     pub fn vkCmdClearColorImage(
         commandBuffer: VkCommandBuffer,
         image: VkImage,
@@ -2718,12 +2550,7 @@ unsafe extern "C" {
         rangeCount: u32,
         pRanges: *const VkImageSubresourceRange,
     );
-    pub fn vkCmdBeginQuery(
-        commandBuffer: VkCommandBuffer,
-        queryPool: VkQueryPool,
-        query: u32,
-        flags: u32,
-    );
+    pub fn vkCmdBeginQuery(commandBuffer: VkCommandBuffer, queryPool: VkQueryPool, query: u32, flags: u32);
     pub fn vkCmdEndQuery(commandBuffer: VkCommandBuffer, queryPool: VkQueryPool, query: u32);
 }
 
@@ -2744,11 +2571,7 @@ mod host_vk_stubs {
     pub unsafe fn vkGetDeviceProcAddr(_: VkDevice, _: *const c_char) -> PFN_vkVoidFunction {
         None
     }
-    pub unsafe fn vkEnumeratePhysicalDevices(
-        _: VkInstance,
-        c: *mut u32,
-        _: *mut VkPhysicalDevice,
-    ) -> VkResult {
+    pub unsafe fn vkEnumeratePhysicalDevices(_: VkInstance, c: *mut u32, _: *mut VkPhysicalDevice) -> VkResult {
         if !c.is_null() {
             *c = 0;
         }
@@ -2765,32 +2588,11 @@ mod host_vk_stubs {
         }
         0
     }
-    pub unsafe fn vkGetPhysicalDeviceFeatures(
-        _: VkPhysicalDevice,
-        _: *mut VkPhysicalDeviceFeatures,
-    ) {
-    }
-    pub unsafe fn vkGetPhysicalDeviceFeatures2(
-        _: VkPhysicalDevice,
-        _: *mut VkPhysicalDeviceFeatures2,
-    ) {
-    }
-    pub unsafe fn vkGetPhysicalDeviceProperties(
-        _: VkPhysicalDevice,
-        _: *mut VkPhysicalDeviceProperties,
-    ) {
-    }
-    pub unsafe fn vkGetPhysicalDeviceFormatProperties(
-        _: VkPhysicalDevice,
-        _: VkFormat,
-        _: *mut VkFormatProperties,
-    ) {
-    }
-    pub unsafe fn vkGetPhysicalDeviceMemoryProperties(
-        _: VkPhysicalDevice,
-        _: *mut VkPhysicalDeviceMemoryProperties,
-    ) {
-    }
+    pub unsafe fn vkGetPhysicalDeviceFeatures(_: VkPhysicalDevice, _: *mut VkPhysicalDeviceFeatures) {}
+    pub unsafe fn vkGetPhysicalDeviceFeatures2(_: VkPhysicalDevice, _: *mut VkPhysicalDeviceFeatures2) {}
+    pub unsafe fn vkGetPhysicalDeviceProperties(_: VkPhysicalDevice, _: *mut VkPhysicalDeviceProperties) {}
+    pub unsafe fn vkGetPhysicalDeviceFormatProperties(_: VkPhysicalDevice, _: VkFormat, _: *mut VkFormatProperties) {}
+    pub unsafe fn vkGetPhysicalDeviceMemoryProperties(_: VkPhysicalDevice, _: *mut VkPhysicalDeviceMemoryProperties) {}
     pub unsafe fn vkGetPhysicalDeviceQueueFamilyProperties(
         _: VkPhysicalDevice,
         c: *mut u32,
@@ -2848,12 +2650,7 @@ mod host_vk_stubs {
     ) -> VkResult {
         -1
     }
-    pub unsafe fn vkDestroySurfaceKHR(
-        _: VkInstance,
-        _: VkSurfaceKHR,
-        _: *const VkAllocationCallbacks,
-    ) {
-    }
+    pub unsafe fn vkDestroySurfaceKHR(_: VkInstance, _: VkSurfaceKHR, _: *const VkAllocationCallbacks) {}
     pub unsafe fn vkCreateDevice(
         _: VkPhysicalDevice,
         _: *const VkDeviceCreateInfo,
@@ -2871,12 +2668,7 @@ mod host_vk_stubs {
             *q = core::ptr::null_mut();
         }
     }
-    pub unsafe fn vkQueueSubmit(
-        _: VkQueue,
-        _: u32,
-        _: *const VkSubmitInfo,
-        _: VkFence,
-    ) -> VkResult {
+    pub unsafe fn vkQueueSubmit(_: VkQueue, _: u32, _: *const VkSubmitInfo, _: VkFence) -> VkResult {
         0
     }
     pub unsafe fn vkQueueWaitIdle(_: VkQueue) -> VkResult {
@@ -2893,18 +2685,8 @@ mod host_vk_stubs {
     ) -> VkResult {
         -1
     }
-    pub unsafe fn vkDestroySwapchainKHR(
-        _: VkDevice,
-        _: VkSwapchainKHR,
-        _: *const VkAllocationCallbacks,
-    ) {
-    }
-    pub unsafe fn vkGetSwapchainImagesKHR(
-        _: VkDevice,
-        _: VkSwapchainKHR,
-        c: *mut u32,
-        _: *mut VkImage,
-    ) -> VkResult {
+    pub unsafe fn vkDestroySwapchainKHR(_: VkDevice, _: VkSwapchainKHR, _: *const VkAllocationCallbacks) {}
+    pub unsafe fn vkGetSwapchainImagesKHR(_: VkDevice, _: VkSwapchainKHR, c: *mut u32, _: *mut VkImage) -> VkResult {
         if !c.is_null() {
             *c = 0;
         }
@@ -2940,18 +2722,10 @@ mod host_vk_stubs {
         -1
     }
     pub unsafe fn vkUnmapMemory(_: VkDevice, _: VkDeviceMemory) {}
-    pub unsafe fn vkFlushMappedMemoryRanges(
-        _: VkDevice,
-        _: u32,
-        _: *const VkMappedMemoryRange,
-    ) -> VkResult {
+    pub unsafe fn vkFlushMappedMemoryRanges(_: VkDevice, _: u32, _: *const VkMappedMemoryRange) -> VkResult {
         0
     }
-    pub unsafe fn vkInvalidateMappedMemoryRanges(
-        _: VkDevice,
-        _: u32,
-        _: *const VkMappedMemoryRange,
-    ) -> VkResult {
+    pub unsafe fn vkInvalidateMappedMemoryRanges(_: VkDevice, _: u32, _: *const VkMappedMemoryRange) -> VkResult {
         0
     }
     pub unsafe fn vkCreateBuffer(
@@ -2963,21 +2737,12 @@ mod host_vk_stubs {
         -1
     }
     pub unsafe fn vkDestroyBuffer(_: VkDevice, _: VkBuffer, _: *const VkAllocationCallbacks) {}
-    pub unsafe fn vkGetBufferMemoryRequirements(
-        _: VkDevice,
-        _: VkBuffer,
-        r: *mut VkMemoryRequirements,
-    ) {
+    pub unsafe fn vkGetBufferMemoryRequirements(_: VkDevice, _: VkBuffer, r: *mut VkMemoryRequirements) {
         if !r.is_null() {
             *r = VkMemoryRequirements::default();
         }
     }
-    pub unsafe fn vkBindBufferMemory(
-        _: VkDevice,
-        _: VkBuffer,
-        _: VkDeviceMemory,
-        _: VkDeviceSize,
-    ) -> VkResult {
+    pub unsafe fn vkBindBufferMemory(_: VkDevice, _: VkBuffer, _: VkDeviceMemory, _: VkDeviceSize) -> VkResult {
         0
     }
     pub unsafe fn vkCreateImage(
@@ -2989,21 +2754,12 @@ mod host_vk_stubs {
         -1
     }
     pub unsafe fn vkDestroyImage(_: VkDevice, _: VkImage, _: *const VkAllocationCallbacks) {}
-    pub unsafe fn vkGetImageMemoryRequirements(
-        _: VkDevice,
-        _: VkImage,
-        r: *mut VkMemoryRequirements,
-    ) {
+    pub unsafe fn vkGetImageMemoryRequirements(_: VkDevice, _: VkImage, r: *mut VkMemoryRequirements) {
         if !r.is_null() {
             *r = VkMemoryRequirements::default();
         }
     }
-    pub unsafe fn vkBindImageMemory(
-        _: VkDevice,
-        _: VkImage,
-        _: VkDeviceMemory,
-        _: VkDeviceSize,
-    ) -> VkResult {
+    pub unsafe fn vkBindImageMemory(_: VkDevice, _: VkImage, _: VkDeviceMemory, _: VkDeviceSize) -> VkResult {
         0
     }
     pub unsafe fn vkCreateImageView(
@@ -3014,8 +2770,7 @@ mod host_vk_stubs {
     ) -> VkResult {
         -1
     }
-    pub unsafe fn vkDestroyImageView(_: VkDevice, _: VkImageView, _: *const VkAllocationCallbacks) {
-    }
+    pub unsafe fn vkDestroyImageView(_: VkDevice, _: VkImageView, _: *const VkAllocationCallbacks) {}
     pub unsafe fn vkCreateSampler(
         _: VkDevice,
         _: *const VkSamplerCreateInfo,
@@ -3033,12 +2788,7 @@ mod host_vk_stubs {
     ) -> VkResult {
         -1
     }
-    pub unsafe fn vkDestroyShaderModule(
-        _: VkDevice,
-        _: VkShaderModule,
-        _: *const VkAllocationCallbacks,
-    ) {
-    }
+    pub unsafe fn vkDestroyShaderModule(_: VkDevice, _: VkShaderModule, _: *const VkAllocationCallbacks) {}
     pub unsafe fn vkCreatePipelineCache(
         _: VkDevice,
         _: *const VkPipelineCacheCreateInfo,
@@ -3047,18 +2797,8 @@ mod host_vk_stubs {
     ) -> VkResult {
         -1
     }
-    pub unsafe fn vkDestroyPipelineCache(
-        _: VkDevice,
-        _: VkPipelineCache,
-        _: *const VkAllocationCallbacks,
-    ) {
-    }
-    pub unsafe fn vkGetPipelineCacheData(
-        _: VkDevice,
-        _: VkPipelineCache,
-        s: *mut usize,
-        _: *mut c_void,
-    ) -> VkResult {
+    pub unsafe fn vkDestroyPipelineCache(_: VkDevice, _: VkPipelineCache, _: *const VkAllocationCallbacks) {}
+    pub unsafe fn vkGetPipelineCacheData(_: VkDevice, _: VkPipelineCache, s: *mut usize, _: *mut c_void) -> VkResult {
         if !s.is_null() {
             *s = 0;
         }
@@ -3072,11 +2812,7 @@ mod host_vk_stubs {
     ) -> VkResult {
         -1
     }
-    pub unsafe fn vkDestroyDescriptorSetLayout(
-        _: VkDevice,
-        _: VkDescriptorSetLayout,
-        _: *const VkAllocationCallbacks,
-    ) {
+    pub unsafe fn vkDestroyDescriptorSetLayout(_: VkDevice, _: VkDescriptorSetLayout, _: *const VkAllocationCallbacks) {
     }
     pub unsafe fn vkCreateDescriptorPool(
         _: VkDevice,
@@ -3086,17 +2822,8 @@ mod host_vk_stubs {
     ) -> VkResult {
         -1
     }
-    pub unsafe fn vkDestroyDescriptorPool(
-        _: VkDevice,
-        _: VkDescriptorPool,
-        _: *const VkAllocationCallbacks,
-    ) {
-    }
-    pub unsafe fn vkResetDescriptorPool(
-        _: VkDevice,
-        _: VkDescriptorPool,
-        _: VkDescriptorPoolResetFlags,
-    ) -> VkResult {
+    pub unsafe fn vkDestroyDescriptorPool(_: VkDevice, _: VkDescriptorPool, _: *const VkAllocationCallbacks) {}
+    pub unsafe fn vkResetDescriptorPool(_: VkDevice, _: VkDescriptorPool, _: VkDescriptorPoolResetFlags) -> VkResult {
         0
     }
     pub unsafe fn vkAllocateDescriptorSets(
@@ -3130,12 +2857,7 @@ mod host_vk_stubs {
     ) -> VkResult {
         -1
     }
-    pub unsafe fn vkDestroyPipelineLayout(
-        _: VkDevice,
-        _: VkPipelineLayout,
-        _: *const VkAllocationCallbacks,
-    ) {
-    }
+    pub unsafe fn vkDestroyPipelineLayout(_: VkDevice, _: VkPipelineLayout, _: *const VkAllocationCallbacks) {}
     pub unsafe fn vkCreateRenderPass(
         _: VkDevice,
         _: *const VkRenderPassCreateInfo,
@@ -3144,12 +2866,7 @@ mod host_vk_stubs {
     ) -> VkResult {
         -1
     }
-    pub unsafe fn vkDestroyRenderPass(
-        _: VkDevice,
-        _: VkRenderPass,
-        _: *const VkAllocationCallbacks,
-    ) {
-    }
+    pub unsafe fn vkDestroyRenderPass(_: VkDevice, _: VkRenderPass, _: *const VkAllocationCallbacks) {}
     pub unsafe fn vkCreateFramebuffer(
         _: VkDevice,
         _: *const VkFramebufferCreateInfo,
@@ -3158,12 +2875,7 @@ mod host_vk_stubs {
     ) -> VkResult {
         -1
     }
-    pub unsafe fn vkDestroyFramebuffer(
-        _: VkDevice,
-        _: VkFramebuffer,
-        _: *const VkAllocationCallbacks,
-    ) {
-    }
+    pub unsafe fn vkDestroyFramebuffer(_: VkDevice, _: VkFramebuffer, _: *const VkAllocationCallbacks) {}
     pub unsafe fn vkCreateGraphicsPipelines(
         _: VkDevice,
         _: VkPipelineCache,
@@ -3193,12 +2905,7 @@ mod host_vk_stubs {
     ) -> VkResult {
         -1
     }
-    pub unsafe fn vkDestroyCommandPool(
-        _: VkDevice,
-        _: VkCommandPool,
-        _: *const VkAllocationCallbacks,
-    ) {
-    }
+    pub unsafe fn vkDestroyCommandPool(_: VkDevice, _: VkCommandPool, _: *const VkAllocationCallbacks) {}
     pub unsafe fn vkAllocateCommandBuffers(
         _: VkDevice,
         _: *const VkCommandBufferAllocateInfo,
@@ -3206,26 +2913,14 @@ mod host_vk_stubs {
     ) -> VkResult {
         -1
     }
-    pub unsafe fn vkFreeCommandBuffers(
-        _: VkDevice,
-        _: VkCommandPool,
-        _: u32,
-        _: *const VkCommandBuffer,
-    ) {
-    }
-    pub unsafe fn vkBeginCommandBuffer(
-        _: VkCommandBuffer,
-        _: *const VkCommandBufferBeginInfo,
-    ) -> VkResult {
+    pub unsafe fn vkFreeCommandBuffers(_: VkDevice, _: VkCommandPool, _: u32, _: *const VkCommandBuffer) {}
+    pub unsafe fn vkBeginCommandBuffer(_: VkCommandBuffer, _: *const VkCommandBufferBeginInfo) -> VkResult {
         0
     }
     pub unsafe fn vkEndCommandBuffer(_: VkCommandBuffer) -> VkResult {
         0
     }
-    pub unsafe fn vkResetCommandBuffer(
-        _: VkCommandBuffer,
-        _: VkCommandBufferResetFlags,
-    ) -> VkResult {
+    pub unsafe fn vkResetCommandBuffer(_: VkCommandBuffer, _: VkCommandBufferResetFlags) -> VkResult {
         0
     }
     pub unsafe fn vkCreateFence(
@@ -3237,13 +2932,7 @@ mod host_vk_stubs {
         -1
     }
     pub unsafe fn vkDestroyFence(_: VkDevice, _: VkFence, _: *const VkAllocationCallbacks) {}
-    pub unsafe fn vkWaitForFences(
-        _: VkDevice,
-        _: u32,
-        _: *const VkFence,
-        _: VkBool32,
-        _: u64,
-    ) -> VkResult {
+    pub unsafe fn vkWaitForFences(_: VkDevice, _: u32, _: *const VkFence, _: VkBool32, _: u64) -> VkResult {
         0
     }
     pub unsafe fn vkResetFences(_: VkDevice, _: u32, _: *const VkFence) -> VkResult {
@@ -3260,8 +2949,7 @@ mod host_vk_stubs {
     ) -> VkResult {
         -1
     }
-    pub unsafe fn vkDestroySemaphore(_: VkDevice, _: VkSemaphore, _: *const VkAllocationCallbacks) {
-    }
+    pub unsafe fn vkDestroySemaphore(_: VkDevice, _: VkSemaphore, _: *const VkAllocationCallbacks) {}
     pub unsafe fn vkCreateQueryPool(
         _: VkDevice,
         _: *const VkQueryPoolCreateInfo,
@@ -3270,8 +2958,7 @@ mod host_vk_stubs {
     ) -> VkResult {
         -1
     }
-    pub unsafe fn vkDestroyQueryPool(_: VkDevice, _: VkQueryPool, _: *const VkAllocationCallbacks) {
-    }
+    pub unsafe fn vkDestroyQueryPool(_: VkDevice, _: VkQueryPool, _: *const VkAllocationCallbacks) {}
     pub unsafe fn vkGetQueryPoolResults(
         _: VkDevice,
         _: VkQueryPool,
@@ -3285,13 +2972,7 @@ mod host_vk_stubs {
         -1
     }
     pub unsafe fn vkCmdResetQueryPool(_: VkCommandBuffer, _: VkQueryPool, _: u32, _: u32) {}
-    pub unsafe fn vkCmdWriteTimestamp(
-        _: VkCommandBuffer,
-        _: VkPipelineStageFlags,
-        _: VkQueryPool,
-        _: u32,
-    ) {
-    }
+    pub unsafe fn vkCmdWriteTimestamp(_: VkCommandBuffer, _: VkPipelineStageFlags, _: VkQueryPool, _: u32) {}
     pub unsafe fn vkCmdPipelineBarrier(
         _: VkCommandBuffer,
         _: VkPipelineStageFlags,
@@ -3305,12 +2986,7 @@ mod host_vk_stubs {
         _: *const VkImageMemoryBarrier,
     ) {
     }
-    pub unsafe fn vkCmdBeginRenderPass(
-        _: VkCommandBuffer,
-        _: *const VkRenderPassBeginInfo,
-        _: u32,
-    ) {
-    }
+    pub unsafe fn vkCmdBeginRenderPass(_: VkCommandBuffer, _: *const VkRenderPassBeginInfo, _: u32) {}
     pub unsafe fn vkCmdEndRenderPass(_: VkCommandBuffer) {}
     pub unsafe fn vkCmdBindPipeline(_: VkCommandBuffer, _: VkPipelineBindPoint, _: VkPipeline) {}
     pub unsafe fn vkCmdBindDescriptorSets(
@@ -3350,31 +3026,11 @@ mod host_vk_stubs {
         _: *const VkDeviceSize,
     ) {
     }
-    pub unsafe fn vkCmdBindIndexBuffer(
-        _: VkCommandBuffer,
-        _: VkBuffer,
-        _: VkDeviceSize,
-        _: VkIndexType,
-    ) {
-    }
+    pub unsafe fn vkCmdBindIndexBuffer(_: VkCommandBuffer, _: VkBuffer, _: VkDeviceSize, _: VkIndexType) {}
     pub unsafe fn vkCmdDraw(_: VkCommandBuffer, _: u32, _: u32, _: u32, _: u32) {}
     pub unsafe fn vkCmdDrawIndexed(_: VkCommandBuffer, _: u32, _: u32, _: u32, _: i32, _: u32) {}
-    pub unsafe fn vkCmdDrawIndirect(
-        _: VkCommandBuffer,
-        _: VkBuffer,
-        _: VkDeviceSize,
-        _: u32,
-        _: u32,
-    ) {
-    }
-    pub unsafe fn vkCmdDrawIndexedIndirect(
-        _: VkCommandBuffer,
-        _: VkBuffer,
-        _: VkDeviceSize,
-        _: u32,
-        _: u32,
-    ) {
-    }
+    pub unsafe fn vkCmdDrawIndirect(_: VkCommandBuffer, _: VkBuffer, _: VkDeviceSize, _: u32, _: u32) {}
+    pub unsafe fn vkCmdDrawIndexedIndirect(_: VkCommandBuffer, _: VkBuffer, _: VkDeviceSize, _: u32, _: u32) {}
     pub unsafe fn vkCmdDispatch(_: VkCommandBuffer, _: u32, _: u32, _: u32) {}
     pub unsafe fn vkCmdDispatchIndirect(_: VkCommandBuffer, _: VkBuffer, _: VkDeviceSize) {}
     pub unsafe fn vkCmdClearAttachments(
@@ -3385,14 +3041,7 @@ mod host_vk_stubs {
         _: *const VkClearRect,
     ) {
     }
-    pub unsafe fn vkCmdCopyBuffer(
-        _: VkCommandBuffer,
-        _: VkBuffer,
-        _: VkBuffer,
-        _: u32,
-        _: *const VkBufferCopy,
-    ) {
-    }
+    pub unsafe fn vkCmdCopyBuffer(_: VkCommandBuffer, _: VkBuffer, _: VkBuffer, _: u32, _: *const VkBufferCopy) {}
     pub unsafe fn vkCmdCopyImage(
         _: VkCommandBuffer,
         _: VkImage,
@@ -3432,14 +3081,7 @@ mod host_vk_stubs {
         _: *const VkBufferImageCopy,
     ) {
     }
-    pub unsafe fn vkCmdFillBuffer(
-        _: VkCommandBuffer,
-        _: VkBuffer,
-        _: VkDeviceSize,
-        _: VkDeviceSize,
-        _: u32,
-    ) {
-    }
+    pub unsafe fn vkCmdFillBuffer(_: VkCommandBuffer, _: VkBuffer, _: VkDeviceSize, _: VkDeviceSize, _: u32) {}
     pub unsafe fn vkEnumerateInstanceExtensionProperties(
         _: *const c_char,
         c: *mut u32,
@@ -3456,21 +3098,13 @@ mod host_vk_stubs {
         }
         0
     }
-    pub unsafe fn vkEnumeratePhysicalDeviceGroups(
-        _: VkInstance,
-        c: *mut u32,
-        _: *mut c_void,
-    ) -> VkResult {
+    pub unsafe fn vkEnumeratePhysicalDeviceGroups(_: VkInstance, c: *mut u32, _: *mut c_void) -> VkResult {
         if !c.is_null() {
             *c = 0;
         }
         0
     }
-    pub unsafe fn vkEnumerateDeviceLayerProperties(
-        _: VkPhysicalDevice,
-        c: *mut u32,
-        _: *mut c_void,
-    ) -> VkResult {
+    pub unsafe fn vkEnumerateDeviceLayerProperties(_: VkPhysicalDevice, c: *mut u32, _: *mut c_void) -> VkResult {
         if !c.is_null() {
             *c = 0;
         }
@@ -3509,23 +3143,12 @@ mod host_vk_stubs {
     }
     pub unsafe fn vkGetBufferMemoryRequirements2(_: VkDevice, _: *const c_void, _: *mut c_void) {}
     pub unsafe fn vkGetImageMemoryRequirements2(_: VkDevice, _: *const c_void, _: *mut c_void) {}
-    pub unsafe fn vkGetImageSparseMemoryRequirements(
-        _: VkDevice,
-        _: VkImage,
-        c: *mut u32,
-        _: *mut c_void,
-    ) {
+    pub unsafe fn vkGetImageSparseMemoryRequirements(_: VkDevice, _: VkImage, c: *mut u32, _: *mut c_void) {
         if !c.is_null() {
             *c = 0;
         }
     }
-    pub unsafe fn vkGetImageSubresourceLayout(
-        _: VkDevice,
-        _: VkImage,
-        _: *const c_void,
-        _: *mut c_void,
-    ) {
-    }
+    pub unsafe fn vkGetImageSubresourceLayout(_: VkDevice, _: VkImage, _: *const c_void, _: *mut c_void) {}
     pub unsafe fn vkMergePipelineCaches(
         _: VkDevice,
         _: VkPipelineCache,
@@ -3542,19 +3165,8 @@ mod host_vk_stubs {
     ) -> VkResult {
         -1
     }
-    pub unsafe fn vkDestroyDescriptorUpdateTemplate(
-        _: VkDevice,
-        _: u64,
-        _: *const VkAllocationCallbacks,
-    ) {
-    }
-    pub unsafe fn vkUpdateDescriptorSetWithTemplate(
-        _: VkDevice,
-        _: VkDescriptorSet,
-        _: u64,
-        _: *const c_void,
-    ) {
-    }
+    pub unsafe fn vkDestroyDescriptorUpdateTemplate(_: VkDevice, _: u64, _: *const VkAllocationCallbacks) {}
+    pub unsafe fn vkUpdateDescriptorSetWithTemplate(_: VkDevice, _: VkDescriptorSet, _: u64, _: *const c_void) {}
     pub unsafe fn vkResetCommandPool(_: VkDevice, _: VkCommandPool, _: u32) -> VkResult {
         0
     }

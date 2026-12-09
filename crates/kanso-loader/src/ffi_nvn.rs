@@ -1,8 +1,6 @@
 use core::ptr;
 
-use kanso_abi::{
-    OvkFormatInfo, OvkLevelGeom, OvkProcEntry, OvkSparseTileLayout, OvkTexDesc, OvkTexLayout,
-};
+use kanso_abi::{OvkFormatInfo, OvkLevelGeom, OvkProcEntry, OvkSparseTileLayout, OvkTexDesc, OvkTexLayout};
 use kanso_nvn::device::kanso_nvn_device_get_integer;
 use kanso_nvn::format::{nvn_format_info, nvn_swizzle_to_vk, nvn_to_vk_vertex_format};
 use kanso_nvn::layout::{tex_calc_layout, tex_level_geom_layer};
@@ -12,8 +10,7 @@ use kanso_nvn::swizzle::{deswizzle_level_tegra, swizzle_level_tegra};
 use kanso_nvn::vspace::with_global_vspace;
 
 #[used]
-static _KEEP_NVN_DEV_INT: unsafe extern "C" fn(*const core::ffi::c_void, i32, *mut i32) =
-    kanso_nvn_device_get_integer;
+static _KEEP_NVN_DEV_INT: unsafe extern "C" fn(*const core::ffi::c_void, i32, *mut i32) = kanso_nvn_device_get_integer;
 
 #[no_mangle]
 pub extern "C" fn ovk_nvn_format_info(nvn_fmt: i32) -> OvkFormatInfo {
@@ -63,10 +60,7 @@ pub extern "C" fn ovk_nvn_swizzle_to_vk(s: u8) -> u32 {
 /// # Safety
 /// `desc` and `out` must be null or valid pointers to `OvkTexDesc` / `OvkTexLayout`.
 #[no_mangle]
-pub unsafe extern "C" fn kanso_nvn_tex_calc_layout(
-    desc: *const OvkTexDesc,
-    out: *mut OvkTexLayout,
-) {
+pub unsafe extern "C" fn kanso_nvn_tex_calc_layout(desc: *const OvkTexDesc, out: *mut OvkTexLayout) {
     if out.is_null() {
         return;
     }
@@ -101,10 +95,7 @@ pub unsafe extern "C" fn kanso_nvn_tex_level_geometry(
 /// # Safety
 /// `desc` and `out` must be null or valid pointers to `OvkTexDesc` / `OvkSparseTileLayout`.
 #[no_mangle]
-pub unsafe extern "C" fn kanso_nvn_tex_sparse_tile_layout(
-    desc: *const OvkTexDesc,
-    out: *mut OvkSparseTileLayout,
-) {
+pub unsafe extern "C" fn kanso_nvn_tex_sparse_tile_layout(desc: *const OvkTexDesc, out: *mut OvkSparseTileLayout) {
     if out.is_null() {
         return;
     }
@@ -190,11 +181,7 @@ pub extern "C" fn kanso_nvn_vspace_free_pool(pool_va: u64) -> bool {
 }
 
 #[no_mangle]
-pub extern "C" fn kanso_nvn_vspace_map_range(
-    gpu_start: u64,
-    size: u64,
-    cpu_base: *const u8,
-) -> bool {
+pub extern "C" fn kanso_nvn_vspace_map_range(gpu_start: u64, size: u64, cpu_base: *const u8) -> bool {
     with_global_vspace(|vs| vs.map_range(gpu_start, size, cpu_base))
 }
 
@@ -206,10 +193,7 @@ pub extern "C" fn kanso_nvn_vspace_unmap_range(gpu_start: u64, size: u64) -> boo
 /// # Safety
 /// `out_avail` must be null or point to writable `usize` storage.
 #[no_mangle]
-pub unsafe extern "C" fn kanso_nvn_vspace_resolve_cpu(
-    gpu_addr: u64,
-    out_avail: *mut usize,
-) -> *const u8 {
+pub unsafe extern "C" fn kanso_nvn_vspace_resolve_cpu(gpu_addr: u64, out_avail: *mut usize) -> *const u8 {
     with_global_vspace(|vs| match vs.resolve_cpu_ptr(gpu_addr) {
         Some((ptr, avail)) => {
             if !out_avail.is_null() {

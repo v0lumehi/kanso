@@ -56,14 +56,7 @@ pub fn draw_console_home(
             );
         }
         if selected < textures.len() {
-            dl.image_flat(
-                textures[selected],
-                Rect::new(0.0, 0.0, w, hero_h),
-                0.0,
-                0.88 * art_fade,
-                1.0,
-                -0.16,
-            );
+            dl.image_flat(textures[selected], Rect::new(0.0, 0.0, w, hero_h), 0.0, 0.88 * art_fade, 1.0, -0.16);
         }
 
         // Top subtle vignette for top-bar legibility
@@ -85,17 +78,7 @@ pub fn draw_console_home(
     }
 
     // 3. Top Bar
-    let top_bar = draw_top_bar(
-        dl,
-        fonts,
-        input,
-        usb,
-        HomeMode::ConsoleHome,
-        games.len(),
-        selected,
-        top_focus,
-        inset,
-    );
+    let top_bar = draw_top_bar(dl, fonts, input, usb, HomeMode::ConsoleHome, games.len(), selected, top_focus, inset);
 
     if games.is_empty() {
         dl.text_box(
@@ -125,16 +108,8 @@ pub fn draw_console_home(
             fonts,
             h - console::HINT_BAR_HEIGHT - 16.0,
             inset,
-            &[HintItem {
-                key: "-",
-                label: "Apps",
-                primary: false,
-            }],
-            &[HintItem {
-                key: "+",
-                label: "Settings",
-                primary: false,
-            }],
+            &[HintItem { key: "-", label: "Apps", primary: false }],
+            &[HintItem { key: "+", label: "Settings", primary: false }],
         );
         return ConsoleHomeHits {
             top_bar,
@@ -220,21 +195,10 @@ pub fn draw_console_home(
         let card_rect = Rect::new(draw_x, draw_y, scaled_w, scaled_h);
 
         let brightness = if idx == selected { 0.0 } else { -0.45 };
-        let saturation = if game.status == crate::library::GameStatus::Ready || idx == selected {
-            1.0
-        } else {
-            0.25
-        };
+        let saturation = if game.status == crate::library::GameStatus::Ready || idx == selected { 1.0 } else { 0.25 };
 
         if let Some(&tex) = textures.get(idx) {
-            dl.image_flat(
-                tex,
-                card_rect,
-                radius::CONSOLE_ART,
-                1.0,
-                saturation,
-                brightness,
-            );
+            dl.image_flat(tex, card_rect, radius::CONSOLE_ART, 1.0, saturation, brightness);
         } else {
             dl.rect(card_rect, radius::CONSOLE_ART, color::SURFACE);
         }
@@ -256,29 +220,12 @@ pub fn draw_console_home(
         }
 
         // Top-left status chip. The console of the game stands under the large title, not on each card.
-        draw_status_chip(
-            dl,
-            fonts,
-            card_rect.x + 12.0,
-            card_rect.y + 12.0,
-            game,
-            idx != selected,
-        );
+        draw_status_chip(dl, fonts, card_rect.x + 12.0, card_rect.y + 12.0, game, idx != selected);
 
         // 4px Cream focus ring on focused card, 1px hairline on unfocused
-        let border_col = if is_selected {
-            color::ACCENT
-        } else {
-            color::SEPARATOR
-        };
+        let border_col = if is_selected { color::ACCENT } else { color::SEPARATOR };
         let border_w = if is_selected { console::FOCUS_RING } else { 1.0 };
-        dl.stroked_rect(
-            card_rect,
-            radius::CONSOLE_ART,
-            Color::rgba_u8(0, 0, 0, 0),
-            border_col,
-            border_w,
-        );
+        dl.stroked_rect(card_rect, radius::CONSOLE_ART, Color::rgba_u8(0, 0, 0, 0), border_col, border_w);
 
         // Caption below visible tiles (hidden for tiles slid left off the leading slot)
         if x >= inset - 8.0 && x + tile_w <= w + 12.0 {
@@ -288,11 +235,7 @@ pub fn draw_console_home(
                 row_y + tile_h + 14.0,
                 console::CALLOUT_SIZE,
                 0.0,
-                if idx == selected {
-                    color::TEXT_PRIMARY
-                } else {
-                    color::TEXT_SECONDARY
-                },
+                if idx == selected { color::TEXT_PRIMARY } else { color::TEXT_SECONDARY },
                 tile_w - 8.0,
                 1,
                 TextAlign::Left,
@@ -310,27 +253,11 @@ pub fn draw_console_home(
         hint_y,
         inset,
         &[
-            HintItem {
-                key: "A",
-                label: "Play",
-                primary: true,
-            },
-            HintItem {
-                key: "Y",
-                label: "Game Details",
-                primary: false,
-            },
-            HintItem {
-                key: "-",
-                label: "Apps",
-                primary: false,
-            },
+            HintItem { key: "A", label: "Play", primary: true },
+            HintItem { key: "Y", label: "Game Details", primary: false },
+            HintItem { key: "-", label: "Apps", primary: false },
         ],
-        &[HintItem {
-            key: "+",
-            label: "Settings",
-            primary: false,
-        }],
+        &[HintItem { key: "+", label: "Settings", primary: false }],
     );
 
     ConsoleHomeHits {

@@ -225,13 +225,7 @@ fn async_submit_evicts_stale_frame_and_preserves_marker_harvested_frame() {
         }
     }
 
-    fn exec(
-        nvdec: &mut Nvdec,
-        host: &mut AsyncHost,
-        frames: &mut FrameStore,
-        info: &Vp9PicInfo,
-        surfaces: [u64; 4],
-    ) {
+    fn exec(nvdec: &mut Nvdec, host: &mut AsyncHost, frames: &mut FrameStore, info: &Vp9PicInfo, surfaces: [u64; 4]) {
         host.inner.buffers.insert(PIC_INFO_AT, info.encode());
         for (method, val) in [
             (regs::SET_APPLICATION_ID, 9),
@@ -250,11 +244,7 @@ fn async_submit_evicts_stale_frame_and_preserves_marker_harvested_frame() {
 
     let mut nvdec = Nvdec::default();
     let mut frames = FrameStore::default();
-    let mut host = AsyncHost {
-        inner: FakeHost::default(),
-        next_submit: None,
-        recycled: 0,
-    };
+    let mut host = AsyncHost { inner: FakeHost::default(), next_submit: None, recycled: 0 };
     host.inner.buffers.insert(BITSTREAM_AT, TILES.to_vec());
     host.inner.buffers.insert(PROBS_AT, DEFAULT_PROBS.encode());
     host.inner.buffers.insert(COUNTERS_AT, vec![0; COUNTERS_SIZE + 16]);

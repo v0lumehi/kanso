@@ -6,18 +6,18 @@ use core::ffi::{c_char, c_int};
 
 use crate::elf_link::Linker;
 use crate::ffi_switch::{
-    closedir, mkdir, opendir, readdir, rename, rmdir, s_isdir, stat, unlink, CStat, DT_DIR,
-    RES_FS_ACCESS_DENIED, RES_FS_INVALID_ARG, RES_FS_NOT_FOUND, RES_OK,
+    closedir, mkdir, opendir, readdir, rename, rmdir, s_isdir, stat, unlink, CStat, DT_DIR, RES_FS_ACCESS_DENIED,
+    RES_FS_INVALID_ARG, RES_FS_NOT_FOUND, RES_OK,
 };
 use crate::prof::SpinLock;
 use crate::romfs::RomFsDirChild;
-use kanso_vk::trace_chan::Channel;
 use crate::shims::core::{ensure_parent_dir, kanso_shims_tls_enter, kanso_shims_tls_exit};
 use crate::shims::fs::{
-    cstr_bytes, current_errno_to_fs_res, fixed_cstr_bytes, join_path_to_buf, map_writable_sd_path,
-    resolve_sd_path, split_vfs_path, try_open_romfs_entry, with_romfs, MOUNTS,
+    cstr_bytes, current_errno_to_fs_res, fixed_cstr_bytes, join_path_to_buf, map_writable_sd_path, resolve_sd_path,
+    split_vfs_path, try_open_romfs_entry, with_romfs, MOUNTS,
 };
 use crate::shims::{runtime_cfg_copy, runtime_cfg_mod_romfs_dir};
+use kanso_vk::trace_chan::Channel;
 
 pub struct DirSlot {
     pub used: bool,
@@ -27,11 +27,7 @@ pub struct DirSlot {
 
 impl DirSlot {
     const fn empty() -> Self {
-        Self {
-            used: false,
-            entries: Vec::new(),
-            pos: 0,
-        }
+        Self { used: false, entries: Vec::new(), pos: 0 }
     }
 }
 
@@ -58,19 +54,11 @@ fn alloc_dir_slot(entries: Vec<RomFsDirChild>) -> u64 {
             return (i + 1) as u64;
         }
     }
-    dirs.push(DirSlot {
-        used: true,
-        entries,
-        pos: 0,
-    });
+    dirs.push(DirSlot { used: true, entries, pos: 0 });
     dirs.len() as u64
 }
 
-unsafe fn collect_sd_dir_entries(
-    sd_path: &[u8],
-    out: &mut Vec<RomFsDirChild>,
-    dedup: bool,
-) -> bool {
+unsafe fn collect_sd_dir_entries(sd_path: &[u8], out: &mut Vec<RomFsDirChild>, dedup: bool) -> bool {
     let mut zpath = [0u8; 768];
     let n = sd_path.len().min(zpath.len() - 1);
     zpath[..n].copy_from_slice(&sd_path[..n]);
@@ -107,11 +95,7 @@ unsafe fn collect_sd_dir_entries(
                 }
             }
         }
-        out.push(RomFsDirChild {
-            name: String::from(name_s),
-            is_dir,
-            file_size,
-        });
+        out.push(RomFsDirChild { name: String::from(name_s), is_dir, file_size });
     }
     let _ = closedir(dp);
     true
@@ -179,11 +163,7 @@ pub fn write_dir_entry_record(dst: &mut [u8], entry: &RomFsDirChild) {
     dst[n] = 0;
     let ty: u32 = if entry.is_dir { 0 } else { 1 };
     dst[0x304..0x308].copy_from_slice(&ty.to_le_bytes());
-    let fsz: i64 = if entry.is_dir {
-        0
-    } else {
-        entry.file_size as i64
-    };
+    let fsz: i64 = if entry.is_dir { 0 } else { entry.file_size as i64 };
     dst[0x308..0x310].copy_from_slice(&fsz.to_le_bytes());
 }
 
@@ -282,11 +262,7 @@ unsafe extern "C" fn shim_fs_GetEntryType(out_type: *mut c_int, path: *const c_c
     RES_OK
 }
 
-unsafe extern "C" fn shim_fs_OpenDirectory(
-    out_handle: *mut u64,
-    path: *const c_char,
-    mode: c_int,
-) -> u32 {
+unsafe extern "C" fn shim_fs_OpenDirectory(out_handle: *mut u64, path: *const c_char, mode: c_int) -> u32 {
     if out_handle.is_null() || path.is_null() {
         return RES_FS_INVALID_ARG;
     }
@@ -398,8 +374,7 @@ unsafe extern "C" fn shim_fs_ReadDirectory(
     }
     let mut written = 0i64;
     while written < max_entries && slot.pos < slot.entries.len() {
-        let dst =
-            core::slice::from_raw_parts_mut(out_entries.add((written as usize) * 0x310), 0x310);
+        let dst = core::slice::from_raw_parts_mut(out_entries.add((written as usize) * 0x310), 0x310);
         write_dir_entry_record(dst, &slot.entries[slot.pos]);
         slot.pos += 1;
         written += 1;
@@ -431,8 +406,7 @@ unsafe extern "C" fn shim_fs_CloseDirectory(handle: u64) {
     let idx = (handle - 1) as usize;
     let old = {
         let mut dirs = DIRS.lock();
-        dirs.get_mut(idx)
-            .map(|d| core::mem::replace(d, DirSlot::empty()))
+        dirs.get_mut(idx).map(|d| core::mem::replace(d, DirSlot::empty()))
     };
     drop(old);
 }
@@ -448,11 +422,7 @@ unsafe extern "C" fn shim_fs_CreateDirectory(path: *const c_char) -> u32 {
         kanso_shims_tls_exit(guard);
         return RES_FS_ACCESS_DENIED;
     }
-    let rc = if mkdir(sd.as_ptr() as *const c_char, 0o755) == 0 {
-        RES_OK
-    } else {
-        current_errno_to_fs_res()
-    };
+    let rc = if mkdir(sd.as_ptr() as *const c_char, 0o755) == 0 { RES_OK } else { current_errno_to_fs_res() };
     kanso_shims_tls_exit(guard);
     rc
 }
@@ -468,11 +438,7 @@ unsafe extern "C" fn shim_fs_DeleteDirectory(path: *const c_char) -> u32 {
         kanso_shims_tls_exit(guard);
         return RES_FS_ACCESS_DENIED;
     }
-    let rc = if rmdir(sd.as_ptr() as *const c_char) == 0 {
-        RES_OK
-    } else {
-        current_errno_to_fs_res()
-    };
+    let rc = if rmdir(sd.as_ptr() as *const c_char) == 0 { RES_OK } else { current_errno_to_fs_res() };
     kanso_shims_tls_exit(guard);
     rc
 }
@@ -495,11 +461,7 @@ unsafe extern "C" fn shim_fs_RenameFile(old_path: *const c_char, new_path: *cons
         return RES_FS_ACCESS_DENIED;
     };
     ensure_parent_dir(&sd_new[..new_len]);
-    let rc = if rename(
-        sd_old.as_ptr() as *const c_char,
-        sd_new.as_ptr() as *const c_char,
-    ) == 0
-    {
+    let rc = if rename(sd_old.as_ptr() as *const c_char, sd_new.as_ptr() as *const c_char) == 0 {
         RES_OK
     } else {
         current_errno_to_fs_res()
@@ -508,10 +470,7 @@ unsafe extern "C" fn shim_fs_RenameFile(old_path: *const c_char, new_path: *cons
     rc
 }
 
-unsafe extern "C" fn shim_fs_RenameDirectory(
-    old_path: *const c_char,
-    new_path: *const c_char,
-) -> u32 {
+unsafe extern "C" fn shim_fs_RenameDirectory(old_path: *const c_char, new_path: *const c_char) -> u32 {
     shim_fs_RenameFile(old_path, new_path)
 }
 
@@ -543,11 +502,7 @@ unsafe extern "C" fn shim_fs_DeleteDirectoryRecursively(path: *const c_char) -> 
         return RES_FS_ACCESS_DENIED;
     };
     remove_dir_contents_recursive(&sd[..n], 0);
-    let rc = if rmdir(sd.as_ptr() as *const c_char) == 0 {
-        RES_OK
-    } else {
-        current_errno_to_fs_res()
-    };
+    let rc = if rmdir(sd.as_ptr() as *const c_char) == 0 { RES_OK } else { current_errno_to_fs_res() };
     kanso_shims_tls_exit(guard);
     rc
 }
@@ -556,14 +511,8 @@ pub fn register_fs_dir(linker: &mut Linker) {
     let mut reg = |sym: &str, addr: usize| {
         linker.register_shim(sym, addr);
     };
-    reg(
-        "_ZN2nn2fs12GetEntryTypeEPNS0_18DirectoryEntryTypeEPKc",
-        shim_fs_GetEntryType as *const () as usize,
-    );
-    reg(
-        "_ZN2nn2fs13OpenDirectoryEPNS0_15DirectoryHandleEPKci",
-        shim_fs_OpenDirectory as *const () as usize,
-    );
+    reg("_ZN2nn2fs12GetEntryTypeEPNS0_18DirectoryEntryTypeEPKc", shim_fs_GetEntryType as *const () as usize);
+    reg("_ZN2nn2fs13OpenDirectoryEPNS0_15DirectoryHandleEPKci", shim_fs_OpenDirectory as *const () as usize);
     reg(
         "_ZN2nn2fs13ReadDirectoryEPlPNS0_14DirectoryEntryENS0_15DirectoryHandleEl",
         shim_fs_ReadDirectory as *const () as usize,
@@ -572,34 +521,13 @@ pub fn register_fs_dir(linker: &mut Linker) {
         "_ZN2nn2fs22GetDirectoryEntryCountEPlNS0_15DirectoryHandleE",
         shim_fs_GetDirectoryEntryCount as *const () as usize,
     );
-    reg(
-        "_ZN2nn2fs14CloseDirectoryENS0_15DirectoryHandleE",
-        shim_fs_CloseDirectory as *const () as usize,
-    );
-    reg(
-        "_ZN2nn2fs15CreateDirectoryEPKc",
-        shim_fs_CreateDirectory as *const () as usize,
-    );
-    reg(
-        "_ZN2nn2fs15DeleteDirectoryEPKc",
-        shim_fs_DeleteDirectory as *const () as usize,
-    );
-    reg(
-        "_ZN2nn2fs10RenameFileEPKcS2_",
-        shim_fs_RenameFile as *const () as usize,
-    );
-    reg(
-        "_ZN2nn2fs15RenameDirectoryEPKcS2_",
-        shim_fs_RenameDirectory as *const () as usize,
-    );
-    reg(
-        "_ZN2nn2fs25CleanDirectoryRecursivelyEPKc",
-        shim_fs_CleanDirectoryRecursively as *const () as usize,
-    );
-    reg(
-        "_ZN2nn2fs26DeleteDirectoryRecursivelyEPKc",
-        shim_fs_DeleteDirectoryRecursively as *const () as usize,
-    );
+    reg("_ZN2nn2fs14CloseDirectoryENS0_15DirectoryHandleE", shim_fs_CloseDirectory as *const () as usize);
+    reg("_ZN2nn2fs15CreateDirectoryEPKc", shim_fs_CreateDirectory as *const () as usize);
+    reg("_ZN2nn2fs15DeleteDirectoryEPKc", shim_fs_DeleteDirectory as *const () as usize);
+    reg("_ZN2nn2fs10RenameFileEPKcS2_", shim_fs_RenameFile as *const () as usize);
+    reg("_ZN2nn2fs15RenameDirectoryEPKcS2_", shim_fs_RenameDirectory as *const () as usize);
+    reg("_ZN2nn2fs25CleanDirectoryRecursivelyEPKc", shim_fs_CleanDirectoryRecursively as *const () as usize);
+    reg("_ZN2nn2fs26DeleteDirectoryRecursivelyEPKc", shim_fs_DeleteDirectoryRecursively as *const () as usize);
 }
 
 #[cfg(test)]
@@ -609,25 +537,15 @@ mod tests {
     #[test]
     fn dir_entry_record_layout() {
         let mut buf = [0xAAu8; 0x310];
-        let child = RomFsDirChild {
-            name: String::from("shader_cache.bin"),
-            is_dir: false,
-            file_size: 0x1234_5678_9ABC,
-        };
+        let child =
+            RomFsDirChild { name: String::from("shader_cache.bin"), is_dir: false, file_size: 0x1234_5678_9ABC };
         write_dir_entry_record(&mut buf, &child);
         assert_eq!(&buf[..16], b"shader_cache.bin");
         assert_eq!(buf[16], 0);
         assert_eq!(u32::from_le_bytes(buf[0x304..0x308].try_into().unwrap()), 1);
-        assert_eq!(
-            i64::from_le_bytes(buf[0x308..0x310].try_into().unwrap()),
-            0x1234_5678_9ABC
-        );
+        assert_eq!(i64::from_le_bytes(buf[0x308..0x310].try_into().unwrap()), 0x1234_5678_9ABC);
 
-        let dir_child = RomFsDirChild {
-            name: String::from("Shaders"),
-            is_dir: true,
-            file_size: 999,
-        };
+        let dir_child = RomFsDirChild { name: String::from("Shaders"), is_dir: true, file_size: 999 };
         write_dir_entry_record(&mut buf, &dir_child);
         assert_eq!(u32::from_le_bytes(buf[0x304..0x308].try_into().unwrap()), 0);
         assert_eq!(i64::from_le_bytes(buf[0x308..0x310].try_into().unwrap()), 0);
@@ -640,16 +558,8 @@ mod tests {
             let slot = DirSlot {
                 used: true,
                 entries: alloc::vec![
-                    RomFsDirChild {
-                        name: String::from("a.bin"),
-                        is_dir: false,
-                        file_size: 16,
-                    },
-                    RomFsDirChild {
-                        name: String::from("sub"),
-                        is_dir: true,
-                        file_size: 0,
-                    },
+                    RomFsDirChild { name: String::from("a.bin"), is_dir: false, file_size: 16 },
+                    RomFsDirChild { name: String::from("sub"), is_dir: true, file_size: 0 },
                 ],
                 pos: 1,
             };

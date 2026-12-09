@@ -2,10 +2,9 @@
 
 use crate::bitpack::{ovk_pack32, ovk_pack64, ovk_unpack64};
 use crate::cmd_ir::{
-    OvkCmd, DEFAULT_VIEWPORT_SWIZZLE, NVN_STAGE_BIT_COMPUTE, NVN_STAGE_BIT_FRAGMENT,
-    NVN_STAGE_BIT_GEOMETRY, NVN_STAGE_BIT_VERTEX, OVK_MAX_COLOR_TARGETS, OVK_MAX_IMG_BINDS,
-    OVK_MAX_SEP_SAMP, OVK_MAX_SEP_TEX, OVK_MAX_SSBOS, OVK_MAX_TEX_BINDS, OVK_MAX_UBOS,
-    OVK_MAX_VTX_ATTRIBS, OVK_MAX_VTX_STREAMS, OVK_STAGE_COUNT,
+    OvkCmd, DEFAULT_VIEWPORT_SWIZZLE, NVN_STAGE_BIT_COMPUTE, NVN_STAGE_BIT_FRAGMENT, NVN_STAGE_BIT_GEOMETRY,
+    NVN_STAGE_BIT_VERTEX, OVK_MAX_COLOR_TARGETS, OVK_MAX_IMG_BINDS, OVK_MAX_SEP_SAMP, OVK_MAX_SEP_TEX, OVK_MAX_SSBOS,
+    OVK_MAX_TEX_BINDS, OVK_MAX_UBOS, OVK_MAX_VTX_ATTRIBS, OVK_MAX_VTX_STREAMS, OVK_STAGE_COUNT,
 };
 
 #[derive(Clone, Debug, PartialEq)]
@@ -216,26 +215,48 @@ impl OvkReplayState {
             }
             OvkCmd::SetBlendColor { rgba } => self.blend_color = rgba,
             OvkCmd::SetStencilValueMask { face, mask } => {
-                if (face & 1) != 0 { self.stencil_val_mask[0] = mask; }
-                if (face & 2) != 0 { self.stencil_val_mask[1] = mask; }
+                if (face & 1) != 0 {
+                    self.stencil_val_mask[0] = mask;
+                }
+                if (face & 2) != 0 {
+                    self.stencil_val_mask[1] = mask;
+                }
             }
             OvkCmd::SetStencilMask { face, mask } => {
-                if (face & 1) != 0 { self.stencil_write_mask[0] = mask; }
-                if (face & 2) != 0 { self.stencil_write_mask[1] = mask; }
+                if (face & 1) != 0 {
+                    self.stencil_write_mask[0] = mask;
+                }
+                if (face & 2) != 0 {
+                    self.stencil_write_mask[1] = mask;
+                }
             }
             OvkCmd::SetStencilRef { face, stencil_ref } => {
-                if (face & 1) != 0 { self.stencil_ref[0] = stencil_ref; }
-                if (face & 2) != 0 { self.stencil_ref[1] = stencil_ref; }
+                if (face & 1) != 0 {
+                    self.stencil_ref[0] = stencil_ref;
+                }
+                if (face & 2) != 0 {
+                    self.stencil_ref[1] = stencil_ref;
+                }
             }
             OvkCmd::BindProgram { prog, stages } => {
-                if stages == 0 || (stages & NVN_STAGE_BIT_VERTEX) != 0 { self.prog_vs = prog; }
-                if stages == 0 || (stages & NVN_STAGE_BIT_FRAGMENT) != 0 { self.prog_fs = prog; }
-                if stages == 0 || (stages & NVN_STAGE_BIT_GEOMETRY) != 0 { self.prog_gs = prog; }
-                if stages == 0 || (stages & NVN_STAGE_BIT_COMPUTE) != 0 { self.prog_cs = prog; }
+                if stages == 0 || (stages & NVN_STAGE_BIT_VERTEX) != 0 {
+                    self.prog_vs = prog;
+                }
+                if stages == 0 || (stages & NVN_STAGE_BIT_FRAGMENT) != 0 {
+                    self.prog_fs = prog;
+                }
+                if stages == 0 || (stages & NVN_STAGE_BIT_GEOMETRY) != 0 {
+                    self.prog_gs = prog;
+                }
+                if stages == 0 || (stages & NVN_STAGE_BIT_COMPUTE) != 0 {
+                    self.prog_cs = prog;
+                }
             }
             OvkCmd::BindBlend { val } => {
                 let tid = ovk_unpack64(val, 0, 3) as usize;
-                if tid < OVK_MAX_COLOR_TARGETS { self.blend[tid] = val; }
+                if tid < OVK_MAX_COLOR_TARGETS {
+                    self.blend[tid] = val;
+                }
             }
             OvkCmd::BindColor { val } => self.color_state = val,
             OvkCmd::BindChMask { val } => self.chmask = val,
@@ -285,20 +306,14 @@ impl OvkReplayState {
                     self.sep_samp_handle[stage][slot] = handle;
                 }
             }
-            OvkCmd::BindImg { stage, slot, handle }
-                if stage < OVK_STAGE_COUNT && slot < OVK_MAX_IMG_BINDS =>
-            {
+            OvkCmd::BindImg { stage, slot, handle } if stage < OVK_STAGE_COUNT && slot < OVK_MAX_IMG_BINDS => {
                 self.img_bound[stage][slot] = true;
                 self.img_handle[stage][slot] = handle;
             }
             OvkCmd::SetRenderEnable { enable } => self.render_enable = enable,
             OvkCmd::SetRasterizerDiscard { discard } => self.rasterizer_discard = discard,
             OvkCmd::SetDepthClamp { enable } => self.depth_clamp = enable,
-            OvkCmd::SetPolygonOffsetClamp {
-                factor,
-                units,
-                clamp,
-            } => {
+            OvkCmd::SetPolygonOffsetClamp { factor, units, clamp } => {
                 self.depth_bias_factor = factor;
                 self.depth_bias_units = units;
                 self.depth_bias_clamp = clamp;

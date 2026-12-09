@@ -54,11 +54,7 @@ fn matrix(buf: &[u8], base: usize) -> Matrix {
     Matrix {
         enable: bits(buf, base, 127, 1) != 0,
         shift: bits(buf, base, 60, 4),
-        coeff: [
-            [c(0), c(64), c(128), c(192)],
-            [c(20), c(84), c(148), c(212)],
-            [c(40), c(104), c(168), c(232)],
-        ],
+        coeff: [[c(0), c(64), c(128), c(192)], [c(20), c(84), c(148), c(212)], [c(40), c(104), c(168), c(232)]],
     }
 }
 

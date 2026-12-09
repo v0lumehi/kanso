@@ -10,12 +10,7 @@ pub struct Color {
 
 impl Color {
     pub const fn rgba_u8(r: u8, g: u8, b: u8, a: u8) -> Self {
-        Self {
-            r: r as f32 / 255.0,
-            g: g as f32 / 255.0,
-            b: b as f32 / 255.0,
-            a: a as f32 / 255.0,
-        }
+        Self { r: r as f32 / 255.0, g: g as f32 / 255.0, b: b as f32 / 255.0, a: a as f32 / 255.0 }
     }
 
     pub const fn rgb(r: u8, g: u8, b: u8) -> Self {
@@ -23,12 +18,7 @@ impl Color {
     }
 
     pub const fn with_alpha(self, alpha: f32) -> Self {
-        Self {
-            r: self.r,
-            g: self.g,
-            b: self.b,
-            a: self.a * alpha,
-        }
+        Self { r: self.r, g: self.g, b: self.b, a: self.a * alpha }
     }
 
     pub fn lerp(self, other: Self, t: f32) -> Self {

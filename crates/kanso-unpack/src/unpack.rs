@@ -6,9 +6,7 @@ use alloc::vec;
 
 use crate::bktr::BktrView;
 use crate::error::{CancelToken, ProgressSink, UnpackError, UnpackProgress, UnpackState};
-use crate::extract::{
-    extract_exefs_from_nca, try_extract_control_nacp, try_solid_ncz_direct_extract,
-};
+use crate::extract::{extract_exefs_from_nca, try_extract_control_nacp, try_solid_ncz_direct_extract};
 use crate::keystore::{join_path, make_sd_path, KeyStore};
 use crate::nca::{ivfc_data_span, NcaFile, Package};
 use crate::traits::{write_all, OpenMode, UnpackFile, UnpackFs, ZstdCodec};
@@ -31,22 +29,14 @@ fn extract_romfs_to_file<'a, F: UnpackFs, Z: ZstdCodec, P: ProgressSink>(
 
     if let Some(ref mut upd) = upd_prog {
         if upd.sections[1].valid && upd.sections[1].encryption == 4 {
-            let (ivfc_off, ivfc_size) = ivfc_data_span(&upd.sections[1], false).ok_or_else(|| {
-                UnpackError::InvalidFormat(String::from("Update RomFS missing IVFC tree"))
-            })?;
+            let (ivfc_off, ivfc_size) = ivfc_data_span(&upd.sections[1], false)
+                .ok_or_else(|| UnpackError::InvalidFormat(String::from("Update RomFS missing IVFC tree")))?;
             prog_state.phase = String::from("Preparing Base + Update merge");
             progress.on_progress(prog_state);
 
-            let mut bktr = BktrView::open(
-                base_prog, 1, upd, 1, ks, zstd, cancel, progress, prog_state,
-            )?;
-            if ivfc_off
-                .checked_add(ivfc_size)
-                .is_none_or(|end| end > bktr.reloc_end)
-            {
-                return Err(UnpackError::InvalidFormat(String::from(
-                    "Update IVFC range exceeds BKTR size",
-                )));
+            let mut bktr = BktrView::open(base_prog, 1, upd, 1, ks, zstd, cancel, progress, prog_state)?;
+            if ivfc_off.checked_add(ivfc_size).is_none_or(|end| end > bktr.reloc_end) {
+                return Err(UnpackError::InvalidFormat(String::from("Update IVFC range exceeds BKTR size")));
             }
 
             let mut wf = fs.open(&rom_path, OpenMode::WriteTruncate)?;
@@ -63,9 +53,7 @@ fn extract_romfs_to_file<'a, F: UnpackFs, Z: ZstdCodec, P: ProgressSink>(
                 }
                 let n = usize::try_from((ivfc_size - off).min(ROMFS_CHUNK as u64))
                     .map_err(|_| UnpackError::Overflow("BKTR chunk"))?;
-                let slice = buf
-                    .get_mut(..n)
-                    .ok_or(UnpackError::Overflow("BKTR chunk slice"))?;
+                let slice = buf.get_mut(..n).ok_or(UnpackError::Overflow("BKTR chunk slice"))?;
                 bktr.read(ivfc_off + off, slice, zstd, cancel, progress, prog_state)?;
                 write_all(&mut wf, slice)?;
                 off += n as u64;
@@ -97,19 +85,8 @@ fn extract_romfs_to_file<'a, F: UnpackFs, Z: ZstdCodec, P: ProgressSink>(
         }
         let n = usize::try_from((ivfc_size - off).min(ROMFS_CHUNK as u64))
             .map_err(|_| UnpackError::Overflow("RomFS chunk"))?;
-        let slice = buf
-            .get_mut(..n)
-            .ok_or(UnpackError::Overflow("RomFS chunk slice"))?;
-        base_prog.read_section_plain(
-            1,
-            ks,
-            ivfc_off + off,
-            slice,
-            zstd,
-            cancel,
-            progress,
-            prog_state,
-        )?;
+        let slice = buf.get_mut(..n).ok_or(UnpackError::Overflow("RomFS chunk slice"))?;
+        base_prog.read_section_plain(1, ks, ivfc_off + off, slice, zstd, cancel, progress, prog_state)?;
         write_all(&mut wf, slice)?;
         off += n as u64;
         prog_state.bytes_done = off;
@@ -241,24 +218,19 @@ fn run_unpack_inner<F: UnpackFs, Z: ZstdCodec, P: ProgressSink>(
         None
     };
 
-    let base_idx = base_pkg.pick_index(0).ok_or_else(|| {
-        UnpackError::InvalidFormat(String::from("No Program NCA found inside package"))
-    })?;
+    let base_idx = base_pkg
+        .pick_index(0)
+        .ok_or_else(|| UnpackError::InvalidFormat(String::from("No Program NCA found inside package")))?;
     let upd_idx = upd_pkg.as_ref().and_then(|u| u.pick_index(0));
 
-    let base_title_id = base_pkg
-        .ncas
-        .get(base_idx)
-        .map(|n| n.title_id)
-        .unwrap_or(0);
+    let base_title_id = base_pkg.ncas.get(base_idx).map(|n| n.title_id).unwrap_or(0);
 
     let mut streamed_direct = false;
     if upd_pkg.is_none() {
         if let Some(base_prog) = base_pkg.ncas.get_mut(base_idx) {
             if base_prog.src.is_ncz && !base_prog.src.is_block {
-                streamed_direct = try_solid_ncz_direct_extract(
-                    base_prog, real_out, fs, zstd, cancel, progress, prog_state,
-                )?;
+                streamed_direct =
+                    try_solid_ncz_direct_extract(base_prog, real_out, fs, zstd, cancel, progress, prog_state)?;
             }
         }
     }
@@ -270,10 +242,8 @@ fn run_unpack_inner<F: UnpackFs, Z: ZstdCodec, P: ProgressSink>(
         prog_state.phase = String::from("Extracting ExeFS");
         progress.on_progress(prog_state);
 
-        let upd_has_exefs = upd_pkg
-            .as_ref()
-            .and_then(|u| upd_idx.and_then(|idx| u.ncas.get(idx)))
-            .is_some_and(|n| n.sections[0].valid);
+        let upd_has_exefs =
+            upd_pkg.as_ref().and_then(|u| upd_idx.and_then(|idx| u.ncas.get(idx))).is_some_and(|n| n.sections[0].valid);
 
         if upd_has_exefs {
             if let Some(upd_nca) = upd_pkg.as_mut().and_then(|u| upd_idx.and_then(|i| u.ncas.get_mut(i))) {
@@ -287,16 +257,10 @@ fn run_unpack_inner<F: UnpackFs, Z: ZstdCodec, P: ProgressSink>(
             return Err(UnpackError::Cancelled);
         }
 
-        let base_nca = base_pkg
-            .ncas
-            .get_mut(base_idx)
-            .ok_or_else(|| UnpackError::Io(String::from("Missing base Program NCA")))?;
-        let upd_nca = upd_pkg
-            .as_mut()
-            .and_then(|u| upd_idx.and_then(|i| u.ncas.get_mut(i)));
-        extract_romfs_to_file(
-            base_nca, upd_nca, &ks, real_out, fs, zstd, cancel, progress, prog_state,
-        )?;
+        let base_nca =
+            base_pkg.ncas.get_mut(base_idx).ok_or_else(|| UnpackError::Io(String::from("Missing base Program NCA")))?;
+        let upd_nca = upd_pkg.as_mut().and_then(|u| upd_idx.and_then(|i| u.ncas.get_mut(i)));
+        extract_romfs_to_file(base_nca, upd_nca, &ks, real_out, fs, zstd, cancel, progress, prog_state)?;
     }
 
     if cancel.is_cancelled() {

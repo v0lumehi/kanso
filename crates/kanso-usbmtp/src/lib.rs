@@ -22,8 +22,8 @@ mod tests {
     use crate::mtp_fs::{errno_to_fs_error, utc_offset_from_tms};
     use crate::paths::{cstr_from_bytes, to_cstr, to_sd_path};
     use crate::usb_ds::{
-        build_config_blob, fill_descs, fill_device_descriptor, rc_char, rc_short, BufKind,
-        K_BOS, K_LIBNX_PLAN, K_SWITCH2_PLAN, RC_SESSION_CLOSED,
+        build_config_blob, fill_descs, fill_device_descriptor, rc_char, rc_short, BufKind, K_BOS, K_LIBNX_PLAN,
+        K_SWITCH2_PLAN, RC_SESSION_CLOSED,
     };
 
     #[test]
@@ -41,10 +41,7 @@ mod tests {
     fn usb_descriptors_plans_and_blobs() {
         assert_eq!(K_SWITCH2_PLAN.cmd, 6);
         assert_eq!(K_SWITCH2_PLAN.buf, BufKind::Map);
-        assert_eq!(
-            (K_SWITCH2_PLAN.full, K_SWITCH2_PLAN.super_, K_SWITCH2_PLAN.pre11),
-            (true, true, false)
-        );
+        assert_eq!((K_SWITCH2_PLAN.full, K_SWITCH2_PLAN.super_, K_SWITCH2_PLAN.pre11), (true, true, false));
         assert_eq!(K_LIBNX_PLAN.cmd, 10);
         assert_eq!(K_BOS.len(), 0x16);
 
@@ -81,22 +78,8 @@ mod tests {
         assert_eq!(errno_to_fs_error(ENAMETOOLONG), FsError::InvalidInput);
         assert_eq!(errno_to_fs_error(EEXIST), FsError::AlreadyExists);
 
-        let local = CTm {
-            tm_year: 127,
-            tm_yday: 0,
-            tm_hour: 1,
-            tm_min: 0,
-            tm_sec: 0,
-            ..CTm::default()
-        };
-        let utc = CTm {
-            tm_year: 126,
-            tm_yday: 364,
-            tm_hour: 23,
-            tm_min: 0,
-            tm_sec: 0,
-            ..CTm::default()
-        };
+        let local = CTm { tm_year: 127, tm_yday: 0, tm_hour: 1, tm_min: 0, tm_sec: 0, ..CTm::default() };
+        let utc = CTm { tm_year: 126, tm_yday: 364, tm_hour: 23, tm_min: 0, tm_sec: 0, ..CTm::default() };
         assert_eq!(utc_offset_from_tms(&local, &utc), 7200);
         assert_eq!(arm_ticks_to_ms(31_250), 1);
     }

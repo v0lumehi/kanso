@@ -10,39 +10,34 @@ use kanso_vk::cmd_ir::OVK_FIF;
 use kanso_vk::upscale::UpscaleMode;
 
 use crate::ffi_switch::{
-    arm_get_system_tick, arm_get_system_tick_freq, close, fsync, open, rename, stat,
-    svcSleepThread, unlink, write, O_CREAT, O_TRUNC, O_WRONLY,
+    arm_get_system_tick, arm_get_system_tick_freq, close, fsync, open, rename, stat, svcSleepThread, unlink, write,
+    O_CREAT, O_TRUNC, O_WRONLY,
 };
 use crate::ovk_nvn::{ovk_find_texture, OVK_VK};
 use crate::ovk_types::{OunceWindow, OVK_MAX_SW_IMAGES};
 use crate::ovk_vk::core::{cmd_barrier_image, ensure_cap_buffer_locked, get_cmd_pool, DEVICE_LOST};
 use crate::ovk_vk::init::maybe_save_pipeline_cache;
 use crate::ovk_vk::tex::cmd_transition_tex;
-use crate::ovk_vk::toast::{
-    hud_update, render_overlays_before_present, toast_push, toast_take_exec_stats,
-};
+use crate::ovk_vk::toast::{hud_update, render_overlays_before_present, toast_push, toast_take_exec_stats};
 use crate::ovk_vk::upscale::{select_mode_for_frame, upscale_init_locked, upscale_record_locked};
 use crate::prof::SpinLock;
 use crate::shims::core::{kanso_shims_tls_enter, kanso_shims_tls_exit, log_rust};
 use crate::vk_ffi::{
-    vkAcquireNextImageKHR, vkAllocateCommandBuffers, vkBeginCommandBuffer, vkCmdBlitImage,
-    vkCmdClearColorImage, vkCmdCopyImageToBuffer, vkCreateFence, vkDestroyFence, vkDeviceWaitIdle,
-    vkEndCommandBuffer, vkGetFenceStatus, vkQueuePresentKHR, vkQueueSubmit, vkResetCommandBuffer,
-    vkResetFences, vkWaitForFences, VkBool32, VkBufferImageCopy, VkClearColorValue,
-    VkCommandBuffer, VkCommandBufferAllocateInfo, VkCommandBufferBeginInfo, VkDevice, VkExtent3D,
-    VkFence, VkFenceCreateInfo, VkImageBlit, VkImageSubresourceLayers, VkImageSubresourceRange,
+    vkAcquireNextImageKHR, vkAllocateCommandBuffers, vkBeginCommandBuffer, vkCmdBlitImage, vkCmdClearColorImage,
+    vkCmdCopyImageToBuffer, vkCreateFence, vkDestroyFence, vkDeviceWaitIdle, vkEndCommandBuffer, vkGetFenceStatus,
+    vkQueuePresentKHR, vkQueueSubmit, vkResetCommandBuffer, vkResetFences, vkWaitForFences, VkBool32,
+    VkBufferImageCopy, VkClearColorValue, VkCommandBuffer, VkCommandBufferAllocateInfo, VkCommandBufferBeginInfo,
+    VkDevice, VkExtent3D, VkFence, VkFenceCreateInfo, VkImageBlit, VkImageSubresourceLayers, VkImageSubresourceRange,
     VkOffset3D, VkPresentInfoKHR, VkResult, VkSubmitInfo, VK_COMMAND_BUFFER_LEVEL_PRIMARY,
-    VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT, VK_ERROR_DEVICE_LOST,
-    VK_FENCE_CREATE_SIGNALED_BIT, VK_FILTER_LINEAR, VK_FORMAT_B8G8R8A8_SRGB,
-    VK_FORMAT_B8G8R8A8_UNORM, VK_FORMAT_R8G8B8A8_SRGB, VK_FORMAT_R8G8B8A8_UNORM,
-    VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-    VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-    VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-    VK_IMAGE_LAYOUT_UNDEFINED, VK_NOT_READY, VK_NULL_HANDLE,
+    VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT, VK_ERROR_DEVICE_LOST, VK_FENCE_CREATE_SIGNALED_BIT, VK_FILTER_LINEAR,
+    VK_FORMAT_B8G8R8A8_SRGB, VK_FORMAT_B8G8R8A8_UNORM, VK_FORMAT_R8G8B8A8_SRGB, VK_FORMAT_R8G8B8A8_UNORM,
+    VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
+    VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+    VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_UNDEFINED, VK_NOT_READY, VK_NULL_HANDLE,
     VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
     VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO, VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
-    VK_STRUCTURE_TYPE_FENCE_CREATE_INFO, VK_STRUCTURE_TYPE_PRESENT_INFO_KHR,
-    VK_STRUCTURE_TYPE_SUBMIT_INFO, VK_SUBOPTIMAL_KHR, VK_SUCCESS, VK_TIMEOUT, VK_TRUE,
+    VK_STRUCTURE_TYPE_FENCE_CREATE_INFO, VK_STRUCTURE_TYPE_PRESENT_INFO_KHR, VK_STRUCTURE_TYPE_SUBMIT_INFO,
+    VK_SUBOPTIMAL_KHR, VK_SUCCESS, VK_TIMEOUT, VK_TRUE,
 };
 
 struct PresentSync {
@@ -176,11 +171,7 @@ pub(crate) unsafe fn write_bmp24_locked(
     hdr[28..30].copy_from_slice(&24u16.to_le_bytes());
     hdr[34..38].copy_from_slice(&(pixel_bytes as u32).to_le_bytes());
 
-    let fd = open(
-        tmp_path.as_ptr() as *const c_char,
-        O_WRONLY | O_CREAT | O_TRUNC,
-        0o644,
-    );
+    let fd = open(tmp_path.as_ptr() as *const c_char, O_WRONLY | O_CREAT | O_TRUNC, 0o644);
     if fd < 0 {
         return false;
     }
@@ -213,10 +204,7 @@ pub(crate) unsafe fn write_bmp24_locked(
         return false;
     }
     let _ = unlink(final_path.as_ptr() as *const c_char);
-    rename(
-        tmp_path.as_ptr() as *const c_char,
-        final_path.as_ptr() as *const c_char,
-    ) == 0
+    rename(tmp_path.as_ptr() as *const c_char, final_path.as_ptr() as *const c_char) == 0
 }
 
 unsafe fn file_exists(path_z: &[u8]) -> bool {
@@ -284,11 +272,7 @@ pub(crate) unsafe fn present_frame(win: *mut OunceWindow, tex_idx: i32) {
             vk.cfg,
         )
     };
-    if !active
-        || DEVICE_LOST.load(Ordering::Acquire)
-        || dev.is_null()
-        || swapchain == VK_NULL_HANDLE
-    {
+    if !active || DEVICE_LOST.load(Ordering::Acquire) || dev.is_null() || swapchain == VK_NULL_HANDLE {
         return;
     }
     if !ensure_present_sync() {
@@ -296,10 +280,7 @@ pub(crate) unsafe fn present_frame(win: *mut OunceWindow, tex_idx: i32) {
     }
 
     if !FIRST_ENTER_LOGGED.swap(true, Ordering::Relaxed) {
-        log_rust(format_args!(
-            "[ouncevk] ovk_present_frame first enter win={:p} idx={}",
-            win, tex_idx
-        ));
+        log_rust(format_args!("[ouncevk] ovk_present_frame first enter win={:p} idx={}", win, tex_idx));
     }
 
     let src = if !win.is_null() && (0..8).contains(&tex_idx) {
@@ -333,22 +314,10 @@ pub(crate) unsafe fn present_frame(win: *mut OunceWindow, tex_idx: i32) {
     unsafe fn live_sleep(ns: i64) {
         svcSleepThread(ns)
     }
-    let fence_rc = wait_present_fence_with_ops(
-        dev,
-        pfence,
-        20_000,
-        live_status,
-        live_wait,
-        live_idle,
-        live_sleep,
-    );
+    let fence_rc = wait_present_fence_with_ops(dev, pfence, 20_000, live_status, live_wait, live_idle, live_sleep);
     if fence_rc != VK_SUCCESS {
         if PREFENCE_LOGS.fetch_add(1, Ordering::Relaxed) < 8 {
-            log_rust(format_args!(
-                "[ouncevk] present pre-fence rc={} count={}",
-                fence_rc,
-                present_count()
-            ));
+            log_rust(format_args!("[ouncevk] present pre-fence rc={} count={}", fence_rc, present_count()));
         }
         return;
     }
@@ -373,20 +342,14 @@ pub(crate) unsafe fn present_frame(win: *mut OunceWindow, tex_idx: i32) {
             if acq == VK_ERROR_DEVICE_LOST {
                 DEVICE_LOST.store(true, Ordering::Release);
             }
-            log_rust(format_args!(
-                "[ouncevk] ovk_present_frame acquire failed rc={} fence={}",
-                acq, fence_rc
-            ));
+            log_rust(format_args!("[ouncevk] ovk_present_frame acquire failed rc={} fence={}", acq, fence_rc));
             return;
         }
         svcSleepThread(if tries < 16 { 0 } else { 50_000 });
     }
     let t_acq1 = arm_get_system_tick();
     let Some(guard) = guard_opt else {
-        log_rust(format_args!(
-            "[ouncevk] ovk_present_frame acquire timeout rc={} fence={}",
-            acq, fence_rc
-        ));
+        log_rust(format_args!("[ouncevk] ovk_present_frame acquire timeout rc={} fence={}", acq, fence_rc));
         return;
     };
 
@@ -404,20 +367,16 @@ pub(crate) unsafe fn present_frame(win: *mut OunceWindow, tex_idx: i32) {
     let next_frame = present_count().wrapping_add(1);
     let phys_w = if !src.is_null() { (*src).width } else { 0 };
     let phys_h = if !src.is_null() { (*src).height } else { 0 };
-    let (can_cap, cap_bgra) = if !src.is_null()
-        && (*src).vk_img != VK_NULL_HANDLE
-        && phys_w > 0
-        && phys_h > 0
-        && !(*src).is_depth
-    {
-        match (*src).vk_format {
-            VK_FORMAT_R8G8B8A8_UNORM | VK_FORMAT_R8G8B8A8_SRGB => (true, false),
-            VK_FORMAT_B8G8R8A8_UNORM | VK_FORMAT_B8G8R8A8_SRGB => (true, true),
-            _ => (false, false),
-        }
-    } else {
-        (false, false)
-    };
+    let (can_cap, cap_bgra) =
+        if !src.is_null() && (*src).vk_img != VK_NULL_HANDLE && phys_w > 0 && phys_h > 0 && !(*src).is_depth {
+            match (*src).vk_format {
+                VK_FORMAT_R8G8B8A8_UNORM | VK_FORMAT_R8G8B8A8_SRGB => (true, false),
+                VK_FORMAT_B8G8R8A8_UNORM | VK_FORMAT_B8G8R8A8_SRGB => (true, true),
+                _ => (false, false),
+            }
+        } else {
+            (false, false)
+        };
 
     let mut cap_info = None;
     if !cap_disabled && can_cap {
@@ -462,24 +421,11 @@ pub(crate) unsafe fn present_frame(win: *mut OunceWindow, tex_idx: i32) {
     let mut src_h = 0;
     let mut up_mode = UpscaleMode::Off;
 
-    if !src.is_null()
-        && (*src).vk_img != VK_NULL_HANDLE
-        && phys_w > 0
-        && phys_h > 0
-        && !(*src).is_depth
-    {
+    if !src.is_null() && (*src).vk_img != VK_NULL_HANDLE && phys_w > 0 && phys_h > 0 && !(*src).is_depth {
         let mut cx = if !win.is_null() { (*win).crop_x } else { 0 };
         let mut cy = if !win.is_null() { (*win).crop_y } else { 0 };
-        let mut cw = if !win.is_null() {
-            (*win).crop_w
-        } else {
-            phys_w
-        };
-        let mut ch = if !win.is_null() {
-            (*win).crop_h
-        } else {
-            phys_h
-        };
+        let mut cw = if !win.is_null() { (*win).crop_w } else { phys_w };
+        let mut ch = if !win.is_null() { (*win).crop_h } else { phys_h };
         if cw <= 0 || cx + cw > phys_w {
             cx = 0;
             cw = phys_w;
@@ -502,34 +448,17 @@ pub(crate) unsafe fn present_frame(win: *mut OunceWindow, tex_idx: i32) {
                     layerCount: 1,
                 },
                 imageOffset: VkOffset3D { x: 0, y: 0, z: 0 },
-                imageExtent: VkExtent3D {
-                    width: phys_w as u32,
-                    height: phys_h as u32,
-                    depth: 1,
-                },
+                imageExtent: VkExtent3D { width: phys_w as u32, height: phys_h as u32, depth: 1 },
             };
-            vkCmdCopyImageToBuffer(
-                pcmd,
-                (*src).vk_img,
-                VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-                cap_buf,
-                1,
-                &bic,
-            );
+            vkCmdCopyImageToBuffer(pcmd, (*src).vk_img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, cap_buf, 1, &bic);
             did_cap = true;
         }
 
         let src_view = (*src).vk_sample_view;
-        up_mode = if src_view != VK_NULL_HANDLE {
-            select_mode_for_frame(cw, ch)
-        } else {
-            UpscaleMode::Off
-        };
+        up_mode = if src_view != VK_NULL_HANDLE { select_mode_for_frame(cw, ch) } else { UpscaleMode::Off };
         if up_mode != UpscaleMode::Off {
             cmd_transition_tex(pcmd, src, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-            if upscale_record_locked(
-                pcmd, ps, sw_i, src_view, phys_w, phys_h, cx, cy, cw, ch, up_mode,
-            ) {
+            if upscale_record_locked(pcmd, ps, sw_i, src_view, phys_w, phys_h, cx, cy, cw, ch, up_mode) {
                 cur_swap_layout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
             } else {
                 up_mode = UpscaleMode::Off;
@@ -554,28 +483,14 @@ pub(crate) unsafe fn present_frame(win: *mut OunceWindow, tex_idx: i32) {
                     baseArrayLayer: 0,
                     layerCount: 1,
                 },
-                srcOffsets: [
-                    VkOffset3D { x: cx, y: cy, z: 0 },
-                    VkOffset3D {
-                        x: cx + cw,
-                        y: cy + ch,
-                        z: 1,
-                    },
-                ],
+                srcOffsets: [VkOffset3D { x: cx, y: cy, z: 0 }, VkOffset3D { x: cx + cw, y: cy + ch, z: 1 }],
                 dstSubresource: VkImageSubresourceLayers {
                     aspectMask: VK_IMAGE_ASPECT_COLOR_BIT,
                     mipLevel: 0,
                     baseArrayLayer: 0,
                     layerCount: 1,
                 },
-                dstOffsets: [
-                    VkOffset3D { x: 0, y: 0, z: 0 },
-                    VkOffset3D {
-                        x: sw_w as i32,
-                        y: sw_h as i32,
-                        z: 1,
-                    },
-                ],
+                dstOffsets: [VkOffset3D { x: 0, y: 0, z: 0 }, VkOffset3D { x: sw_w as i32, y: sw_h as i32, z: 1 }],
             };
             vkCmdBlitImage(
                 pcmd,
@@ -612,34 +527,11 @@ pub(crate) unsafe fn present_frame(win: *mut OunceWindow, tex_idx: i32) {
             baseArrayLayer: 0,
             layerCount: 1,
         };
-        vkCmdClearColorImage(
-            pcmd,
-            target,
-            VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-            &cv,
-            1,
-            &rng,
-        );
+        vkCmdClearColorImage(pcmd, target, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &cv, 1, &rng);
     }
 
-    render_overlays_before_present(
-        pcmd,
-        target,
-        sw_w,
-        sw_h,
-        &mut cur_swap_layout,
-        show_perf,
-        show_log,
-    );
-    cmd_barrier_image(
-        pcmd,
-        target,
-        VK_IMAGE_ASPECT_COLOR_BIT,
-        1,
-        1,
-        cur_swap_layout,
-        VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
-    );
+    render_overlays_before_present(pcmd, target, sw_w, sw_h, &mut cur_swap_layout, show_perf, show_log);
+    cmd_barrier_image(pcmd, target, VK_IMAGE_ASPECT_COLOR_BIT, 1, 1, cur_swap_layout, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
     vkEndCommandBuffer(pcmd);
     OVK_VK.lock().sw_layouts[sw_i] = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
 
@@ -658,9 +550,7 @@ pub(crate) unsafe fn present_frame(win: *mut OunceWindow, tex_idx: i32) {
     vkResetFences(dev, 1, &pfence);
     let sub_rc = vkQueueSubmit(q, 1, &si, pfence);
     if gpu_sync {
-        log_rust(format_args!(
-            "[gpu-sync] present acq={acq} img={img_idx} sub={sub_rc}"
-        ));
+        log_rust(format_args!("[gpu-sync] present acq={acq} img={img_idx} sub={sub_rc}"));
         if sub_rc == VK_SUCCESS {
             crate::ovk_vk::core::gpu_sync_wait_log(dev, pfence, "present-blit");
         }
@@ -715,27 +605,16 @@ pub(crate) unsafe fn present_frame(win: *mut OunceWindow, tex_idx: i32) {
         ));
     }
     if did_blit && !FIRST_BLIT_LOGGED.swap(true, Ordering::Relaxed) {
-        let crop = if win.is_null() {
-            [0; 4]
-        } else {
-            [(*win).crop_x, (*win).crop_y, (*win).crop_w, (*win).crop_h]
-        };
+        let crop = if win.is_null() { [0; 4] } else { [(*win).crop_x, (*win).crop_y, (*win).crop_w, (*win).crop_h] };
         log_rust(format_args!(
             "[ouncevk] first present BLIT src={}x{} crop={},{} {}x{} -> swap={}x{} up={:?}",
             src_w, src_h, crop[0], crop[1], crop[2], crop[3], sw_w, sw_h, up_mode
         ));
     }
     if !did_blit && (hb_count == 1 || hb_count == 30) {
-        let raw_tex = if !win.is_null() && (0..8).contains(&tex_idx) {
-            (*win).textures[tex_idx as usize]
-        } else {
-            0
-        };
-        let (vk_img, fmt, is_d) = if !src.is_null() {
-            ((*src).vk_img, (*src).vk_format, (*src).is_depth as u8)
-        } else {
-            (0, 0, 0)
-        };
+        let raw_tex = if !win.is_null() && (0..8).contains(&tex_idx) { (*win).textures[tex_idx as usize] } else { 0 };
+        let (vk_img, fmt, is_d) =
+            if !src.is_null() { ((*src).vk_img, (*src).vk_format, (*src).is_depth as u8) } else { (0, 0, 0) };
         log_rust(format_args!(
             "[ouncevk] present no-blit f={} idx={} raw=0x{:x} src={:p} img=0x{:x} {}x{} fmt={:#x} d={}",
             hb_count, tex_idx, raw_tex, src, vk_img, phys_w, phys_h, fmt, is_d
@@ -754,10 +633,7 @@ pub(crate) unsafe fn present_frame(win: *mut OunceWindow, tex_idx: i32) {
         ));
     }
     if matches!(hb_count, 10 | 15 | 20 | 25 | 30 | 60 | 120 | 300 | 600) {
-        log_rust(format_args!(
-            "[ouncevk] present heartbeat count={}",
-            hb_count
-        ));
+        log_rust(format_args!("[ouncevk] present heartbeat count={}", hb_count));
         if hb_count == 30 {
             crate::ovk_vk::init::log_vi2_state("f30");
         }
@@ -788,14 +664,7 @@ pub(crate) unsafe fn present_frame(win: *mut OunceWindow, tex_idx: i32) {
                 UpscaleMode::Tensor2D => " Tensor2D",
                 UpscaleMode::Off => "",
             };
-            toast_push(
-                &format!(
-                    "{} | {}x{}->{}x{}{}",
-                    mode_s, src_w, src_h, sw_w, sw_h, up_s
-                ),
-                0,
-                220,
-            );
+            toast_push(&format!("{} | {}x{}->{}x{}{}", mode_s, src_w, src_h, sw_w, sw_h, up_s), 0, 220);
         }
     }
 
@@ -804,14 +673,8 @@ pub(crate) unsafe fn present_frame(win: *mut OunceWindow, tex_idx: i32) {
     let now_tick = arm_get_system_tick();
     let freq = arm_get_system_tick_freq();
     if let (Some(acq_us), Some(pres_us)) = (
-        t_acq1
-            .saturating_sub(t_acq0)
-            .saturating_mul(1_000_000)
-            .checked_div(freq),
-        now_tick
-            .saturating_sub(t_pres0)
-            .saturating_mul(1_000_000)
-            .checked_div(freq),
+        t_acq1.saturating_sub(t_acq0).saturating_mul(1_000_000).checked_div(freq),
+        now_tick.saturating_sub(t_pres0).saturating_mul(1_000_000).checked_div(freq),
     ) {
         let mut perf_log = None;
         let mut hud_vals = None;
@@ -824,10 +687,7 @@ pub(crate) unsafe fn present_frame(win: *mut OunceWindow, tex_idx: i32) {
                 pr.hud_win_start = now_tick;
                 pr.fps_last_tick = now_tick;
             } else {
-                let dt_us = (now_tick
-                    .saturating_sub(pr.fps_last_tick)
-                    .saturating_mul(1_000_000))
-                    / freq;
+                let dt_us = (now_tick.saturating_sub(pr.fps_last_tick).saturating_mul(1_000_000)) / freq;
                 if dt_us > pr.fps_max_dt_us {
                     pr.fps_max_dt_us = dt_us;
                 }
@@ -836,22 +696,14 @@ pub(crate) unsafe fn present_frame(win: *mut OunceWindow, tex_idx: i32) {
                 pr.hud_win_frames += 1;
                 if show_perf && now_tick.saturating_sub(pr.hud_win_start) >= freq / 4 {
                     let hsecs = (now_tick - pr.hud_win_start) as f64 / (freq as f64);
-                    let hfps = if hsecs > 0.0 {
-                        (pr.hud_win_frames as f64) / hsecs
-                    } else {
-                        0.0
-                    };
+                    let hfps = if hsecs > 0.0 { (pr.hud_win_frames as f64) / hsecs } else { 0.0 };
                     hud_vals = Some((hfps, (dt_us as f64) / 1000.0));
                     pr.hud_win_start = now_tick;
                     pr.hud_win_frames = 0;
                 }
                 if now_tick.saturating_sub(pr.fps_win_start) >= freq * 5 {
                     let secs = (now_tick - pr.fps_win_start) as f64 / (freq as f64);
-                    let fps = if secs > 0.0 {
-                        (pr.fps_win_frames as f64) / secs
-                    } else {
-                        0.0
-                    };
+                    let fps = if secs > 0.0 { (pr.fps_win_frames as f64) / secs } else { 0.0 };
                     let wf = pr.fps_win_frames.max(1) as f64;
                     let pr_ms = (pr.pres_us_sum as f64) / (1000.0 * wf);
                     let aq_ms = (pr.acq_us_sum as f64) / (1000.0 * wf);
@@ -871,11 +723,7 @@ pub(crate) unsafe fn present_frame(win: *mut OunceWindow, tex_idx: i32) {
         }
         if let Some((fps, n, max_ms, pr_ms, aq_ms)) = perf_log {
             let (ex_us, ex_n) = toast_take_exec_stats();
-            let ex_ms = if ex_n > 0 {
-                (ex_us as f64) / (1000.0 * (ex_n as f64))
-            } else {
-                0.0
-            };
+            let ex_ms = if ex_n > 0 { (ex_us as f64) / (1000.0 * (ex_n as f64)) } else { 0.0 };
             log_rust(format_args!(
                 "[ouncevk] perf: fps={:.1} frames={} dt_max={:.1}ms exec={:.2}ms pres={:.2}ms acq={:.2}ms total={}",
                 fps, n, max_ms, ex_ms, pr_ms, aq_ms, hb_count
@@ -927,65 +775,31 @@ mod tests {
 
     #[test]
     fn wait_present_fence_falls_back_to_blocking_wait_and_never_resets_when_still_not_ready() {
-        let _vk_guard = crate::ovk_nvn::TEST_OVK_VK_MUTEX
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+        let _vk_guard = crate::ovk_nvn::TEST_OVK_VK_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
         unsafe {
             // 1. Poll cap hit with VK_NOT_READY -> blocking vkWaitForFences succeeds.
             reset_mocks(VK_NOT_READY, VK_SUCCESS, VK_SUCCESS, VK_SUCCESS);
-            let rc1 = wait_present_fence_with_ops(
-                null_mut(),
-                1,
-                3,
-                mock_get_status,
-                mock_wait,
-                mock_idle,
-                mock_sleep,
-            );
+            let rc1 = wait_present_fence_with_ops(null_mut(), 1, 3, mock_get_status, mock_wait, mock_idle, mock_sleep);
             assert_eq!(rc1, VK_SUCCESS);
             assert_eq!(MOCK_WAIT_CALLS.with(|c| c.get()), 1);
             assert_eq!(MOCK_IDLE_CALLS.with(|c| c.get()), 0);
 
             // 2. Blocking wait times out -> vkDeviceWaitIdle + vkGetFenceStatus recovers VK_SUCCESS.
             reset_mocks(VK_NOT_READY, VK_TIMEOUT, VK_SUCCESS, VK_SUCCESS);
-            let rc2 = wait_present_fence_with_ops(
-                null_mut(),
-                1,
-                3,
-                mock_get_status,
-                mock_wait,
-                mock_idle,
-                mock_sleep,
-            );
+            let rc2 = wait_present_fence_with_ops(null_mut(), 1, 3, mock_get_status, mock_wait, mock_idle, mock_sleep);
             assert_eq!(rc2, VK_SUCCESS);
             assert_eq!(MOCK_WAIT_CALLS.with(|c| c.get()), 1);
             assert_eq!(MOCK_IDLE_CALLS.with(|c| c.get()), 1);
 
             // 3. Fence remains VK_NOT_READY after idle -> returns VK_NOT_READY so caller skips reset.
             reset_mocks(VK_NOT_READY, VK_TIMEOUT, VK_SUCCESS, VK_NOT_READY);
-            let rc3 = wait_present_fence_with_ops(
-                null_mut(),
-                1,
-                3,
-                mock_get_status,
-                mock_wait,
-                mock_idle,
-                mock_sleep,
-            );
+            let rc3 = wait_present_fence_with_ops(null_mut(), 1, 3, mock_get_status, mock_wait, mock_idle, mock_sleep);
             assert_eq!(rc3, VK_NOT_READY);
             assert!(!DEVICE_LOST.load(Ordering::Acquire));
 
             // 4. VK_ERROR_DEVICE_LOST sets DEVICE_LOST and aborts cleanly.
             reset_mocks(VK_NOT_READY, VK_ERROR_DEVICE_LOST, VK_SUCCESS, VK_SUCCESS);
-            let rc4 = wait_present_fence_with_ops(
-                null_mut(),
-                1,
-                3,
-                mock_get_status,
-                mock_wait,
-                mock_idle,
-                mock_sleep,
-            );
+            let rc4 = wait_present_fence_with_ops(null_mut(), 1, 3, mock_get_status, mock_wait, mock_idle, mock_sleep);
             assert_eq!(rc4, VK_ERROR_DEVICE_LOST);
             assert!(DEVICE_LOST.load(Ordering::Acquire));
             DEVICE_LOST.store(false, Ordering::Release);

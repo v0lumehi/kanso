@@ -420,11 +420,7 @@ pub fn chunk_ubo_updates(buf_addr: u64, offset: i64, data: &[u8]) -> Vec<OvkCmd>
         let chunk_len = (data.len() - done).min(OVK_UBO_UPDATE_CHUNK_BYTES);
         let mut buf = [0u8; OVK_UBO_UPDATE_CHUNK_BYTES];
         buf[..chunk_len].copy_from_slice(&data[done..done + chunk_len]);
-        cmds.push(OvkCmd::UpdateUbo {
-            dst_addr: base.wrapping_add(done as u64),
-            size: chunk_len as u32,
-            data: buf,
-        });
+        cmds.push(OvkCmd::UpdateUbo { dst_addr: base.wrapping_add(done as u64), size: chunk_len as u32, data: buf });
         done += chunk_len;
     }
     cmds

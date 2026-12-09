@@ -5,8 +5,8 @@ use core::sync::atomic::{AtomicBool, Ordering};
 use kanso_vk::font5x7::FONT_5X7;
 
 use crate::ffi_switch::{
-    framebufferBegin, framebufferClose, framebufferCreate, framebufferEnd, framebufferMakeLinear,
-    nwindowGetDefault, r_failed, rgba8_maxalpha, Framebuffer, PIXEL_FORMAT_RGBA_8888,
+    framebufferBegin, framebufferClose, framebufferCreate, framebufferEnd, framebufferMakeLinear, nwindowGetDefault,
+    r_failed, rgba8_maxalpha, Framebuffer, PIXEL_FORMAT_RGBA_8888,
 };
 use crate::prof::SpinLock;
 
@@ -102,15 +102,7 @@ unsafe fn fill_rect(buf: *mut u32, stride_px: usize, x: i32, y: i32, w: i32, h: 
     }
 }
 
-unsafe fn draw_text_scaled(
-    buf: *mut u32,
-    stride_px: usize,
-    mut x: i32,
-    y: i32,
-    text: &[u8],
-    scale: i32,
-    color: u32,
-) {
+unsafe fn draw_text_scaled(buf: *mut u32, stride_px: usize, mut x: i32, y: i32, text: &[u8], scale: i32, color: u32) {
     for &b in text {
         if b == 0 {
             break;
@@ -119,15 +111,7 @@ unsafe fn draw_text_scaled(
         for (cx, &col_bits) in cols.iter().enumerate() {
             for ry in 0..7i32 {
                 if (col_bits & (1 << ry)) != 0 {
-                    fill_rect(
-                        buf,
-                        stride_px,
-                        x + (cx as i32) * scale,
-                        y + ry * scale,
-                        scale,
-                        scale,
-                        color,
-                    );
+                    fill_rect(buf, stride_px, x + (cx as i32) * scale, y + ry * scale, scale, scale, color);
                 }
             }
         }
@@ -171,24 +155,14 @@ pub fn show(switch2: bool, status: &str) {
                 return;
             }
             let mut fb = Framebuffer::default();
-            if r_failed(framebufferCreate(
-                &mut fb,
-                win,
-                SPLASH_W as u32,
-                SPLASH_H as u32,
-                PIXEL_FORMAT_RGBA_8888,
-                2,
-            )) {
+            if r_failed(framebufferCreate(&mut fb, win, SPLASH_W as u32, SPLASH_H as u32, PIXEL_FORMAT_RGBA_8888, 2)) {
                 return;
             }
             if r_failed(framebufferMakeLinear(&mut fb)) {
                 framebufferClose(&mut fb);
                 return;
             }
-            *g = Some(SplashState {
-                fb,
-                logo: if switch2 { LOGO_SWITCH2 } else { LOGO_SWITCH1 },
-            });
+            *g = Some(SplashState { fb, logo: if switch2 { LOGO_SWITCH2 } else { LOGO_SWITCH1 } });
             SPLASH_ACTIVE.store(true, Ordering::Release);
         }
         if let Some(ref mut st) = *g {

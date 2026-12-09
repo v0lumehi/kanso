@@ -47,20 +47,19 @@ use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use kanso_nvn::layout::tex_calc_layout;
 use kanso_vk::cap_format::{section, CapHeader, CapWriter, MEM_VIEW_GUEST, MEM_VIEW_MAPPED};
 use kanso_vk::cap_plan::{
-    copy_buf_to_tex_span, deferred_read, indirect_index_range, is_draw, CapPlan, RangeSet,
-    TexCopyShape,
+    copy_buf_to_tex_span, deferred_read, indirect_index_range, is_draw, CapPlan, RangeSet, TexCopyShape,
 };
 use kanso_vk::cap_tables::{
-    global, pool_bits, tex_contents, tex_state, CapBinding, CapDeferred, CapGlobal, CapGpuRange,
-    CapNote, CapPool, CapProgram, CapSampSlot, CapShader, CapTexSlot, CapTexture,
+    global, pool_bits, tex_contents, tex_state, CapBinding, CapDeferred, CapGlobal, CapGpuRange, CapNote, CapPool,
+    CapProgram, CapSampSlot, CapShader, CapTexSlot, CapTexture,
 };
 use kanso_vk::cmd_codec::ByteSink;
 use kanso_vk::cmd_ir::{OvkCmd, OvkReplayState};
 use kanso_vk::target_layers::bound_layers;
 
 use crate::ffi_switch::{
-    arm_get_system_tick, arm_get_system_tick_freq, close, fsync, mkdir, open, read, rename, unlink,
-    write, O_CREAT, O_RDONLY, O_TRUNC, O_WRONLY,
+    arm_get_system_tick, arm_get_system_tick_freq, close, fsync, mkdir, open, read, rename, unlink, write, O_CREAT,
+    O_RDONLY, O_TRUNC, O_WRONLY,
 };
 use crate::ovk_nvn::cmdbuf::resolve_recorded_cmds;
 use crate::ovk_nvn::{ovk_cpu_ptr_range, ovk_find_program, ovk_find_texture, NVN_TABLES, OVK_VK};
@@ -68,18 +67,15 @@ use crate::ovk_types::{OunceTexture, OvkSubmitCtx};
 use crate::ovk_vk::core::find_pool_range_for_gpu;
 use crate::ovk_vk::tex::vk_tex_dims;
 use crate::prof::SpinLock;
-use crate::shims::core::{
-    ensure_dir_tree, kanso_shims_tls_enter, kanso_shims_tls_exit, log_rust_locked,
-};
+use crate::shims::core::{ensure_dir_tree, kanso_shims_tls_enter, kanso_shims_tls_exit, log_rust_locked};
 use crate::vk_ffi::{
-    vkAllocateCommandBuffers, vkBeginCommandBuffer, vkCmdCopyImageToBuffer, vkEndCommandBuffer,
-    vkGetDeviceProcAddr, vkQueueSubmit, VkBufferImageCopy, VkCommandBuffer,
-    VkCommandBufferAllocateInfo, VkCommandBufferBeginInfo, VkExtent3D, VkImageSubresourceLayers,
-    VkOffset3D, VkSubmitInfo, VK_COMMAND_BUFFER_LEVEL_PRIMARY,
+    vkAllocateCommandBuffers, vkBeginCommandBuffer, vkCmdCopyImageToBuffer, vkEndCommandBuffer, vkGetDeviceProcAddr,
+    vkQueueSubmit, VkBufferImageCopy, VkCommandBuffer, VkCommandBufferAllocateInfo, VkCommandBufferBeginInfo,
+    VkExtent3D, VkImageSubresourceLayers, VkOffset3D, VkSubmitInfo, VK_COMMAND_BUFFER_LEVEL_PRIMARY,
     VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT, VK_FORMAT_D16_UNORM, VK_IMAGE_ASPECT_COLOR_BIT,
-    VK_IMAGE_ASPECT_DEPTH_BIT, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_UNDEFINED,
-    VK_NULL_HANDLE, VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO,
-    VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, VK_STRUCTURE_TYPE_SUBMIT_INFO, VK_SUCCESS,
+    VK_IMAGE_ASPECT_DEPTH_BIT, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_UNDEFINED, VK_NULL_HANDLE,
+    VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO, VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
+    VK_STRUCTURE_TYPE_SUBMIT_INFO, VK_SUCCESS,
 };
 
 /// Most bytes of texture storage in one capture. Textures past it keep their record and lose their contents.
@@ -175,10 +171,7 @@ const MAX_REQUEST_DIRS: u32 = 99;
 fn request_dir() -> String {
     let (tid, tid_len) = title_dir();
     let tid_str = core::str::from_utf8(&tid[..tid_len]).unwrap_or("0");
-    format!(
-        "sdmc:/kanso/{tid_str}/cap{}",
-        REQUEST_NO.load(Ordering::Relaxed)
-    )
+    format!("sdmc:/kanso/{tid_str}/cap{}", REQUEST_NO.load(Ordering::Relaxed))
 }
 
 /// Makes the folder of a new request: the first `cap<n>` that is not there yet, so that a request never
@@ -205,12 +198,7 @@ fn flag_number(text: &[u8], key: &[u8]) -> Option<u32> {
     let digits = text[at..].iter().take_while(|c| c.is_ascii_digit());
     let mut value: Option<u32> = None;
     for &c in digits {
-        value = Some(
-            value
-                .unwrap_or(0)
-                .saturating_mul(10)
-                .saturating_add(u32::from(c - b'0')),
-        );
+        value = Some(value.unwrap_or(0).saturating_mul(10).saturating_add(u32::from(c - b'0')));
     }
     value
 }
@@ -289,10 +277,7 @@ unsafe fn poll_flag_file(block: u32) {
             REPEAT_NEXT_MS.store(next_ms, Ordering::Relaxed);
             next |= ARMED;
             let count = REPEAT_COUNT.load(Ordering::Relaxed);
-            log_rust_locked(format_args!(
-                "[capture] armed by the timer: capture {} of {count}",
-                count - left
-            ));
+            log_rust_locked(format_args!("[capture] armed by the timer: capture {} of {count}", count - left));
         }
     }
     if next & ARMED == 0 {
@@ -306,12 +291,8 @@ unsafe fn poll_flag_file(block: u32) {
             let every_s = flag_number(text, b"every=").unwrap_or(0);
             if every_s > 0 {
                 // A request for some captures, one each `every` seconds: the first one after that time.
-                let count = flag_number(text, b"count=")
-                    .unwrap_or(1)
-                    .clamp(1, MAX_REPEATS);
-                let batches = flag_number(text, b"batches=")
-                    .unwrap_or(1)
-                    .clamp(1, MAX_BATCHES);
+                let count = flag_number(text, b"count=").unwrap_or(1).clamp(1, MAX_REPEATS);
+                let batches = flag_number(text, b"batches=").unwrap_or(1).clamp(1, MAX_BATCHES);
                 let every_ms = u64::from(every_s) * 1000;
                 BATCHES_WANTED.store(batches, Ordering::Relaxed);
                 REPEAT_COUNT.store(count, Ordering::Relaxed);
@@ -324,24 +305,18 @@ unsafe fn poll_flag_file(block: u32) {
                     "[capture] {count} captures of {batches} batches, one each {every_s} s; the first in {every_s} s"
                 ));
             } else if block.saturating_mul(POLL_EVERY_FRAMES) >= from_frame {
-                let batches = flag_number(text, b"batches=")
-                    .unwrap_or(1)
-                    .clamp(1, MAX_BATCHES);
+                let batches = flag_number(text, b"batches=").unwrap_or(1).clamp(1, MAX_BATCHES);
                 BATCHES_WANTED.store(batches, Ordering::Relaxed);
                 next |= ARMED;
                 let layers = text.windows(11).any(|w| w == b"when=layers");
                 WAIT_FOR_LAYERS.store(u32::from(layers), Ordering::Relaxed);
                 let watch = layers && text.windows(5).any(|w| w == b"watch");
                 WATCH.store(u32::from(watch), Ordering::Relaxed);
-                WATCH_EVERY.store(
-                    flag_number(text, b"watch=").unwrap_or(1).max(1),
-                    Ordering::Relaxed,
-                );
+                WATCH_EVERY.store(flag_number(text, b"watch=").unwrap_or(1).max(1), Ordering::Relaxed);
                 let quiet = watch && text.windows(5).any(|w| w == b"quiet");
                 WATCH_QUIET.store(u32::from(quiet), Ordering::Relaxed);
                 WATCH_PROBE.store(flag_number(text, b"probe=").unwrap_or(0), Ordering::Relaxed);
-                LAYER_BATCHES_TO_SKIP
-                    .store(flag_number(text, b"skip=").unwrap_or(0), Ordering::Relaxed);
+                LAYER_BATCHES_TO_SKIP.store(flag_number(text, b"skip=").unwrap_or(0), Ordering::Relaxed);
                 // The request is taken: a wait for a batch with layers can be long, and the file is looked
                 // for again each block of frames.
                 let _ = unlink(FLAG_PATH.as_ptr());
@@ -364,11 +339,7 @@ pub(crate) struct Budgets {
     pub spirv: u64,
 }
 
-const DEVICE_BUDGETS: Budgets = Budgets {
-    tex: TEX_BUDGET,
-    mem: MEM_BUDGET,
-    spirv: SPIRV_BUDGET,
-};
+const DEVICE_BUDGETS: Budgets = Budgets { tex: TEX_BUDGET, mem: MEM_BUDGET, spirv: SPIRV_BUDGET };
 
 /// What one capture wrote.
 #[derive(Clone, Debug, Default)]
@@ -402,8 +373,7 @@ impl Notes {
 
     fn finish(mut self) -> Vec<String> {
         if self.dropped > 0 {
-            self.lines
-                .push(format!("{} more things, not listed", self.dropped));
+            self.lines.push(format!("{} more things, not listed", self.dropped));
         }
         self.lines
     }
@@ -419,22 +389,14 @@ struct FileSink {
 
 impl FileSink {
     fn new(fd: c_int) -> Self {
-        Self {
-            fd,
-            chunk: Vec::with_capacity(FILE_CHUNK),
-            failed: false,
-        }
+        Self { fd, chunk: Vec::with_capacity(FILE_CHUNK), failed: false }
     }
 
     /// Writes the chunk to the file. After a failed write, nothing more is written.
     unsafe fn flush(&mut self) {
         let mut off = 0usize;
         while !self.failed && off < self.chunk.len() {
-            let n = write(
-                self.fd,
-                self.chunk[off..].as_ptr() as *const c_void,
-                self.chunk.len() - off,
-            );
+            let n = write(self.fd, self.chunk[off..].as_ptr() as *const c_void, self.chunk.len() - off);
             if n <= 0 {
                 self.failed = true;
             } else {
@@ -478,9 +440,7 @@ unsafe fn capture_if_draws(handles: &[u64], st: &OvkReplayState) {
     // texture). The batches after it are saved as they come: a batch that only copies or uploads is part of
     // the picture too.
     let wanted = if first && WAIT_FOR_LAYERS.load(Ordering::Relaxed) != 0 {
-        let has_layers = bufs
-            .iter()
-            .any(|(_, cmds)| cmds.iter().any(|c| binds_all_layers(c)));
+        let has_layers = bufs.iter().any(|(_, cmds)| cmds.iter().any(|c| binds_all_layers(c)));
         let to_skip = LAYER_BATCHES_TO_SKIP.load(Ordering::Relaxed);
         if has_layers && to_skip > 0 {
             LAYER_BATCHES_TO_SKIP.store(to_skip - 1, Ordering::Relaxed);
@@ -534,27 +494,14 @@ unsafe fn capture_if_draws(handles: &[u64], st: &OvkReplayState) {
 
 /// `true` for a `SetRenderTargets` with a target that has all layers of a texture with more than one layer.
 unsafe fn binds_all_layers(cmd: &OvkCmd) -> bool {
-    let OvkCmd::SetRenderTargets {
-        colors,
-        color_layers,
-        depth,
-        depth_layer,
-        num_colors,
-        ..
-    } = cmd
-    else {
+    let OvkCmd::SetRenderTargets { colors, color_layers, depth, depth_layer, num_colors, .. } = cmd else {
         return false;
     };
     let layered = |key: u64, recorded: u16| {
         let t = ovk_find_texture(key as usize as *const c_void);
         !t.is_null() && bound_layers(recorded, crate::ovk_vk::tex::tex_layer_count(&*t)).count > 1
     };
-    layered(*depth, *depth_layer)
-        || colors
-            .iter()
-            .zip(color_layers)
-            .take(*num_colors)
-            .any(|(&key, &l)| layered(key, l))
+    layered(*depth, *depth_layer) || colors.iter().zip(color_layers).take(*num_colors).any(|(&key, &l)| layered(key, l))
 }
 
 /// Starts the watch: takes the depth textures that the batch binds with all their layers.
@@ -566,9 +513,7 @@ unsafe fn watch_begin(bufs: &[(u64, Vec<OvkCmd>)]) {
         };
         if !binds_all_layers(cmd)
             || n >= MAX_WATCHED
-            || WATCH_KEYS[..n]
-                .iter()
-                .any(|k| k.load(Ordering::Relaxed) == *depth)
+            || WATCH_KEYS[..n].iter().any(|k| k.load(Ordering::Relaxed) == *depth)
         {
             continue;
         }
@@ -648,15 +593,7 @@ pub(crate) unsafe fn watch_pass(
     gs: bool,
 ) {
     if watch_active() {
-        let pass = [
-            first_layer,
-            layers,
-            w,
-            h,
-            u32::from(gs),
-            sc.flush_count,
-            sc.draw_count,
-        ];
+        let pass = [first_layer, layers, w, h, u32::from(gs), sc.flush_count, sc.draw_count];
         watch_write_cold(tex, "a pass", Some(pass));
     }
 }
@@ -858,9 +795,8 @@ pub(crate) unsafe fn watch_input_texel(sc: &OvkSubmitCtx, stage: u8, slot: u8, t
             return;
         }
         let offset = t.pool_offset as usize;
-        let len = (t.width.max(1) as usize)
-            .saturating_mul(t.bpp.max(1) as usize)
-            .min((*pool).size.saturating_sub(offset));
+        let len =
+            (t.width.max(1) as usize).saturating_mul(t.bpp.max(1) as usize).min((*pool).size.saturating_sub(offset));
         log_rust_locked(format_args!(
             "[capture] watch: input: buffer texture of draw {} slot {slot}: record {:p} of object {:#x}, view {:#x}, format {}, pool offset {offset}, {len} bytes",
             sc.draw_count,
@@ -1034,14 +970,8 @@ unsafe fn watch_probe_one_thing(sc: &mut OvkSubmitCtx, index: Option<usize>) {
             crate::ovk_vk::core::invalidate_slice_cache();
             (true, "emptied the cache of uploaded buffer ranges")
         }
-        2 => (
-            probe_run_empty_secondary(sc),
-            "ran an empty secondary command buffer",
-        ),
-        _ => (
-            probe_new_command_buffer(sc),
-            "went on in a new command buffer without a wait for the GPU",
-        ),
+        2 => (probe_run_empty_secondary(sc), "ran an empty secondary command buffer"),
+        _ => (probe_new_command_buffer(sc), "went on in a new command buffer without a wait for the GPU"),
     };
     log_rust_locked(format_args!(
         "[capture] watch: probe 3, before the pass on watched texture {}: {}{what} (flushes before {flushes}, draws {draws})",
@@ -1091,8 +1021,7 @@ unsafe fn probe_run_empty_secondary(sc: &OvkSubmitCtx) -> bool {
     let Some(execute) = vkGetDeviceProcAddr(dev, c"vkCmdExecuteCommands".as_ptr()) else {
         return false;
     };
-    let execute: unsafe extern "C" fn(VkCommandBuffer, u32, *const VkCommandBuffer) =
-        core::mem::transmute(execute);
+    let execute: unsafe extern "C" fn(VkCommandBuffer, u32, *const VkCommandBuffer) = core::mem::transmute(execute);
     let Some(secondary) = probe_alloc_command_buffer(VK_COMMAND_BUFFER_LEVEL_SECONDARY) else {
         return false;
     };
@@ -1112,9 +1041,7 @@ unsafe fn probe_run_empty_secondary(sc: &OvkSubmitCtx) -> bool {
         flags: 0,
         pInheritanceInfo: &inherit as *const ProbeInheritanceInfo as *const c_void,
     };
-    if vkBeginCommandBuffer(secondary, &begin) != VK_SUCCESS
-        || vkEndCommandBuffer(secondary) != VK_SUCCESS
-    {
+    if vkBeginCommandBuffer(secondary, &begin) != VK_SUCCESS || vkEndCommandBuffer(secondary) != VK_SUCCESS {
         return false;
     }
     execute(sc.cmd, 1, &secondary);
@@ -1168,15 +1095,8 @@ unsafe fn watch_write_cold(tex: *const OunceTexture, what: &str, pass: Option<[u
         return;
     }
     let watched = WATCH_KEYS[i].load(Ordering::Relaxed);
-    let (frame, seq) = (
-        WATCH_FRAME.load(Ordering::Relaxed),
-        WATCH_SEQ.load(Ordering::Relaxed),
-    );
-    let other = if image_only {
-        " THROUGH A DIFFERENT TEXTURE"
-    } else {
-        ""
-    };
+    let (frame, seq) = (WATCH_FRAME.load(Ordering::Relaxed), WATCH_SEQ.load(Ordering::Relaxed));
+    let other = if image_only { " THROUGH A DIFFERENT TEXTURE" } else { "" };
     match pass {
         Some([first, layers, w, h, gs, flushes, draws]) => log_rust_locked(format_args!(
             "[capture] watch: {what} writes texture {watched:#x}{other} (bound texture {:#x}): layers {first}..{} {w}x{h} geometry shader={gs}, flushes {flushes} and draws {draws} of the batch before it, after frame {frame} batch {seq}",
@@ -1193,29 +1113,16 @@ unsafe fn watch_write_cold(tex: *const OunceTexture, what: &str, pass: Option<[u
 /// Writes a line for each texture that has a part of the image memory of the watched texture `t`: two
 /// images in one piece of memory change each other's contents.
 unsafe fn watch_note_shared_memory(t: *const OunceTexture) {
-    let (key, mem, off, size) = (
-        (*t).key_obj,
-        (*t).vk_mem,
-        (*t).vk_slab_off,
-        (*t).vk_slab_size,
-    );
+    let (key, mem, off, size) = ((*t).key_obj, (*t).vk_mem, (*t).vk_slab_off, (*t).vk_slab_size);
     let mut found = [(0u64, 0u64, 0u64); 4];
     let mut n = 0usize;
     {
         let tbl = NVN_TABLES.lock();
         for o in tbl.textures.iter() {
-            if !o.in_use
-                || !o.vk_created
-                || o.key_obj == key
-                || o.vk_mem != mem
-                || mem == VK_NULL_HANDLE
-            {
+            if !o.in_use || !o.vk_created || o.key_obj == key || o.vk_mem != mem || mem == VK_NULL_HANDLE {
                 continue;
             }
-            if o.vk_slab_off < off.saturating_add(size)
-                && off < o.vk_slab_off.saturating_add(o.vk_slab_size)
-                && n < 4
-            {
+            if o.vk_slab_off < off.saturating_add(size) && off < o.vk_slab_off.saturating_add(o.vk_slab_size) && n < 4 {
                 found[n] = (o.key_obj, o.vk_slab_off, o.vk_slab_size);
                 n += 1;
             }
@@ -1257,9 +1164,7 @@ pub(crate) unsafe fn watch_locked(sc: &mut OvkSubmitCtx) {
         WATCH_FOLLOW_UP.store(2, Ordering::Relaxed);
         WAIT_FOR_LAYERS.store(0, Ordering::Relaxed);
         CTL.fetch_or(ARMED, Ordering::Relaxed);
-        log_rust_locked(format_args!(
-            "[capture] watch: armed a capture of the next batches"
-        ));
+        log_rust_locked(format_args!("[capture] watch: armed a capture of the next batches"));
     }
     if batch >= WATCH_MAX_BATCHES || WATCH_LINES.load(Ordering::Relaxed) >= WATCH_MAX_LINES {
         WATCH.store(0, Ordering::Relaxed);
@@ -1278,9 +1183,7 @@ pub(crate) unsafe fn watch_locked(sc: &mut OvkSubmitCtx) {
         1 => watch_inputs_check("after the replay of the batch that follows", true),
         _ => {}
     }
-    if (quiet && batch == 0)
-        || (batch % WATCH_EVERY.load(Ordering::Relaxed).max(1) != 0 && !(quiet && batch == 1))
-    {
+    if (quiet && batch == 0) || (batch % WATCH_EVERY.load(Ordering::Relaxed).max(1) != 0 && !(quiet && batch == 1)) {
         return;
     }
     let pictures = WATCH_PICTURES.swap(0, Ordering::Relaxed) != 0 && quiet;
@@ -1324,11 +1227,7 @@ pub(crate) unsafe fn watch_locked(sc: &mut OvkSubmitCtx) {
                 continue;
             }
             let (w, h, _, _, _) = vk_tex_dims(tex);
-            (
-                w,
-                h,
-                crate::ovk_vk::tex::tex_layer_count(tex).min(MAX_PASS_LAYERS),
-            )
+            (w, h, crate::ovk_vk::tex::tex_layer_count(tex).min(MAX_PASS_LAYERS))
         };
         let layer_texels = (w as usize) * (h as usize);
         let total = layer_texels * 4 * layers as usize;
@@ -1351,20 +1250,9 @@ pub(crate) unsafe fn watch_locked(sc: &mut OvkSubmitCtx) {
                 layerCount: layers,
             },
             imageOffset: VkOffset3D { x: 0, y: 0, z: 0 },
-            imageExtent: VkExtent3D {
-                width: w,
-                height: h,
-                depth: 1,
-            },
+            imageExtent: VkExtent3D { width: w, height: h, depth: 1 },
         };
-        vkCmdCopyImageToBuffer(
-            sc.cmd,
-            (*t).vk_img,
-            VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-            buf,
-            1,
-            &bic,
-        );
+        vkCmdCopyImageToBuffer(sc.cmd, (*t).vk_img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, buf, 1, &bic);
         crate::ovk_vk::tex::cmd_transition_tex(sc.cmd, t, prev);
         crate::ovk_vk::core::flush_work_cmd_locked(sc, false);
 
@@ -1411,12 +1299,7 @@ fn parse_hex_u64(s: &[u8]) -> u64 {
 unsafe fn capture_to_file(bufs: &[(u64, Vec<OvkCmd>)], st: &OvkReplayState, index: u32) {
     let (tid, tid_len, frame, seq) = {
         let vk = OVK_VK.lock();
-        (
-            vk.tid_hex,
-            vk.tid_hex_len.min(vk.tid_hex.len()),
-            vk.frame_count,
-            vk.submit_seq,
-        )
+        (vk.tid_hex, vk.tid_hex_len.min(vk.tid_hex.len()), vk.frame_count, vk.submit_seq)
     };
     let tid_str = core::str::from_utf8(&tid[..tid_len]).unwrap_or("0");
     let header = CapHeader {
@@ -1427,23 +1310,13 @@ unsafe fn capture_to_file(bufs: &[(u64, Vec<OvkCmd>)], st: &OvkReplayState, inde
     };
     let dir = request_dir();
     // The first batch of a request has the plain name, the batches after it a number.
-    let name = if index == 0 {
-        String::from("cmds")
-    } else {
-        format!("cmds_{index}")
-    };
+    let name = if index == 0 { String::from("cmds") } else { format!("cmds_{index}") };
     let path = format!("{dir}/{name}.ovkcap\0");
     let tmp = format!("{dir}/{name}.ovkcap.tmp\0");
     ensure_dir_tree(dir.as_bytes());
-    let fd = open(
-        tmp.as_ptr() as *const c_char,
-        O_WRONLY | O_CREAT | O_TRUNC,
-        0o644u32,
-    );
+    let fd = open(tmp.as_ptr() as *const c_char, O_WRONLY | O_CREAT | O_TRUNC, 0o644u32);
     if fd < 0 {
-        log_rust_locked(format_args!(
-            "[capture] failed: cannot create {dir}/cmds.ovkcap.tmp"
-        ));
+        log_rust_locked(format_args!("[capture] failed: cannot create {dir}/cmds.ovkcap.tmp"));
         return;
     }
     let mut sink = FileSink::new(fd);
@@ -1455,18 +1328,11 @@ unsafe fn capture_to_file(bufs: &[(u64, Vec<OvkCmd>)], st: &OvkReplayState, inde
     drop(sink);
     if failed {
         let _ = unlink(tmp.as_ptr() as *const c_char);
-        log_rust_locked(format_args!(
-            "[capture] failed: write error after part of {} bytes (card full?)",
-            stats.bytes
-        ));
+        log_rust_locked(format_args!("[capture] failed: write error after part of {} bytes (card full?)", stats.bytes));
         return;
     }
     let _ = unlink(path.as_ptr() as *const c_char);
-    if rename(
-        tmp.as_ptr() as *const c_char,
-        path.as_ptr() as *const c_char,
-    ) != 0
-    {
+    if rename(tmp.as_ptr() as *const c_char, path.as_ptr() as *const c_char) != 0 {
         log_rust_locked(format_args!(
             "[capture] failed: cannot rename cmds.ovkcap.tmp, the capture stays under that name"
         ));
@@ -1559,19 +1425,9 @@ unsafe fn readback_tex_locked(
         } else {
             (VK_IMAGE_ASPECT_COLOR_BIT, tex.bpp.max(1))
         };
-        (
-            (w0 >> mip).max(1),
-            (h0 >> mip).max(1),
-            (d0 >> mip).max(1),
-            tex.vk_format,
-            bpp,
-            aspect,
-        )
+        ((w0 >> mip).max(1), (h0 >> mip).max(1), (d0 >> mip).max(1), tex.vk_format, bpp, aspect)
     };
-    let total = (w as usize)
-        .saturating_mul(h as usize)
-        .saturating_mul(d as usize)
-        .saturating_mul(bpp as usize);
+    let total = (w as usize).saturating_mul(h as usize).saturating_mul(d as usize).saturating_mul(bpp as usize);
     if total == 0 || total > max_bytes {
         return 0;
     }
@@ -1591,28 +1447,13 @@ unsafe fn readback_tex_locked(
             layerCount: 1,
         },
         imageOffset: VkOffset3D { x: 0, y: 0, z: 0 },
-        imageExtent: VkExtent3D {
-            width: w,
-            height: h,
-            depth: d,
-        },
+        imageExtent: VkExtent3D { width: w, height: h, depth: d },
     };
-    vkCmdCopyImageToBuffer(
-        sc.cmd,
-        (*t).vk_img,
-        VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-        buf,
-        1,
-        &bic,
-    );
+    vkCmdCopyImageToBuffer(sc.cmd, (*t).vk_img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, buf, 1, &bic);
     crate::ovk_vk::tex::cmd_transition_tex(sc.cmd, t, prev);
     crate::ovk_vk::core::flush_work_cmd_locked(sc, false);
 
-    let fd = open(
-        path.as_ptr() as *const c_char,
-        O_WRONLY | O_CREAT | O_TRUNC,
-        0o644u32,
-    );
+    let fd = open(path.as_ptr() as *const c_char, O_WRONLY | O_CREAT | O_TRUNC, 0o644u32);
     if fd < 0 {
         return 0;
     }
@@ -1656,11 +1497,8 @@ pub(crate) unsafe fn readback_asked_locked(sc: &mut OvkSubmitCtx) {
         let layers = crate::ovk_vk::tex::tex_layer_count(&*t).min(MAX_PASS_LAYERS);
         let mut wrote = false;
         for l in 0..layers {
-            let path = if l == 0 {
-                format!("{dir}/texgpu_{key:x}.raw\0")
-            } else {
-                format!("{dir}/texgpu_{key:x}_l{l}.raw\0")
-            };
+            let path =
+                if l == 0 { format!("{dir}/texgpu_{key:x}.raw\0") } else { format!("{dir}/texgpu_{key:x}_l{l}.raw\0") };
             wrote |= readback_tex_locked(sc, t, 0, l, &path, READBACK_MAX_BYTES) != 0;
         }
         if wrote {
@@ -1780,9 +1618,7 @@ unsafe fn guest_avail(addr: u64) -> u64 {
 unsafe fn resolve_view(view: u32, addr: u64) -> (*const u8, usize) {
     if view == MEM_VIEW_MAPPED {
         match find_pool_range_for_gpu(addr) {
-            Some((pool, off, avail)) if !(*pool).mapped.is_null() => {
-                (((*pool).mapped as *const u8).add(off), avail)
-            }
+            Some((pool, off, avail)) if !(*pool).mapped.is_null() => (((*pool).mapped as *const u8).add(off), avail),
             _ => (core::ptr::null(), 0),
         }
     } else {
@@ -1800,9 +1636,7 @@ unsafe fn read_indirect_words(addr: u64, gpu_written: &[CapGpuRange]) -> Option<
         return None;
     }
     let end = addr.saturating_add(NEED as u64);
-    let written = gpu_written
-        .iter()
-        .any(|w| addr < w.addr.saturating_add(w.len) && end > w.addr);
+    let written = gpu_written.iter().any(|w| addr < w.addr.saturating_add(w.len) && end > w.addr);
     let (mut src, mut avail) = (core::ptr::null(), 0usize);
     if written {
         let (p, a) = resolve_view(MEM_VIEW_MAPPED, addr);
@@ -1837,27 +1671,19 @@ unsafe fn write_mem<S: ByteSink + ?Sized>(
     notes: &mut Notes,
 ) -> bool {
     static ZERO_PAGE: [u8; 4096] = [0; 4096];
-    let name = if view == MEM_VIEW_MAPPED {
-        "mapped"
-    } else {
-        "guest"
-    };
+    let name = if view == MEM_VIEW_MAPPED { "mapped" } else { "guest" };
     let end = addr.saturating_add(len);
     let mut cur = addr;
     while cur < end && resolve_view(view, cur).0.is_null() {
         cur = next_page(cur).min(end);
     }
     if cur >= end {
-        notes.add(format_args!(
-            "{name} memory 0x{addr:x}+0x{len:x}: not mapped"
-        ));
+        notes.add(format_args!("{name} memory 0x{addr:x}+0x{len:x}: not mapped"));
         return false;
     }
     if cur != addr {
-        notes.add(format_args!(
-            "{name} memory 0x{addr:x}+0x{len:x}: the first 0x{:x} bytes are not mapped",
-            cur - addr
-        ));
+        notes
+            .add(format_args!("{name} memory 0x{addr:x}+0x{len:x}: the first 0x{:x} bytes are not mapped", cur - addr));
     }
     w.begin_mem(view, cur, end - cur);
     let mut holes = 0u64;
@@ -1958,10 +1784,7 @@ pub(crate) unsafe fn write_capture<S: ByteSink + ?Sized>(
     st: &OvkReplayState,
     budgets: &Budgets,
 ) -> CaptureStats {
-    let mut notes = Notes {
-        lines: Vec::new(),
-        dropped: 0,
-    };
+    let mut notes = Notes { lines: Vec::new(), dropped: 0 };
 
     // 1. What the batch refers to. No lock. The deferred binds are read through their live pointers here.
     let mut plan = CapPlan::new();
@@ -1974,8 +1797,7 @@ pub(crate) unsafe fn write_capture<S: ByteSink + ?Sized>(
                 continue;
             };
             // SAFETY: replay reads exactly these entries of the game's array when it replays this command.
-            let data =
-                core::slice::from_raw_parts(d.start() as usize as *const u8, d.byte_len()).to_vec();
+            let data = core::slice::from_raw_parts(d.start() as usize as *const u8, d.byte_len()).to_vec();
             plan.add_cmd(cmd, Some(&data));
             deferred.push(CapDeferred {
                 cmdbuf: bi as u32,
@@ -1997,16 +1819,10 @@ pub(crate) unsafe fn write_capture<S: ByteSink + ?Sized>(
         }
         [
             (global::DEPTH_MODE, vk.depth_mode as i64 as u64),
-            (
-                global::WINDOW_ORIGIN_MODE,
-                vk.window_origin_mode as i64 as u64,
-            ),
+            (global::WINDOW_ORIGIN_MODE, vk.window_origin_mode as i64 as u64),
             (global::FLIP_Y, u64::from(vk.cfg.pack.flip_y)),
             (global::REMAP_NDC_Z, u64::from(vk.cfg.pack.remap_ndc_z)),
-            (
-                global::DEPTH_CLIP_CONTROL,
-                u64::from(vk.has_depth_clip_control),
-            ),
+            (global::DEPTH_CLIP_CONTROL, u64::from(vk.has_depth_clip_control)),
             (global::SWAPCHAIN_WIDTH, u64::from(vk.sw_w)),
             (global::SWAPCHAIN_HEIGHT, u64::from(vk.sw_h)),
         ]
@@ -2061,12 +1877,9 @@ pub(crate) unsafe fn write_capture<S: ByteSink + ?Sized>(
             });
         }
     }
-    let missing_slots =
-        (plan.tex_slots.len() - tex_slots.len()) + (plan.samp_slots.len() - samp_slots.len());
+    let missing_slots = (plan.tex_slots.len() - tex_slots.len()) + (plan.samp_slots.len() - samp_slots.len());
     if missing_slots > 0 {
-        notes.add(format_args!(
-            "{missing_slots} texture or sampler slots are past the end of the slot tables"
-        ));
+        notes.add(format_args!("{missing_slots} texture or sampler slots are past the end of the slot tables"));
     }
     for s in &tex_slots {
         if s.tex_key != 0 {
@@ -2094,13 +1907,7 @@ pub(crate) unsafe fn write_capture<S: ByteSink + ?Sized>(
                     bits |= bit;
                 }
             }
-            pools.push(CapPool {
-                key: p.key_obj,
-                gpu_base: p.gpu_base,
-                size: p.size as u64,
-                flags: p.flags,
-                bits,
-            });
+            pools.push(CapPool { key: p.key_obj, gpu_base: p.gpu_base, size: p.size as u64, flags: p.flags, bits });
         }
     }
 
@@ -2110,9 +1917,7 @@ pub(crate) unsafe fn write_capture<S: ByteSink + ?Sized>(
     for &key in &plan.textures {
         let t = ovk_find_texture(key as usize as *const c_void);
         if t.is_null() {
-            notes.add(format_args!(
-                "texture object 0x{key:x}: not in the texture table"
-            ));
+            notes.add(format_args!("texture object 0x{key:x}: not in the texture table"));
             continue;
         }
         let (rec, texel_view) = describe_texture(key, &*t);
@@ -2124,9 +1929,8 @@ pub(crate) unsafe fn write_capture<S: ByteSink + ?Sized>(
     // nothing useful for a render target).
     let mut tex_ranges = RangeSet::new();
     let mut tex_left = budgets.tex;
-    let from_guest = |rec: &CapTexture| {
-        rec.state & tex_state::CONTENT_DIRTY != 0 || rec.state & tex_state::VK_CREATED == 0
-    };
+    let from_guest =
+        |rec: &CapTexture| rec.state & tex_state::CONTENT_DIRTY != 0 || rec.state & tex_state::VK_CREATED == 0;
     let gpu_only = textures.iter().filter(|rec| !from_guest(rec)).count();
     // Small textures first in each pass: when the budget is used up, the largest are left out (often render
     // targets, whose guest storage says little), not the ones that come late in the table.
@@ -2172,9 +1976,7 @@ pub(crate) unsafe fn write_capture<S: ByteSink + ?Sized>(
     for &key in &plan.programs {
         let p = ovk_find_program(key as usize as *const c_void);
         if p.is_null() {
-            notes.add(format_args!(
-                "program object 0x{key:x}: not in the program table"
-            ));
+            notes.add(format_args!("program object 0x{key:x}: not in the program table"));
             continue;
         }
         let prog = &*p;
@@ -2230,9 +2032,7 @@ pub(crate) unsafe fn write_capture<S: ByteSink + ?Sized>(
     // 7. The lengths that need the tables: binds with size 0, buffer-to-texture copies, indexed indirect draws.
     for &addr in &plan.open_reads {
         match guest_avail(addr) {
-            0 => notes.add(format_args!(
-                "buffer bind with size 0 at 0x{addr:x}: address not mapped"
-            )),
+            0 => notes.add(format_args!("buffer bind with size 0 at 0x{addr:x}: address not mapped")),
             avail => plan.reads.add(addr, avail.min(OPEN_READ_CAP)),
         }
     }
@@ -2242,20 +2042,10 @@ pub(crate) unsafe fn write_capture<S: ByteSink + ?Sized>(
             continue; // Replay skips the copy; the missing texture has its own line.
         }
         let (vk_w, vk_h, vk_d, _, vk_mips) = vk_tex_dims(&*t);
-        let shape = TexCopyShape {
-            target: (*t).target,
-            vk_w,
-            vk_h,
-            vk_d,
-            vk_mips,
-            bpp: (*t).bpp,
-        };
-        if let Some(span) =
-            copy_buf_to_tex_span(&shape, &c.reg, c.mip_level, c.row_stride, c.img_stride)
-        {
+        let shape = TexCopyShape { target: (*t).target, vk_w, vk_h, vk_d, vk_mips, bpp: (*t).bpp };
+        if let Some(span) = copy_buf_to_tex_span(&shape, &c.reg, c.mip_level, c.row_stride, c.img_stride) {
             // Replay copies only the rows that end inside the source's memory (`s_off + row_bytes <= avail`).
-            plan.reads
-                .add(c.src_addr, span.min(guest_avail(c.src_addr)));
+            plan.reads.add(c.src_addr, span.min(guest_avail(c.src_addr)));
         }
     }
     for d in &plan.indirect_draws {
@@ -2303,15 +2093,9 @@ pub(crate) unsafe fn write_capture<S: ByteSink + ?Sized>(
     let mut mapped = RangeSet::new();
     let touches_written = |addr: u64, len: u64| {
         let end = addr.saturating_add(len);
-        gpu_written
-            .iter()
-            .any(|w| addr < w.addr.saturating_add(w.len) && end > w.addr)
+        gpu_written.iter().any(|w| addr < w.addr.saturating_add(w.len) && end > w.addr)
     };
-    let wanted = plan
-        .reads
-        .iter()
-        .filter(|&(addr, len)| touches_written(addr, len))
-        .chain(texel_views.iter().copied());
+    let wanted = plan.reads.iter().filter(|&(addr, len)| touches_written(addr, len)).chain(texel_views.iter().copied());
     for (addr, len) in wanted {
         let take = len.min(mem_left);
         if take < len {
@@ -2344,11 +2128,7 @@ pub(crate) unsafe fn write_capture<S: ByteSink + ?Sized>(
     for sh in shaders.iter_mut() {
         let len = spirv_len(sh.hash);
         if len == 0 || len as u64 > spirv_left {
-            let why = if len == 0 {
-                "not in the shader pack"
-            } else {
-                "SPIR-V budget used up"
-            };
+            let why = if len == 0 { "not in the shader pack" } else { "SPIR-V budget used up" };
             notes.add(format_args!("SPIR-V of shader {:02x?}: {why}", sh.hash));
             continue;
         }
@@ -2371,17 +2151,12 @@ pub(crate) unsafe fn write_capture<S: ByteSink + ?Sized>(
         mem_ranges += u32::from(write_mem(&mut w, MEM_VIEW_MAPPED, addr, len, &mut notes));
     }
     let notes = notes.finish();
-    let note_recs: Vec<CapNote> = notes
-        .iter()
-        .map(|text| CapNote { text: text.clone() })
-        .collect();
+    let note_recs: Vec<CapNote> = notes.iter().map(|text| CapNote { text: text.clone() }).collect();
     w.table(section::NOTES, &note_recs);
     let (bytes, bad_sections) = w.finish();
     let gpu_textures = textures
         .iter()
-        .filter(|rec| {
-            rec.state & tex_state::VK_CREATED != 0 && rec.state & tex_state::CONTENT_DIRTY == 0
-        })
+        .filter(|rec| rec.state & tex_state::VK_CREATED != 0 && rec.state & tex_state::CONTENT_DIRTY == 0)
         .map(|rec| rec.key)
         .collect();
     CaptureStats {
@@ -2398,10 +2173,7 @@ pub(crate) unsafe fn write_capture<S: ByteSink + ?Sized>(
 /// The byte length of a shader's SPIR-V in the shader pack, 0 if it is not there.
 unsafe fn spirv_len(hash: [u8; 8]) -> usize {
     let vk = OVK_VK.lock();
-    vk.spv_pack
-        .as_ref()
-        .and_then(|p| p.lookup(hash))
-        .map_or(0, |v| v.spv_bytes.len())
+    vk.spv_pack.as_ref().and_then(|p| p.lookup(hash)).map_or(0, |v| v.spv_bytes.len())
 }
 
 /// Copies a shader's SPIR-V into `code`, which must have the capacity for it: OVK_VK is held, so this must not
@@ -2475,13 +2247,7 @@ mod tests {
         for v in [VERSION, 0, 1, HEADER_SIZE as u32] {
             bin.extend_from_slice(&v.to_le_bytes());
         }
-        for v in [
-            index_offset,
-            refl_offset,
-            spv_offset,
-            spv_offset + spv.len() as u64,
-            0,
-        ] {
+        for v in [index_offset, refl_offset, spv_offset, spv_offset + spv.len() as u64, 0] {
             bin.extend_from_slice(&v.to_le_bytes());
         }
         bin.extend_from_slice(&hash);
@@ -2560,12 +2326,8 @@ mod tests {
                 uses_c1: true,
                 ..CachedShader::default()
             });
-            let mut prog = Box::new(OunceProgram {
-                in_use: true,
-                key_obj: PROG,
-                stage_count: 2,
-                ..OunceProgram::default()
-            });
+            let mut prog =
+                Box::new(OunceProgram { in_use: true, key_obj: PROG, stage_count: 2, ..OunceProgram::default() });
             prog.hashes[0] = HASH_VS;
             prog.hashes[1] = HASH_FS;
             prog.stage_types[1] = 1;
@@ -2598,14 +2360,7 @@ mod tests {
                 vk.gpu_written_ssbos.push((GPU_BASE + 0x1800, 0x40));
                 vk.spv_pack.replace(pack)
             };
-            Self {
-                cpu,
-                mapped,
-                spv,
-                old_pack,
-                old_tex_slots,
-                old_samp_slots,
-            }
+            Self { cpu, mapped, spv, old_pack, old_tex_slots, old_samp_slots }
         }
     }
 
@@ -2619,13 +2374,11 @@ mod tests {
                 tbl.samp_slots.truncate(self.old_samp_slots);
                 tbl.programs.retain(|p| p.key_obj != PROG);
                 tbl.shaders.retain(|s| s.hash != HASH_VS);
-                tbl.textures
-                    .retain(|t| t.key_obj != TEX_GUEST && t.key_obj != TEX_GPU);
+                tbl.textures.retain(|t| t.key_obj != TEX_GUEST && t.key_obj != TEX_GPU);
                 tbl.pools.retain(|p| p.key_obj != POOL_KEY);
             }
             let mut vk = OVK_VK.lock();
-            vk.gpu_written_ssbos
-                .retain(|&(a, _)| a != GPU_BASE + 0x1800);
+            vk.gpu_written_ssbos.retain(|&(a, _)| a != GPU_BASE + 0x1800);
             vk.spv_pack = self.old_pack.take();
         }
     }
@@ -2636,30 +2389,15 @@ mod tests {
 
     /// Two command buffers that use the scene, and the state before them. The arrays behind the deferred binds
     /// are `ubo_ranges` and `tex_handles`, which the caller keeps alive.
-    fn batch(
-        ubo_ranges: &[u64; 4],
-        tex_handles: &[u64; 1],
-    ) -> (Vec<(u64, Vec<OvkCmd>)>, OvkReplayState) {
+    fn batch(ubo_ranges: &[u64; 4], tex_handles: &[u64; 1]) -> (Vec<(u64, Vec<OvkCmd>)>, OvkReplayState) {
         let mut st = OvkReplayState::new();
         st.colors[0] = TEX_GPU;
         st.num_colors = 1;
         st.depth = TEX_MISSING;
         let first = alloc::vec![
-            OvkCmd::BindProgram {
-                prog: PROG,
-                stages: 3,
-            },
-            OvkCmd::BindVtxBuf {
-                idx: 0,
-                addr: GPU_BASE + 0x10,
-                size: 0x20,
-            },
-            OvkCmd::BindUboDeferred {
-                stage: 0,
-                first: 0,
-                count: 2,
-                ranges_ptr: ubo_ranges.as_ptr() as u64,
-            },
+            OvkCmd::BindProgram { prog: PROG, stages: 3 },
+            OvkCmd::BindVtxBuf { idx: 0, addr: GPU_BASE + 0x10, size: 0x20 },
+            OvkCmd::BindUboDeferred { stage: 0, first: 0, count: 2, ranges_ptr: ubo_ranges.as_ptr() as u64 },
             OvkCmd::BindTexDeferred {
                 stage: 1,
                 first: 0,
@@ -2668,18 +2406,8 @@ mod tests {
                 tex_base: 0,
                 samp_base: 0,
             },
-            OvkCmd::BindSsbo {
-                stage: 1,
-                slot: 0,
-                addr: GPU_BASE + 0x1800,
-                size: 0x40,
-            },
-            OvkCmd::BindUbo {
-                stage: 1,
-                slot: 1,
-                addr: UNMAPPED,
-                size: 0x10,
-            },
+            OvkCmd::BindSsbo { stage: 1, slot: 0, addr: GPU_BASE + 0x1800, size: 0x40 },
+            OvkCmd::BindUbo { stage: 1, slot: 1, addr: UNMAPPED, size: 0x10 },
             OvkCmd::DrawElements {
                 mode: 4,
                 index_type: 1,
@@ -2690,22 +2418,12 @@ mod tests {
                 inst_count: 1,
             },
         ];
-        let second = alloc::vec![OvkCmd::DrawArrays {
-            mode: 4,
-            first: 0,
-            count: 3,
-            base_inst: 0,
-            inst_count: 1,
-        }];
+        let second = alloc::vec![OvkCmd::DrawArrays { mode: 4, first: 0, count: 3, base_inst: 0, inst_count: 1 }];
         (alloc::vec![(0x1111, first), (0x2222, second)], st)
     }
 
-    const HEADER: CapHeader = CapHeader {
-        title_id: 0x0100_ABCD_0000_1000,
-        frame: 1234,
-        batch_seq: 77,
-        cmdbuf_count: 2,
-    };
+    const HEADER: CapHeader =
+        CapHeader { title_id: 0x0100_ABCD_0000_1000, frame: 1234, batch_seq: 77, cmdbuf_count: 2 };
 
     fn has_note(notes: &[String], part: &str) -> bool {
         notes.iter().any(|n| n.contains(part))
@@ -2713,11 +2431,7 @@ mod tests {
 
     /// The device's writer, with the locks the device holds: the shim lock and no table lock. The lock-rank check
     /// of the test build fails the test if the writer takes a lock in the wrong order.
-    unsafe fn capture(
-        bufs: &[(u64, Vec<OvkCmd>)],
-        st: &OvkReplayState,
-        budgets: &Budgets,
-    ) -> (Vec<u8>, CaptureStats) {
+    unsafe fn capture(bufs: &[(u64, Vec<OvkCmd>)], st: &OvkReplayState, budgets: &Budgets) -> (Vec<u8>, CaptureStats) {
         let guard = kanso_shims_tls_enter();
         let mut out = Vec::new();
         let stats = write_capture(&mut out, &HEADER, bufs, st, budgets);
@@ -2727,9 +2441,7 @@ mod tests {
 
     #[test]
     fn the_device_writer_makes_a_file_that_reads_back() {
-        let _vk_guard = crate::ovk_nvn::TEST_OVK_VK_MUTEX
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+        let _vk_guard = crate::ovk_nvn::TEST_OVK_VK_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
         unsafe {
             let scene = Scene::new();
             // Slot 0: a uniform buffer with a size. Slot 1: size 0, read to the end of the pool.
@@ -2751,10 +2463,7 @@ mod tests {
 
             // The arrays behind the deferred binds, as they were at capture time.
             let d = cap.deferred_for(0, 2).expect("uniform ranges");
-            assert_eq!(
-                (d.ptr, d.skip, d.entry_size),
-                (ubo_ranges.as_ptr() as u64, 0, 16)
-            );
+            assert_eq!((d.ptr, d.skip, d.entry_size), (ubo_ranges.as_ptr() as u64, 0, 16));
             assert_eq!(d.data, words_as_bytes(&ubo_ranges));
             let d = cap.deferred_for(0, 3).expect("texture handles");
             assert_eq!(d.data, words_as_bytes(&tex_handles));
@@ -2765,40 +2474,21 @@ mod tests {
             let cpu = |off: usize, len: usize| &scene.cpu[off..off + len];
             assert_eq!(cap.guest_mem(GPU_BASE + 0x10, 0x20), Some(cpu(0x10, 0x20)));
             assert_eq!(cap.guest_mem(GPU_BASE + 0x40, 0x30), Some(cpu(0x40, 0x30)));
-            assert_eq!(
-                cap.guest_mem(GPU_BASE + 0x1000, POOL_LEN - 0x1000),
-                Some(cpu(0x1000, POOL_LEN - 0x1000))
-            );
+            assert_eq!(cap.guest_mem(GPU_BASE + 0x1000, POOL_LEN - 0x1000), Some(cpu(0x1000, POOL_LEN - 0x1000)));
             assert_eq!(cap.guest_mem(GPU_BASE + 0x1300, 12), Some(cpu(0x1300, 12)));
-            assert!(
-                cap.guest_mem(GPU_BASE + 0x30, 1).is_none(),
-                "not referred to"
-            );
+            assert!(cap.guest_mem(GPU_BASE + 0x30, 1).is_none(), "not referred to");
             assert!(cap.guest_mem(UNMAPPED, 1).is_none());
             // The range a shader wrote is there in the Vulkan-mapped view too.
-            assert_eq!(
-                cap.mem_at(MEM_VIEW_MAPPED, GPU_BASE + 0x1800, 0x40),
-                Some(&scene.mapped[0x1800..0x1840])
-            );
+            assert_eq!(cap.mem_at(MEM_VIEW_MAPPED, GPU_BASE + 0x1800, 0x40), Some(&scene.mapped[0x1800..0x1840]));
             assert_eq!(cap.gpu_written.len(), 1);
-            assert_eq!(
-                (cap.gpu_written[0].addr, cap.gpu_written[0].len),
-                (GPU_BASE + 0x1800, 0x40)
-            );
+            assert_eq!((cap.gpu_written[0].addr, cap.gpu_written[0].len), (GPU_BASE + 0x1800, 0x40));
             assert_eq!(stats.mem_ranges, 6);
             assert_eq!(cap.mem.len(), 6);
 
             // Textures: the one behind the slot (uploaded from guest memory) and the render target of the state.
             assert_eq!(stats.textures, 2);
-            let t = cap
-                .textures
-                .iter()
-                .find(|t| t.key == TEX_GUEST)
-                .expect("slot texture");
-            assert_eq!(
-                (t.width, t.height, t.format, t.pool_key),
-                (4, 4, 0x25, POOL_KEY)
-            );
+            let t = cap.textures.iter().find(|t| t.key == TEX_GUEST).expect("slot texture");
+            assert_eq!((t.width, t.height, t.format, t.pool_key), (4, 4, 0x25, POOL_KEY));
             assert_eq!(t.storage_addr, GPU_BASE + TEX_GUEST_OFF as u64);
             // The length of the storage is the layout's, with its alignment; the two textures stay apart.
             let len = t.storage_len as usize;
@@ -2806,24 +2496,14 @@ mod tests {
             assert_eq!(t.contents, tex_contents::GUEST);
             assert_eq!(t.state & tex_state::VK_CREATED, 0);
             assert_eq!(cap.guest_mem(t.storage_addr, len), Some(cpu(0x400, len)));
-            let t = cap
-                .textures
-                .iter()
-                .find(|t| t.key == TEX_GPU)
-                .expect("render target");
+            let t = cap.textures.iter().find(|t| t.key == TEX_GPU).expect("render target");
             assert_ne!(t.state & tex_state::VK_CREATED, 0);
             assert_eq!(t.contents, tex_contents::GUEST);
 
             let slot = &cap.tex_slots[0];
-            assert_eq!(
-                (cap.tex_slots.len(), slot.slot, slot.tex_key),
-                (1, TEX_SLOT as u32, TEX_GUEST)
-            );
+            assert_eq!((cap.tex_slots.len(), slot.slot, slot.tex_key), (1, TEX_SLOT as u32, TEX_GUEST));
             let samp = &cap.samp_slots[0];
-            assert_eq!(
-                (cap.samp_slots.len(), samp.slot, samp.has_sampler),
-                (1, SAMP_SLOT as u32, true)
-            );
+            assert_eq!((cap.samp_slots.len(), samp.slot, samp.has_sampler), (1, SAMP_SLOT as u32, true));
             assert_eq!((samp.wrap_s, samp.lod_max), (2, 9.5));
 
             let pool = cap.pools.iter().find(|p| p.key == POOL_KEY).expect("pool");
@@ -2841,14 +2521,7 @@ mod tests {
             assert_eq!((s.hash, s.push_const_size, s.uses_c1), (HASH_VS, 16, true));
             assert_eq!(s.spirv_len as usize, scene.spv.len());
             assert_eq!(s.bindings.len(), 1);
-            assert_eq!(
-                (
-                    s.bindings[0].binding,
-                    s.bindings[0].nvn_slot,
-                    s.bindings[0].size_bytes
-                ),
-                (2, 4, 0x30)
-            );
+            assert_eq!((s.bindings[0].binding, s.bindings[0].nvn_slot, s.bindings[0].size_bytes), (2, 4, 0x30));
             assert_eq!(cap.spirv_for(HASH_VS), Some(&scene.spv[..]));
             assert!(cap.spirv_for(HASH_FS).is_none());
 
@@ -2872,9 +2545,7 @@ mod tests {
 
     #[test]
     fn small_budgets_leave_contents_out_and_say_so() {
-        let _vk_guard = crate::ovk_nvn::TEST_OVK_VK_MUTEX
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+        let _vk_guard = crate::ovk_nvn::TEST_OVK_VK_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
         unsafe {
             let scene = Scene::new();
             let ubo_ranges = [GPU_BASE + 0x40, 0x30, 0, 0];
@@ -2885,22 +2556,13 @@ mod tests {
                 let t = ovk_find_texture(TEX_GUEST as usize as *const c_void);
                 tex_calc_layout(&(*t).to_desc()).size as u64
             };
-            let budgets = Budgets {
-                tex: tex_len,
-                mem: 0x20 + 0x18,
-                spirv: 4,
-            };
+            let budgets = Budgets { tex: tex_len, mem: 0x20 + 0x18, spirv: 4 };
             let (out, stats) = capture(&bufs, &st, &budgets);
             let cap = CapBatch::read(&out).expect("the capture reads back");
             assert_eq!(stats.bad_sections, 0);
 
             // The texture that replay uploads from guest memory comes first.
-            let contents = |key: u64| {
-                cap.textures
-                    .iter()
-                    .find(|t| t.key == key)
-                    .map(|t| t.contents)
-            };
+            let contents = |key: u64| cap.textures.iter().find(|t| t.key == key).map(|t| t.contents);
             assert_eq!(contents(TEX_GUEST), Some(tex_contents::GUEST));
             assert_eq!(contents(TEX_GPU), Some(tex_contents::OVER_BUDGET));
             assert_eq!(
@@ -2909,14 +2571,8 @@ mod tests {
             );
             assert!(cap.guest_mem(GPU_BASE + 0xA00, 1).is_none());
 
-            assert_eq!(
-                cap.guest_mem(GPU_BASE + 0x10, 0x20),
-                Some(&scene.cpu[0x10..0x30])
-            );
-            assert_eq!(
-                cap.guest_mem(GPU_BASE + 0x40, 0x18),
-                Some(&scene.cpu[0x40..0x58])
-            );
+            assert_eq!(cap.guest_mem(GPU_BASE + 0x10, 0x20), Some(&scene.cpu[0x10..0x30]));
+            assert_eq!(cap.guest_mem(GPU_BASE + 0x40, 0x18), Some(&scene.cpu[0x40..0x58]));
             assert!(cap.guest_mem(GPU_BASE + 0x40, 0x19).is_none());
             assert!(cap.guest_mem(GPU_BASE + 0x1300, 1).is_none());
             assert!(cap.mem_at(MEM_VIEW_MAPPED, GPU_BASE + 0x1800, 1).is_none());
@@ -2939,15 +2595,9 @@ mod tests {
 
     #[test]
     fn many_missing_things_are_counted_and_not_all_listed() {
-        let _vk_guard = crate::ovk_nvn::TEST_OVK_VK_MUTEX
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        let cmds: Vec<OvkCmd> = (0..MAX_NOTES as u64 + 10)
-            .map(|i| OvkCmd::BindProgram {
-                prog: 0xCA92_0000 + i,
-                stages: 1,
-            })
-            .collect();
+        let _vk_guard = crate::ovk_nvn::TEST_OVK_VK_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
+        let cmds: Vec<OvkCmd> =
+            (0..MAX_NOTES as u64 + 10).map(|i| OvkCmd::BindProgram { prog: 0xCA92_0000 + i, stages: 1 }).collect();
         let st = OvkReplayState::new();
         let (out, stats) = unsafe { capture(&[(1, cmds)], &st, &DEVICE_BUDGETS) };
         assert_eq!(stats.notes.len(), MAX_NOTES + 1);
@@ -2959,9 +2609,7 @@ mod tests {
 
     #[test]
     fn armed_bit_and_poll_block_share_one_word() {
-        let _vk_guard = crate::ovk_nvn::TEST_OVK_VK_MUTEX
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+        let _vk_guard = crate::ovk_nvn::TEST_OVK_VK_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
         let st = OvkReplayState::new();
         let slot = 0x00F0_CA91u32;
         let handle = make_rec_handle(slot);
@@ -2971,11 +2619,7 @@ mod tests {
             let ctl = before_replay_locked(&[], &st);
             assert_eq!(ctl, 0);
             after_replay_locked(ctl, POLL_EVERY_FRAMES - 1);
-            assert_eq!(
-                CTL.load(Ordering::Relaxed),
-                0,
-                "same block: no look at the card"
-            );
+            assert_eq!(CTL.load(Ordering::Relaxed), 0, "same block: no look at the card");
             // A new block: the flag file is looked for (the host has none) and the block is remembered.
             after_replay_locked(ctl, POLL_EVERY_FRAMES);
             assert_eq!(CTL.load(Ordering::Relaxed), 1);
@@ -2986,10 +2630,7 @@ mod tests {
             // A batch with no draw does not use the request up; a poll keeps the request.
             NVN_TABLES.lock().recorded_batches.insert(
                 slot,
-                RecordedCmdBatch {
-                    owner_cb: 0,
-                    cmds: alloc::vec![OvkCmd::SetRenderEnable { enable: true }],
-                },
+                RecordedCmdBatch { owner_cb: 0, cmds: alloc::vec![OvkCmd::SetRenderEnable { enable: true }] },
             );
             let ctl = before_replay_locked(&[handle], &st);
             assert_eq!(ctl, ARMED | 1);
@@ -2999,13 +2640,7 @@ mod tests {
 
             // A batch with a draw uses the request up, also when the file cannot be made (the host has no card).
             if let Some(b) = NVN_TABLES.lock().recorded_batches.get_mut(&slot) {
-                b.cmds[0] = OvkCmd::DrawArrays {
-                    mode: 4,
-                    first: 0,
-                    count: 3,
-                    base_inst: 0,
-                    inst_count: 1,
-                };
+                b.cmds[0] = OvkCmd::DrawArrays { mode: 4, first: 0, count: 3, base_inst: 0, inst_count: 1 };
             }
             before_replay_locked(&[handle], &st);
             assert!(!is_armed());
@@ -3025,11 +2660,7 @@ mod tests {
         assert!(!sink.failed, "nothing written yet");
         sink.put_bytes(&alloc::vec![7u8; FILE_CHUNK]);
         assert!(sink.failed);
-        assert_eq!(
-            sink.chunk.len(),
-            100,
-            "the chunk does not grow past its size"
-        );
+        assert_eq!(sink.chunk.len(), 100, "the chunk does not grow past its size");
         sink.put_bytes(&alloc::vec![7u8; 3 * FILE_CHUNK]);
         assert!(sink.chunk.len() <= FILE_CHUNK);
         assert_eq!(sink.chunk.capacity(), FILE_CHUNK);

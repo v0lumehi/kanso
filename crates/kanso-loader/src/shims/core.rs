@@ -5,10 +5,9 @@ use core::fmt::{self, Write as _};
 use core::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 
 use crate::ffi_switch::{
-    arm_get_system_tick, arm_get_tls, auduOpenAudioInManager, auduOpenAudioOutManager,
-    auduOpenAudioRendererManager, close, fsync, mkdir, open, r_succeeded, s_isdir, stat,
-    svcArbitrateLock, svcArbitrateUnlock, svcOutputDebugString, svcSleepThread, write, CStat,
-    KansoTlsGuard, Service, O_APPEND, O_CREAT, O_WRONLY,
+    arm_get_system_tick, arm_get_tls, auduOpenAudioInManager, auduOpenAudioOutManager, auduOpenAudioRendererManager,
+    close, fsync, mkdir, open, r_succeeded, s_isdir, stat, svcArbitrateLock, svcArbitrateUnlock, svcOutputDebugString,
+    svcSleepThread, write, CStat, KansoTlsGuard, Service, O_APPEND, O_CREAT, O_WRONLY,
 };
 use crate::printf::format_printf_args;
 use crate::prof::{StackBuf, PROF_LOCK_TICKS, PROF_LOCK_WAITS};
@@ -31,12 +30,7 @@ static WAITER_TAG: [AtomicUsize; WAITER_SLOTS] = [const { AtomicUsize::new(0) };
 /// Where each of them waits: an address in the function that holds the wait loop, and the stack pointer there.
 static WAITER_AT: [AtomicUsize; WAITER_SLOTS] = [const { AtomicUsize::new(0) }; WAITER_SLOTS];
 static WAITER_SP: [AtomicUsize; WAITER_SLOTS] = [const { AtomicUsize::new(0) }; WAITER_SLOTS];
-static LIBOUNCE_TLS_TAIL: [AtomicU64; 4] = [
-    AtomicU64::new(0),
-    AtomicU64::new(0),
-    AtomicU64::new(0),
-    AtomicU64::new(0),
-];
+static LIBOUNCE_TLS_TAIL: [AtomicU64; 4] = [AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0)];
 static LOG_FD: AtomicI32 = AtomicI32::new(-1);
 static ADDR_FORMATTER: AtomicUsize = AtomicUsize::new(0);
 static LOG_ENABLED: AtomicBool = AtomicBool::new(false);
@@ -275,10 +269,7 @@ fn wait_site() -> (usize, usize) {
 /// is not in the watchdog's thread list, and this is the one thing that says what it is.
 fn waiter_note(me: usize, at: usize, sp: usize) -> usize {
     for (place, tag) in WAITER_TAG.iter().enumerate() {
-        if tag
-            .compare_exchange(0, me, Ordering::AcqRel, Ordering::Relaxed)
-            .is_ok()
-        {
+        if tag.compare_exchange(0, me, Ordering::AcqRel, Ordering::Relaxed).is_ok() {
             WAITER_AT[place].store(at, Ordering::Release);
             WAITER_SP[place].store(sp, Ordering::Release);
             return place;
@@ -797,10 +788,7 @@ pub fn shim_lock_waits() -> (u64, u64, u32) {
 
 /// The shim lock's owner (a thread's TLS address, 0 when free) and its recursion depth.
 pub fn shim_lock_state() -> (usize, u32) {
-    (
-        SHIM_OWNER.load(Ordering::Relaxed),
-        SHIM_DEPTH.load(Ordering::Relaxed),
-    )
+    (SHIM_OWNER.load(Ordering::Relaxed), SHIM_DEPTH.load(Ordering::Relaxed))
 }
 
 #[cfg(test)]
@@ -892,21 +880,13 @@ mod tests {
 
     const MAIN_HANDLE: u32 = 0x81ff;
     /// The host main thread's words: magic and handle, `Thread*`, `_reent*`, thread pointer.
-    const HOST: [u64; 4] = [
-        ((MAIN_HANDLE as u64) << 32) | THREADVARS_MAGIC as u64,
-        0x0924_0e70,
-        0x0923_f000,
-        0x0a00_0000,
-    ];
+    const HOST: [u64; 4] =
+        [((MAIN_HANDLE as u64) << 32) | THREADVARS_MAGIC as u64, 0x0924_0e70, 0x0923_f000, 0x0a00_0000];
     /// What a game thread has at `TLS + 0x1E0`: no magic, the SDK's own pointer in the last word.
     const GAME_WORDS: [u64; 4] = [0x11, 0x22, 0x33, 0x13d8_a400];
     /// The words of a thread the host runtime created.
-    const NATIVE_WORDS: [u64; 4] = [
-        (0x0055_01e4u64 << 32) | THREADVARS_MAGIC as u64,
-        0x0930_1000,
-        0x0930_2000,
-        0x0930_3000,
-    ];
+    const NATIVE_WORDS: [u64; 4] =
+        [(0x0055_01e4u64 << 32) | THREADVARS_MAGIC as u64, 0x0930_1000, 0x0930_2000, 0x0930_3000];
     const MAIN_KEY: usize = 0x50_de52_7000;
     const GAME_KEY: usize = 0x1c_341d_ec00;
     const NATIVE_KEY: usize = 0x23_89d6_9200;
@@ -939,12 +919,7 @@ mod tests {
         let tail = tail_of(&mut tls);
         unsafe {
             let (saved, swap) = swap_tail_at(tail, GAME_KEY, &tags, &HOST, || Some(GAME_TID));
-            assert_eq!(
-                swap.who,
-                Who::Game {
-                    handle: GAME_HANDLE
-                }
-            );
+            assert_eq!(swap.who, Who::Game { handle: GAME_HANDLE });
             assert_eq!(saved, GAME_WORDS);
             let bytes = tls.as_ptr().cast::<u8>();
             // What the host runtime reads: magic at +0x1E0, the lock owner tag at +0x1E4.
@@ -1011,17 +986,11 @@ mod tests {
     fn swap_in_tag_main_mode_writes_the_host_words_for_every_thread() {
         let tags = test_tags();
         tags.set_tag_main_mode(true);
-        for (key, words) in [
-            (GAME_KEY, GAME_WORDS),
-            (NATIVE_KEY, NATIVE_WORDS),
-            (MAIN_KEY, GAME_WORDS),
-        ] {
+        for (key, words) in [(GAME_KEY, GAME_WORDS), (NATIVE_KEY, NATIVE_WORDS), (MAIN_KEY, GAME_WORDS)] {
             let mut tls = tls_with(words);
             let tail = tail_of(&mut tls);
             unsafe {
-                let (saved, _) = swap_tail_at(tail, key, &tags, &HOST, || {
-                    panic!("this mode asks the kernel nothing")
-                });
+                let (saved, _) = swap_tail_at(tail, key, &tags, &HOST, || panic!("this mode asks the kernel nothing"));
                 assert_eq!(saved, words);
                 assert_eq!(tls[0x1E0 / 8..], HOST);
                 write_tail_at(tail, &saved);
@@ -1046,10 +1015,7 @@ mod tests {
         // A game thread inside host code: its words stay.
         assert_eq!(forced(own, GAME_KEY, true, Some(GAME_TID)), own);
         // A thread of the host runtime: its own words stay.
-        assert_eq!(
-            forced(NATIVE_WORDS, NATIVE_KEY, false, Some(900)),
-            NATIVE_WORDS
-        );
+        assert_eq!(forced(NATIVE_WORDS, NATIVE_KEY, false, Some(900)), NATIVE_WORDS);
         // The main thread and an unknown thread: the host main thread's words.
         assert_eq!(forced(GAME_WORDS, MAIN_KEY, false, None), HOST);
         assert_eq!(forced(GAME_WORDS, NATIVE_KEY, false, Some(900)), HOST);
@@ -1093,10 +1059,7 @@ mod tests {
             thread_tags::TAGS.set_tag_main_mode(true);
             let g3 = kanso_shims_tls_enter();
             assert_eq!(g3.saved_tail, before);
-            assert_eq!(
-                tag_at_1e4(),
-                kanso_svc::thread_tags::tail_handle(&host_main_tail())
-            );
+            assert_eq!(tag_at_1e4(), kanso_svc::thread_tags::tail_handle(&host_main_tail()));
             kanso_shims_tls_exit(g3);
             thread_tags::TAGS.set_tag_main_mode(false);
 

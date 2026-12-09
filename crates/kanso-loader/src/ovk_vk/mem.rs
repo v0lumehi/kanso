@@ -16,18 +16,11 @@ use crate::vk_ffi::{
     VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, VK_SUCCESS,
 };
 
-static SLAB_ALLOC: SpinLock<Option<SlabAllocator<VkDeviceMemory>>> =
-    SpinLock::new_ranked(None, "SLAB_ALLOC", 35);
+static SLAB_ALLOC: SpinLock<Option<SlabAllocator<VkDeviceMemory>>> = SpinLock::new_ranked(None, "SLAB_ALLOC", 35);
 
-pub(crate) fn find_mem_type_from_props(
-    mp: &VkPhysicalDeviceMemoryProperties,
-    type_filter: u32,
-    props: u32,
-) -> i32 {
+pub(crate) fn find_mem_type_from_props(mp: &VkPhysicalDeviceMemoryProperties, type_filter: u32, props: u32) -> i32 {
     for i in 0..mp.memoryTypeCount {
-        if (type_filter & (1u32 << i)) != 0
-            && (mp.memoryTypes[i as usize].propertyFlags & props) == props
-        {
+        if (type_filter & (1u32 << i)) != 0 && (mp.memoryTypes[i as usize].propertyFlags & props) == props {
             return i as i32;
         }
     }
@@ -53,10 +46,7 @@ unsafe fn note_image_mem_refused(what: &str, rc: i32, req: &VkMemoryRequirements
     if !refusal_is_logged(n) {
         return;
     }
-    let (slabs, bytes) = SLAB_ALLOC
-        .lock()
-        .as_ref()
-        .map_or((0, 0), SlabAllocator::stats);
+    let (slabs, bytes) = SLAB_ALLOC.lock().as_ref().map_or((0, 0), SlabAllocator::stats);
     log_rust_locked(format_args!(
         "[ouncevk] image memory refused (number {}): {what}, result {rc}; image size=0x{:x} align=0x{:x} types=0x{:x}, asked the driver for 0x{asked:x}; in use: {slabs} of {MAX_MEM_SLABS} blocks, {} MiB; host heap free {} of {} MiB",
         n + 1,
@@ -99,12 +89,7 @@ pub(crate) unsafe fn mem_alloc_image_locked(
     };
 
     match plan {
-        SlabAllocPlan::Suballocated {
-            mem,
-            off,
-            slab_idx,
-            size,
-        } => {
+        SlabAllocPlan::Suballocated { mem, off, slab_idx, size } => {
             *out_mem = mem;
             *out_off = off;
             *out_slab = slab_idx as i32;
@@ -113,13 +98,7 @@ pub(crate) unsafe fn mem_alloc_image_locked(
             }
             true
         }
-        SlabAllocPlan::NeedNewSlab {
-            slab_idx,
-            mem_type,
-            size,
-            cap,
-            dedicated,
-        } => {
+        SlabAllocPlan::NeedNewSlab { slab_idx, mem_type, size, cap, dedicated } => {
             let ai = VkMemoryAllocateInfo {
                 sType: VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
                 pNext: core::ptr::null(),
@@ -134,9 +113,7 @@ pub(crate) unsafe fn mem_alloc_image_locked(
             }
             let committed = {
                 let mut g = SLAB_ALLOC.lock();
-                g.as_mut()
-                    .map(|a| a.commit_new_slab(slab_idx, mem_type, mem, size, cap, dedicated))
-                    .unwrap_or(false)
+                g.as_mut().map(|a| a.commit_new_slab(slab_idx, mem_type, mem, size, cap, dedicated)).unwrap_or(false)
             };
             if committed {
                 *out_mem = mem;
@@ -181,12 +158,7 @@ pub(crate) unsafe fn mem_alloc_image_locked(
     }
 }
 
-pub(crate) unsafe fn mem_free_image_locked(
-    slab_idx: i32,
-    mem: VkDeviceMemory,
-    off: u64,
-    size: u64,
-) {
+pub(crate) unsafe fn mem_free_image_locked(slab_idx: i32, mem: VkDeviceMemory, off: u64, size: u64) {
     let dev = OVK_VK.lock().dev;
     if slab_idx < 0 {
         if !dev.is_null() && mem != VK_NULL_HANDLE {
@@ -194,10 +166,7 @@ pub(crate) unsafe fn mem_free_image_locked(
         }
         return;
     }
-    let to_free = SLAB_ALLOC
-        .lock()
-        .as_mut()
-        .and_then(|a| a.free(slab_idx as i16, off, size));
+    let to_free = SLAB_ALLOC.lock().as_mut().and_then(|a| a.free(slab_idx as i16, off, size));
     if let Some(m) = to_free {
         if !dev.is_null() && m != VK_NULL_HANDLE {
             vkFreeMemory(dev, m, core::ptr::null());

@@ -84,14 +84,7 @@ enum Flow {
 impl Parser {
     /// A parser whose current class is `class` (the class of the channel until the stream sets one).
     pub const fn new(class: u32) -> Self {
-        Self {
-            class,
-            offset: 0,
-            count: 0,
-            mask: 0,
-            incr: false,
-            payload: 0,
-        }
+        Self { class, offset: 0, count: 0, mask: 0, incr: false, payload: 0 }
     }
 
     /// The current class.
@@ -118,13 +111,7 @@ impl Parser {
         }
     }
 
-    fn step(
-        &mut self,
-        w: u32,
-        rest: &mut dyn Iterator<Item = u32>,
-        sink: &mut dyn StreamSink,
-        depth: u32,
-    ) -> Flow {
+    fn step(&mut self, w: u32, rest: &mut dyn Iterator<Item = u32>, sink: &mut dyn StreamSink, depth: u32) -> Flow {
         if self.mask != 0 {
             let bit = self.mask.trailing_zeros();
             self.mask &= !(1 << bit);
@@ -177,13 +164,7 @@ impl Parser {
         Flow::Go
     }
 
-    fn gather(
-        &mut self,
-        w: u32,
-        rest: &mut dyn Iterator<Item = u32>,
-        sink: &mut dyn StreamSink,
-        depth: u32,
-    ) -> Flow {
+    fn gather(&mut self, w: u32, rest: &mut dyn Iterator<Item = u32>, sink: &mut dyn StreamSink, depth: u32) -> Flow {
         let Some(addr) = rest.next() else {
             sink.unknown(Unknown::Truncated, w);
             return Flow::Stop;

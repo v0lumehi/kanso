@@ -360,11 +360,10 @@ pub fn condvar_init(c: &mut CondVar) {
     *c = 0;
 }
 
-
-#[cfg(target_os = "none")]
-mod externs;
 #[cfg(target_os = "none")]
 mod cmif;
+#[cfg(target_os = "none")]
+mod externs;
 
 #[cfg(target_os = "none")]
 pub use cmif::*;

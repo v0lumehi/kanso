@@ -20,12 +20,7 @@ const fn bind_len(size: u64) -> Option<u64> {
 }
 
 fn at(field: &'static str, index: usize, value: u64, kind: GuestRefKind) -> GuestRef {
-    GuestRef {
-        field,
-        index: Some(index as u32),
-        value,
-        kind,
-    }
+    GuestRef { field, index: Some(index as u32), value, kind }
 }
 
 /// Reports every guest reference in `st` to `f`.
@@ -45,12 +40,7 @@ pub fn state_guest_refs(st: &OvkReplayState, f: &mut dyn FnMut(GuestRef)) {
     if st.depth != 0 {
         f(at("depth", 0, st.depth, TextureObject));
     }
-    let progs = [
-        ("prog_vs", st.prog_vs),
-        ("prog_fs", st.prog_fs),
-        ("prog_gs", st.prog_gs),
-        ("prog_cs", st.prog_cs),
-    ];
+    let progs = [("prog_vs", st.prog_vs), ("prog_fs", st.prog_fs), ("prog_gs", st.prog_gs), ("prog_cs", st.prog_cs)];
     for (field, prog) in progs {
         if prog != 0 {
             f(at(field, 0, prog, ProgramObject));
@@ -58,42 +48,15 @@ pub fn state_guest_refs(st: &OvkReplayState, f: &mut dyn FnMut(GuestRef)) {
     }
     for (i, (&addr, &size)) in st.vb_addr.iter().zip(st.vb_size.iter()).enumerate() {
         if addr != 0 {
-            let kind = GpuRange {
-                len: bind_len(size),
-                access: Access::Read,
-            };
+            let kind = GpuRange { len: bind_len(size), access: Access::Read };
             f(at("vb_addr", i, addr, kind));
         }
     }
     buf_table("ubo_addr", &st.ubo_addr, &st.ubo_size, Access::Read, f);
-    buf_table(
-        "ssbo_addr",
-        &st.ssbo_addr,
-        &st.ssbo_size,
-        Access::ReadWrite,
-        f,
-    );
-    slot_table(
-        "tex_handle",
-        &st.tex_bound,
-        &st.tex_handle,
-        CombinedTexHandle,
-        f,
-    );
-    slot_table(
-        "sep_tex_handle",
-        &st.sep_tex_bound,
-        &st.sep_tex_handle,
-        TexSlot,
-        f,
-    );
-    slot_table(
-        "sep_samp_handle",
-        &st.sep_samp_bound,
-        &st.sep_samp_handle,
-        SamplerSlot,
-        f,
-    );
+    buf_table("ssbo_addr", &st.ssbo_addr, &st.ssbo_size, Access::ReadWrite, f);
+    slot_table("tex_handle", &st.tex_bound, &st.tex_handle, CombinedTexHandle, f);
+    slot_table("sep_tex_handle", &st.sep_tex_bound, &st.sep_tex_handle, TexSlot, f);
+    slot_table("sep_samp_handle", &st.sep_samp_bound, &st.sep_samp_handle, SamplerSlot, f);
     slot_table("img_handle", &st.img_bound, &st.img_handle, TexSlot, f);
 }
 
@@ -107,10 +70,7 @@ fn buf_table<const N: usize, const S: usize>(
     for (stage, (row_a, row_s)) in addrs.iter().zip(sizes.iter()).enumerate() {
         for (slot, (&addr, &size)) in row_a.iter().zip(row_s.iter()).enumerate() {
             if addr != 0 {
-                let kind = GuestRefKind::GpuRange {
-                    len: bind_len(size),
-                    access,
-                };
+                let kind = GuestRefKind::GpuRange { len: bind_len(size), access };
                 f(at(field, stage * N + slot, addr, kind));
             }
         }

@@ -253,37 +253,20 @@ pub fn nvn_format_info(nvn_fmt: i32) -> OvkFormatInfo {
             }
         }
         0x31 => {
-            return OvkFormatInfo {
-                is_stencil: true,
-                ..plain(VK_FORMAT_S8_UINT, 1)
-            };
+            return OvkFormatInfo { is_stencil: true, ..plain(VK_FORMAT_S8_UINT, 1) };
         }
         0x32 => {
-            return OvkFormatInfo {
-                is_depth: true,
-                ..plain(VK_FORMAT_D16_UNORM, 2)
-            };
+            return OvkFormatInfo { is_depth: true, ..plain(VK_FORMAT_D16_UNORM, 2) };
         }
         0x33 | 0x34 => {
-            return OvkFormatInfo {
-                is_depth: true,
-                ..plain(VK_FORMAT_D32_SFLOAT, 4)
-            };
+            return OvkFormatInfo { is_depth: true, ..plain(VK_FORMAT_D32_SFLOAT, 4) };
         }
         0x35 => {
             // Switch 1 D24S8 is 4 bytes/texel in NVN storage, widened to D32_SFLOAT_S8_UINT on Vulkan.
-            return OvkFormatInfo {
-                is_depth: true,
-                is_stencil: true,
-                ..plain(VK_FORMAT_D32_SFLOAT_S8_UINT, 4)
-            };
+            return OvkFormatInfo { is_depth: true, is_stencil: true, ..plain(VK_FORMAT_D32_SFLOAT_S8_UINT, 4) };
         }
         0x36 => {
-            return OvkFormatInfo {
-                is_depth: true,
-                is_stencil: true,
-                ..plain(VK_FORMAT_D32_SFLOAT_S8_UINT, 8)
-            };
+            return OvkFormatInfo { is_depth: true, is_stencil: true, ..plain(VK_FORMAT_D32_SFLOAT_S8_UINT, 8) };
         }
         0x37 | 0x38 => return plain(VK_FORMAT_R8G8B8A8_SRGB, 4),
         0x39 => return plain(VK_FORMAT_R4G4B4A4_UNORM_PACK16, 2),
@@ -370,9 +353,7 @@ pub fn nvn_to_vk_vertex_format(nvn_fmt: u32) -> u32 {
         0x3F => VK_FORMAT_B10G11R11_UFLOAT_PACK32,
         0x69 => VK_FORMAT_A2B10G10R10_SNORM_PACK32,
         0x9A => VK_FORMAT_B8G8R8A8_UNORM,
-        0x01..=0x30 => CORE_1_TO_4
-            .get((nvn_fmt - 1) as usize)
-            .map_or(VK_FORMAT_UNDEFINED, |&(vk, _)| vk),
+        0x01..=0x30 => CORE_1_TO_4.get((nvn_fmt - 1) as usize).map_or(VK_FORMAT_UNDEFINED, |&(vk, _)| vk),
         _ => VK_FORMAT_UNDEFINED,
     }
 }

@@ -25,9 +25,7 @@ use std::time::{Duration, Instant};
 use serde::Serialize;
 
 use kanso_sync::storage::{StorageBackend, UsbMtpBackend, normalize_sd_path};
-use kanso_sync::testrun::{
-    self, AutotestConfig, Classification, Outcome, SummaryRow, TitleEntry, WaitEnd,
-};
+use kanso_sync::testrun::{self, AutotestConfig, Classification, Outcome, SummaryRow, TitleEntry, WaitEnd};
 
 const USAGE: &str = "usage: kanso-run [--run-seconds 20] [--timeout-seconds 180] [--grace-seconds 90] [--out <dir>] [--no-capture] [<title id or device dir> ...]
 
@@ -119,11 +117,7 @@ struct Options {
 
 fn parse_args(args: &[String]) -> Result<Options, String> {
     let mut o = Options {
-        autotest: AutotestConfig {
-            run_seconds: 20,
-            timeout_seconds: 180,
-            capture: true,
-        },
+        autotest: AutotestConfig { run_seconds: 20, timeout_seconds: 180, capture: true },
         grace_seconds: 90,
         out: None,
         targets: Vec::new(),
@@ -131,8 +125,7 @@ fn parse_args(args: &[String]) -> Result<Options, String> {
     let mut it = args.iter();
     let num = |it: &mut std::slice::Iter<'_, String>, name: &str| -> Result<u32, String> {
         let v = it.next().ok_or(format!("{name} needs a number"))?;
-        v.parse::<u32>()
-            .map_err(|e| format!("bad number for {name}: {v} ({e})"))
+        v.parse::<u32>().map_err(|e| format!("bad number for {name}: {v} ({e})"))
     };
     while let Some(a) = it.next() {
         match a.as_str() {
@@ -173,9 +166,7 @@ fn repo_root() -> Option<PathBuf> {
 
 /// Local time as `YYYY-MM-DD-HHMM` (from `date`; UTC when `date` is not there).
 fn timestamp() -> String {
-    if let Ok(out) = std::process::Command::new("date")
-        .arg("+%Y-%m-%d-%H%M")
-        .output()
+    if let Ok(out) = std::process::Command::new("date").arg("+%Y-%m-%d-%H%M").output()
         && out.status.success()
     {
         let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
@@ -183,10 +174,7 @@ fn timestamp() -> String {
             return s;
         }
     }
-    let secs = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
+    let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
     // Days since 1970-01-01 to a civil date (Howard Hinnant's algorithm).
     let (days, rem) = ((secs / 86_400) as i64, secs % 86_400);
     let z = days + 719_468;
@@ -198,11 +186,7 @@ fn timestamp() -> String {
     let d = doy - (153 * mp + 2) / 5 + 1;
     let m = if mp < 10 { mp + 3 } else { mp - 9 };
     let y = yoe + era * 400 + i64::from(m <= 2);
-    format!(
-        "{y:04}-{m:02}-{d:02}-{:02}{:02}",
-        rem / 3600,
-        rem % 3600 / 60
-    )
+    format!("{y:04}-{m:02}-{d:02}-{:02}{:02}", rem / 3600, rem % 3600 / 60)
 }
 
 fn is_title_id(s: &str) -> bool {
@@ -210,11 +194,7 @@ fn is_title_id(s: &str) -> bool {
 }
 
 /// Turns the arguments into game folders. A title id is looked up in the folder list.
-fn resolve_targets(
-    mtp: &mut UsbMtpBackend,
-    targets: &[String],
-    all: &[TitleEntry],
-) -> Result<Vec<TitleEntry>, String> {
+fn resolve_targets(mtp: &mut UsbMtpBackend, targets: &[String], all: &[TitleEntry]) -> Result<Vec<TitleEntry>, String> {
     if targets.is_empty() {
         return Ok(all.to_vec());
     }
@@ -227,11 +207,7 @@ fn resolve_targets(
                 [] => return Err(format!("no game folder with title id {t}")),
                 [one] => out.push((*one).clone()),
                 [first, ..] => {
-                    eprintln!(
-                        "kanso-run: {t} is in {} folders; using {}",
-                        hits.len(),
-                        first.dir
-                    );
+                    eprintln!("kanso-run: {t} is in {} folders; using {}", hits.len(), first.dir);
                     out.push((*first).clone());
                 }
             }
@@ -259,13 +235,7 @@ fn result_dir_name(t: &TitleEntry, used: &mut Vec<String>) -> String {
         Some(id) => format!("{id:016x}"),
         None => folder_name(&t.dir)
             .chars()
-            .map(|c| {
-                if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
-                    c
-                } else {
-                    '_'
-                }
-            })
+            .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
             .collect(),
     };
     let mut name = base.clone();
@@ -298,10 +268,7 @@ fn write_summary(out: &Path, s: &Summary<'_>) -> Result<(), String> {
         s.grace_seconds,
         testrun::markdown_table(s.rows)
     );
-    for section in [
-        testrun::crash_section(s.rows),
-        testrun::missing_nvn_section(s.rows),
-    ] {
+    for section in [testrun::crash_section(s.rows), testrun::missing_nvn_section(s.rows)] {
         if !section.is_empty() {
             md.push('\n');
             md.push_str(&section);
@@ -354,12 +321,7 @@ fn pull_one(mtp: &mut UsbMtpBackend, sd: &str, dir: &Path, files: &mut Vec<Strin
 }
 
 fn pull_results(mtp: &mut UsbMtpBackend, dir: &Path, title_id: Option<u64>) -> Pulled {
-    let mut p = Pulled {
-        run_result: None,
-        loader_log: None,
-        crash_log: None,
-        files: Vec::new(),
-    };
+    let mut p = Pulled { run_result: None, loader_log: None, crash_log: None, files: Vec::new() };
     // Without the title id of the game folder: the one the loader wrote to last.txt (removed before
     // the launch, so it is this run's).
     let from = testrun::locate_run_files(mtp, title_id);
@@ -441,17 +403,11 @@ fn run_one(mtp: &mut Option<UsbMtpBackend>, o: &Options, t: &TitleEntry, res_dir
         *mtp = back.ok();
         // The upload of autolaunch.txt may be what failed, with the file on the card: take it
         // away so the menu does not start this game in the middle of the next one.
-        let removed = mtp
-            .as_mut()
-            .is_some_and(|m| m.remove_file(testrun::AUTOLAUNCH_PATH).is_ok());
-        let note = if removed {
-            String::new()
-        } else {
-            format!("; {} may still be on the SD card", testrun::AUTOLAUNCH_PATH)
-        };
-        let c = Classification::host(Outcome::NotStarted {
-            reason: format!("preparing the SD card failed: {e}{note}"),
-        });
+        let removed = mtp.as_mut().is_some_and(|m| m.remove_file(testrun::AUTOLAUNCH_PATH).is_ok());
+        let note =
+            if removed { String::new() } else { format!("; {} may still be on the SD card", testrun::AUTOLAUNCH_PATH) };
+        let c =
+            Classification::host(Outcome::NotStarted { reason: format!("preparing the SD card failed: {e}{note}") });
         return if stopped {
             Step::Stopped(c)
         } else if mtp.is_some() {
@@ -486,29 +442,19 @@ fn run_one(mtp: &mut Option<UsbMtpBackend>, o: &Options, t: &TitleEntry, res_dir
                     note: format!("stopped before the game started{note}"),
                 })),
                 WaitEnd::Timeout => Step::Done(Classification::host(Outcome::NotStarted {
-                    reason: format!(
-                        "the menu did not start the game within {} s{note}",
-                        LAUNCH_WAIT.as_secs()
-                    ),
+                    reason: format!("the menu did not start the game within {} s{note}", LAUNCH_WAIT.as_secs()),
                 })),
             };
         }
     }
-    eprintln!(
-        "  started after {:.1} s; waiting for the menu",
-        launched.elapsed().as_secs_f64()
-    );
-    let limit =
-        Duration::from_secs(u64::from(o.autotest.timeout_seconds) + u64::from(o.grace_seconds));
+    eprintln!("  started after {:.1} s; waiting for the menu", launched.elapsed().as_secs_f64());
+    let limit = Duration::from_secs(u64::from(o.autotest.timeout_seconds) + u64::from(o.grace_seconds));
     let left = limit.saturating_sub(launched.elapsed());
     match testrun::wait_for_device(left, &stop) {
         Ok(m) => *mtp = Some(m),
         Err(WaitEnd::Timeout) => {
             return Step::Lost(Classification::host(Outcome::DeviceLost {
-                note: format!(
-                    "not back in the menu {} s after the launch",
-                    limit.as_secs()
-                ),
+                note: format!("not back in the menu {} s after the launch", limit.as_secs()),
             }));
         }
         Err(WaitEnd::Interrupted) => {
@@ -519,14 +465,9 @@ fn run_one(mtp: &mut Option<UsbMtpBackend>, o: &Options, t: &TitleEntry, res_dir
     }
     let m = mtp.as_mut().expect("set above");
     let p = pull_results(m, res_dir, t.title_id);
-    let mut c = testrun::classify(
-        p.run_result.as_deref(),
-        p.loader_log.as_deref(),
-        p.crash_log.as_deref(),
-    );
+    let mut c = testrun::classify(p.run_result.as_deref(), p.loader_log.as_deref(), p.crash_log.as_deref());
     if p.loader_log.is_none() && p.run_result.is_none() {
-        c.stopped_at
-            .get_or_insert_with(|| String::from("no loader.log and no run.result"));
+        c.stopped_at.get_or_insert_with(|| String::from("no loader.log and no run.result"));
     }
     Step::Done(c)
 }
@@ -537,13 +478,7 @@ Then remove the test settings with:  kanso-sd rm /kanso/autotest
 (else the next game started by hand also runs in test mode).";
 
 fn run(args: &[String]) -> Result<ExitCode, String> {
-    let o = parse_args(args).map_err(|e| {
-        if e.is_empty() {
-            e
-        } else {
-            format!("{e}\n\n{USAGE}")
-        }
-    })?;
+    let o = parse_args(args).map_err(|e| if e.is_empty() { e } else { format!("{e}\n\n{USAGE}") })?;
     sig::install();
     // A panic skips the cleanup at the end: say that the test settings may still be there.
     let default_hook = std::panic::take_hook();
@@ -559,10 +494,7 @@ fn run(args: &[String]) -> Result<ExitCode, String> {
     let started = timestamp();
     let out = match &o.out {
         Some(p) => p.clone(),
-        None => repo_root()
-            .ok_or("cannot find the repo root; give --out <dir>")?
-            .join("build/runs")
-            .join(&started),
+        None => repo_root().ok_or("cannot find the repo root; give --out <dir>")?.join("build/runs").join(&started),
     };
     std::fs::create_dir_all(&out).map_err(|e| format!("creating {}: {e}", out.display()))?;
     eprintln!("kanso-run: results go to {}", out.display());
@@ -591,9 +523,7 @@ fn run(args: &[String]) -> Result<ExitCode, String> {
         }
     };
     if jobs.is_empty() {
-        return Err(String::from(
-            "no game folders found under /games or /kanso/games",
-        ));
+        return Err(String::from("no game folders found under /games or /kanso/games"));
     }
 
     let mut rows: Vec<SummaryRow> = Vec::new();
@@ -644,10 +574,7 @@ fn run(args: &[String]) -> Result<ExitCode, String> {
         };
         let files = std::fs::read_dir(&res_dir)
             .map(|rd| {
-                let mut v: Vec<String> = rd
-                    .flatten()
-                    .map(|e| e.file_name().to_string_lossy().into_owned())
-                    .collect();
+                let mut v: Vec<String> = rd.flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
                 v.sort();
                 v
             })
@@ -655,10 +582,7 @@ fn run(args: &[String]) -> Result<ExitCode, String> {
         eprintln!(
             "  -> {}{}",
             c.outcome.label(),
-            c.stopped_at
-                .as_deref()
-                .map(|s| format!(": {s}"))
-                .unwrap_or_default()
+            c.stopped_at.as_deref().map(|s| format!(": {s}")).unwrap_or_default()
         );
         rows.push(SummaryRow {
             title_id: tid,
@@ -712,10 +636,7 @@ fn run(args: &[String]) -> Result<ExitCode, String> {
     };
     write_summary(&out, &summary)?;
     println!("{}", testrun::markdown_table(&rows));
-    for section in [
-        testrun::crash_section(&rows),
-        testrun::missing_nvn_section(&rows),
-    ] {
+    for section in [testrun::crash_section(&rows), testrun::missing_nvn_section(&rows)] {
         if !section.is_empty() {
             println!("{section}");
         }
@@ -738,11 +659,7 @@ fn run(args: &[String]) -> Result<ExitCode, String> {
     if interrupted {
         return Ok(ExitCode::from(130));
     }
-    Ok(if cleaned {
-        ExitCode::SUCCESS
-    } else {
-        ExitCode::FAILURE
-    })
+    Ok(if cleaned { ExitCode::SUCCESS } else { ExitCode::FAILURE })
 }
 
 fn main() -> ExitCode {

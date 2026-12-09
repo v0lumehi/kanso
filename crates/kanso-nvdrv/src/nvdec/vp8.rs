@@ -138,7 +138,8 @@ pub(crate) fn decode(state: &mut Vp8State, cx: &mut Cx<'_>) {
     let complete = info.has_frame_tag(&bitstream);
     if state.complete != Some(complete) {
         state.complete = Some(complete);
-        let form = if complete { "complete frames, passed on unchanged" } else { "frames without tag, the tag is rebuilt" };
+        let form =
+            if complete { "complete frames, passed on unchanged" } else { "frames without tag, the tag is rebuilt" };
         cx.host.log(format_args!("NVDEC: VP8 bitstream buffer holds {form}"));
     }
     let frame = if complete {
@@ -161,7 +162,8 @@ mod tests {
 
     #[test]
     fn frame_tag_of_a_key_frame() {
-        let info = Vp8PicInfo { width: 640, height: 360, key_frame: true, version: 0, first_part_size: 0x1234, stream_len: 9 };
+        let info =
+            Vp8PicInfo { width: 640, height: 360, key_frame: true, version: 0, first_part_size: 0x1234, stream_len: 9 };
         // 0x1234 << 5 = 0x24680; | show_frame (0x10) = 0x24690.
         assert_eq!(info.frame_tag(), [0x90, 0x46, 0x02, 0x9D, 0x01, 0x2A, 0x80, 0x02, 0x68, 0x01]);
         assert_eq!(Vp8PicInfo::parse(&info.encode()), Some(info));

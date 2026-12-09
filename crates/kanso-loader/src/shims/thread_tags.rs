@@ -287,8 +287,7 @@ mod tests {
         let mut regs = [0u64; 20];
         regs[0] = u64::from(H_B);
         // 0: the dispatch lets the kernel close the handle.
-        let handled =
-            unsafe { crate::svc::kanso_svc_dispatch(regs.as_mut_ptr(), svc_id::CLOSE_HANDLE) };
+        let handled = unsafe { crate::svc::kanso_svc_dispatch(regs.as_mut_ptr(), svc_id::CLOSE_HANDLE) };
         assert_eq!(handled, 0);
         assert_eq!(TAGS.handle_of(TID_B), None);
         set_host_thread_id_of(None);

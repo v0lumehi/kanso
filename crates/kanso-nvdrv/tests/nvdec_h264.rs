@@ -20,7 +20,8 @@ const OFFSETS_AT: u64 = 0x30_0000;
 /// `0` no gaps, `0000001010000` 80 macroblocks wide, `00000101101` 45 high, `1` frames only, `1` direct
 /// 8x8, `0` no cropping, `1` VUI; VUI: 8 flags `0`, `1` restriction, `1` vectors over the edge, `1` `1`
 /// no limits, `000010001` twice (vector length 16), `1` no reordering, `000010001` 16 frames kept; `1` stop.
-const SPS_720P: [u8; 20] = [0, 0, 0, 1, 0x67, 0x64, 0x00, 0x33, 0xAC, 0xD8, 0x44, 0x05, 0x00, 0x5B, 0xA0, 0x1E, 0x11, 0x08, 0xC2, 0x30];
+const SPS_720P: [u8; 20] =
+    [0, 0, 0, 1, 0x67, 0x64, 0x00, 0x33, 0xAC, 0xD8, 0x44, 0x05, 0x00, 0x5B, 0xA0, 0x1E, 0x11, 0x08, 0xC2, 0x30];
 
 /// PPS for it (7.3.2.2): `1` pps id 0, `1` sps id 0, `1` CABAC, `0` no poc in slices, `1` one slice group,
 /// `1` `1` one reference per list, `0` `00` no weights, `1` `1` `1` qp 26, qs 26, chroma offset 0, `1`

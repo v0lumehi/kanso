@@ -21,37 +21,31 @@ pub mod stream;
 pub mod traits;
 
 pub use dataset::{
-    DataType, DatasetBuf, DatasetError, DatasetReader, DeviceInfo, MTP_STR_MAX_UNITS, ObjectInfo,
-    ObjectProp, ObjectPropDesc, PERSISTENT_UID_HI, PropValue, SUPPORTED_PROPS, StorageInfo,
-    utf8_bytes_to_utf16, utf8_to_utf16, utf16_to_utf8,
+    utf16_to_utf8, utf8_bytes_to_utf16, utf8_to_utf16, DataType, DatasetBuf, DatasetError, DatasetReader, DeviceInfo,
+    ObjectInfo, ObjectProp, ObjectPropDesc, PropValue, StorageInfo, MTP_STR_MAX_UNITS, PERSISTENT_UID_HI,
+    SUPPORTED_PROPS,
 };
 pub use fs_ops::{
-    ObjView, fmt_date_with_offset, fmt_object_date, fmt_size, is_staging_name, list_children,
-    resolve_child_path, resolve_obj_path, sync_dir_from_fs, view_object,
+    fmt_date_with_offset, fmt_object_date, fmt_size, is_staging_name, list_children, resolve_child_path,
+    resolve_obj_path, sync_dir_from_fs, view_object, ObjView,
 };
 pub use kanso_abi::{EngineFamily, GraphicsApi, RuntimeProfile};
 pub use objdb::{
-    MAX_HANDLES, OBJ_INVALID, OBJ_PATH_MAX, OBJ_ROOT, ObjEntry, ObjectDb, allowed_name,
-    parent_from_mtp, parent_to_mtp, sanitize_name,
+    allowed_name, parent_from_mtp, parent_to_mtp, sanitize_name, ObjEntry, ObjectDb, MAX_HANDLES, OBJ_INVALID,
+    OBJ_PATH_MAX, OBJ_ROOT,
 };
 pub use packet::{
-    ALL_HANDLES, CMD_BUF_SZ, CONTAINER_HEADER_SIZE, CommandRequest, ContainerHeader, ContainerType,
-    DATASET_CAP, DEVPROP_FRIENDLY_NAME, DataContainer, EventCode, EventContainer, LEN_UNKNOWN_32,
-    LEN_UNKNOWN_64, MAX_EVENT_PARAMS, MAX_PARAM_CONTAINER_SIZE, MAX_PARAMS, ObjectFormat, Opcode,
-    PacketError, ResponseCode, ResponseContainer, STORAGE_ID, SUPPORTED_DEVICE_PROPS,
-    SUPPORTED_FORMATS, SUPPORTED_OPS, XFER_TIMEOUT_MS,
+    CommandRequest, ContainerHeader, ContainerType, DataContainer, EventCode, EventContainer, ObjectFormat, Opcode,
+    PacketError, ResponseCode, ResponseContainer, ALL_HANDLES, CMD_BUF_SZ, CONTAINER_HEADER_SIZE, DATASET_CAP,
+    DEVPROP_FRIENDLY_NAME, LEN_UNKNOWN_32, LEN_UNKNOWN_64, MAX_EVENT_PARAMS, MAX_PARAMS, MAX_PARAM_CONTAINER_SIZE,
+    STORAGE_ID, SUPPORTED_DEVICE_PROPS, SUPPORTED_FORMATS, SUPPORTED_OPS, XFER_TIMEOUT_MS,
 };
 pub use responder::{MtpError, MtpResponder, StepOutcome};
-pub use status::{
-    AppState, MtpStatus, STATUS_ERROR_LEN, STATUS_LINE_LEN, STATUS_LOG_LINES, StatusSnapshot,
-    XferDir,
-};
-pub use stream::{
-    RxResult, RxSink, TxResult, drain_data, recv_dataset, rx_stream, send_dataset, tx_stream,
-};
+pub use status::{AppState, MtpStatus, StatusSnapshot, XferDir, STATUS_ERROR_LEN, STATUS_LINE_LEN, STATUS_LOG_LINES};
+pub use stream::{drain_data, recv_dataset, rx_stream, send_dataset, tx_stream, RxResult, RxSink, TxResult};
 pub use traits::{
-    AlignedBuf, DEFAULT_BUF_SIZE, DMA_ALIGN, DirEntry, FsError, MtpConfig, MtpFs, MtpTransport,
-    OpenFlags, StatInfo, StatVfsInfo, TransportError,
+    AlignedBuf, DirEntry, FsError, MtpConfig, MtpFs, MtpTransport, OpenFlags, StatInfo, StatVfsInfo, TransportError,
+    DEFAULT_BUF_SIZE, DMA_ALIGN,
 };
 
 #[cfg(test)]
@@ -61,8 +55,7 @@ mod tests {
 
     #[test]
     fn packet_command_response_event_roundtrip() {
-        let cmd = CommandRequest::new(Opcode::GetObjectHandles as u16, 42, &[STORAGE_ID, 0, ALL_HANDLES])
-            .unwrap();
+        let cmd = CommandRequest::new(Opcode::GetObjectHandles as u16, 42, &[STORAGE_ID, 0, ALL_HANDLES]).unwrap();
         let raw = cmd.to_vec();
         assert_eq!(raw.len(), 24);
         let parsed = CommandRequest::parse(&raw).unwrap();
@@ -71,12 +64,7 @@ mod tests {
         assert_eq!(parsed.param(0), STORAGE_ID);
         assert_eq!(parsed.param(4), 0);
 
-        let resp = ResponseContainer::new(
-            ResponseCode::Ok as u16,
-            42,
-            &[STORAGE_ID, 0, 7],
-        )
-        .unwrap();
+        let resp = ResponseContainer::new(ResponseCode::Ok as u16, 42, &[STORAGE_ID, 0, 7]).unwrap();
         let rraw = resp.to_vec();
         let rparsed = ResponseContainer::parse(&rraw).unwrap();
         assert_eq!(rparsed, resp);
@@ -88,14 +76,8 @@ mod tests {
         assert_eq!(eparsed, ev);
         assert_eq!(eparsed.event_code(), Some(EventCode::ObjectAdded));
 
-        assert_eq!(
-            CommandRequest::new(0x1001, 1, &[1, 2, 3, 4, 5, 6]),
-            Err(PacketError::TooManyParams(6))
-        );
-        assert_eq!(
-            EventContainer::new(0x4002, 1, &[1, 2, 3, 4]),
-            Err(PacketError::TooManyParams(4))
-        );
+        assert_eq!(CommandRequest::new(0x1001, 1, &[1, 2, 3, 4, 5, 6]), Err(PacketError::TooManyParams(6)));
+        assert_eq!(EventContainer::new(0x4002, 1, &[1, 2, 3, 4]), Err(PacketError::TooManyParams(4)));
         assert!(Opcode::has_data_out(Opcode::SendObjectInfo as u16));
         assert!(!Opcode::has_data_out(Opcode::GetDeviceInfo as u16));
     }
@@ -155,14 +137,7 @@ mod tests {
         let stor_bytes = stor.to_vec();
         assert_eq!(StorageInfo::parse(&stor_bytes).unwrap(), stor);
 
-        let obj = ObjectInfo::new_entry(
-            STORAGE_ID,
-            0,
-            "game.nsp",
-            5 * 1024 * 1024 * 1024,
-            false,
-            "20261206T230000",
-        );
+        let obj = ObjectInfo::new_entry(STORAGE_ID, 0, "game.nsp", 5 * 1024 * 1024 * 1024, false, "20261206T230000");
         assert_eq!(obj.object_compressed_size, 0xFFFF_FFFF);
         let obj_bytes = obj.to_vec();
         assert_eq!(ObjectInfo::parse(&obj_bytes).unwrap(), obj);
@@ -209,10 +184,7 @@ mod tests {
         assert_eq!(db.count(), 2);
         assert_eq!(db.find(games, "zelda.nsp"), Some(rom));
         assert_eq!(db.path(rom).as_deref(), Some("sdmc:/games/zelda.nsp"));
-        assert_eq!(
-            db.child_path(OBJ_ROOT, "notes.txt").as_deref(),
-            Some("sdmc:/notes.txt")
-        );
+        assert_eq!(db.child_path(OBJ_ROOT, "notes.txt").as_deref(), Some("sdmc:/notes.txt"));
 
         // Same add returns stable handle; type change replaces handle.
         assert_eq!(db.add(games, "zelda.nsp", false), Some(rom));
@@ -232,9 +204,7 @@ mod tests {
         // sync_dir preserves existing handles and drops vanished ones.
         let sub = db.add(rom_dir, "keep.txt", false).unwrap();
         let gone = db.add(rom_dir, "vanished.txt", false).unwrap();
-        let listed = db
-            .sync_dir(rom_dir, [("keep.txt", false), ("new.txt", false), (".", true)])
-            .unwrap();
+        let listed = db.sync_dir(rom_dir, [("keep.txt", false), ("new.txt", false), (".", true)]).unwrap();
         assert_eq!(listed.len(), 2);
         assert!(listed.contains(&sub));
         assert!(!db.is_valid(gone));

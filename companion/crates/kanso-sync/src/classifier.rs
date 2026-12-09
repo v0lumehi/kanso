@@ -51,11 +51,7 @@ pub fn extract_title_id(name: &str) -> Option<String> {
 
 pub fn canonical_base_tid(tid_hex: &str) -> String {
     if let Ok(val) = u64::from_str_radix(tid_hex, 16) {
-        let base = if (val & 0xFFF) == 0x800 {
-            val & !0xFFF
-        } else {
-            val
-        };
+        let base = if (val & 0xFFF) == 0x800 { val & !0xFFF } else { val };
         return format!("{base:016x}");
     }
     tid_hex.to_ascii_lowercase()
@@ -72,18 +68,11 @@ pub fn sanitize_title_component(raw: &str) -> String {
         .collect();
     let collapsed: Vec<&str> = safe.split_whitespace().collect();
     let res = collapsed.join(" ");
-    if res.is_empty() {
-        String::from("Untitled")
-    } else {
-        res
-    }
+    if res.is_empty() { String::from("Untitled") } else { res }
 }
 
 pub fn clean_display_title(filename: &str) -> String {
-    let stem = filename
-        .rsplit_once('.')
-        .map(|(s, _)| s)
-        .unwrap_or(filename);
+    let stem = filename.rsplit_once('.').map(|(s, _)| s).unwrap_or(filename);
     let mut out = String::new();
     let mut in_bracket = false;
     for ch in stem.chars() {
@@ -152,11 +141,7 @@ pub fn ascii_sd_path(path: &str) -> String {
 }
 
 fn classify_path_any_name(path: &Path) -> TransferItem {
-    let fname = path
-        .file_name()
-        .and_then(|s| s.to_str())
-        .unwrap_or("unknown")
-        .to_string();
+    let fname = path.file_name().and_then(|s| s.to_str()).unwrap_or("unknown").to_string();
     let lower = fname.to_ascii_lowercase();
     let size_bytes = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
     let tid = extract_title_id(&fname);
@@ -199,10 +184,7 @@ fn classify_path_any_name(path: &Path) -> TransferItem {
         let is_dlc = lower.contains("[dlc") || lower.contains(" dlc") || lower.contains("_dlc_");
         let is_upd = lower.contains("[upd")
             || lower.contains("update")
-            || tid
-                .as_deref()
-                .and_then(|t| u64::from_str_radix(t, 16).ok())
-                .is_some_and(|v| (v & 0xFFF) == 0x800);
+            || tid.as_deref().and_then(|t| u64::from_str_radix(t, 16).ok()).is_some_and(|v| (v & 0xFFF) == 0x800);
         let kind = if is_dlc {
             TransferKind::DlcPackage
         } else if is_upd {
@@ -278,11 +260,7 @@ fn classify_path_any_name(path: &Path) -> TransferItem {
             .filter(|s| !s.is_empty())
             .collect::<Vec<_>>()
             .join("-");
-        let app_dir = if slug.is_empty() {
-            String::from("homebrew")
-        } else {
-            slug
-        };
+        let app_dir = if slug.is_empty() { String::from("homebrew") } else { slug };
         let display_name = match &nacp {
             Some(n) => {
                 let title = n.title.as_deref().unwrap_or(&title_for_slug);
@@ -307,10 +285,7 @@ fn classify_path_any_name(path: &Path) -> TransferItem {
     }
 
     if lower.ends_with(".zip") {
-        let base_tid = tid
-            .as_deref()
-            .map(canonical_base_tid)
-            .unwrap_or_else(|| String::from("<title_id>"));
+        let base_tid = tid.as_deref().map(canonical_base_tid).unwrap_or_else(|| String::from("<title_id>"));
         return TransferItem {
             source_path: path.to_path_buf(),
             display_name: fname,
@@ -356,9 +331,7 @@ mod tests {
 
     #[test]
     fn classifies_switch1_update_dlc_switch2_and_roms() {
-        let sw2 = classify_path(Path::new(
-            "/tmp/Super Mario Bros Wonder [040015100B514000][Base].nup",
-        ));
+        let sw2 = classify_path(Path::new("/tmp/Super Mario Bros Wonder [040015100B514000][Base].nup"));
         assert_eq!(sw2.kind, TransferKind::Switch2Nup);
         assert_eq!(
             sw2.target_sd_path,
@@ -368,14 +341,9 @@ mod tests {
         let upd = classify_path(Path::new("/tmp/Celeste [01002B30028F6800][v589824].nsz"));
         assert_eq!(upd.kind, TransferKind::UpdatePackage);
         assert_eq!(upd.title_id.as_deref(), Some("01002b30028f6000"));
-        assert_eq!(
-            upd.target_sd_path,
-            "/games/switch1/Celeste/Celeste [01002B30028F6800][v589824].nsz"
-        );
+        assert_eq!(upd.target_sd_path, "/games/switch1/Celeste/Celeste [01002B30028F6800][v589824].nsz");
 
-        let dlc = classify_path(Path::new(
-            "/tmp/Pokemon Sword [DLC The Crown Tundra][0100ABF008969002][v0].nsp",
-        ));
+        let dlc = classify_path(Path::new("/tmp/Pokemon Sword [DLC The Crown Tundra][0100ABF008969002][v0].nsp"));
         assert_eq!(dlc.kind, TransferKind::DlcPackage);
         assert_eq!(
             dlc.target_sd_path,

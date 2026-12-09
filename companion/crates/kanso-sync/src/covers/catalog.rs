@@ -102,10 +102,7 @@ pub fn strip_version_tokens(title: &str) -> String {
         let last = words[words.len() - 1];
         let lower = last.to_ascii_lowercase();
         let ver_part = lower.strip_prefix('v').unwrap_or("");
-        let (ver_main, ver_tag) = ver_part
-            .split_once('-')
-            .map(|(a, b)| (a, Some(b)))
-            .unwrap_or((ver_part, None));
+        let (ver_main, ver_tag) = ver_part.split_once('-').map(|(a, b)| (a, Some(b))).unwrap_or((ver_part, None));
         let is_v_ver = lower.starts_with('v')
             && !ver_main.is_empty()
             && ver_main.bytes().all(|b| b.is_ascii_digit() || b == b'.')
@@ -138,10 +135,7 @@ pub fn strip_edition_suffix(title: &str) -> String {
         " Nintendo Switch 2 Edition",
         " Switch 2 Edition",
     ] {
-        if let Some(prefix) = cur
-            .to_ascii_lowercase()
-            .strip_suffix(&suffix.to_ascii_lowercase())
-        {
+        if let Some(prefix) = cur.to_ascii_lowercase().strip_suffix(&suffix.to_ascii_lowercase()) {
             cur = cur[..prefix.len()].trim().to_string();
         }
     }
@@ -174,19 +168,10 @@ pub fn clean_cover_title(query: &str) -> String {
         }
     }
 
-    let collapsed = no_brackets
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ");
+    let collapsed = no_brackets.split_whitespace().collect::<Vec<_>>().join(" ");
     let stripped_ver = strip_version_tokens(&collapsed);
-    let cleaned = stripped_ver
-        .trim_matches(|c: char| c == ' ' || c == '-' || c == '_')
-        .to_string();
-    if cleaned.is_empty() {
-        trimmed.to_string()
-    } else {
-        cleaned
-    }
+    let cleaned = stripped_ver.trim_matches(|c: char| c == ' ' || c == '-' || c == '_').to_string();
+    if cleaned.is_empty() { trimmed.to_string() } else { cleaned }
 }
 
 /// Expands Nintendo Europe CleanArt URLs to try un-suffixed original and 1600w variants first.
@@ -235,12 +220,7 @@ pub fn rewrite_nintendo_assets_url(url: &str) -> String {
 }
 
 /// Computes slug similarity score (`1.0` exact, `0.88`/`0.90` substring, or Jaccard token overlap).
-pub fn slug_match_score(
-    query_slug: &str,
-    cand_slug: &str,
-    sub_score: f32,
-    min_jaccard: f32,
-) -> Option<f32> {
+pub fn slug_match_score(query_slug: &str, cand_slug: &str, sub_score: f32, min_jaccard: f32) -> Option<f32> {
     if query_slug.is_empty() || cand_slug.is_empty() {
         return None;
     }
@@ -272,10 +252,8 @@ pub fn match_catalog(query: &str, title_id: Option<&str>) -> Option<CatalogEntry
     }
 
     for cand_tid in &tid_candidates {
-        if let Some(hit) = cat
-            .games
-            .iter()
-            .find(|g| g.title_id.as_deref().is_some_and(|id| id.eq_ignore_ascii_case(cand_tid)))
+        if let Some(hit) =
+            cat.games.iter().find(|g| g.title_id.as_deref().is_some_and(|id| id.eq_ignore_ascii_case(cand_tid)))
         {
             return Some(hit.clone());
         }
@@ -290,10 +268,8 @@ pub fn match_catalog(query: &str, title_id: Option<&str>) -> Option<CatalogEntry
             continue;
         }
         if let Some(alias_tid) = cat.aliases.get(s) {
-            if let Some(hit) = cat
-                .games
-                .iter()
-                .find(|g| g.title_id.as_deref().is_some_and(|id| id.eq_ignore_ascii_case(alias_tid)))
+            if let Some(hit) =
+                cat.games.iter().find(|g| g.title_id.as_deref().is_some_and(|id| id.eq_ignore_ascii_case(alias_tid)))
             {
                 return Some(hit.clone());
             }

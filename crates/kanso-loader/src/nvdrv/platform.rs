@@ -11,9 +11,8 @@ use kanso_svc::is_stood_handle;
 
 use super::viddec::{codec_name, Viddec};
 use crate::ffi_switch::{
-    aligned_alloc, arm_get_system_tick, arm_get_system_tick_freq, close, free, open, r_succeeded,
-    svcCloseHandle, svcQueryMemory, write,
-    MemoryInfo, CUR_PROCESS_HANDLE, CUR_THREAD_HANDLE, O_CREAT, O_TRUNC, O_WRONLY,
+    aligned_alloc, arm_get_system_tick, arm_get_system_tick_freq, close, free, open, r_succeeded, svcCloseHandle,
+    svcQueryMemory, write, MemoryInfo, CUR_PROCESS_HANDLE, CUR_THREAD_HANDLE, O_CREAT, O_TRUNC, O_WRONLY,
 };
 
 /// Flag file: the service logs each command and ioctl, and keeps the inputs of the engines in
@@ -158,11 +157,7 @@ pub(crate) struct LoaderPlatform {
 
 impl LoaderPlatform {
     pub(crate) const fn new() -> Self {
-        Self {
-            viddec: Viddec::new(),
-            decode_time: kanso_nvdrv::engine::Timing::new(),
-            pending_viddec_ns: 0,
-        }
+        Self { viddec: Viddec::new(), decode_time: kanso_nvdrv::engine::Timing::new(), pending_viddec_ns: 0 }
     }
 }
 
@@ -236,7 +231,9 @@ impl NvPlatform for LoaderPlatform {
         // 2026-12-08). The game waits on it through the SVC hooks.
         let (rc, w, r) = crate::svc::events::create();
         if rc != 0 {
-            crate::shims::core::log_rust_locked(format_args!("[nvdrv] no event: the table of events is full (0x{rc:x})"));
+            crate::shims::core::log_rust_locked(format_args!(
+                "[nvdrv] no event: the table of events is full (0x{rc:x})"
+            ));
             return None;
         }
         Some(EventPair { writable: w, readable: r })
@@ -245,7 +242,9 @@ impl NvPlatform for LoaderPlatform {
     fn signal_event(&mut self, writable: u32) {
         let rc = crate::svc::events::signal(writable);
         if rc != 0 {
-            crate::shims::core::log_rust_locked(format_args!("[nvdrv] signal of event 0x{writable:x} failed: 0x{rc:x}"));
+            crate::shims::core::log_rust_locked(format_args!(
+                "[nvdrv] signal of event 0x{writable:x} failed: 0x{rc:x}"
+            ));
         }
     }
 
@@ -264,9 +263,7 @@ impl NvPlatform for LoaderPlatform {
             return;
         }
         let rc = unsafe { svcCloseHandle(handle) };
-        crate::shims::core::log_rust_locked(format_args!(
-            "[nvdrv] closed handle 0x{handle:x} of the game -> 0x{rc:x}"
-        ));
+        crate::shims::core::log_rust_locked(format_args!("[nvdrv] closed handle 0x{handle:x} of the game -> 0x{rc:x}"));
     }
 
     fn decode(&mut self, codec: Codec, data: &[u8]) -> Result<Option<DecodedFrame>, DecodeError> {
@@ -312,7 +309,12 @@ impl NvPlatform for LoaderPlatform {
         r
     }
 
-    fn submit_decode(&mut self, codec: Codec, data: &[u8], tag: u64) -> Result<Option<(u64, DecodedFrame)>, DecodeError> {
+    fn submit_decode(
+        &mut self,
+        codec: Codec,
+        data: &[u8],
+        tag: u64,
+    ) -> Result<Option<(u64, DecodedFrame)>, DecodeError> {
         if unsafe { no_decode() } {
             return Ok(None);
         }

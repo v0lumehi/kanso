@@ -76,9 +76,7 @@ impl RangeSet {
 
     /// The number of bytes in the set.
     pub fn total_bytes(&self) -> u64 {
-        self.ranges
-            .iter()
-            .fold(0u64, |n, &(s, e)| n.saturating_add(e - s))
+        self.ranges.iter().fold(0u64, |n, &(s, e)| n.saturating_add(e - s))
     }
 
     /// True if at least one byte of `addr..addr + len` is in the set.
@@ -114,8 +112,7 @@ pub struct DeferredRead {
 impl DeferredRead {
     /// The guest address of the first byte that replay reads.
     pub const fn start(&self) -> u64 {
-        self.ptr
-            .wrapping_add(self.skip as u64 * self.entry_size as u64)
+        self.ptr.wrapping_add(self.skip as u64 * self.entry_size as u64)
     }
 
     /// The number of bytes that replay reads.
@@ -131,18 +128,12 @@ pub fn deferred_read(cmd: &OvkCmd) -> Option<DeferredRead> {
     let mut found = None;
     guest_refs(cmd, &mut |r: GuestRef| {
         let (skip, count) = match r.kind {
-            GuestRefKind::LiveBufRanges { skip, count }
-            | GuestRefKind::LiveTexHandles { skip, count } => (skip, count),
+            GuestRefKind::LiveBufRanges { skip, count } | GuestRefKind::LiveTexHandles { skip, count } => (skip, count),
             _ => return,
         };
         let entry_size = r.kind.live_entry_size().unwrap_or(0) as u32;
         if r.value != 0 && count != 0 && entry_size != 0 {
-            found = Some(DeferredRead {
-                ptr: r.value,
-                skip,
-                count,
-                entry_size,
-            });
+            found = Some(DeferredRead { ptr: r.value, skip, count, entry_size });
         }
     });
     found
@@ -261,37 +252,13 @@ impl CapPlan {
         // to `open_reads`.
         let mut pending = false;
         match *cmd {
-            OvkCmd::CopyBufToTex {
-                src_addr,
-                dst_tex,
-                reg,
-                mip_level,
-                row_stride,
-                img_stride,
-                ..
-            } => {
+            OvkCmd::CopyBufToTex { src_addr, dst_tex, reg, mip_level, row_stride, img_stride, .. } => {
                 pending = true;
-                self.tex_copies.push(PendingTexCopy {
-                    src_addr,
-                    tex: dst_tex,
-                    reg,
-                    mip_level,
-                    row_stride,
-                    img_stride,
-                });
+                self.tex_copies.push(PendingTexCopy { src_addr, tex: dst_tex, reg, mip_level, row_stride, img_stride });
             }
-            OvkCmd::DrawElementsIndirect {
-                index_type,
-                index_addr,
-                indirect_addr,
-                ..
-            } => {
+            OvkCmd::DrawElementsIndirect { index_type, index_addr, indirect_addr, .. } => {
                 pending = true;
-                self.indirect_draws.push(PendingIndirect {
-                    index_type,
-                    index_addr,
-                    indirect_addr,
-                });
+                self.indirect_draws.push(PendingIndirect { index_type, index_addr, indirect_addr });
             }
             OvkCmd::BindUboDeferred { .. } | OvkCmd::BindSsboDeferred { .. } => {
                 for pair in live.unwrap_or(&[]).chunks_exact(16) {
@@ -307,18 +274,12 @@ impl CapPlan {
                     }
                 }
             }
-            OvkCmd::BindTexDeferred {
-                tex_base,
-                samp_base,
-                ..
-            } => {
+            OvkCmd::BindTexDeferred { tex_base, samp_base, .. } => {
                 for raw in live.unwrap_or(&[]).chunks_exact(8) {
                     let h = le_u64(Some(raw));
                     // The same split as replay: 20 bits texture, 12 bits sampler.
-                    self.tex_slots
-                        .insert(((h & 0xF_FFFF) as u32).wrapping_add(tex_base));
-                    self.samp_slots
-                        .insert((((h >> 20) & 0xFFF) as u32).wrapping_add(samp_base));
+                    self.tex_slots.insert(((h & 0xF_FFFF) as u32).wrapping_add(tex_base));
+                    self.samp_slots.insert((((h >> 20) & 0xFFF) as u32).wrapping_add(samp_base));
                 }
             }
             _ => {}
@@ -380,12 +341,8 @@ pub fn copy_buf_to_tex_span(
     let raw_d = if is_3d { pick(reg.depth, 1) } else { 1 };
     let bpp = u64::from(t.bpp.max(1));
 
-    let is_buf_fold = t.target == 10
-        && reg.xoffset == 0
-        && reg.yoffset == 0
-        && reg.height <= 1
-        && raw_w > t.vk_w
-        && t.vk_w > 0;
+    let is_buf_fold =
+        t.target == 10 && reg.xoffset == 0 && reg.yoffset == 0 && reg.height <= 1 && raw_w > t.vk_w && t.vk_w > 0;
     if is_buf_fold {
         let copy_h = raw_w.div_ceil(t.vk_w).min(t.vk_h);
         let total = (u64::from(t.vk_w) * u64::from(copy_h)).saturating_mul(bpp);
@@ -406,22 +363,12 @@ pub fn copy_buf_to_tex_span(
         return None;
     }
     let row_bytes = cw.saturating_mul(bpp);
-    let row_step = if row_stride > 0 {
-        u64::from(row_stride)
-    } else {
-        row_bytes
-    };
-    let img_step = if img_stride > 0 {
-        u64::from(img_stride)
-    } else {
-        row_step.saturating_mul(ch)
-    };
+    let row_step = if row_stride > 0 { u64::from(row_stride) } else { row_bytes };
+    let img_step = if img_stride > 0 { u64::from(img_stride) } else { row_step.saturating_mul(ch) };
     // The last row that replay reads starts at this offset. Saturating: the
     // sizes come from the game, and the caller cuts the span at the end of
     // the source memory.
-    let last = (cd - 1)
-        .saturating_mul(img_step)
-        .saturating_add((ch - 1).saturating_mul(row_step));
+    let last = (cd - 1).saturating_mul(img_step).saturating_add((ch - 1).saturating_mul(row_step));
     Some(last.saturating_add(row_bytes))
 }
 

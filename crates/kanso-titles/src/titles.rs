@@ -35,11 +35,7 @@ const OCTO2_NO_HANG_DETECTOR: Evidence = Evidence::Recorded {
 
 /// Static table of known titles.
 pub const KNOWN_TITLES: &[TitleEntry] = &[
-    TitleEntry {
-        title_id: 0x0100_57d0_0649_2000,
-        name: "Octopath Traveler",
-        overrides: PartialProfile::EMPTY,
-    },
+    TitleEntry { title_id: 0x0100_57d0_0649_2000, name: "Octopath Traveler", overrides: PartialProfile::EMPTY },
     TitleEntry {
         title_id: 0x0100_a350_1946_e000,
         name: "Octopath Traveler II",
@@ -48,34 +44,15 @@ pub const KNOWN_TITLES: &[TitleEntry] = &[
             ..PartialProfile::EMPTY
         },
     },
-    TitleEntry {
-        title_id: 0x0100_99c0_22b9_6000,
-        name: "Super Mario Galaxy",
-        overrides: PartialProfile::EMPTY,
-    },
+    TitleEntry { title_id: 0x0100_99c0_22b9_6000, name: "Super Mario Galaxy", overrides: PartialProfile::EMPTY },
     TitleEntry {
         title_id: 0x0100_5350_1297_4000,
         name: "Hades",
-        overrides: PartialProfile {
-            stock_fps: Some(Fact::carried_over(60)),
-            ..PartialProfile::EMPTY
-        },
+        overrides: PartialProfile { stock_fps: Some(Fact::carried_over(60)), ..PartialProfile::EMPTY },
     },
-    TitleEntry {
-        title_id: 0x0100_2b30_028f_6000,
-        name: "Celeste",
-        overrides: PartialProfile::EMPTY,
-    },
-    TitleEntry {
-        title_id: 0x0100_abf0_0896_8000,
-        name: "Pokemon Sword",
-        overrides: PartialProfile::EMPTY,
-    },
-    TitleEntry {
-        title_id: 0x0100_a3d0_08c5_c000,
-        name: "Pokemon Scarlet",
-        overrides: PartialProfile::EMPTY,
-    },
+    TitleEntry { title_id: 0x0100_2b30_028f_6000, name: "Celeste", overrides: PartialProfile::EMPTY },
+    TitleEntry { title_id: 0x0100_abf0_0896_8000, name: "Pokemon Sword", overrides: PartialProfile::EMPTY },
+    TitleEntry { title_id: 0x0100_a3d0_08c5_c000, name: "Pokemon Scarlet", overrides: PartialProfile::EMPTY },
 ];
 
 /// Look up a known title entry by its 64-bit title ID.

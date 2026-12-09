@@ -21,36 +21,33 @@ pub mod thread_tags;
 pub use fixed_sessions::{FixedSessionEntry, FixedSessionTable};
 pub use hipc::{
     decode_service_name_8, encode_cmif_reply, encode_cmif_reply_into, encode_domain_answer_into,
-    encode_tipc_reply_into, find_magic, first_answer_handle, parse_cmif_domain, parse_cmif_session,
-    parse_hipc, parse_hipc_cmif_raw, primary_receive_buffer, short_result, BufferKind, CmifCall,
-    CmifError, HipcBuffer, HipcError, HipcReply, ParsedHipc, TipcReply, SFCI_MAGIC, SFCO_MAGIC,
-    TLS_MSG_SIZE,
+    encode_tipc_reply_into, find_magic, first_answer_handle, parse_cmif_domain, parse_cmif_session, parse_hipc,
+    parse_hipc_cmif_raw, primary_receive_buffer, short_result, BufferKind, CmifCall, CmifError, HipcBuffer, HipcError,
+    HipcReply, ParsedHipc, TipcReply, SFCI_MAGIC, SFCO_MAGIC, TLS_MSG_SIZE,
 };
 pub use kanso_abi::RuntimeProfile;
 pub use modules::{
-    mask_addr_39, ModuleError, ModuleRange, ModuleRegistry, ResolvedAddr, ADDR_SPACE_39_MASK,
-    MAX_MODULES,
+    mask_addr_39, ModuleError, ModuleRange, ModuleRegistry, ResolvedAddr, ADDR_SPACE_39_MASK, MAX_MODULES,
 };
 pub use policy::{
-    clamp_core_mask, clamp_create_thread_core, clamp_get_info_core_mask, classify_svc,
-    is_quiet_svc, should_pin_default_core0, svc_id, svc_name, SvcClass, SvcWatchdogCounters,
-    ThreadCorePolicy, VerboseBudget, DEFAULT_VERBOSE_BUDGET, SVC_TABLE_LEN, WATCHDOG_SVC_IDS,
-};
-pub use svc_table::{
-    fallthrough, svc_entry, svc_full_name, Fallthrough, Proof, SvcAction, SvcEntry, SvcOnce,
-    RESULT_INVALID_HANDLE, RESULT_NOT_IMPLEMENTED,
+    clamp_core_mask, clamp_create_thread_core, clamp_get_info_core_mask, classify_svc, is_quiet_svc,
+    should_pin_default_core0, svc_id, svc_name, SvcClass, SvcWatchdogCounters, ThreadCorePolicy, VerboseBudget,
+    DEFAULT_VERBOSE_BUDGET, SVC_TABLE_LEN, WATCHDOG_SVC_IDS,
 };
 pub use sessions::{
-    DomainObjectTable, ServiceKind, SessionError, SessionMeta, SessionRegistry, APPLET_ROOT_OBJ,
-    MAX_DOMAIN_OBJECTS, MAX_SESSIONS,
+    DomainObjectTable, ServiceKind, SessionError, SessionMeta, SessionRegistry, APPLET_ROOT_OBJ, MAX_DOMAIN_OBJECTS,
+    MAX_SESSIONS,
 };
 pub use stood::{
-    family_candidates, family_candidates_into, is_core_service, is_stood_handle,
-    lookup_offline_mode, OfflineMode, OfflineRule, PlainResponse, PreselResult, PreselectedState,
-    StoodOutcome, StoodTable, CORE_SERVICE_PREFIXES, MAX_STOOD, PRESEL_ACCESSOR_BASE, PRESEL_MAGIC,
-    PRESEL_RES_INVALID, PRESEL_RES_OOB, PRESEL_RES_UNAVAIL, PRESEL_SIZE, PRESEL_SLOTS,
-    PRESEL_STORAGE_BASE, RESULT_BCAT_UNAVAIL, RESULT_SESSION_CLOSED, RESULT_SM_NOT_ALLOWED,
+    family_candidates, family_candidates_into, is_core_service, is_stood_handle, lookup_offline_mode, OfflineMode,
+    OfflineRule, PlainResponse, PreselResult, PreselectedState, StoodOutcome, StoodTable, CORE_SERVICE_PREFIXES,
+    MAX_STOOD, PRESEL_ACCESSOR_BASE, PRESEL_MAGIC, PRESEL_RES_INVALID, PRESEL_RES_OOB, PRESEL_RES_UNAVAIL, PRESEL_SIZE,
+    PRESEL_SLOTS, PRESEL_STORAGE_BASE, RESULT_BCAT_UNAVAIL, RESULT_SESSION_CLOSED, RESULT_SM_NOT_ALLOWED,
     SM_FAMILY_SUFFIXES, STOOD_HANDLE_MASK, STOOD_HANDLE_TAG,
+};
+pub use svc_table::{
+    fallthrough, svc_entry, svc_full_name, Fallthrough, Proof, SvcAction, SvcEntry, SvcOnce, RESULT_INVALID_HANDLE,
+    RESULT_NOT_IMPLEMENTED,
 };
 
 #[cfg(test)]

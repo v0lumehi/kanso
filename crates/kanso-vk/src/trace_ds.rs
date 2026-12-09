@@ -56,9 +56,7 @@ impl TrDs {
 
     /// Whether a binding of the set is an array (has an element other than the first).
     pub fn has_array(&self) -> bool {
-        self.slots[..(self.cnt as usize).min(DS_SLOTS)]
-            .iter()
-            .any(|s| s.elem != 0)
+        self.slots[..(self.cnt as usize).min(DS_SLOTS)].iter().any(|s| s.elem != 0)
     }
 }
 

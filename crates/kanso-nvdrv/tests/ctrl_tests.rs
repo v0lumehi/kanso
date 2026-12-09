@@ -41,11 +41,7 @@ fn incr_and_read() {
     }
     assert_eq!(read(&mut drv, &mut plat, fd, 9), 3);
     let (r, out) = ioctl(&mut drv, &mut plat, fd, SYNCPT_READ_MAX, &words(&[9, 0]));
-    assert_eq!(
-        (r, word_at(&out, 1)),
-        (result::SUCCESS, 3),
-        "max follows the counter"
-    );
+    assert_eq!((r, word_at(&out, 1)), (result::SUCCESS, 3), "max follows the counter");
 }
 
 #[test]
@@ -66,13 +62,7 @@ fn wait_for_a_reached_value_returns_at_once() {
     ioctl(&mut drv, &mut plat, fd, SYNCPT_INCR, &words(&[4]));
     let (r, _) = ioctl(&mut drv, &mut plat, fd, SYNCPT_WAIT, &words(&[4, 2, 100]));
     assert_eq!(r, result::SUCCESS);
-    let (r, out) = ioctl(
-        &mut drv,
-        &mut plat,
-        fd,
-        SYNCPT_WAITEX,
-        &words(&[4, 1, u32::MAX, 0]),
-    );
+    let (r, out) = ioctl(&mut drv, &mut plat, fd, SYNCPT_WAITEX, &words(&[4, 1, u32::MAX, 0]));
     assert_eq!((r, word_at(&out, 3)), (result::SUCCESS, 2));
     assert!(plat.logs.is_empty());
 }
@@ -81,24 +71,12 @@ fn wait_for_a_reached_value_returns_at_once() {
 fn wait_for_a_value_not_reached_times_out_and_logs_once() {
     let (mut drv, mut plat, fd) = setup();
     for _ in 0..2 {
-        let (r, _) = ioctl(
-            &mut drv,
-            &mut plat,
-            fd,
-            SYNCPT_WAIT,
-            &words(&[4, 1, u32::MAX]),
-        );
+        let (r, _) = ioctl(&mut drv, &mut plat, fd, SYNCPT_WAIT, &words(&[4, 1, u32::MAX]));
         assert_eq!(r, result::TIMEOUT);
     }
     assert_eq!(plat.logged("syncpoint wait 4 >= 1"), 1);
     // A poll (timeout 0) is not worth a log.
-    let (r, _) = ioctl(
-        &mut drv,
-        &mut plat,
-        fd,
-        SYNCPT_WAITEX,
-        &words(&[5, 1, 0, 0]),
-    );
+    let (r, _) = ioctl(&mut drv, &mut plat, fd, SYNCPT_WAITEX, &words(&[5, 1, 0, 0]));
     assert_eq!(r, result::TIMEOUT);
     assert_eq!(plat.logged("syncpoint wait 5"), 0);
 }
@@ -108,13 +86,7 @@ fn wait_handles_wrap_around() {
     let (mut drv, mut plat, fd) = setup();
     ioctl(&mut drv, &mut plat, fd, SYNCPT_INCR, &words(&[3]));
     // 1 is past 0xFFFF_FFF0 when the counter wraps.
-    let (r, _) = ioctl(
-        &mut drv,
-        &mut plat,
-        fd,
-        SYNCPT_WAIT,
-        &words(&[3, 0xFFFF_FFF0, 0]),
-    );
+    let (r, _) = ioctl(&mut drv, &mut plat, fd, SYNCPT_WAIT, &words(&[3, 0xFFFF_FFF0, 0]));
     assert_eq!(r, result::SUCCESS);
 }
 
@@ -123,13 +95,7 @@ fn async_wait_reached_answers_the_value() {
     let (mut drv, mut plat, fd) = setup();
     ioctl(&mut drv, &mut plat, fd, EVENT_REGISTER, &words(&[2]));
     ioctl(&mut drv, &mut plat, fd, SYNCPT_INCR, &words(&[7]));
-    let (r, out) = ioctl(
-        &mut drv,
-        &mut plat,
-        fd,
-        EVENT_WAIT_ASYNC,
-        &words(&[7, 1, 1000, 2]),
-    );
+    let (r, out) = ioctl(&mut drv, &mut plat, fd, EVENT_WAIT_ASYNC, &words(&[7, 1, 1000, 2]));
     assert_eq!((r, word_at(&out, 3)), (result::SUCCESS, 1));
     assert!(plat.signaled.is_empty());
 }
@@ -143,13 +109,7 @@ fn async_wait_not_reached_is_signalled_by_a_later_increment() {
     let readable = rep.copy_handles[0];
     let writable = readable - 1;
 
-    let (r, _) = ioctl(
-        &mut drv,
-        &mut plat,
-        fd,
-        EVENT_WAIT_ASYNC,
-        &words(&[7, 2, 1000, 2]),
-    );
+    let (r, _) = ioctl(&mut drv, &mut plat, fd, EVENT_WAIT_ASYNC, &words(&[7, 2, 1000, 2]));
     assert_eq!(r, result::TIMEOUT);
     assert!(plat.signaled.is_empty());
     assert_eq!(plat.cleared, vec![writable]);
@@ -173,13 +133,7 @@ fn async_wait_not_reached_is_signalled_by_a_later_increment() {
 fn async_wait_without_timeout_is_signalled_at_once() {
     let (mut drv, mut plat, fd) = setup();
     ioctl(&mut drv, &mut plat, fd, EVENT_REGISTER, &words(&[0]));
-    let (r, _) = ioctl(
-        &mut drv,
-        &mut plat,
-        fd,
-        EVENT_WAIT_ASYNC,
-        &words(&[9, 5, u32::MAX, 0]),
-    );
+    let (r, _) = ioctl(&mut drv, &mut plat, fd, EVENT_WAIT_ASYNC, &words(&[9, 5, u32::MAX, 0]));
     assert_eq!(r, result::TIMEOUT);
     assert_eq!(plat.signaled, vec![0x100]);
     assert_eq!(plat.logged("signalled at once"), 1);
@@ -190,29 +144,11 @@ fn async_wait_without_timeout_is_signalled_at_once() {
 #[test]
 fn async_wait_with_timeout_zero_or_a_bad_slot() {
     let (mut drv, mut plat, fd) = setup();
-    let (r, _) = ioctl(
-        &mut drv,
-        &mut plat,
-        fd,
-        EVENT_WAIT_ASYNC,
-        &words(&[1, 1, 0, 3]),
-    );
+    let (r, _) = ioctl(&mut drv, &mut plat, fd, EVENT_WAIT_ASYNC, &words(&[1, 1, 0, 3]));
     assert_eq!(r, result::TIMEOUT);
-    let (r, _) = ioctl(
-        &mut drv,
-        &mut plat,
-        fd,
-        EVENT_WAIT_ASYNC,
-        &words(&[1, 1, 10, 3]),
-    );
+    let (r, _) = ioctl(&mut drv, &mut plat, fd, EVENT_WAIT_ASYNC, &words(&[1, 1, 10, 3]));
     assert_eq!(r, result::BAD_VALUE, "slot 3 is not registered");
-    let (r, _) = ioctl(
-        &mut drv,
-        &mut plat,
-        fd,
-        EVENT_WAIT_ASYNC,
-        &words(&[1, 1, 10, 64]),
-    );
+    let (r, _) = ioctl(&mut drv, &mut plat, fd, EVENT_WAIT_ASYNC, &words(&[1, 1, 10, 64]));
     assert_eq!(r, result::BAD_VALUE);
 }
 
@@ -220,27 +156,12 @@ fn async_wait_with_timeout_zero_or_a_bad_slot() {
 fn signal_cancels_the_wait() {
     let (mut drv, mut plat, fd) = setup();
     ioctl(&mut drv, &mut plat, fd, EVENT_REGISTER, &words(&[1]));
-    ioctl(
-        &mut drv,
-        &mut plat,
-        fd,
-        EVENT_WAIT_ASYNC,
-        &words(&[3, 1, 10, 1]),
-    );
+    ioctl(&mut drv, &mut plat, fd, EVENT_WAIT_ASYNC, &words(&[3, 1, 10, 1]));
     // The SDK sends 0x1000_0000 | slot when its own wait timed out.
-    let (r, _) = ioctl(
-        &mut drv,
-        &mut plat,
-        fd,
-        EVENT_SIGNAL,
-        &words(&[0x1000_0001]),
-    );
+    let (r, _) = ioctl(&mut drv, &mut plat, fd, EVENT_SIGNAL, &words(&[0x1000_0001]));
     assert_eq!(r, result::SUCCESS);
     ioctl(&mut drv, &mut plat, fd, SYNCPT_INCR, &words(&[3]));
-    assert!(
-        plat.signaled.is_empty(),
-        "a cancelled wait is not signalled"
-    );
+    assert!(plat.signaled.is_empty(), "a cancelled wait is not signalled");
     let (r, _) = ioctl(&mut drv, &mut plat, fd, EVENT_UNREGISTER, &words(&[1]));
     assert_eq!(r, result::SUCCESS);
     let (r, _) = ioctl(&mut drv, &mut plat, fd, EVENT_SIGNAL, &words(&[1]));
@@ -250,13 +171,7 @@ fn signal_cancels_the_wait() {
 #[test]
 fn event_wait_picks_a_slot_and_names_it() {
     let (mut drv, mut plat, fd) = setup();
-    let (r, out) = ioctl(
-        &mut drv,
-        &mut plat,
-        fd,
-        EVENT_WAIT,
-        &words(&[0x12, 1, 10, 0]),
-    );
+    let (r, out) = ioctl(&mut drv, &mut plat, fd, EVENT_WAIT, &words(&[0x12, 1, 10, 0]));
     assert_eq!(r, result::TIMEOUT);
     let id = word_at(&out, 3);
     assert_eq!(id, 0x1000_0000 | (0x12 << 16));
@@ -306,18 +221,8 @@ fn syncpoints_are_shared_by_all_ctrl_fds() {
     let (mut drv, mut plat, a) = setup();
     let b = open_ok(&mut drv, &mut plat, "/dev/nvhost-ctrl");
     ioctl(&mut drv, &mut plat, b, EVENT_REGISTER, &words(&[0]));
-    ioctl(
-        &mut drv,
-        &mut plat,
-        b,
-        EVENT_WAIT_ASYNC,
-        &words(&[6, 1, 10, 0]),
-    );
+    ioctl(&mut drv, &mut plat, b, EVENT_WAIT_ASYNC, &words(&[6, 1, 10, 0]));
     ioctl(&mut drv, &mut plat, a, SYNCPT_INCR, &words(&[6]));
     assert_eq!(read(&mut drv, &mut plat, b, 6), 1);
-    assert_eq!(
-        plat.signaled,
-        vec![0x100],
-        "the event of the other fd is signalled"
-    );
+    assert_eq!(plat.signaled, vec![0x100], "the event of the other fd is signalled");
 }

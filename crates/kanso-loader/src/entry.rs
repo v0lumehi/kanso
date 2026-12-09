@@ -11,29 +11,26 @@ use core::sync::atomic::{AtomicBool, Ordering};
 use crate::config::{parse_game_cfg, parse_npdm_info};
 use crate::elf_link::Linker;
 use crate::ffi_switch::{
-    close, envGetArgv, envGetHeapOverrideAddr, envGetHeapOverrideSize, envGetMainThreadHandle,
-    envHasArgv, envHasHeapOverride, envHasNextLoad, envSetNextLoad, fake_heap_end, fake_heap_start,
-    fsync, heapGetFreeSize, hidExit, ldrRoExit, ldrRoInitialize, makeresult, mkdir,
-    nwindowGetDefault, nwindowReleaseVi2Layer, open, r_description, r_failed, r_module,
-    r_succeeded, svcExitProcess, svcGetInfo, svcSetHeapSize, svcSetThreadCoreMask, timeExit, write,
-    KansoGameRuntimeConfig, CUR_PROCESS_HANDLE, CUR_THREAD_HANDLE, INFO_TYPE_CORE_MASK,
-    INFO_TYPE_HEAP_REGION_ADDRESS, INFO_TYPE_HEAP_REGION_SIZE, INFO_TYPE_TOTAL_MEMORY_SIZE,
-    INFO_TYPE_USED_MEMORY_SIZE, LIBNX_ERROR_HEAP_ALLOC_FAILED, MODULE_LIBNX, O_APPEND, O_CREAT,
-    O_TRUNC, O_WRONLY,
+    close, envGetArgv, envGetHeapOverrideAddr, envGetHeapOverrideSize, envGetMainThreadHandle, envHasArgv,
+    envHasHeapOverride, envHasNextLoad, envSetNextLoad, fake_heap_end, fake_heap_start, fsync, heapGetFreeSize,
+    hidExit, ldrRoExit, ldrRoInitialize, makeresult, mkdir, nwindowGetDefault, nwindowReleaseVi2Layer, open,
+    r_description, r_failed, r_module, r_succeeded, svcExitProcess, svcGetInfo, svcSetHeapSize, svcSetThreadCoreMask,
+    timeExit, write, KansoGameRuntimeConfig, CUR_PROCESS_HANDLE, CUR_THREAD_HANDLE, INFO_TYPE_CORE_MASK,
+    INFO_TYPE_HEAP_REGION_ADDRESS, INFO_TYPE_HEAP_REGION_SIZE, INFO_TYPE_TOTAL_MEMORY_SIZE, INFO_TYPE_USED_MEMORY_SIZE,
+    LIBNX_ERROR_HEAP_ALLOC_FAILED, MODULE_LIBNX, O_APPEND, O_CREAT, O_TRUNC, O_WRONLY,
 };
 use crate::nso_loader::{
-    file_exists_non_dir, flush_caches, format_addr_c, format_addr_to_buf, load_single_nso,
-    mod_count, peek_nso_header, read_file_bytes, show_fatal_error, to_sd_path, unload_all_mods,
+    file_exists_non_dir, flush_caches, format_addr_c, format_addr_to_buf, load_single_nso, mod_count, peek_nso_header,
+    read_file_bytes, show_fatal_error, to_sd_path, unload_all_mods,
 };
 use crate::prof::{SpinLock, StackBuf};
 use crate::shims::core::{
-    force_log_rust, kanso_shims_force_restore_tls, kanso_shims_tls_enter, kanso_shims_tls_exit,
-    log_rust, set_addr_formatter,
+    force_log_rust, kanso_shims_force_restore_tls, kanso_shims_tls_enter, kanso_shims_tls_exit, log_rust,
+    set_addr_formatter,
 };
 use crate::shims::fs::cstr_bytes;
 use crate::shims::{
-    cached_uid, kanso_shims_init, kanso_shims_init_game_heap, kanso_shims_shutdown, register_all,
-    set_active_linker,
+    cached_uid, kanso_shims_init, kanso_shims_init_game_heap, kanso_shims_shutdown, register_all, set_active_linker,
 };
 use crate::svc::{kanso_svc_init, kanso_svc_set_heap_bounds, kanso_svc_set_verbose};
 use crate::{ovk_nvn, splash};
@@ -173,18 +170,8 @@ pub unsafe fn initheap_impl() {
     } else {
         let mut mem_total = 0u64;
         let mut mem_used = 0u64;
-        let _ = svcGetInfo(
-            &mut mem_total,
-            INFO_TYPE_TOTAL_MEMORY_SIZE,
-            CUR_PROCESS_HANDLE,
-            0,
-        );
-        let _ = svcGetInfo(
-            &mut mem_used,
-            INFO_TYPE_USED_MEMORY_SIZE,
-            CUR_PROCESS_HANDLE,
-            0,
-        );
+        let _ = svcGetInfo(&mut mem_total, INFO_TYPE_TOTAL_MEMORY_SIZE, CUR_PROCESS_HANDLE, 0);
+        let _ = svcGetInfo(&mut mem_used, INFO_TYPE_USED_MEMORY_SIZE, CUR_PROCESS_HANDLE, 0);
         let avail = if mem_total > mem_used + (4u64 << 20) {
             (mem_total - mem_used - (4u64 << 20)) & !0x1F_FFFFu64
         } else {
@@ -198,11 +185,7 @@ pub unsafe fn initheap_impl() {
             }
             live_sz = total_size;
         } else {
-            let cap = if avail >= (1024u64 << 20) {
-                256u64 << 20
-            } else {
-                128u64 << 20
-            };
+            let cap = if avail >= (1024u64 << 20) { 256u64 << 20 } else { 128u64 << 20 };
             live_sz = avail.min(cap);
             if r_failed(svcSetHeapSize(&mut addr, live_sz)) {
                 addr = null_mut();
@@ -220,16 +203,9 @@ pub unsafe fn initheap_impl() {
     let game_heap_max: u64;
     if !s2 && nso_mb > 0 {
         let nso_res = nso_mb << 20;
-        let min_m = if total_size >= (256u64 << 20) {
-            128u64 << 20
-        } else {
-            total_size / 2
-        };
-        let mut msz = if total_size > nso_res + min_m {
-            (total_size - nso_res) & !0x1F_FFFFu64
-        } else {
-            min_m & !0x1F_FFFFu64
-        };
+        let min_m = if total_size >= (256u64 << 20) { 128u64 << 20 } else { total_size / 2 };
+        let mut msz =
+            if total_size > nso_res + min_m { (total_size - nso_res) & !0x1F_FFFFu64 } else { min_m & !0x1F_FFFFu64 };
         if msz > crate::heap_plan::S1_HOST_HEAP_MAX {
             msz = crate::heap_plan::S1_HOST_HEAP_MAX;
         }
@@ -238,18 +214,8 @@ pub unsafe fn initheap_impl() {
         let mut hrs = 0u64;
         if from_override
             && total_size > (2048u64 << 20)
-            && r_succeeded(svcGetInfo(
-                &mut hr,
-                INFO_TYPE_HEAP_REGION_ADDRESS,
-                CUR_PROCESS_HANDLE,
-                0,
-            ))
-            && r_succeeded(svcGetInfo(
-                &mut hrs,
-                INFO_TYPE_HEAP_REGION_SIZE,
-                CUR_PROCESS_HANDLE,
-                0,
-            ))
+            && r_succeeded(svcGetInfo(&mut hr, INFO_TYPE_HEAP_REGION_ADDRESS, CUR_PROCESS_HANDLE, 0))
+            && r_succeeded(svcGetInfo(&mut hrs, INFO_TYPE_HEAP_REGION_SIZE, CUR_PROCESS_HANDLE, 0))
             && live_base >= hr
             && live_base + total_size <= hr + hrs
         {
@@ -266,11 +232,7 @@ pub unsafe fn initheap_impl() {
         game_heap_max = 0;
         exact_split = true;
     } else {
-        let cap = if total_size >= (1024u64 << 20) {
-            256u64 << 20
-        } else {
-            128u64 << 20
-        };
+        let cap = if total_size >= (1024u64 << 20) { 256u64 << 20 } else { 128u64 << 20 };
         malloc_sz = if from_override {
             if total_size > cap + (128u64 << 20) {
                 cap
@@ -281,11 +243,7 @@ pub unsafe fn initheap_impl() {
             live_sz
         };
         live_sz = malloc_sz;
-        game_heap_max = if total_size > malloc_sz {
-            (total_size - malloc_sz) & !0x1F_FFFFu64
-        } else {
-            0
-        };
+        game_heap_max = if total_size > malloc_sz { (total_size - malloc_sz) & !0x1F_FFFFu64 } else { 0 };
         exact_split = false;
     }
 
@@ -312,11 +270,8 @@ unsafe fn ensure_host_heap_size(min_host_bytes: u64) -> bool {
     } else {
         0
     };
-    let max_host = if h.live_total > min_game {
-        (h.live_total - min_game) & !0x1F_FFFFu64
-    } else {
-        h.live_total & !0x1F_FFFFu64
-    };
+    let max_host =
+        if h.live_total > min_game { (h.live_total - min_game) & !0x1F_FFFFu64 } else { h.live_total & !0x1F_FFFFu64 };
     let target = (min_host_bytes + 0x1F_FFFFu64) & !0x1F_FFFFu64;
     if target > max_host {
         return false;
@@ -331,11 +286,7 @@ unsafe fn ensure_host_heap_size(min_host_bytes: u64) -> bool {
         }
     }
     h.live_host = target;
-    h.game_heap_max = if h.live_total > target {
-        (h.live_total - target) & !0x1F_FFFFu64
-    } else {
-        0
-    };
+    h.game_heap_max = if h.live_total > target { (h.live_total - target) & !0x1F_FFFFu64 } else { 0 };
     true
 }
 
@@ -390,9 +341,7 @@ pub unsafe extern "C" fn __libnx_initheap() {
 /// libnx exception handler ABI; `ctx` may be null or point to a valid `ThreadExceptionDump`.
 #[cfg(target_os = "none")]
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn __libnx_exception_handler(
-    ctx: *mut crate::ffi_switch::ThreadExceptionDump,
-) {
+pub unsafe extern "C" fn __libnx_exception_handler(ctx: *mut crate::ffi_switch::ThreadExceptionDump) {
     kanso_shims_force_restore_tls();
     crate::autotest::on_crash();
     if ctx.is_null() {
@@ -458,9 +407,7 @@ pub unsafe extern "C" fn diagAbortWithResult(res: u32) -> ! {
 }
 
 unsafe extern "C" fn on_exception_handler_ready() {
-    log_rust(format_args!(
-        "nn::init::Start -> notify_exception_handler_ready"
-    ));
+    log_rust(format_args!("nn::init::Start -> notify_exception_handler_ready"));
 }
 
 unsafe extern "C" fn call_initializator() {
@@ -471,11 +418,7 @@ unsafe extern "C" fn call_initializator() {
         v
     };
     let first = fns.first().copied().unwrap_or(0);
-    log_rust(format_args!(
-        "nn::init::Start -> call_initializator ({} fns, first=0x{:x})",
-        fns.len(),
-        first
-    ));
+    log_rust(format_args!("nn::init::Start -> call_initializator ({} fns, first=0x{:x})", fns.len(), first));
     let total = fns.len().max(1);
     for (i, &addr) in fns.iter().enumerate() {
         if addr == 0 {
@@ -509,10 +452,7 @@ unsafe extern "C" fn call_finalizator() {
         kanso_shims_tls_exit(guard);
         v
     };
-    log_rust(format_args!(
-        "nn::init::Start -> call_finalizator ({} fns)",
-        fns.len()
-    ));
+    log_rust(format_args!("nn::init::Start -> call_finalizator ({} fns)", fns.len()));
     for &addr in fns.iter() {
         if addr != 0 {
             let f: unsafe extern "C" fn() = core::mem::transmute(addr);
@@ -561,10 +501,7 @@ fn log_title_profile(title_id: u64, e: &kanso_titles::Explained) {
             None => ("default", "none"),
         }
     }
-    let (pin, stride) = (
-        origin(&e.pin_default_core0),
-        origin(&e.vk_unaligned_stride_fix),
-    );
+    let (pin, stride) = (origin(&e.pin_default_core0), origin(&e.vk_unaligned_stride_fix));
     let (heap, fps) = (origin(&e.shrink_heap_for_phys_mb), origin(&e.stock_fps));
     log_rust(format_args!(
         "title profile: engine={} pin_core0={} [{}/{}] stride_fix={} [{}/{}] shrink_heap_mb={} [{}/{}] stock_fps={} [{}/{}]",
@@ -640,10 +577,7 @@ unsafe fn run_main(argc: c_int, argv: *const *const c_char) -> c_int {
 
     if game_dir_s.is_empty() {
         kanso_shims_init(&cfg);
-        show_fatal_error(
-            "Missing game folder argument",
-            "Launch a game from Kanso using Direct (No Donor) mode.",
-        );
+        show_fatal_error("Missing game folder argument", "Launch a game from Kanso using Direct (No Donor) mode.");
         kanso_shims_shutdown();
         return 1;
     }
@@ -670,10 +604,7 @@ unsafe fn run_main(argc: c_int, argv: *const *const c_char) -> c_int {
     crate::autotest::write_running_result(cfg.title_id);
     if cfg.title_id != 0 {
         set_fixed_str(&mut cfg.save_dir, &format!("sdmc:/kanso/{}/save", tid_hex));
-        set_fixed_str(
-            &mut cfg.mod_romfs_dir,
-            &format!("sdmc:/kanso/{}/mods/romfs", tid_hex),
-        );
+        set_fixed_str(&mut cfg.mod_romfs_dir, &format!("sdmc:/kanso/{}/mods/romfs", tid_hex));
     } else {
         set_fixed_str(&mut cfg.save_dir, &format!("{}/save", game_dir_s));
     }
@@ -687,21 +618,13 @@ unsafe fn run_main(argc: c_int, argv: *const *const c_char) -> c_int {
         }
     }
 
-    let mod_exefs_dir = if cfg.title_id != 0 {
-        format!("sdmc:/kanso/{}/mods/exefs", tid_hex)
-    } else {
-        String::new()
-    };
-    let patch_dir = if cfg.title_id != 0 {
-        format!("sdmc:/kanso/{}/exefs_patches", tid_hex)
-    } else {
-        String::new()
-    };
+    let mod_exefs_dir = if cfg.title_id != 0 { format!("sdmc:/kanso/{}/mods/exefs", tid_hex) } else { String::new() };
+    let patch_dir = if cfg.title_id != 0 { format!("sdmc:/kanso/{}/exefs_patches", tid_hex) } else { String::new() };
 
     let is_switch2 = (cfg.title_id >> 56) == 0x04;
     const MOD_ORDER: [&str; 12] = [
-        "main", "subsdk0", "subsdk1", "subsdk2", "subsdk3", "subsdk4", "subsdk5", "subsdk6",
-        "subsdk7", "subsdk8", "subsdk9", "sdk",
+        "main", "subsdk0", "subsdk1", "subsdk2", "subsdk3", "subsdk4", "subsdk5", "subsdk6", "subsdk7", "subsdk8",
+        "subsdk9", "sdk",
     ];
 
     let mut perm_bytes = 0u64;
@@ -734,11 +657,8 @@ unsafe fn run_main(argc: c_int, argv: *const *const c_char) -> c_int {
     let nso_exact_split = HEAP.lock().nso_exact_split;
     if !is_switch2 && !nso_exact_split && envHasNextLoad() && perm_bytes > 0 {
         let need_nso_mb = ((perm_bytes + (16u64 << 20)) >> 20) + 2;
-        let self_path = to_sd_path(if a0 != "<null>" && !a0.is_empty() {
-            a0
-        } else {
-            "/switch/kanso/kanso-loader.nro"
-        });
+        let self_path =
+            to_sd_path(if a0 != "<null>" && !a0.is_empty() { a0 } else { "/switch/kanso/kanso-loader.nro" });
         let next_argv = format!(
             "\"{}\" \"{}\" menu={} nso_mb={}{}\0",
             self_path,
@@ -749,10 +669,7 @@ unsafe fn run_main(argc: c_int, argv: *const *const c_char) -> c_int {
         );
         let mut self_z = Vec::from(self_path.as_bytes());
         self_z.push(0);
-        let _ = envSetNextLoad(
-            self_z.as_ptr() as *const c_char,
-            next_argv.as_ptr() as *const c_char,
-        );
+        let _ = envSetNextLoad(self_z.as_ptr() as *const c_char, next_argv.as_ptr() as *const c_char);
         return 0;
     }
 
@@ -765,12 +682,7 @@ unsafe fn run_main(argc: c_int, argv: *const *const c_char) -> c_int {
     crate::movie_trace::register(&mut linker);
 
     let mut total_mem_bytes = 0u64;
-    let _ = svcGetInfo(
-        &mut total_mem_bytes,
-        INFO_TYPE_TOTAL_MEMORY_SIZE,
-        CUR_PROCESS_HANDLE,
-        0,
-    );
+    let _ = svcGetInfo(&mut total_mem_bytes, INFO_TYPE_TOTAL_MEMORY_SIZE, CUR_PROCESS_HANDLE, 0);
     HEAP.lock().total_mem_bytes = total_mem_bytes;
 
     splash::show(is_switch2, "Loading game modules...");
@@ -780,23 +692,11 @@ unsafe fn run_main(argc: c_int, argv: *const *const c_char) -> c_int {
 
     let (_live_base, live_host, malloc_host, _game_heap_max, live_total, live_from_override) = {
         let h = HEAP.lock();
-        (
-            h.live_base,
-            h.live_host,
-            h.malloc_host,
-            h.game_heap_max,
-            h.live_total,
-            h.live_from_override,
-        )
+        (h.live_base, h.live_host, h.malloc_host, h.game_heap_max, h.live_total, h.live_from_override)
     };
     if nso_exact_split {
         let mut mem_used = 0u64;
-        let _ = svcGetInfo(
-            &mut mem_used,
-            INFO_TYPE_USED_MEMORY_SIZE,
-            CUR_PROCESS_HANDLE,
-            0,
-        );
+        let _ = svcGetInfo(&mut mem_used, INFO_TYPE_USED_MEMORY_SIZE, CUR_PROCESS_HANDLE, 0);
         log_rust(format_args!(
             "unified split: malloc+vk={} MiB (free={} MiB) nso_arena={} MiB (need={} MiB) phys_used={}/{} MiB total={} MiB",
             malloc_host >> 20,
@@ -831,35 +731,19 @@ unsafe fn run_main(argc: c_int, argv: *const *const c_char) -> c_int {
     if is_switch2 && total_mem_bytes >= (7800u64 << 20) && told_max < (8864u64 << 20) {
         told_max = 8864u64 << 20;
     }
-    let (game_heap_max, told_max) =
-        s2_heap_region_clamp(is_switch2, live_base, live_host, game_heap_max, told_max);
+    let (game_heap_max, told_max) = s2_heap_region_clamp(is_switch2, live_base, live_host, game_heap_max, told_max);
     let uid = cached_uid();
-    let dv = core::str::from_utf8(crate::shims::fs::fixed_cstr_bytes(&cfg.display_version))
-        .unwrap_or("1.0.0");
+    let dv = core::str::from_utf8(crate::shims::fs::fixed_cstr_bytes(&cfg.display_version)).unwrap_or("1.0.0");
     let mut dv_z = Vec::from(dv.as_bytes());
     dv_z.push(0);
-    kanso_svc_init(
-        is_switch2,
-        live_base,
-        live_host,
-        game_heap_max,
-        told_max,
-        dv_z.as_ptr() as *const c_char,
-        &uid,
-    );
+    kanso_svc_init(is_switch2, live_base, live_host, game_heap_max, told_max, dv_z.as_ptr() as *const c_char, &uid);
 
     let explained = kanso_titles::explain_profile(cfg.title_id, is_switch2);
     let prof = kanso_titles::resolve_profile(cfg.title_id, is_switch2);
-    crate::svc::set_thread_core_policy(kanso_svc::ThreadCorePolicy::from_profile(
-        &prof, is_switch2,
-    ));
+    crate::svc::set_thread_core_policy(kanso_svc::ThreadCorePolicy::from_profile(&prof, is_switch2));
     log_rust(format_args!(
         "runtime mode: {} [family={} api={}] (live_host={} MiB game_heap_max={} MiB told_max={} MiB)",
-        if is_switch2 {
-            "Switch 2 native (GSV1/VI2/aud:u/SVC)"
-        } else {
-            "Switch 1 compat (recommend LayeredFS donor)"
-        },
+        if is_switch2 { "Switch 2 native (GSV1/VI2/aud:u/SVC)" } else { "Switch 1 compat (recommend LayeredFS donor)" },
         kanso_titles::family_name(prof.engine_family),
         kanso_titles::api_name(prof.graphics_api),
         live_host >> 20,
@@ -878,11 +762,7 @@ unsafe fn run_main(argc: c_int, argv: *const *const c_char) -> c_int {
         let mut rem_used = 0u64;
         let _ = svcGetInfo(&mut rem_total, 31, CUR_PROCESS_HANDLE, 0);
         let _ = svcGetInfo(&mut rem_used, 32, CUR_PROCESS_HANDLE, 0);
-        log_rust(format_args!(
-            "switch2 remote gpu mem: total={} MiB used={} MiB",
-            rem_total >> 20,
-            rem_used >> 20
-        ));
+        log_rust(format_args!("switch2 remote gpu mem: total={} MiB used={} MiB", rem_total >> 20, rem_used >> 20));
     }
 
     let rc = ldrRoInitialize();
@@ -901,14 +781,7 @@ unsafe fn run_main(argc: c_int, argv: *const *const c_char) -> c_int {
         splash::update(&msg, pct);
         if let Err(err) = load_single_nso(&mut linker, mname, cand, &patch_dir) {
             splash::close();
-            show_fatal_error(
-                if *is_mod {
-                    "Module load failed (mod override)"
-                } else {
-                    "Module load failed"
-                },
-                &err,
-            );
+            show_fatal_error(if *is_mod { "Module load failed (mod override)" } else { "Module load failed" }, &err);
             unload_all_mods();
             ldrRoExit();
             set_active_linker(None);
@@ -919,10 +792,7 @@ unsafe fn run_main(argc: c_int, argv: *const *const c_char) -> c_int {
 
     if mod_count() == 0 {
         splash::close();
-        show_fatal_error(
-            "No NSO modules loaded",
-            "Game folder is missing exefs/main.",
-        );
+        show_fatal_error("No NSO modules loaded", "Game folder is missing exefs/main.");
         ldrRoExit();
         set_active_linker(None);
         kanso_shims_shutdown();
@@ -937,8 +807,7 @@ unsafe fn run_main(argc: c_int, argv: *const *const c_char) -> c_int {
     if is_switch2 && total_mem_bytes >= (7800u64 << 20) && told_max < (8864u64 << 20) {
         told_max = 8864u64 << 20;
     }
-    let (game_heap_max, told_max) =
-        s2_heap_region_clamp(is_switch2, live_base, live_host, game_heap_max, told_max);
+    let (game_heap_max, told_max) = s2_heap_region_clamp(is_switch2, live_base, live_host, game_heap_max, told_max);
     kanso_svc_set_heap_bounds(live_host, game_heap_max, told_max);
 
     splash::update("Linking modules...", 55);
@@ -947,21 +816,11 @@ unsafe fn run_main(argc: c_int, argv: *const *const c_char) -> c_int {
         let pct = (55 + ((m_idx.saturating_sub(1) * 27) / tot)).min(82) as i32;
         let mut msg = StackBuf::<64>::new();
         if done >= 1000 {
-            let _ = write!(
-                msg,
-                "Linking {} ({}/{}) - {}k relocs",
-                mname,
-                m_idx,
-                tot,
-                done / 1000
-            );
+            let _ = write!(msg, "Linking {} ({}/{}) - {}k relocs", mname, m_idx, tot, done / 1000);
         } else {
             let _ = write!(msg, "Linking {} ({}/{})...", mname, m_idx, tot);
         }
-        splash::update(
-            core::str::from_utf8(msg.as_bytes()).unwrap_or("Linking..."),
-            pct,
-        );
+        splash::update(core::str::from_utf8(msg.as_bytes()).unwrap_or("Linking..."), pct);
     });
     {
         let sus = crate::shim_audit::suspects(&linker);
@@ -1014,10 +873,7 @@ unsafe fn run_main(argc: c_int, argv: *const *const c_char) -> c_int {
     let nn_main = linker.resolve_symbol("nnMain").0.unwrap_or(0);
     if nn_main == 0 {
         splash::close();
-        show_fatal_error(
-            "Entry point nnMain not found",
-            "Ensure exefs/main and exefs/sdk are unpacked cleanly.",
-        );
+        show_fatal_error("Entry point nnMain not found", "Ensure exefs/main and exefs/sdk are unpacked cleanly.");
         unload_all_mods();
         ldrRoExit();
         set_active_linker(None);
@@ -1025,18 +881,9 @@ unsafe fn run_main(argc: c_int, argv: *const *const c_char) -> c_int {
         return 1;
     }
 
-    let nn_init_start5 = linker
-        .resolve_symbol("_ZN2nn4init5StartEmmPFvvES2_S2_")
-        .0
-        .unwrap_or(0);
-    let nn_init_start4 = if nn_init_start5 != 0 {
-        0
-    } else {
-        linker
-            .resolve_symbol("_ZN2nn4init5StartEmmPFvvES2_")
-            .0
-            .unwrap_or(0)
-    };
+    let nn_init_start5 = linker.resolve_symbol("_ZN2nn4init5StartEmmPFvvES2_S2_").0.unwrap_or(0);
+    let nn_init_start4 =
+        if nn_init_start5 != 0 { 0 } else { linker.resolve_symbol("_ZN2nn4init5StartEmmPFvvES2_").0.unwrap_or(0) };
     let nn_init_args = if nn_init_start5 != 0 {
         5
     } else if nn_init_start4 != 0 {
@@ -1072,9 +919,7 @@ unsafe fn run_main(argc: c_int, argv: *const *const c_char) -> c_int {
     let svc_trace = crate::nso_loader::file_exists_non_dir("sdmc:/kanso/svc_trace");
     crate::svc::SVC_TRACE.store(svc_trace, core::sync::atomic::Ordering::Release);
     if svc_trace {
-        log_rust(format_args!(
-            "[trace] on: every game SVC and IPC message is logged before it runs"
-        ));
+        log_rust(format_args!("[trace] on: every game SVC and IPC message is logged before it runs"));
     }
     let no_audio = crate::nso_loader::file_exists_non_dir("sdmc:/kanso/no_audio");
     crate::svc::ipc::AUDIO_OFF.store(no_audio, core::sync::atomic::Ordering::Release);
@@ -1084,9 +929,7 @@ unsafe fn run_main(argc: c_int, argv: *const *const c_char) -> c_int {
     let gpu_sync = crate::nso_loader::file_exists_non_dir("sdmc:/kanso/gpu_sync");
     crate::ovk_vk::core::GPU_SYNC.store(gpu_sync, core::sync::atomic::Ordering::Release);
     if gpu_sync {
-        log_rust(format_args!(
-            "[gpu-sync] on: every GPU submit is awaited and logged"
-        ));
+        log_rust(format_args!("[gpu-sync] on: every GPU submit is awaited and logged"));
     }
     // Trace channels: `sdmc:/kanso/trace_channels` lists the channels to turn on (see `tracechan`).
     crate::tracechan::load_from_file(crate::tracechan::TRACE_FILE);
@@ -1107,31 +950,21 @@ unsafe fn run_main(argc: c_int, argv: *const *const c_char) -> c_int {
             "[exc] crash hook installed slot=0x{slot:x} prev=0x{:x} debug={debug}",
             crate::exc::HOOK_PREV.load(core::sync::atomic::Ordering::Relaxed)
         )),
-        None => log_rust(format_args!(
-            "[exc] crash hook: entry module not recognised"
-        )),
+        None => log_rust(format_args!("[exc] crash hook: entry module not recognised")),
     }
     crate::bootwd::start(main_thread);
     crate::autotest::start();
-    if debug
-        && crate::nso_loader::read_file_bytes("sdmc:/kanso/debug")
-            .is_some_and(|b| b.starts_with(b"selftest"))
-    {
+    if debug && crate::nso_loader::read_file_bytes("sdmc:/kanso/debug").is_some_and(|b| b.starts_with(b"selftest")) {
         // Proves the crash path end to end: this read faults, the report lands in crash.log and
         // the main thread is parked with the USB server still up.
-        log_rust(format_args!(
-            "[exc] selftest: faulting on purpose in 500 ms"
-        ));
+        log_rust(format_args!("[exc] selftest: faulting on purpose in 500 ms"));
         crate::ffi_switch::svcSleepThread(500_000_000);
         let p = core::hint::black_box(8usize) as *const u64;
         let _ = core::ptr::read_volatile(p);
     }
 
     splash::update("Starting engine...", 95);
-    log_rust(format_args!(
-        "releasing libounce services (hid/time{})...",
-        if is_switch2 { "/win" } else { "" }
-    ));
+    log_rust(format_args!("releasing libounce services (hid/time{})...", if is_switch2 { "/win" } else { "" }));
     hidExit();
     timeExit();
     if is_switch2 {
@@ -1139,13 +972,7 @@ unsafe fn run_main(argc: c_int, argv: *const *const c_char) -> c_int {
         let _ = nwindowReleaseVi2Layer(nwindowGetDefault());
     } else {
         let mut cm = 0u64;
-        if r_succeeded(svcGetInfo(
-            &mut cm,
-            INFO_TYPE_CORE_MASK,
-            CUR_PROCESS_HANDLE,
-            0,
-        )) && (cm & 1) != 0
-        {
+        if r_succeeded(svcGetInfo(&mut cm, INFO_TYPE_CORE_MASK, CUR_PROCESS_HANDLE, 0)) && (cm & 1) != 0 {
             let _ = svcSetThreadCoreMask(CUR_THREAD_HANDLE, 0, 1);
         }
     }
@@ -1154,10 +981,7 @@ unsafe fn run_main(argc: c_int, argv: *const *const c_char) -> c_int {
     let host_args = explained.host_args;
     let host_args_addr = crate::host_args::prepare(host_args.value);
     if host_args_addr == 0 && !host_args.value.is_empty() {
-        log_rust(format_args!(
-            "host args: \"{}\" not passed (a quote, or too long for the block)",
-            host_args.value
-        ));
+        log_rust(format_args!("host args: \"{}\" not passed (a quote, or too long for the block)", host_args.value));
     }
     if host_args_addr != 0 {
         let (layer, kind) = match host_args.from {
@@ -1171,11 +995,7 @@ unsafe fn run_main(argc: c_int, argv: *const *const c_char) -> c_int {
             layer,
             kind,
             host_args_addr,
-            if nn_init_args == 0 {
-                " (not read: this game has no nn::init::Start)"
-            } else {
-                ""
-            }
+            if nn_init_args == 0 { " (not read: this game has no nn::init::Start)" } else { "" }
         ));
     }
 
@@ -1188,23 +1008,12 @@ unsafe fn run_main(argc: c_int, argv: *const *const c_char) -> c_int {
             unsafe extern "C" fn(),
             unsafe extern "C" fn(),
         ) = core::mem::transmute(nn_init_start5);
-        f(
-            main_thread as usize,
-            host_args_addr,
-            on_exception_handler_ready,
-            call_initializator,
-            call_finalizator,
-        );
+        f(main_thread as usize, host_args_addr, on_exception_handler_ready, call_initializator, call_finalizator);
     } else if nn_init_start4 != 0 {
         log_rust(format_args!("calling nn::init::Start (4-arg)..."));
         let f: unsafe extern "C" fn(usize, usize, unsafe extern "C" fn(), unsafe extern "C" fn()) =
             core::mem::transmute(nn_init_start4);
-        f(
-            main_thread as usize,
-            host_args_addr,
-            on_exception_handler_ready,
-            call_initializator,
-        );
+        f(main_thread as usize, host_args_addr, on_exception_handler_ready, call_initializator);
     } else {
         if nn_startup != 0 {
             let f: unsafe extern "C" fn() = core::mem::transmute(nn_startup);

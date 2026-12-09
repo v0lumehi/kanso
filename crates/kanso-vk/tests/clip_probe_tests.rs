@@ -5,9 +5,7 @@ use kanso_vk::clip_probe::{expected_depth, judge, CLEAR_DEPTH, SIZE};
 /// The target after a draw: `drawn(depth of the triangle)` is the depth that the texel gets, `None` for a
 /// texel that the draw leaves.
 fn target(drawn: impl Fn(f32) -> Option<f32>) -> Vec<f32> {
-    (0..SIZE * SIZE)
-        .map(|i| drawn(expected_depth(i % SIZE, i / SIZE)).unwrap_or(CLEAR_DEPTH))
-        .collect()
+    (0..SIZE * SIZE).map(|i| drawn(expected_depth(i % SIZE, i / SIZE)).unwrap_or(CLEAR_DEPTH)).collect()
 }
 
 #[test]

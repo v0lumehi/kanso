@@ -63,10 +63,7 @@ pub fn draw_apps_page(
         .map(|(i, _)| i)
         .collect();
 
-    let sel_vis_pos = visible_indices
-        .iter()
-        .position(|&idx| idx == selected)
-        .unwrap_or(0);
+    let sel_vis_pos = visible_indices.iter().position(|&idx| idx == selected).unwrap_or(0);
     let active_tool_idx = visible_indices.get(sel_vis_pos).copied().unwrap_or(selected);
 
     // 1. Dark background + subtle blurred backdrop from focused app icon
@@ -104,16 +101,9 @@ pub fn draw_apps_page(
         TextAlign::Left,
     );
     let tw = fonts.measure_line(title, 38.0, -0.8, FontWeight::ExtraBold);
-    dl.rect(
-        Rect::new(inset + tw + 20.0, top_y + 15.0, 1.5, 26.0),
-        0.75,
-        color::SEPARATOR,
-    );
-    let count_lbl = if visible_indices.len() == 1 {
-        String::from("1 app")
-    } else {
-        format!("{} apps", visible_indices.len())
-    };
+    dl.rect(Rect::new(inset + tw + 20.0, top_y + 15.0, 1.5, 26.0), 0.75, color::SEPARATOR);
+    let count_lbl =
+        if visible_indices.len() == 1 { String::from("1 app") } else { format!("{} apps", visible_indices.len()) };
     dl.text_box(
         count_lbl,
         inset + tw + 40.0,
@@ -134,12 +124,7 @@ pub fn draw_apps_page(
     let pill_h = 42.0;
     let mut fx = inset;
     let mut filter_pills = [Rect::default(); 2];
-    for (i, (fkind, label)) in [
-        (AppsFilter::All, "All apps"),
-        (AppsFilter::Emulators, "Emulators"),
-    ]
-    .iter()
-    .enumerate()
+    for (i, (fkind, label)) in [(AppsFilter::All, "All apps"), (AppsFilter::Emulators, "Emulators")].iter().enumerate()
     {
         let active = filter == *fkind;
         let lw = fonts.measure_line(label, 16.0, 0.0, FontWeight::SemiBold);
@@ -148,13 +133,7 @@ pub fn draw_apps_page(
         if active {
             dl.rect(r, pill_h * 0.5, color::ACCENT);
         } else {
-            dl.stroked_rect(
-                r,
-                pill_h * 0.5,
-                Color::rgba_u8(255, 255, 255, 16),
-                color::GLASS_BORDER,
-                1.0,
-            );
+            dl.stroked_rect(r, pill_h * 0.5, Color::rgba_u8(255, 255, 255, 16), color::GLASS_BORDER, 1.0);
         }
         let ty = fonts.center_y_in(r.y, r.h, 16.0, FontWeight::SemiBold);
         dl.text_weighted(
@@ -192,8 +171,7 @@ pub fn draw_apps_page(
     let total_rows = visible_indices.len().div_ceil(cols).max(1);
     let focused_row = sel_vis_pos / cols;
     let max_scroll = ((total_rows as f32 * row_step - gap_y) - view_h).max(0.0);
-    let auto_scroll = (focused_row as f32 * row_step - (view_h - tile_s - label_h) * 0.35)
-        .clamp(0.0, max_scroll);
+    let auto_scroll = (focused_row as f32 * row_step - (view_h - tile_s - label_h) * 0.35).clamp(0.0, max_scroll);
     let target_scroll = scroll_override.unwrap_or(auto_scroll).clamp(0.0, max_scroll);
 
     let mut tile_hits = Vec::with_capacity(visible_indices.len());
@@ -210,12 +188,7 @@ pub fn draw_apps_page(
             TextAlign::Center,
         );
     } else {
-        dl.cmds.push(DrawCmd::PushClip(Rect::new(
-            0.0,
-            grid_top - 8.0,
-            w,
-            view_h + 16.0,
-        )));
+        dl.cmds.push(DrawCmd::PushClip(Rect::new(0.0, grid_top - 8.0, w, view_h + 16.0)));
 
         for (vis_idx, &tool_idx) in visible_indices.iter().enumerate() {
             let col = vis_idx % cols;
@@ -236,21 +209,9 @@ pub fn draw_apps_page(
             }
 
             if is_focused {
-                dl.stroked_rect(
-                    rect,
-                    20.0,
-                    Color::rgba_u8(0, 0, 0, 0),
-                    color::ACCENT,
-                    console::FOCUS_RING,
-                );
+                dl.stroked_rect(rect, 20.0, Color::rgba_u8(0, 0, 0, 0), color::ACCENT, console::FOCUS_RING);
             } else {
-                dl.stroked_rect(
-                    rect,
-                    20.0,
-                    Color::rgba_u8(0, 0, 0, 0),
-                    color::GLASS_BORDER,
-                    1.0,
-                );
+                dl.stroked_rect(rect, 20.0, Color::rgba_u8(0, 0, 0, 0), color::GLASS_BORDER, 1.0);
             }
 
             // Subtle corner badge for hbmenu / emulators
@@ -330,27 +291,11 @@ pub fn draw_apps_page(
         hint_y,
         inset,
         &[
-            HintItem {
-                key: "A",
-                label: "Launch",
-                primary: true,
-            },
-            HintItem {
-                key: "L/R",
-                label: "Filter",
-                primary: false,
-            },
-            HintItem {
-                key: "B",
-                label: "Games",
-                primary: false,
-            },
+            HintItem { key: "A", label: "Launch", primary: true },
+            HintItem { key: "L/R", label: "Filter", primary: false },
+            HintItem { key: "B", label: "Games", primary: false },
         ],
-        &[HintItem {
-            key: "+",
-            label: "Settings",
-            primary: false,
-        }],
+        &[HintItem { key: "+", label: "Settings", primary: false }],
     );
 
     AppsHits {

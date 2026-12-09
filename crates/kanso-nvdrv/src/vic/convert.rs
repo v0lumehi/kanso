@@ -136,8 +136,7 @@ pub(crate) fn lerp_row_u16(dst: &mut [u8], r0: &[u8], r1: &[u8], fy: u32) {
     // SAFETY: `i + 16 <= n` guarantees 16 readable/writable bytes in `r0`, `r1`, and `dst`.
     unsafe {
         use core::arch::aarch64::{
-            vcombine_u8, vdup_n_u8, vget_high_u8, vget_low_u8, vld1q_u8, vmlal_u8, vmull_u8,
-            vrshrn_n_u16, vst1q_u8,
+            vcombine_u8, vdup_n_u8, vget_high_u8, vget_low_u8, vld1q_u8, vmlal_u8, vmull_u8, vrshrn_n_u16, vst1q_u8,
         };
         let fy8 = vdup_n_u8(fy as u8);
         let inv8 = vdup_n_u8((256 - fy) as u8);
@@ -164,7 +163,11 @@ pub(crate) fn lerp_row_u16(dst: &mut [u8], r0: &[u8], r1: &[u8], fy: u32) {
 /// The colour space of the default conversion when the slot has no matrix: HD pictures (720 lines or more,
 /// or 1280 columns or more) are BT.709, the rest BT.601 (the usual rule of video players).
 pub fn pick_color_space(width: usize, height: usize) -> ColorSpace {
-    if height >= 720 || width >= 1280 { ColorSpace::Bt709 } else { ColorSpace::Bt601 }
+    if height >= 720 || width >= 1280 {
+        ColorSpace::Bt709
+    } else {
+        ColorSpace::Bt601
+    }
 }
 
 /// Draws `src` into `canvas` (`cw` x `ch` pixels, R G B A or Y U V A) inside the destination rectangle of
@@ -181,8 +184,22 @@ pub fn draw_source(
         return 0;
     };
     let fast_m = d.slot.matrix.enable.then(|| MatrixFast::from_slot(d.slot, false)).flatten();
-    if r.sr - r.sl == (r.dw - 1) << 16 && r.sb - r.st == (r.dh - 1) << 16 && (r.sl & 0xffff) == 0 && (r.st & 0xffff) == 0 {
-        return copy_1to1(canvas, cw, ch, src, d, fast_m.as_ref(), [r.dl, r.dt, r.dw, r.dh], [r.sl >> 16, r.st >> 16], r.alpha);
+    if r.sr - r.sl == (r.dw - 1) << 16
+        && r.sb - r.st == (r.dh - 1) << 16
+        && (r.sl & 0xffff) == 0
+        && (r.st & 0xffff) == 0
+    {
+        return copy_1to1(
+            canvas,
+            cw,
+            ch,
+            src,
+            d,
+            fast_m.as_ref(),
+            [r.dl, r.dt, r.dw, r.dh],
+            [r.sl >> 16, r.st >> 16],
+            r.alpha,
+        );
     }
 
     let ox0 = r.dl.max(0);
@@ -215,10 +232,13 @@ pub fn draw_source(
                 let vr1 = &p.v[cy1 * p.uv_stride..cy1 * p.uv_stride + cu_w];
                 let out_row = &mut canvas[oy as usize * cw + ox0_u..oy as usize * cw + ox0_u + n];
                 for (out, &(x0, x1, fx)) in out_row.iter_mut().zip(x_slice) {
-                    let yv = ((lerp(yr0[x0], yr0[x1], fx) * (256 - fy) + lerp(yr1[x0], yr1[x1], fx) * fy + 32768) >> 16) as u8;
+                    let yv = ((lerp(yr0[x0], yr0[x1], fx) * (256 - fy) + lerp(yr1[x0], yr1[x1], fx) * fy + 32768) >> 16)
+                        as u8;
                     let (cx0, cx1) = (x0 >> 1, x1 >> 1);
-                    let uv = ((lerp(ur0[cx0], ur0[cx1], fx) * (256 - fy) + lerp(ur1[cx0], ur1[cx1], fx) * fy + 32768) >> 16) as u8;
-                    let vv = ((lerp(vr0[cx0], vr0[cx1], fx) * (256 - fy) + lerp(vr1[cx0], vr1[cx1], fx) * fy + 32768) >> 16) as u8;
+                    let uv = ((lerp(ur0[cx0], ur0[cx1], fx) * (256 - fy) + lerp(ur1[cx0], ur1[cx1], fx) * fy + 32768)
+                        >> 16) as u8;
+                    let vv = ((lerp(vr0[cx0], vr0[cx1], fx) * (256 - fy) + lerp(vr1[cx0], vr1[cx1], fx) * fy + 32768)
+                        >> 16) as u8;
                     let rgb = shade([yv, uv, vv], d, fast_m.as_ref());
                     *out = [rgb[0], rgb[1], rgb[2], r.alpha];
                 }

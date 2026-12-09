@@ -10,12 +10,11 @@ use core::fmt::Write as _;
 use crate::elf_link::{patch_nro_svc_thunks, ElfModule, Linker};
 use crate::entry::{alloc_nso_mem, free_nso_mem, reset_nso_arena};
 use crate::ffi_switch::{
-    appletMainLoop, armDCacheFlush, armICacheInvalidate, close, closedir, consoleExit, consoleInit,
-    consoleUpdate, fstat, ldrRoLoadNro, ldrRoUnloadNro, lseek, open, opendir, padConfigureInput,
-    padUpdate, pad_get_buttons_down, pad_initialize_default, printf, r_description, r_failed,
-    r_module, read, readdir, s_isdir, CStat, PadState, ZSTD_decompress, ZSTD_isError,
-    HID_NPAD_BUTTON_B, HID_NPAD_BUTTON_PLUS, HID_NPAD_STYLE_SET_STANDARD, O_RDONLY, SEEK_END,
-    SEEK_SET,
+    appletMainLoop, armDCacheFlush, armICacheInvalidate, close, closedir, consoleExit, consoleInit, consoleUpdate,
+    fstat, ldrRoLoadNro, ldrRoUnloadNro, lseek, open, opendir, padConfigureInput, padUpdate, pad_get_buttons_down,
+    pad_initialize_default, printf, r_description, r_failed, r_module, read, readdir, s_isdir, CStat, PadState,
+    ZSTD_decompress, ZSTD_isError, HID_NPAD_BUTTON_B, HID_NPAD_BUTTON_PLUS, HID_NPAD_STYLE_SET_STANDARD, O_RDONLY,
+    SEEK_END, SEEK_SET,
 };
 use crate::nso::{nro0_size, nso_to_nro0_into, rd32};
 use crate::prof::{SpinLock, StackBuf};
@@ -38,12 +37,7 @@ unsafe impl Send for LoadedMod {}
 
 static LOADED_MODS: SpinLock<Vec<LoadedMod>> = SpinLock::new_ranked(Vec::new(), "LOADED_MODS", 35);
 
-unsafe extern "C" fn zstd_decompress(
-    dst: *mut u8,
-    dst_cap: usize,
-    src: *const u8,
-    src_len: usize,
-) -> usize {
+unsafe extern "C" fn zstd_decompress(dst: *mut u8, dst_cap: usize, src: *const u8, src_len: usize) -> usize {
     let rc = ZSTD_decompress(dst as *mut c_void, dst_cap, src as *const c_void, src_len);
     if ZSTD_isError(rc) != 0 {
         0
@@ -188,12 +182,7 @@ pub(crate) unsafe fn peek_nso_header(path: &str) -> Option<NsoPeek> {
         }
     }
     let bss_sz = align_page_u64(rd32(&hdr, 0x3C) as u64);
-    Some(NsoPeek {
-        file_sz: fsz as u64,
-        flat_len,
-        bss_sz,
-        segs,
-    })
+    Some(NsoPeek { file_sz: fsz as u64, flat_len, bss_sz, segs })
 }
 
 pub(crate) unsafe fn show_fatal_error(title: &str, detail: &str) {
@@ -278,19 +267,15 @@ pub(crate) unsafe fn load_single_nso(
     nso_path: &str,
     patch_dir: &str,
 ) -> Result<(), String> {
-    let nso_raw =
-        read_file_bytes(nso_path).ok_or_else(|| format!("Failed reading {}", nso_path))?;
+    let nso_raw = read_file_bytes(nso_path).ok_or_else(|| format!("Failed reading {}", nso_path))?;
     let build_id = kanso_core::nso_patch::read_nso_build_id(&nso_raw).unwrap_or([0u8; 32]);
     let patch_vecs = collect_patches_for_nso(patch_dir, &build_id);
     let patch_count = patch_vecs.len();
     let patch_refs: Vec<&[u8]> = patch_vecs.iter().map(|v| v.as_slice()).collect();
 
     // The image is written straight into the NSO arena: no whole copy of the module on the heap.
-    let nso = if patch_refs.is_empty() {
-        nso_raw
-    } else {
-        kanso_core::nso_patch::patch_nso_bytes(nso_raw, &patch_refs)?
-    };
+    let nso =
+        if patch_refs.is_empty() { nso_raw } else { kanso_core::nso_patch::patch_nso_bytes(nso_raw, &patch_refs)? };
     drop(patch_refs);
     drop(patch_vecs);
     let nro_len = nro0_size(&nso)?;
@@ -302,11 +287,7 @@ pub(crate) unsafe fn load_single_nso(
     let nro = nso_to_nro0_into(&nso, Some(zstd_decompress), nro_slice)?;
     drop(nso);
 
-    let bss_alloc = if nro.bss_size > 0 {
-        nro.bss_size
-    } else {
-        0x1000
-    };
+    let bss_alloc = if nro.bss_size > 0 { nro.bss_size } else { 0x1000 };
     let bss_buf = alloc_nso_mem(bss_alloc);
     if bss_buf.is_null() {
         free_nso_mem(nro_buf, nro_len);
@@ -324,12 +305,7 @@ pub(crate) unsafe fn load_single_nso(
     let ro_start = nro.ro_start;
     let data_start = nro.data_start;
 
-    let svc_rep = patch_nro_svc_thunks(
-        nro_slice,
-        text_size_raw,
-        ro_start,
-        kanso_svc_entry as *const () as usize,
-    );
+    let svc_rep = patch_nro_svc_thunks(nro_slice, text_size_raw, ro_start, kanso_svc_entry as *const () as usize);
     let inline_rep = linker.patch_nro_inline_shims(
         mod_name,
         nro_slice,
@@ -341,13 +317,7 @@ pub(crate) unsafe fn load_single_nso(
     armDCacheFlush(nro_buf as *mut c_void, nro_len);
 
     let mut nro_base = 0u64;
-    let rc = ldrRoLoadNro(
-        &mut nro_base,
-        nro_buf as u64,
-        nro_len as u64,
-        bss_buf as u64,
-        bss_size as u64,
-    );
+    let rc = ldrRoLoadNro(&mut nro_base, nro_buf as u64, nro_len as u64, bss_buf as u64, bss_size as u64);
     if r_failed(rc) {
         free_nso_mem(nro_buf, nro_len);
         free_nso_mem(bss_buf, bss_alloc);
@@ -379,21 +349,10 @@ pub(crate) unsafe fn load_single_nso(
 
     let mut mname_z = Vec::from(mod_name.as_bytes());
     mname_z.push(0);
-    kanso_svc_register_module(
-        mname_z.as_ptr() as *const c_char,
-        game_base as u64,
-        map_span,
-    );
+    kanso_svc_register_module(mname_z.as_ptr() as *const c_char, game_base as u64, map_span);
 
-    let loaded = LoadedMod {
-        name: String::from(mod_name),
-        nro_base,
-        nro_buf,
-        bss_buf,
-        nro_len,
-        bss_len: bss_alloc,
-        map_span,
-    };
+    let loaded =
+        LoadedMod { name: String::from(mod_name), nro_base, nro_buf, bss_buf, nro_len, bss_len: bss_alloc, map_span };
     LOADED_MODS.lock().push(loaded);
 
     crate::bootwd::dense::note_game_code(nro_base as u64, nro_len as u64);

@@ -11,16 +11,14 @@ use kanso_vk::pass::{clamp_swapchain_create, Extent2D, SurfaceCaps, SwapchainCla
 use kanso_vk::upscale::pass_select_upscaler;
 
 use crate::ffi_switch::{
-    arm_get_system_tick, arm_get_system_tick_freq, close, fsync, open, rename, svcSleepThread,
-    unlink, write, O_CREAT, O_TRUNC, O_WRONLY,
+    arm_get_system_tick, arm_get_system_tick_freq, close, fsync, open, rename, svcSleepThread, unlink, write, O_CREAT,
+    O_TRUNC, O_WRONLY,
 };
 use crate::nso_loader::read_file_bytes;
 use crate::ovk_nvn::OVK_VK;
 use crate::ovk_types::OVK_MAX_SW_IMAGES;
 use crate::ovk_vk::core::{cmd_barrier_image, DEVICE_LOST};
-use crate::ovk_vk::init::{
-    log_vi2_state, maybe_save_pipeline_cache, maybe_save_pipeline_cache_locked,
-};
+use crate::ovk_vk::init::{log_vi2_state, maybe_save_pipeline_cache, maybe_save_pipeline_cache_locked};
 use crate::ovk_vk::mem::find_mem_type;
 use crate::ovk_vk::pass_cmds::pick_swap_format_locked;
 use crate::ovk_vk::toast::{hud_update, render_overlays_before_present, toast_push};
@@ -30,40 +28,34 @@ use crate::prof::{SpinLock, BOOT_DONE, PROF_IN_VK, PROF_VK_PRES_TICKS};
 use crate::shims::core::{kanso_shims_tls_enter, kanso_shims_tls_exit, log_rust, log_rust_locked};
 use crate::svc::kanso_call_on_big_stack;
 use crate::vk_ffi::{
-    vkAcquireNextImageKHR, vkAllocateCommandBuffers, vkAllocateMemory, vkBeginCommandBuffer,
-    vkBindImageMemory, vkCmdBlitImage, vkCreateCommandPool, vkCreateComputePipelines,
-    vkCreateFence, vkCreateGraphicsPipelines, vkCreateImage, vkCreateImageView,
-    vkCreatePipelineCache, vkCreateSemaphore, vkCreateSwapchainKHR, vkDestroyCommandPool,
-    vkDestroyFence, vkDestroyImage, vkDestroyImageView, vkDestroyPipelineCache, vkDestroySemaphore,
-    vkDestroySwapchainKHR, vkDeviceWaitIdle, vkEndCommandBuffer, vkFreeMemory, vkGetDeviceQueue,
+    vkAcquireNextImageKHR, vkAllocateCommandBuffers, vkAllocateMemory, vkBeginCommandBuffer, vkBindImageMemory,
+    vkCmdBlitImage, vkCreateCommandPool, vkCreateComputePipelines, vkCreateFence, vkCreateGraphicsPipelines,
+    vkCreateImage, vkCreateImageView, vkCreatePipelineCache, vkCreateSemaphore, vkCreateSwapchainKHR,
+    vkDestroyCommandPool, vkDestroyFence, vkDestroyImage, vkDestroyImageView, vkDestroyPipelineCache,
+    vkDestroySemaphore, vkDestroySwapchainKHR, vkDeviceWaitIdle, vkEndCommandBuffer, vkFreeMemory, vkGetDeviceQueue,
     vkGetFenceStatus, vkGetImageMemoryRequirements, vkGetPhysicalDeviceMemoryProperties,
-    vkGetPhysicalDeviceSurfaceCapabilitiesKHR, vkGetSwapchainImagesKHR, vkQueuePresentKHR,
-    vkQueueSubmit, vkResetCommandBuffer, vkResetFences, vkWaitForFences, VkAllocationCallbacks,
-    VkBool32, VkCommandBuffer, VkCommandBufferAllocateInfo, VkCommandBufferBeginInfo,
-    VkCommandPool, VkCommandPoolCreateInfo, VkComponentMapping, VkComputePipelineCreateInfo,
-    VkDevice, VkDeviceMemory, VkExtent2D, VkExtent3D, VkFence, VkFenceCreateInfo, VkFormat,
-    VkGraphicsPipelineCreateInfo, VkImage, VkImageBlit, VkImageCreateInfo,
-    VkImageSubresourceLayers, VkImageSubresourceRange, VkImageUsageFlags, VkImageView,
-    VkImageViewCreateInfo, VkMemoryAllocateInfo, VkMemoryRequirements, VkOffset3D,
-    VkPhysicalDevice, VkPipeline, VkPipelineCache, VkPipelineCacheCreateInfo, VkPresentInfoKHR,
-    VkQueue, VkResult, VkSemaphore, VkSemaphoreCreateInfo, VkSubmitInfo, VkSurfaceCapabilitiesKHR,
+    vkGetPhysicalDeviceSurfaceCapabilitiesKHR, vkGetSwapchainImagesKHR, vkQueuePresentKHR, vkQueueSubmit,
+    vkResetCommandBuffer, vkResetFences, vkWaitForFences, VkAllocationCallbacks, VkBool32, VkCommandBuffer,
+    VkCommandBufferAllocateInfo, VkCommandBufferBeginInfo, VkCommandPool, VkCommandPoolCreateInfo, VkComponentMapping,
+    VkComputePipelineCreateInfo, VkDevice, VkDeviceMemory, VkExtent2D, VkExtent3D, VkFence, VkFenceCreateInfo,
+    VkFormat, VkGraphicsPipelineCreateInfo, VkImage, VkImageBlit, VkImageCreateInfo, VkImageSubresourceLayers,
+    VkImageSubresourceRange, VkImageUsageFlags, VkImageView, VkImageViewCreateInfo, VkMemoryAllocateInfo,
+    VkMemoryRequirements, VkOffset3D, VkPhysicalDevice, VkPipeline, VkPipelineCache, VkPipelineCacheCreateInfo,
+    VkPresentInfoKHR, VkQueue, VkResult, VkSemaphore, VkSemaphoreCreateInfo, VkSubmitInfo, VkSurfaceCapabilitiesKHR,
     VkSwapchainCreateInfoKHR, VkSwapchainKHR, VK_COMMAND_BUFFER_LEVEL_PRIMARY,
-    VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT, VK_ERROR_DEVICE_LOST,
-    VK_ERROR_INITIALIZATION_FAILED, VK_FENCE_CREATE_SIGNALED_BIT, VK_FILTER_LINEAR,
-    VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
+    VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT, VK_ERROR_DEVICE_LOST, VK_ERROR_INITIALIZATION_FAILED,
+    VK_FENCE_CREATE_SIGNALED_BIT, VK_FILTER_LINEAR, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
     VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-    VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_TILING_OPTIMAL,
-    VK_IMAGE_TYPE_2D, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT, VK_IMAGE_USAGE_SAMPLED_BIT,
-    VK_IMAGE_USAGE_TRANSFER_DST_BIT, VK_IMAGE_USAGE_TRANSFER_SRC_BIT, VK_IMAGE_VIEW_TYPE_2D,
-    VK_INCOMPLETE, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, VK_NOT_READY, VK_NULL_HANDLE,
-    VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
-    VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PRESENT_MODE_FIFO_KHR, VK_SAMPLE_COUNT_1_BIT,
-    VK_SHARING_MODE_EXCLUSIVE, VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO,
-    VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO,
-    VK_STRUCTURE_TYPE_FENCE_CREATE_INFO, VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
-    VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO, VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
-    VK_STRUCTURE_TYPE_PRESENT_INFO_KHR, VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO,
-    VK_STRUCTURE_TYPE_SUBMIT_INFO, VK_SUCCESS, VK_TIMEOUT, VK_TRUE,
+    VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_TILING_OPTIMAL, VK_IMAGE_TYPE_2D,
+    VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT, VK_IMAGE_USAGE_SAMPLED_BIT, VK_IMAGE_USAGE_TRANSFER_DST_BIT,
+    VK_IMAGE_USAGE_TRANSFER_SRC_BIT, VK_IMAGE_VIEW_TYPE_2D, VK_INCOMPLETE, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,
+    VK_NOT_READY, VK_NULL_HANDLE, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+    VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PRESENT_MODE_FIFO_KHR, VK_SAMPLE_COUNT_1_BIT, VK_SHARING_MODE_EXCLUSIVE,
+    VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO, VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
+    VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO, VK_STRUCTURE_TYPE_FENCE_CREATE_INFO,
+    VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
+    VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, VK_STRUCTURE_TYPE_PRESENT_INFO_KHR,
+    VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO, VK_STRUCTURE_TYPE_SUBMIT_INFO, VK_SUCCESS, VK_TIMEOUT, VK_TRUE,
 };
 
 struct PassPresState {
@@ -159,9 +151,7 @@ pub(crate) unsafe fn on_device_created_locked(
 
     let tid_s: alloc::string::String = {
         let vk = OVK_VK.lock();
-        alloc::string::String::from(
-            core::str::from_utf8(&vk.tid_hex[..vk.tid_hex_len]).unwrap_or("0"),
-        )
+        alloc::string::String::from(core::str::from_utf8(&vk.tid_hex[..vk.tid_hex_len]).unwrap_or("0"))
     };
     let path = format!("sdmc:/kanso/{}/vk_pipeline.cache", tid_s);
     let init_data = read_file_bytes(&path).filter(|b| b.len() >= 32 && b.len() <= (128 << 20));
@@ -171,10 +161,7 @@ pub(crate) unsafe fn on_device_created_locked(
         pNext: null(),
         flags: 0,
         initialDataSize: loaded_sz,
-        pInitialData: init_data
-            .as_ref()
-            .map(|b| b.as_ptr() as *const c_void)
-            .unwrap_or(null()),
+        pInitialData: init_data.as_ref().map(|b| b.as_ptr() as *const c_void).unwrap_or(null()),
     };
     let mut pcache = VK_NULL_HANDLE;
     let mut final_loaded = loaded_sz;
@@ -208,10 +195,7 @@ pub(crate) unsafe fn on_device_created_locked(
         pp.pcache_loaded_bytes = final_loaded;
     }
     trace_init_locked();
-    log_rust_locked(format_args!(
-        "[vk-pass] pcache={}B fp16={} coop={}",
-        final_loaded, fp16_ok as u8, coop_ok as u8
-    ));
+    log_rust_locked(format_args!("[vk-pass] pcache={}B fp16={} coop={}", final_loaded, fp16_ok as u8, coop_ok as u8));
 }
 
 unsafe fn destroy_pass_swap_resources_locked(dev: VkDevice) {
@@ -278,9 +262,7 @@ pub(crate) unsafe fn on_device_destroy_locked(dev: VkDevice) {
     PP.lock().swap = VK_NULL_HANDLE;
     PP.lock().queue = null_mut();
     OVK_VK.lock().dev = null_mut();
-    let _ = (
-        open, write, close, fsync, unlink, rename, fnv1a64, O_WRONLY, O_CREAT, O_TRUNC,
-    );
+    let _ = (open, write, close, fsync, unlink, rename, fnv1a64, O_WRONLY, O_CREAT, O_TRUNC);
 }
 
 #[repr(C)]
@@ -297,23 +279,9 @@ struct PassPipeCallCtx {
 unsafe extern "C" fn pass_pipe_create_trampoline(arg: *mut c_void) {
     let c = &mut *(arg as *mut PassPipeCallCtx);
     c.r = if c.is_compute {
-        vkCreateComputePipelines(
-            c.d,
-            c.use_pc,
-            c.n,
-            c.ci as *const VkComputePipelineCreateInfo,
-            null(),
-            c.p,
-        )
+        vkCreateComputePipelines(c.d, c.use_pc, c.n, c.ci as *const VkComputePipelineCreateInfo, null(), c.p)
     } else {
-        vkCreateGraphicsPipelines(
-            c.d,
-            c.use_pc,
-            c.n,
-            c.ci as *const VkGraphicsPipelineCreateInfo,
-            null(),
-            c.p,
-        )
+        vkCreateGraphicsPipelines(c.d, c.use_pc, c.n, c.ci as *const VkGraphicsPipelineCreateInfo, null(), c.p)
     };
 }
 
@@ -326,26 +294,11 @@ unsafe fn pass_create_pipelines_common(
     is_compute: bool,
 ) -> VkResult {
     let fallback_pc = PP.lock().pcache;
-    let use_pc = if pc != VK_NULL_HANDLE {
-        pc
-    } else {
-        fallback_pc
-    };
-    let mut ctx = PassPipeCallCtx {
-        d,
-        use_pc,
-        n,
-        ci,
-        p,
-        is_compute,
-        r: VK_SUCCESS,
-    };
+    let use_pc = if pc != VK_NULL_HANDLE { pc } else { fallback_pc };
+    let mut ctx = PassPipeCallCtx { d, use_pc, n, ci, p, is_compute, r: VK_SUCCESS };
     PROF_IN_VK.store(5, Ordering::Relaxed);
     let g = kanso_shims_tls_enter();
-    kanso_call_on_big_stack(
-        pass_pipe_create_trampoline,
-        &mut ctx as *mut _ as *mut c_void,
-    );
+    kanso_call_on_big_stack(pass_pipe_create_trampoline, &mut ctx as *mut _ as *mut c_void);
     PROF_IN_VK.store(0, Ordering::Relaxed);
     if ctx.r == VK_SUCCESS {
         let tot = PASS_PIPES_CREATED.fetch_add(n, Ordering::Relaxed) + n;
@@ -353,8 +306,7 @@ unsafe fn pass_create_pipelines_common(
             PASS_OWN_PIPES.fetch_add(n, Ordering::Relaxed);
         }
         if !is_compute && !ci.is_null() && !p.is_null() {
-            let cis =
-                core::slice::from_raw_parts(ci as *const VkGraphicsPipelineCreateInfo, n as usize);
+            let cis = core::slice::from_raw_parts(ci as *const VkGraphicsPipelineCreateInfo, n as usize);
             let pipes = core::slice::from_raw_parts(p, n as usize);
             for (c, &ph) in cis.iter().zip(pipes.iter()) {
                 trace_create_gfx_pipe(c, ph);
@@ -412,11 +364,7 @@ unsafe fn create_virtual_images_locked(
             flags: 0,
             imageType: VK_IMAGE_TYPE_2D,
             format: fmt,
-            extent: VkExtent3D {
-                width: ext.width,
-                height: ext.height,
-                depth: 1,
-            },
+            extent: VkExtent3D { width: ext.width, height: ext.height, depth: 1 },
             mipLevels: 1,
             arrayLayers: 1,
             samples: VK_SAMPLE_COUNT_1_BIT,
@@ -500,23 +448,13 @@ pub(crate) unsafe extern "C" fn pass_create_swapchain(
     let mut real_ext = ci_ref.imageExtent;
     if !phys.is_null() {
         let mut caps = VkSurfaceCapabilitiesKHR::default();
-        if vkGetPhysicalDeviceSurfaceCapabilitiesKHR(phys, ci_ref.surface, &mut caps) == VK_SUCCESS
-        {
+        if vkGetPhysicalDeviceSurfaceCapabilitiesKHR(phys, ci_ref.surface, &mut caps) == VK_SUCCESS {
             let sc = SurfaceCaps {
                 min_image_count: caps.minImageCount,
                 max_image_count: caps.maxImageCount,
-                current_extent: Extent2D {
-                    width: caps.currentExtent.width,
-                    height: caps.currentExtent.height,
-                },
-                min_image_extent: Extent2D {
-                    width: caps.minImageExtent.width,
-                    height: caps.minImageExtent.height,
-                },
-                max_image_extent: Extent2D {
-                    width: caps.maxImageExtent.width,
-                    height: caps.maxImageExtent.height,
-                },
+                current_extent: Extent2D { width: caps.currentExtent.width, height: caps.currentExtent.height },
+                min_image_extent: Extent2D { width: caps.minImageExtent.width, height: caps.minImageExtent.height },
+                max_image_extent: Extent2D { width: caps.maxImageExtent.width, height: caps.maxImageExtent.height },
                 supported_transforms: caps.supportedTransforms,
                 current_transform: caps.currentTransform,
                 supported_composite_alpha: caps.supportedCompositeAlpha,
@@ -524,19 +462,13 @@ pub(crate) unsafe extern "C" fn pass_create_swapchain(
             let clamped = clamp_swapchain_create(
                 &sc,
                 &SwapchainClampInput {
-                    req_extent: Extent2D {
-                        width: ci_ref.imageExtent.width,
-                        height: ci_ref.imageExtent.height,
-                    },
+                    req_extent: Extent2D { width: ci_ref.imageExtent.width, height: ci_ref.imageExtent.height },
                     req_min_images: ci_ref.minImageCount,
                     req_composite_alpha: ci_ref.compositeAlpha,
                     req_pre_transform: ci_ref.preTransform,
                 },
             );
-            real_ext = VkExtent2D {
-                width: clamped.extent.width,
-                height: clamped.extent.height,
-            };
+            real_ext = VkExtent2D { width: clamped.extent.width, height: clamped.extent.height };
             lci.minImageCount = clamped.min_images;
             lci.compositeAlpha = clamped.composite_alpha;
             lci.preTransform = clamped.pre_transform;
@@ -548,10 +480,7 @@ pub(crate) unsafe extern "C" fn pass_create_swapchain(
     lci.presentMode = VK_PRESENT_MODE_FIFO_KHR;
 
     let rc = vkCreateSwapchainKHR(dev, &lci, null(), out);
-    crate::ovk_vk::pass_cmds::surface_step(
-        true,
-        format_args!("[vk-pass] swapchain: driver rc={}", rc),
-    );
+    crate::ovk_vk::pass_cmds::surface_step(true, format_args!("[vk-pass] swapchain: driver rc={}", rc));
     if rc == VK_SUCCESS {
         let sc = *out;
         let mut imgs = [VK_NULL_HANDLE; OVK_MAX_SW_IMAGES];
@@ -574,11 +503,7 @@ pub(crate) unsafe extern "C" fn pass_create_swapchain(
             flags: crate::vk_ffi::VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT,
             queueFamilyIndex: qf,
         };
-        let smci = VkSemaphoreCreateInfo {
-            sType: VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO,
-            pNext: null(),
-            flags: 0,
-        };
+        let smci = VkSemaphoreCreateInfo { sType: VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO, pNext: null(), flags: 0 };
         let fci = VkFenceCreateInfo {
             sType: VK_STRUCTURE_TYPE_FENCE_CREATE_INFO,
             pNext: null(),
@@ -623,28 +548,20 @@ pub(crate) unsafe extern "C" fn pass_create_swapchain(
             pp.fences = fences;
             pp.sync_ready = sync_ok;
         }
-        let need_upscale = ci_ref.imageExtent.width != real_ext.width
-            || ci_ref.imageExtent.height != real_ext.height;
+        let need_upscale = ci_ref.imageExtent.width != real_ext.width || ci_ref.imageExtent.height != real_ext.height;
         let want_virt = sync_ok
             && ci_ref.imageExtent.width > 0
             && ci_ref.imageExtent.height > 0
             && (need_upscale
                 || lci.imageFormat != ci_ref.imageFormat
                 || (ci_ref.minImageCount > 0 && ci_ref.minImageCount != n_imgs));
-        let virt_n = if ci_ref.minImageCount > 0 && ci_ref.minImageCount <= OVK_MAX_SW_IMAGES as u32
-        {
+        let virt_n = if ci_ref.minImageCount > 0 && ci_ref.minImageCount <= OVK_MAX_SW_IMAGES as u32 {
             ci_ref.minImageCount
         } else {
             n_imgs
         };
         if want_virt
-            && create_virtual_images_locked(
-                dev,
-                ci_ref.imageExtent,
-                ci_ref.imageFormat,
-                ci_ref.imageUsage,
-                virt_n,
-            )
+            && create_virtual_images_locked(dev, ci_ref.imageExtent, ci_ref.imageFormat, ci_ref.imageUsage, virt_n)
         {
             let (cfg, fp16) = {
                 let vk = OVK_VK.lock();
@@ -707,11 +624,7 @@ pub(crate) unsafe extern "C" fn pass_get_swapchain_images(
 ) -> VkResult {
     let (is_virt, vcnt, vimgs) = {
         let pp = PP.lock();
-        (
-            pp.virtual_mode && sc == pp.swap && pp.virt_count > 0,
-            pp.virt_count,
-            pp.virt_imgs,
-        )
+        (pp.virtual_mode && sc == pp.swap && pp.virt_count > 0, pp.virt_count, pp.virt_imgs)
     };
     if is_virt {
         if cnt.is_null() {
@@ -725,11 +638,7 @@ pub(crate) unsafe extern "C" fn pass_get_swapchain_images(
         for (i, &img) in vimgs.iter().take(copy_n as usize).enumerate() {
             *imgs.add(i) = img;
         }
-        let r = if *cnt < vcnt {
-            VK_INCOMPLETE
-        } else {
-            VK_SUCCESS
-        };
+        let r = if *cnt < vcnt { VK_INCOMPLETE } else { VK_SUCCESS };
         *cnt = copy_n;
         return r;
     }
@@ -800,15 +709,7 @@ unsafe fn wait_pass_fence_unlocked(dev: VkDevice, fence: VkFence) -> bool {
     unsafe fn live_sleep(ns: i64) {
         svcSleepThread(ns)
     }
-    wait_pass_fence_with_ops(
-        dev,
-        fence,
-        60_000,
-        live_wait,
-        live_idle,
-        live_status,
-        live_sleep,
-    )
+    wait_pass_fence_with_ops(dev, fence, 60_000, live_wait, live_idle, live_status, live_sleep)
 }
 
 pub(crate) unsafe extern "C" fn pass_acquire_next_image(
@@ -845,11 +746,7 @@ pub(crate) unsafe extern "C" fn pass_acquire_next_image(
         if let Some(pf) = fence_opt {
             if !wait_pass_fence_unlocked(dev, pf) {
                 PROF_IN_VK.store(0, Ordering::Relaxed);
-                return if DEVICE_LOST.load(Ordering::Acquire) {
-                    VK_ERROR_DEVICE_LOST
-                } else {
-                    VK_TIMEOUT
-                };
+                return if DEVICE_LOST.load(Ordering::Acquire) { VK_ERROR_DEVICE_LOST } else { VK_TIMEOUT };
             }
         }
         *idx = v;
@@ -888,10 +785,7 @@ pub(crate) unsafe extern "C" fn pass_acquire_next_image(
             return rc;
         }
         if timeout != u64::MAX && freq > 0 {
-            let el_ns = (arm_get_system_tick()
-                .saturating_sub(start)
-                .saturating_mul(1_000_000_000))
-                / freq;
+            let el_ns = (arm_get_system_tick().saturating_sub(start).saturating_mul(1_000_000_000)) / freq;
             if el_ns >= timeout {
                 PROF_IN_VK.store(0, Ordering::Relaxed);
                 return VK_TIMEOUT;
@@ -902,29 +796,17 @@ pub(crate) unsafe extern "C" fn pass_acquire_next_image(
     VK_TIMEOUT
 }
 
-pub(crate) unsafe extern "C" fn pass_queue_present(
-    q: VkQueue,
-    pi: *const VkPresentInfoKHR,
-) -> VkResult {
+pub(crate) unsafe extern "C" fn pass_queue_present(q: VkQueue, pi: *const VkPresentInfoKHR) -> VkResult {
     let cnt = PASS_PRES_COUNT.fetch_add(1, Ordering::Relaxed) + 1;
     if cnt == 1 {
         BOOT_DONE.store(true, Ordering::Release);
         log_rust(format_args!("[vk-pass] present #1 enter"));
         let (loaded, is_virt, gw, gh) = {
             let pp = PP.lock();
-            (
-                pp.pcache_loaded_bytes,
-                pp.virtual_mode,
-                pp.game_w,
-                pp.game_h,
-            )
+            (pp.pcache_loaded_bytes, pp.virtual_mode, pp.game_w, pp.game_h)
         };
         if loaded > 0 {
-            toast_push(
-                &format!("Pipeline cache loaded ({} KB)", (loaded + 512) / 1024),
-                1,
-                180,
-            );
+            toast_push(&format!("Pipeline cache loaded ({} KB)", (loaded + 512) / 1024), 1, 180);
         }
         if is_virt {
             let (sw_w, sw_h) = {
@@ -942,32 +824,9 @@ pub(crate) unsafe extern "C" fn pass_queue_present(
 
     let (dev, sw_w, sw_h, sw_cnt, sw_imgs, show_perf, show_log) = {
         let vk = OVK_VK.lock();
-        (
-            vk.dev,
-            vk.sw_w,
-            vk.sw_h,
-            vk.sw_img_cnt,
-            vk.sw_imgs,
-            vk.settings.show_perf_hud,
-            vk.settings.show_debug_log,
-        )
+        (vk.dev, vk.sw_w, vk.sw_h, vk.sw_img_cnt, vk.sw_imgs, vk.settings.show_perf_hud, vk.settings.show_debug_log)
     };
-    let (
-        sync_ready,
-        pswap,
-        is_virt,
-        gw,
-        gh,
-        vcnt,
-        vimgs,
-        vviews,
-        up_mode,
-        slot,
-        pcmd,
-        pfence,
-        sacq,
-        sdone,
-    ) = {
+    let (sync_ready, pswap, is_virt, gw, gh, vcnt, vimgs, vviews, up_mode, slot, pcmd, pfence, sacq, sdone) = {
         let mut pp = PP.lock();
         let sl = (pp.sub_slot as usize) % OVK_FIF;
         pp.sub_slot = pp.sub_slot.wrapping_add(1);
@@ -1004,8 +863,7 @@ pub(crate) unsafe extern "C" fn pass_queue_present(
             if is_virt {
                 for tries in 0..20_000u32 {
                     let g = kanso_shims_tls_enter();
-                    let arc =
-                        vkAcquireNextImageKHR(dev, pswap, 0, sacq, VK_NULL_HANDLE, &mut real_idx);
+                    let arc = vkAcquireNextImageKHR(dev, pswap, 0, sacq, VK_NULL_HANDLE, &mut real_idx);
                     kanso_shims_tls_exit(g);
                     if arc == VK_SUCCESS {
                         acq_ok = true;
@@ -1034,13 +892,7 @@ pub(crate) unsafe extern "C" fn pass_queue_present(
                 let real_img = sw_imgs[real_idx as usize];
                 let mut cur_lay = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
                 let game_fmt = PP.lock().game_fmt;
-                let cap = crate::ovk_vk::pass_capture::begin_locked(
-                    cnt,
-                    is_virt && virt_idx < vcnt,
-                    gw,
-                    gh,
-                    game_fmt,
-                );
+                let cap = crate::ovk_vk::pass_capture::begin_locked(cnt, is_virt && virt_idx < vcnt, gw, gh, game_fmt);
                 if is_virt && virt_idx < vcnt {
                     let virt_img = vimgs[virt_idx as usize];
                     if let Some(c) = &cap {
@@ -1114,11 +966,7 @@ pub(crate) unsafe extern "C" fn pass_queue_present(
                             },
                             srcOffsets: [
                                 VkOffset3D { x: 0, y: 0, z: 0 },
-                                VkOffset3D {
-                                    x: gw as i32,
-                                    y: gh as i32,
-                                    z: 1,
-                                },
+                                VkOffset3D { x: gw as i32, y: gh as i32, z: 1 },
                             ],
                             dstSubresource: VkImageSubresourceLayers {
                                 aspectMask: VK_IMAGE_ASPECT_COLOR_BIT,
@@ -1128,11 +976,7 @@ pub(crate) unsafe extern "C" fn pass_queue_present(
                             },
                             dstOffsets: [
                                 VkOffset3D { x: 0, y: 0, z: 0 },
-                                VkOffset3D {
-                                    x: sw_w as i32,
-                                    y: sw_h as i32,
-                                    z: 1,
-                                },
+                                VkOffset3D { x: sw_w as i32, y: sw_h as i32, z: 1 },
                             ],
                         };
                         vkCmdBlitImage(
@@ -1166,15 +1010,7 @@ pub(crate) unsafe extern "C" fn pass_queue_present(
                         );
                     }
                 }
-                render_overlays_before_present(
-                    pcmd,
-                    real_img,
-                    sw_w,
-                    sw_h,
-                    &mut cur_lay,
-                    show_perf,
-                    show_log,
-                );
+                render_overlays_before_present(pcmd, real_img, sw_w, sw_h, &mut cur_lay, show_perf, show_log);
                 cmd_barrier_image(
                     pcmd,
                     real_img,
@@ -1196,8 +1032,7 @@ pub(crate) unsafe extern "C" fn pass_queue_present(
                 }
                 if is_virt {
                     waits[wc] = sacq;
-                    stages[wc] = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT
-                        | VK_PIPELINE_STAGE_TRANSFER_BIT;
+                    stages[wc] = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT;
                     wc += 1;
                 }
                 let si = VkSubmitInfo {
@@ -1265,11 +1100,7 @@ pub(crate) unsafe extern "C" fn pass_queue_present(
                 pp.wf += 1;
                 if now.saturating_sub(pp.hud_h0) >= freq / 2 {
                     let hsec = (now - pp.hud_h0) as f64 / (freq as f64);
-                    let hfps = if hsec > 0.0 {
-                        (pp.hf as f64) / hsec
-                    } else {
-                        0.0
-                    };
+                    let hfps = if hsec > 0.0 { (pp.hf as f64) / hsec } else { 0.0 };
                     let dt = if hfps > 0.0 { 1000.0 / hfps } else { 0.0 };
                     hud_vals = Some((hfps, dt));
                     pp.hud_h0 = now;
@@ -1301,13 +1132,7 @@ mod tests {
         static MOCK_IDLE_CALLS: Cell<u32> = const { Cell::new(0) };
     }
 
-    unsafe fn mock_wait(
-        _: VkDevice,
-        _: u32,
-        _: *const VkFence,
-        _: VkBool32,
-        timeout: u64,
-    ) -> VkResult {
+    unsafe fn mock_wait(_: VkDevice, _: u32, _: *const VkFence, _: VkBool32, timeout: u64) -> VkResult {
         MOCK_WAIT_CALLS.with(|c| c.set(c.get() + 1));
         if timeout == 0 {
             MOCK_POLL_RC.with(|c| c.get())
@@ -1336,9 +1161,7 @@ mod tests {
 
     #[test]
     fn pass_queue_present_frame1_and_first_acquire_obey_lock_rank() {
-        let _vk_guard = crate::ovk_nvn::TEST_OVK_VK_MUTEX
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+        let _vk_guard = crate::ovk_nvn::TEST_OVK_VK_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
         unsafe {
             {
                 let mut pp = PP.lock();
@@ -1362,14 +1185,7 @@ mod tests {
 
             FIRST_ACQ_LOGGED.store(false, Ordering::Relaxed);
             let mut acq_idx = u32::MAX;
-            let rc_acq = pass_acquire_next_image(
-                null_mut(),
-                0x1234,
-                0,
-                VK_NULL_HANDLE,
-                VK_NULL_HANDLE,
-                &mut acq_idx,
-            );
+            let rc_acq = pass_acquire_next_image(null_mut(), 0x1234, 0, VK_NULL_HANDLE, VK_NULL_HANDLE, &mut acq_idx);
             assert_eq!(rc_acq, VK_SUCCESS);
             assert_eq!(acq_idx, 0);
 
@@ -1381,61 +1197,27 @@ mod tests {
 
     #[test]
     fn wait_pass_fence_timeout_uses_blocking_wait_and_blocks_reset_on_not_ready_or_device_lost() {
-        let _vk_guard = crate::ovk_nvn::TEST_OVK_VK_MUTEX
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+        let _vk_guard = crate::ovk_nvn::TEST_OVK_VK_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
         unsafe {
             // 1. Poll cap hit with VK_TIMEOUT -> blocking vkWaitForFences succeeds.
             reset_fence_mocks(VK_TIMEOUT, VK_SUCCESS, VK_SUCCESS, VK_NOT_READY);
-            assert!(wait_pass_fence_with_ops(
-                null_mut(),
-                1,
-                3,
-                mock_wait,
-                mock_idle,
-                mock_status,
-                mock_sleep
-            ));
+            assert!(wait_pass_fence_with_ops(null_mut(), 1, 3, mock_wait, mock_idle, mock_status, mock_sleep));
             assert_eq!(MOCK_WAIT_CALLS.with(|c| c.get()), 4);
             assert_eq!(MOCK_IDLE_CALLS.with(|c| c.get()), 0);
 
             // 2. Blocking wait times out -> vkDeviceWaitIdle + vkGetFenceStatus recovers VK_SUCCESS.
             reset_fence_mocks(VK_TIMEOUT, VK_TIMEOUT, VK_SUCCESS, VK_SUCCESS);
-            assert!(wait_pass_fence_with_ops(
-                null_mut(),
-                1,
-                3,
-                mock_wait,
-                mock_idle,
-                mock_status,
-                mock_sleep
-            ));
+            assert!(wait_pass_fence_with_ops(null_mut(), 1, 3, mock_wait, mock_idle, mock_status, mock_sleep));
             assert_eq!(MOCK_IDLE_CALLS.with(|c| c.get()), 1);
 
             // 3. Still VK_NOT_READY after idle -> returns false so caller NEVER calls vkResetFences/vkResetCommandBuffer.
             reset_fence_mocks(VK_TIMEOUT, VK_TIMEOUT, VK_SUCCESS, VK_NOT_READY);
-            assert!(!wait_pass_fence_with_ops(
-                null_mut(),
-                1,
-                3,
-                mock_wait,
-                mock_idle,
-                mock_status,
-                mock_sleep
-            ));
+            assert!(!wait_pass_fence_with_ops(null_mut(), 1, 3, mock_wait, mock_idle, mock_status, mock_sleep));
             assert!(!DEVICE_LOST.load(Ordering::Acquire));
 
             // 4. VK_ERROR_DEVICE_LOST sets DEVICE_LOST and returns false.
             reset_fence_mocks(VK_TIMEOUT, VK_ERROR_DEVICE_LOST, VK_SUCCESS, VK_SUCCESS);
-            assert!(!wait_pass_fence_with_ops(
-                null_mut(),
-                1,
-                3,
-                mock_wait,
-                mock_idle,
-                mock_status,
-                mock_sleep
-            ));
+            assert!(!wait_pass_fence_with_ops(null_mut(), 1, 3, mock_wait, mock_idle, mock_status, mock_sleep));
             assert!(DEVICE_LOST.load(Ordering::Acquire));
             DEVICE_LOST.store(false, Ordering::Release);
         }

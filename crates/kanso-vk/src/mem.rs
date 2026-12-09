@@ -26,15 +26,7 @@ pub struct MemSlab<H> {
 
 impl<H> Default for MemSlab<H> {
     fn default() -> Self {
-        Self {
-            in_use: false,
-            dedicated: false,
-            mem_type: 0,
-            mem: None,
-            cap: 0,
-            alloc_count: 0,
-            spans: Vec::new(),
-        }
+        Self { in_use: false, dedicated: false, mem_type: 0, mem: None, cap: 0, alloc_count: 0, spans: Vec::new() }
     }
 }
 
@@ -47,19 +39,8 @@ pub struct MemReq {
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum SlabAllocPlan<H> {
-    Suballocated {
-        mem: H,
-        off: u64,
-        slab_idx: u16,
-        size: u64,
-    },
-    NeedNewSlab {
-        slab_idx: u16,
-        mem_type: u32,
-        size: u64,
-        cap: u64,
-        dedicated: bool,
-    },
+    Suballocated { mem: H, off: u64, slab_idx: u16, size: u64 },
+    NeedNewSlab { slab_idx: u16, mem_type: u32, size: u64, cap: u64, dedicated: bool },
     OutOfSlabs,
 }
 
@@ -97,13 +78,7 @@ fn carve_span<H>(slab: &mut MemSlab<H>, idx: usize, aligned: u64, size: u64) -> 
             return false;
         }
         slab.spans[idx] = FreeSpan { off: start, size: lead };
-        slab.spans.insert(
-            idx + 1,
-            FreeSpan {
-                off: alloc_end,
-                size: trail,
-            },
-        );
+        slab.spans.insert(idx + 1, FreeSpan { off: alloc_end, size: trail });
     } else if lead > 0 {
         slab.spans[idx].size = lead;
     } else if trail > 0 {
@@ -134,11 +109,7 @@ impl<H: Copy + Eq> SlabAllocator<H> {
         for _ in 0..MAX_MEM_SLABS {
             slabs.push(MemSlab::default());
         }
-        Self {
-            slabs,
-            slab_count: 0,
-            slab_bytes: 0,
-        }
+        Self { slabs, slab_count: 0, slab_bytes: 0 }
     }
 
     pub fn stats(&self) -> (u32, u64) {
@@ -171,17 +142,9 @@ impl<H: Copy + Eq> SlabAllocator<H> {
                     let Some(alloc_end) = aligned.checked_add(size) else {
                         continue;
                     };
-                    if aligned >= span.off
-                        && alloc_end <= end
-                        && carve_span(slab, pi, aligned, size)
-                    {
+                    if aligned >= span.off && alloc_end <= end && carve_span(slab, pi, aligned, size) {
                         slab.alloc_count = slab.alloc_count.saturating_add(1);
-                        return SlabAllocPlan::Suballocated {
-                            mem,
-                            off: aligned,
-                            slab_idx: si as u16,
-                            size,
-                        };
+                        return SlabAllocPlan::Suballocated { mem, off: aligned, slab_idx: si as u16, size };
                     }
                 }
             }
@@ -193,13 +156,7 @@ impl<H: Copy + Eq> SlabAllocator<H> {
 
         let dedicated = size > MEM_SLAB_SIZE;
         let cap = if dedicated { size } else { MEM_SLAB_SIZE };
-        SlabAllocPlan::NeedNewSlab {
-            slab_idx: free_idx as u16,
-            mem_type: req.mem_type,
-            size,
-            cap,
-            dedicated,
-        }
+        SlabAllocPlan::NeedNewSlab { slab_idx: free_idx as u16, mem_type: req.mem_type, size, cap, dedicated }
     }
 
     /// Commits a newly allocated backend slab into slot `slab_idx` (with offset `0` assigned to caller).
@@ -227,10 +184,7 @@ impl<H: Copy + Eq> SlabAllocator<H> {
         slab.alloc_count = 1;
         slab.spans.clear();
         if cap > size {
-            slab.spans.push(FreeSpan {
-                off: size,
-                size: cap - size,
-            });
+            slab.spans.push(FreeSpan { off: size, size: cap - size });
         }
         self.slab_count = self.slab_count.saturating_add(1);
         self.slab_bytes = self.slab_bytes.saturating_add(cap);
@@ -264,12 +218,7 @@ impl<H: Copy + Eq> SlabAllocator<H> {
             while ins < spans.len() && spans[ins].off < off {
                 ins += 1;
             }
-            if ins > 0
-                && spans[ins - 1]
-                    .off
-                    .checked_add(spans[ins - 1].size)
-                    .is_none_or(|prev_end| prev_end > off)
-            {
+            if ins > 0 && spans[ins - 1].off.checked_add(spans[ins - 1].size).is_none_or(|prev_end| prev_end > off) {
                 return None;
             }
             if ins < spans.len() && end > spans[ins].off {
@@ -297,22 +246,12 @@ impl<H: Copy + Eq> SlabAllocator<H> {
         }
 
         let slab = &mut self.slabs[idx];
-        if ins > 0
-            && slab.spans[ins - 1]
-                .off
-                .checked_add(slab.spans[ins - 1].size)
-                == Some(off)
-        {
+        if ins > 0 && slab.spans[ins - 1].off.checked_add(slab.spans[ins - 1].size) == Some(off) {
             slab.spans[ins - 1].size = slab.spans[ins - 1].size.saturating_add(size);
             if ins < slab.spans.len()
-                && slab.spans[ins - 1]
-                    .off
-                    .checked_add(slab.spans[ins - 1].size)
-                    == Some(slab.spans[ins].off)
+                && slab.spans[ins - 1].off.checked_add(slab.spans[ins - 1].size) == Some(slab.spans[ins].off)
             {
-                slab.spans[ins - 1].size = slab.spans[ins - 1]
-                    .size
-                    .saturating_add(slab.spans[ins].size);
+                slab.spans[ins - 1].size = slab.spans[ins - 1].size.saturating_add(slab.spans[ins].size);
                 slab.spans.remove(ins);
             }
             return None;
@@ -347,11 +286,7 @@ impl<H: Copy + Eq> SlabAllocator<H> {
         let mem = slab.mem.take();
         *slab = MemSlab::default();
         self.slab_count = self.slabs.iter().filter(|s| s.in_use).count() as u32;
-        self.slab_bytes = self
-            .slabs
-            .iter()
-            .filter(|s| s.in_use)
-            .fold(0u64, |acc, s| acc.saturating_add(s.cap));
+        self.slab_bytes = self.slabs.iter().filter(|s| s.in_use).fold(0u64, |acc, s| acc.saturating_add(s.cap));
         mem
     }
 }

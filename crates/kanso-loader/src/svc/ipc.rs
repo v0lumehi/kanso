@@ -5,9 +5,9 @@ use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use kanso_svc::hipc::{read_u32_le, write_u32_le};
 use kanso_svc::{
-    decode_service_name_8, encode_domain_answer_into, find_magic, first_answer_handle,
-    is_stood_handle, parse_hipc_cmif_raw, short_result, FixedSessionTable, APPLET_ROOT_OBJ,
-    PRESEL_RES_UNAVAIL, SFCO_MAGIC, TLS_MSG_SIZE,
+    decode_service_name_8, encode_domain_answer_into, find_magic, first_answer_handle, is_stood_handle,
+    parse_hipc_cmif_raw, short_result, FixedSessionTable, APPLET_ROOT_OBJ, PRESEL_RES_UNAVAIL, SFCO_MAGIC,
+    TLS_MSG_SIZE,
 };
 
 use crate::ffi_switch::{appletGetServiceSession_Proxy, svcSendSyncRequest};
@@ -15,8 +15,7 @@ use crate::prof::SpinLock;
 use crate::shims::core::{kanso_shims_log, kanso_shims_open_audu_manager};
 
 use super::stood::{
-    handle_preselected_before, presel_alloc_storage_if_valid, stood_answer,
-    stood_handle_refused_sm, stood_reset,
+    handle_preselected_before, presel_alloc_storage_if_valid, stood_answer, stood_handle_refused_sm, stood_reset,
 };
 use super::{SVC_DISPLAY_VER, SVC_IS_SWITCH2, SVC_VERBOSE};
 
@@ -64,10 +63,8 @@ impl AppletProxyState {
     }
 }
 
-static SESSIONS: SpinLock<FixedSessionTable> =
-    SpinLock::new_ranked(FixedSessionTable::new(), "SVC_SESSIONS", 38);
-static APPLET: SpinLock<AppletProxyState> =
-    SpinLock::new_ranked(AppletProxyState::new(), "SVC_APPLET", 38);
+static SESSIONS: SpinLock<FixedSessionTable> = SpinLock::new_ranked(FixedSessionTable::new(), "SVC_SESSIONS", 38);
+static APPLET: SpinLock<AppletProxyState> = SpinLock::new_ranked(AppletProxyState::new(), "SVC_APPLET", 38);
 
 static SM_LOGS: AtomicU32 = AtomicU32::new(0);
 static AUD_LOOP_LOGS: AtomicU32 = AtomicU32::new(0);
@@ -161,12 +158,7 @@ unsafe fn applet_bind_host(sdk_handle: u32) {
     );
 }
 
-unsafe fn handle_applet_before(
-    m: &mut [u8; TLS_MSG_SIZE],
-    target_h: &mut u32,
-    msg_type: u32,
-    cmd: u32,
-) -> bool {
+unsafe fn handle_applet_before(m: &mut [u8; TLS_MSG_SIZE], target_h: &mut u32, msg_type: u32, cmd: u32) -> bool {
     *target_h = APPLET.lock().host;
     if msg_type == 5 || msg_type == 7 {
         if cmd != 0 {
@@ -197,80 +189,33 @@ unsafe fn handle_applet_before(
     }
 
     // Read display version before acquiring APPLET so two SpinLocks are never held simultaneously.
-    let display_ver = if cmd == 23 {
-        *SVC_DISPLAY_VER.lock()
-    } else {
-        [0u8; 16]
-    };
+    let display_ver = if cmd == 23 { *SVC_DISPLAY_VER.lock() } else { [0u8; 16] };
 
     enum Action {
         Forward,
-        Answer {
-            res: u32,
-            raw: [u8; 16],
-            raw_len: usize,
-            obj: Option<u32>,
-            log_focus: bool,
-        },
+        Answer { res: u32, raw: [u8; 16], raw_len: usize, obj: Option<u32>, log_focus: bool },
     }
 
     let w0 = read_u32_le(m, 0).unwrap_or(0);
-    let pop_param_kind = if d_off + 36 <= TLS_MSG_SIZE {
-        read_u32_le(m, d_off + 32).unwrap_or(0)
-    } else {
-        0
-    };
+    let pop_param_kind = if d_off + 36 <= TLS_MSG_SIZE { read_u32_le(m, d_off + 32).unwrap_or(0) } else { 0 };
 
     let action = {
         let mut a = APPLET.lock();
         *target_h = a.host;
         if kind == 2 && (object == APPLET_ROOT_OBJ || object == a.proxy) {
-            Action::Answer {
-                res: 0,
-                raw: [0; 16],
-                raw_len: 0,
-                obj: None,
-                log_focus: false,
-            }
+            Action::Answer { res: 0, raw: [0; 16], raw_len: 0, obj: None, log_focus: false }
         } else {
             if kind == 2 && a.funcs != 0 && object == a.funcs {
                 a.funcs = 0;
             }
-            a.asked = if kind == 1 && (cmd == 0 || cmd == 20) {
-                object
-            } else {
-                0
-            };
+            a.asked = if kind == 1 && (cmd == 0 || cmd == 20) { object } else { 0 };
             a.asked_cmd = cmd;
-            a.receive_inflight =
-                u32::from(kind == 1 && a.state != 0 && object == a.state && cmd == 1);
+            a.receive_inflight = u32::from(kind == 1 && a.state != 0 && object == a.state && cmd == 1);
 
-            if kind == 1
-                && a.funcs != 0
-                && object == a.funcs
-                && cmd == 22
-                && (msg_type == 4 || msg_type == 6)
-            {
-                Action::Answer {
-                    res: 0,
-                    raw: [0; 16],
-                    raw_len: 0,
-                    obj: None,
-                    log_focus: false,
-                }
-            } else if kind == 1
-                && a.funcs != 0
-                && object == a.funcs
-                && cmd == 23
-                && display_ver[0] != 0
-            {
-                Action::Answer {
-                    res: 0,
-                    raw: display_ver,
-                    raw_len: 16,
-                    obj: None,
-                    log_focus: false,
-                }
+            if kind == 1 && a.funcs != 0 && object == a.funcs && cmd == 22 && (msg_type == 4 || msg_type == 6) {
+                Action::Answer { res: 0, raw: [0; 16], raw_len: 0, obj: None, log_focus: false }
+            } else if kind == 1 && a.funcs != 0 && object == a.funcs && cmd == 23 && display_ver[0] != 0 {
+                Action::Answer { res: 0, raw: display_ver, raw_len: 16, obj: None, log_focus: false }
             } else if kind == 1
                 && a.funcs != 0
                 && object == a.funcs
@@ -278,13 +223,7 @@ unsafe fn handle_applet_before(
                 && (msg_type == 4 || msg_type == 6)
                 && ((w0 >> 24) & 15) != 0
             {
-                Action::Answer {
-                    res: 0,
-                    raw: [0; 16],
-                    raw_len: 4,
-                    obj: None,
-                    log_focus: false,
-                }
+                Action::Answer { res: 0, raw: [0; 16], raw_len: 4, obj: None, log_focus: false }
             } else {
                 if kind == 1
                     && a.funcs != 0
@@ -301,29 +240,11 @@ unsafe fn handle_applet_before(
                     a.receive_inflight = 0;
                     let mut raw = [0u8; 16];
                     raw[0] = 15;
-                    Action::Answer {
-                        res: 0,
-                        raw,
-                        raw_len: 4,
-                        obj: None,
-                        log_focus: true,
-                    }
+                    Action::Answer { res: 0, raw, raw_len: 4, obj: None, log_focus: true }
                 } else if kind == 1 && object == APPLET_ROOT_OBJ && (cmd == 0 || cmd == 10) {
-                    Action::Answer {
-                        res: 0,
-                        raw: [0; 16],
-                        raw_len: 0,
-                        obj: Some(a.proxy),
-                        log_focus: false,
-                    }
+                    Action::Answer { res: 0, raw: [0; 16], raw_len: 0, obj: Some(a.proxy), log_focus: false }
                 } else if kind == 1 && object == APPLET_ROOT_OBJ {
-                    Action::Answer {
-                        res: 0x3E880,
-                        raw: [0; 16],
-                        raw_len: 0,
-                        obj: None,
-                        log_focus: false,
-                    }
+                    Action::Answer { res: 0x3E880, raw: [0; 16], raw_len: 0, obj: None, log_focus: false }
                 } else {
                     Action::Forward
                 }
@@ -333,25 +254,10 @@ unsafe fn handle_applet_before(
 
     match action {
         Action::Forward => false,
-        Action::Answer {
-            res,
-            raw,
-            raw_len,
-            obj,
-            log_focus,
-        } => {
+        Action::Answer { res, raw, raw_len, obj, log_focus } => {
             let _ = encode_domain_answer_into(m, res, &raw[..raw_len], obj);
             if log_focus {
-                kanso_shims_log(
-                    c"[svc] injected AppletMessage_FocusStateChanged (15)".as_ptr(),
-                    0,
-                    0,
-                    0,
-                    0,
-                    0,
-                    0,
-                    0,
-                );
+                kanso_shims_log(c"[svc] injected AppletMessage_FocusStateChanged (15)".as_ptr(), 0, 0, 0, 0, 0, 0, 0);
             }
             true
         }
@@ -374,16 +280,7 @@ unsafe fn handle_applet_after(m: &mut [u8; TLS_MSG_SIZE], got_handle: u32) {
         }
     };
     if sfco_exit_req {
-        kanso_shims_log(
-            c"[svc] system ExitRequest (4) received via appletOE".as_ptr(),
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
-        );
+        kanso_shims_log(c"[svc] system ExitRequest (4) received via appletOE".as_ptr(), 0, 0, 0, 0, 0, 0, 0);
     }
 
     let parsed = parse_hipc_cmif_raw(m);
@@ -410,12 +307,7 @@ unsafe fn handle_applet_after(m: &mut [u8; TLS_MSG_SIZE], got_handle: u32) {
             if let Some(id) = obj_word {
                 a.funcs = id;
             }
-        } else if a.state != 0
-            && a.asked == a.state
-            && a.asked_cmd == 0
-            && got_handle != 0
-            && a.event == 0
-        {
+        } else if a.state != 0 && a.asked == a.state && a.asked_cmd == 0 && got_handle != 0 && a.event == 0 {
             a.event = got_handle;
         } else if a.asked_cmd == 0x10001 && result == PRESEL_RES_UNAVAIL {
             alloc_presel = true;
@@ -429,8 +321,7 @@ unsafe fn handle_applet_after(m: &mut [u8; TLS_MSG_SIZE], got_handle: u32) {
         if let Some(sid) = presel_alloc_storage_if_valid() {
             let _ = encode_domain_answer_into(m, 0, &[], Some(sid));
             kanso_shims_log(
-                c"[svc] PopLaunchParameter(PreselectedUser) -> synthesized UID storage 0x%x"
-                    .as_ptr(),
+                c"[svc] PopLaunchParameter(PreselectedUser) -> synthesized UID storage 0x%x".as_ptr(),
                 u64::from(sid),
                 0,
                 0,
@@ -498,10 +389,7 @@ pub(crate) unsafe fn handle_sync_request(r: *mut u64, verbose_on: bool) -> c_int
         text_buf = dec;
     }
     if super::SVC_TRACE.load(Ordering::Relaxed) {
-        let tl = text_buf
-            .iter()
-            .position(|&b| b == 0)
-            .unwrap_or(text_buf.len());
+        let tl = text_buf.iter().position(|&b| b == 0).unwrap_or(text_buf.len());
         let arg = |i: usize| sfci_off.and_then(|q| read_u32_le(m, q + 16 + 4 * i)).unwrap_or(0);
         crate::shims::core::log_rust(format_args!(
             "[trace] ipc> {} h=0x{:x} cmd={} type={} {} w=[{:08x} {:08x} {:08x} {:08x}] in=[{:08x} {:08x} {:08x} {:08x}]",
@@ -561,11 +449,7 @@ pub(crate) unsafe fn handle_sync_request(r: *mut u64, verbose_on: bool) -> c_int
     }
 
     let rc = svcSendSyncRequest(h);
-    let a_off = if sfci_off.is_some() {
-        find_magic(m, *b"SFCO")
-    } else {
-        None
-    };
+    let a_off = if sfci_off.is_some() { find_magic(m, *b"SFCO") } else { None };
     let result = match a_off {
         Some(o) => read_u32_le(m, o + 8).unwrap_or(0),
         None if sfci_off.is_none() && msg_type >= 16 => short_result(m),
@@ -656,15 +540,7 @@ pub(crate) unsafe fn handle_sync_request(r: *mut u64, verbose_on: bool) -> c_int
             m.fill(0);
             write_u32_le(m, 8, 1 << 5);
             write_u32_le(m, 12, mgr_h);
-            write_u32_le(
-                m,
-                4,
-                if sfci_off.is_some() {
-                    0x8000_0000 | 8
-                } else {
-                    0x8000_0000 | 1
-                },
-            );
+            write_u32_le(m, 4, if sfci_off.is_some() { 0x8000_0000 | 8 } else { 0x8000_0000 | 1 });
             if sfci_off.is_some() {
                 write_u32_le(m, 16, SFCO_MAGIC);
             }

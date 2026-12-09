@@ -32,11 +32,7 @@ impl FakeFs {
             .borrow()
             .iter()
             .filter(|(k, _)| k.starts_with(&prefix) && k.len() > prefix.len() && !k[prefix.len()..].contains('/'))
-            .map(|(k, v)| DirEntry {
-                name: k[prefix.len()..].to_string(),
-                is_dir: v.is_none(),
-                size: v.unwrap_or(0),
-            })
+            .map(|(k, v)| DirEntry { name: k[prefix.len()..].to_string(), is_dir: v.is_none(), size: v.unwrap_or(0) })
             .collect()
     }
 }
@@ -360,8 +356,12 @@ fn stop_ends_the_job_early() {
 fn default_trait_methods_use_the_basic_calls() {
     struct Basic;
     impl PlatformFs for Basic {
-        fn exists(&self, _p: &str) -> bool { false }
-        fn is_dir(&self, _p: &str) -> bool { false }
+        fn exists(&self, _p: &str) -> bool {
+            false
+        }
+        fn is_dir(&self, _p: &str) -> bool {
+            false
+        }
         fn read_dir(&self, p: &str) -> Vec<DirEntry> {
             if p == "/full" {
                 alloc::vec![DirEntry { name: String::from("x"), is_dir: false, size: 0 }]
@@ -369,12 +369,24 @@ fn default_trait_methods_use_the_basic_calls() {
                 Vec::new()
             }
         }
-        fn read_file(&self, _p: &str) -> Option<Vec<u8>> { None }
-        fn write_file(&self, _p: &str, _d: &[u8]) -> bool { false }
-        fn create_dir_all(&self, _p: &str) -> bool { false }
-        fn remove_file(&self, p: &str) -> bool { p == "/ok" }
-        fn remove_dir_all(&self, p: &str) -> bool { p == "/empty" }
-        fn rename(&self, _f: &str, _t: &str) -> bool { false }
+        fn read_file(&self, _p: &str) -> Option<Vec<u8>> {
+            None
+        }
+        fn write_file(&self, _p: &str, _d: &[u8]) -> bool {
+            false
+        }
+        fn create_dir_all(&self, _p: &str) -> bool {
+            false
+        }
+        fn remove_file(&self, p: &str) -> bool {
+            p == "/ok"
+        }
+        fn remove_dir_all(&self, p: &str) -> bool {
+            p == "/empty"
+        }
+        fn rename(&self, _f: &str, _t: &str) -> bool {
+            false
+        }
     }
     let fs = Basic;
     assert!(fs.delete_file("/ok").is_ok());
@@ -615,10 +627,7 @@ fn pick_mode_starts_in_the_given_folder_and_y_picks_the_folder_the_user_is_in() 
     focus(&mut b, "Junk");
     b.handle_action(InputAction::Activate, &fs);
     // Y picks; nothing is deleted and no dialog opens.
-    assert_eq!(
-        b.handle_action(InputAction::Options, &fs),
-        FilesOutcome::Picked(String::from("/games/switch1/Junk"))
-    );
+    assert_eq!(b.handle_action(InputAction::Options, &fs), FilesOutcome::Picked(String::from("/games/switch1/Junk")));
     assert!(b.dialog.is_none());
     assert!(fs.has("/games/switch1/Junk/exefs/main"));
 

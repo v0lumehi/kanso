@@ -5,8 +5,7 @@ use core::ffi::c_int;
 use kanso_mtp::FsError;
 
 use crate::ffi::{
-    CTm, EACCES, EEXIST, EFBIG, EINVAL, EISDIR, ENAMETOOLONG, ENOENT, ENOSPC, ENOTDIR, ENOTEMPTY,
-    EPERM, EROFS,
+    CTm, EACCES, EEXIST, EFBIG, EINVAL, EISDIR, ENAMETOOLONG, ENOENT, ENOSPC, ENOTDIR, ENOTEMPTY, EPERM, EROFS,
 };
 
 pub fn errno_to_fs_error(err: c_int) -> FsError {
@@ -46,10 +45,9 @@ mod imp {
     use kanso_mtp::{DirEntry, MtpFs, OpenFlags, StatInfo, StatVfsInfo};
 
     use crate::ffi::{
-        arm_get_system_tick, arm_ticks_to_ms, close, closedir, errno, fstat, fsync, ftruncate,
-        gmtime_r, localtime_r, lseek, lstat, mkdir, open, opendir, read, readdir, rename, rmdir,
-        stat, statvfs, unlink, write, CStat, CStatVfs, DT_DIR, DT_REG, O_CREAT, O_EXCL, O_RDONLY,
-        O_WRONLY, SEEK_SET, S_IFDIR, S_IFMT, S_IFREG,
+        arm_get_system_tick, arm_ticks_to_ms, close, closedir, errno, fstat, fsync, ftruncate, gmtime_r, localtime_r,
+        lseek, lstat, mkdir, open, opendir, read, readdir, rename, rmdir, stat, statvfs, unlink, write, CStat,
+        CStatVfs, DT_DIR, DT_REG, O_CREAT, O_EXCL, O_RDONLY, O_WRONLY, SEEK_SET, S_IFDIR, S_IFMT, S_IFREG,
     };
     use crate::paths::{to_cstr, to_sd_path};
 
@@ -109,11 +107,7 @@ mod imp {
             if unsafe { statvfs(sd.as_ptr() as *const c_char, &mut sv) } != 0 {
                 return Err(errno_to_fs_error(unsafe { errno() }));
             }
-            let frsize = if sv.f_frsize != 0 {
-                sv.f_frsize
-            } else {
-                sv.f_bsize
-            };
+            let frsize = if sv.f_frsize != 0 { sv.f_frsize } else { sv.f_bsize };
             Ok(StatVfsInfo {
                 total_bytes: sv.f_blocks.saturating_mul(frsize),
                 free_bytes: sv.f_bavail.saturating_mul(frsize),
@@ -151,8 +145,7 @@ mod imp {
                     if ent.is_null() {
                         break;
                     }
-                    let Ok(name) = CStr::from_ptr((*ent).d_name.as_ptr() as *const c_char).to_str()
-                    else {
+                    let Ok(name) = CStr::from_ptr((*ent).d_name.as_ptr() as *const c_char).to_str() else {
                         continue;
                     };
                     if name == "." || name == ".." {
@@ -163,11 +156,7 @@ mod imp {
                         DT_REG => (false, true),
                         _ => (false, false),
                     };
-                    out.push(DirEntry {
-                        name: String::from(name),
-                        is_dir,
-                        is_file,
-                    });
+                    out.push(DirEntry { name: String::from(name), is_dir, is_file });
                 }
                 let _ = closedir(d);
             }

@@ -12,8 +12,7 @@ pub const PAGE_SIZE: usize = 0x1000;
 const NSO_HEADER_SIZE: usize = 0x100;
 
 /// Callback for decompressing a transcoded Zstd frame into `dst` (returns decompressed bytes, or 0 on error).
-pub type ZstdDecompressFn =
-    unsafe extern "C" fn(dst: *mut u8, dst_cap: usize, src: *const u8, src_len: usize) -> usize;
+pub type ZstdDecompressFn = unsafe extern "C" fn(dst: *mut u8, dst_cap: usize, src: *const u8, src_len: usize) -> usize;
 
 /// Converted NRO0 executable ready to map via `ldrRoLoadNro`.
 #[derive(Clone, Debug)]
@@ -35,16 +34,7 @@ pub(crate) fn rd32(b: &[u8], off: usize) -> u32 {
 
 #[inline]
 pub(crate) fn rd64(b: &[u8], off: usize) -> u64 {
-    u64::from_le_bytes([
-        b[off],
-        b[off + 1],
-        b[off + 2],
-        b[off + 3],
-        b[off + 4],
-        b[off + 5],
-        b[off + 6],
-        b[off + 7],
-    ])
+    u64::from_le_bytes([b[off], b[off + 1], b[off + 2], b[off + 3], b[off + 4], b[off + 5], b[off + 6], b[off + 7]])
 }
 
 #[inline]
@@ -216,45 +206,20 @@ fn read_segments(nso: &[u8]) -> Result<[Segment; 3], String> {
         return Err(String::from("Invalid NSO0 header"));
     }
     let flags = rd32(nso, 0x0C);
-    let mut segs = [Segment {
-        file_off: 0,
-        mem_off: 0,
-        decomp_sz: 0,
-        packed_sz: 0,
-        compressed: false,
-        len: 0,
-    }; 3];
+    let mut segs = [Segment { file_off: 0, mem_off: 0, decomp_sz: 0, packed_sz: 0, compressed: false, len: 0 }; 3];
     for (i, seg) in segs.iter_mut().enumerate() {
         let hdr = 0x10 + i * 0x10;
         let file_off = rd32(nso, hdr) as usize;
         let mem_off = rd32(nso, hdr + 4) as usize;
         let decomp_sz = rd32(nso, hdr + 8) as usize;
         let compressed = (flags & (1u32 << i)) != 0;
-        let packed_sz = if compressed {
-            rd32(nso, 0x60 + i * 4) as usize
-        } else {
-            decomp_sz
-        };
-        if file_off > nso.len()
-            || packed_sz > nso.len() - file_off
-            || (packed_sz > 0 && file_off < NSO_HEADER_SIZE)
-        {
+        let packed_sz = if compressed { rd32(nso, 0x60 + i * 4) as usize } else { decomp_sz };
+        if file_off > nso.len() || packed_sz > nso.len() - file_off || (packed_sz > 0 && file_off < NSO_HEADER_SIZE) {
             return Err(format!("NSO segment {i} out of bounds"));
         }
         // A compressed segment with no size given keeps its packed bytes, as an uncompressed one does.
-        let len = if compressed && decomp_sz > 0 {
-            decomp_sz
-        } else {
-            packed_sz
-        };
-        *seg = Segment {
-            file_off,
-            mem_off,
-            decomp_sz,
-            packed_sz,
-            compressed,
-            len,
-        };
+        let len = if compressed && decomp_sz > 0 { decomp_sz } else { packed_sz };
+        *seg = Segment { file_off, mem_off, decomp_sz, packed_sz, compressed, len };
     }
     Ok(segs)
 }
@@ -290,19 +255,12 @@ pub fn nro0_size(nso: &[u8]) -> Result<usize, String> {
 /// Each segment is decompressed straight into its place in `out`: a large game module needs no
 /// second whole copy on the heap (Mario Kart World's main is 55 MiB; the loader's heap is 256 MiB
 /// in blocks of 32 MiB, and the copies did not fit).
-pub fn nso_to_nro0_into(
-    nso: &[u8],
-    zstd_fn: Option<ZstdDecompressFn>,
-    out: &mut [u8],
-) -> Result<Nro0Layout, String> {
+pub fn nso_to_nro0_into(nso: &[u8], zstd_fn: Option<ZstdDecompressFn>, out: &mut [u8]) -> Result<Nro0Layout, String> {
     let segs = read_segments(nso)?;
     let (ro_start, mut data_start, text_size_raw, flat_len) = flat_offsets(&segs);
     let total_size = PAGE_SIZE + flat_len;
     if out.len() != total_size {
-        return Err(format!(
-            "NRO0 buffer is {} bytes, the image needs {total_size}",
-            out.len()
-        ));
+        return Err(format!("NRO0 buffer is {} bytes, the image needs {total_size}", out.len()));
     }
     out.fill(0);
     let is_zbic = (rd32(nso, 0x0C) & 0x80) != 0;
@@ -319,11 +277,9 @@ pub fn nso_to_nro0_into(
             let dst = &mut flat[seg.mem_off..seg.mem_off + seg.len];
             if seg.compressed && seg.decomp_sz > 0 {
                 if is_zbic && raw.len() >= 4 && &raw[0..4] == b"ZBIC" {
-                    let zstd_cb = zstd_fn
-                        .ok_or_else(|| String::from("ZBIC NSO requires zstd decompressor"))?;
+                    let zstd_cb = zstd_fn.ok_or_else(|| String::from("ZBIC NSO requires zstd decompressor"))?;
                     let frames = crate::zbic::zbic_to_zstd(raw)?;
-                    let got =
-                        unsafe { zstd_cb(dst.as_mut_ptr(), dst.len(), frames.as_ptr(), frames.len()) };
+                    let got = unsafe { zstd_cb(dst.as_mut_ptr(), dst.len(), frames.as_ptr(), frames.len()) };
                     if got != seg.decomp_sz {
                         return Err(format!(
                             "ZBIC Zstd decompression failed for NSO segment {i} (got {got}, expected {})",
@@ -347,16 +303,8 @@ pub fn nso_to_nro0_into(
         data_start = align_down(min_off, PAGE_SIZE).max(ro_start);
     }
     let orig_w0 = if flat.len() >= 4 { rd32(flat, 0) } else { 0 };
-    let orig_mod0 = if flat.len() >= 8 {
-        rd32(flat, 4) as usize
-    } else {
-        0
-    };
-    let orig_w2 = if flat.len() >= 12 {
-        rd32(flat, 8) as usize
-    } else {
-        0
-    };
+    let orig_mod0 = if flat.len() >= 8 { rd32(flat, 4) as usize } else { 0 };
+    let orig_w2 = if flat.len() >= 12 { rd32(flat, 8) as usize } else { 0 };
     let extra_bss = mod0_bss_end.saturating_sub(flat_len);
     let bss_size = align_up(nso_bss_size.max(extra_bss), PAGE_SIZE);
 
@@ -364,15 +312,7 @@ pub fn nso_to_nro0_into(
     // NroStart at 0x00..0x0C (carry Switch 2 SDK module-table second word when present)
     wr32(nro, 0x00, orig_w0);
     wr32(nro, 0x04, (PAGE_SIZE + orig_mod0) as u32);
-    wr32(
-        nro,
-        0x08,
-        if orig_w2 != 0 {
-            (PAGE_SIZE + orig_w2) as u32
-        } else {
-            0
-        },
-    );
+    wr32(nro, 0x08, if orig_w2 != 0 { (PAGE_SIZE + orig_w2) as u32 } else { 0 });
     // NroHeader at 0x10
     nro[0x10..0x14].copy_from_slice(b"NRO0");
     wr32(nro, 0x18, total_size as u32);

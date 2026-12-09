@@ -87,10 +87,7 @@ pub struct TestZstdDStream {
 
 impl TestZstdDStream {
     pub fn new() -> Self {
-        Self {
-            state: DecState::Magic(0),
-            has_checksum: false,
-        }
+        Self { state: DecState::Magic(0), has_checksum: false }
     }
 }
 
@@ -147,11 +144,7 @@ impl ZstdDStream for TestZstdDStream {
                     if !single_seg {
                         self.state = DecState::WindowDesc;
                     } else if fcs_len > 0 {
-                        self.state = DecState::Fcs {
-                            buf: [0; 8],
-                            pos: 0,
-                            len: fcs_len,
-                        };
+                        self.state = DecState::Fcs { buf: [0; 8], pos: 0, len: fcs_len };
                     } else {
                         self.state = DecState::BlockHdr { buf: [0; 3], pos: 0 };
                     }
@@ -200,11 +193,7 @@ impl ZstdDStream for TestZstdDStream {
                     match btype {
                         0 => self.state = DecState::RawPayload { last, rem: size },
                         1 => self.state = DecState::RleByte { last, rem: size },
-                        _ => {
-                            return Err(UnpackError::Zstd(format!(
-                                "Unsupported test block type {btype}"
-                            )))
-                        }
+                        _ => return Err(UnpackError::Zstd(format!("Unsupported test block type {btype}"))),
                     }
                 }
                 DecState::RawPayload { last, mut rem } => {

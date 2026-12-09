@@ -205,7 +205,10 @@ impl Cx<'_> {
             }
             Err(error) => {
                 self.drain_ready();
-                self.fail(Fail::Decode, format_args!("the decoder refused {} bytes of {codec:?}: {error:?}", data.len()));
+                self.fail(
+                    Fail::Decode,
+                    format_args!("the decoder refused {} bytes of {codec:?}: {error:?}", data.len()),
+                );
                 Outcome::Failed
             }
         }
@@ -265,9 +268,10 @@ fn dump_unknown(cx: &mut Cx<'_>) {
     if !cx.trace() {
         return;
     }
-    for (what, method, mut len) in
-        [("picinfo", regs::SET_DRV_PIC_SETUP_OFFSET, 0x1000usize), ("bitstream", regs::SET_IN_BUF_BASE_OFFSET, 0x4_0000)]
-    {
+    for (what, method, mut len) in [
+        ("picinfo", regs::SET_DRV_PIC_SETUP_OFFSET, 0x1000usize),
+        ("bitstream", regs::SET_IN_BUF_BASE_OFFSET, 0x4_0000),
+    ] {
         while len >= 0x100 {
             if let Some(data) = cx.read_buffer(method, len) {
                 cx.dump(what, &data);

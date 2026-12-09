@@ -5,8 +5,8 @@
 
 use kanso_abi::{OvkLevelGeom, OvkTexDesc};
 use kanso_nvn::bands::{
-    band_budget, band_len, band_rows, band_texel_rows, deswizzle_band_tegra, level_bands,
-    linear_band_range, needs_bands,
+    band_budget, band_len, band_rows, band_texel_rows, deswizzle_band_tegra, level_bands, linear_band_range,
+    needs_bands,
 };
 use kanso_nvn::format::nvn_format_info;
 use kanso_nvn::layout::{tex_calc_layout, tex_level_geom_layer};
@@ -17,15 +17,7 @@ const BC1: i32 = 0x42;
 const MIB: usize = 1024 * 1024;
 
 fn desc(target: i32, w: i32, h: i32, d: i32, levels: i32, format: i32) -> OvkTexDesc {
-    OvkTexDesc {
-        target,
-        width: w,
-        height: h,
-        depth: d,
-        levels,
-        format,
-        ..OvkTexDesc::default()
-    }
+    OvkTexDesc { target, width: w, height: h, depth: d, levels, format, ..OvkTexDesc::default() }
 }
 
 fn geom_of(d: &OvkTexDesc, mip: u32) -> OvkLevelGeom {

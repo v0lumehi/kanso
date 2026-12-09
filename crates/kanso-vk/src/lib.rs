@@ -36,7 +36,7 @@ pub mod spv_vs_outputs;
 pub mod target_layers;
 pub mod toast;
 pub mod trace;
+pub mod trace_chan;
 pub mod trace_ds;
 pub mod trace_schedule;
-pub mod trace_chan;
 pub mod upscale;

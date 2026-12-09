@@ -25,26 +25,17 @@ fn updating(s: &mut CompanionState) {
 
 fn scene_wizard_connect(s: &mut CompanionState) {
     scene_setup(s);
-    s.setup_wizard = Some(SetupWizardState {
-        step: SetupStep::Connect,
-        completed: false,
-    });
+    s.setup_wizard = Some(SetupWizardState { step: SetupStep::Connect, completed: false });
 }
 
 fn scene_wizard_apps(s: &mut CompanionState) {
     scene_setup(s);
-    s.setup_wizard = Some(SetupWizardState {
-        step: SetupStep::Apps,
-        completed: false,
-    });
+    s.setup_wizard = Some(SetupWizardState { step: SetupStep::Apps, completed: false });
 }
 
 fn scene_wizard_review(s: &mut CompanionState) {
     scene_setup(s);
-    s.setup_wizard = Some(SetupWizardState {
-        step: SetupStep::Review,
-        completed: false,
-    });
+    s.setup_wizard = Some(SetupWizardState { step: SetupStep::Review, completed: false });
 }
 
 #[test]
@@ -108,13 +99,7 @@ fn updating_shows_progress_and_keeps_navigation_available() {
 fn setup_wizard_guides_through_all_steps_and_controls() {
     let mut rt = runtime((1080.0, 840.0), scene_transfer);
     rt.click("setup-wizard-btn");
-    assert_eq!(
-        rt.state.setup_wizard,
-        Some(SetupWizardState {
-            step: SetupStep::Connect,
-            completed: false
-        })
-    );
+    assert_eq!(rt.state.setup_wizard, Some(SetupWizardState { step: SetupStep::Connect, completed: false }));
     rt.click("wizard-next-btn");
     assert_eq!(rt.state.setup_wizard.as_ref().unwrap().step, SetupStep::System);
 
@@ -157,12 +142,7 @@ fn transfer_dispatches_the_visible_options_and_locks_the_queue() {
     rt.click("sync-covers-switch");
     rt.click("start-transfer-btn");
     assert!(rt.state.busy);
-    let WorkerCmd::Transfer {
-        target,
-        items,
-        sync_covers,
-    } = rx.try_recv().unwrap()
-    else {
+    let WorkerCmd::Transfer { target, items, sync_covers } = rx.try_recv().unwrap() else {
         panic!("expected a transfer command");
     };
     assert_eq!(target, DeviceTarget::UsbSwitch2);
@@ -183,29 +163,17 @@ fn disconnected_actions_do_not_start_operations() {
         let mut rt = runtime((1080.0, 840.0), scene);
         rt.update(|s, _| s.target = DeviceTarget::None);
         rt.click(key);
-        assert!(
-            !rt.state.busy,
-            "{key} requires a connected console or SD card"
-        );
+        assert!(!rt.state.busy, "{key} requires a connected console or SD card");
     }
 }
 
 fn assert_header_clear(rt: &Runtime<CompanionState>, insets: rune::ChromeInsets, width: f32) {
     let elements = rt.elements();
-    let header = elements
-        .iter()
-        .find(|e| e.key.as_deref() == Some("top-bar"))
-        .unwrap();
-    for element in elements
-        .iter()
-        .filter(|e| e.path.starts_with(&header.path) && (e.text.is_some() || e.role == "tab"))
+    let header = elements.iter().find(|e| e.key.as_deref() == Some("top-bar")).unwrap();
+    for element in elements.iter().filter(|e| e.path.starts_with(&header.path) && (e.text.is_some() || e.role == "tab"))
     {
         let [x, y, w, h] = element.rect;
-        assert!(
-            y >= insets.top,
-            "header is under the revealed system titlebar: {:?}",
-            element.text
-        );
+        assert!(y >= insets.top, "header is under the revealed system titlebar: {:?}", element.text);
         if y < insets.top + insets.height && y + h > insets.top {
             if insets.leading > 0.0 {
                 assert!(
@@ -339,13 +307,7 @@ fn build_tab_configures_options_and_dispatches_switch2_build() {
     rt.click("build-start-btn");
     assert!(rt.state.busy);
 
-    let WorkerCmd::BuildSwitch2 {
-        opts,
-        deploy_target,
-        copy_game,
-        ..
-    } = rx.try_recv().unwrap()
-    else {
+    let WorkerCmd::BuildSwitch2 { opts, deploy_target, copy_game, .. } = rx.try_recv().unwrap() else {
         panic!("expected a BuildSwitch2 command");
     };
     assert_eq!(opts.resolution, kanso_sync::ResolutionPreset::Ultra2x);
@@ -367,8 +329,5 @@ fn build_tab_states_the_graphics_api_and_blocks_games_without_a_shader_pack() {
         assert!(rx.try_recv().is_err());
     }
     let rt = runtime((1080.0, 840.0), scene_build);
-    assert_eq!(
-        rt.state.build.input_graphics.as_ref().map(|g| g.api),
-        Some(kanso_sync::GraphicsApi::Nvn)
-    );
+    assert_eq!(rt.state.build.input_graphics.as_ref().map(|g| g.api), Some(kanso_sync::GraphicsApi::Nvn));
 }

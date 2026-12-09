@@ -49,4 +49,3 @@ const _: () = assert!(core::mem::offset_of!(CDirent, d_type) == 2);
 const _: () = assert!(core::mem::offset_of!(CDirent, d_name) == 3);
 const _: () = assert!(core::mem::size_of::<CTm>() == 36);
 const _: () = assert!(core::mem::align_of::<CTm>() == 4);
-

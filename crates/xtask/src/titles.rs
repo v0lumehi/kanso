@@ -62,10 +62,7 @@ fn nxkit_dir(root: &Path, args: &[String]) -> Result<PathBuf, String> {
     if dir.join("titles/games").is_dir() {
         Ok(dir)
     } else {
-        Err(format!(
-            "{} has no titles/games (pass --nxkit <dir>)",
-            dir.display()
-        ))
+        Err(format!("{} has no titles/games (pass --nxkit <dir>)", dir.display()))
     }
 }
 
@@ -80,19 +77,12 @@ pub fn read_rows(games: &Path) -> Result<Vec<Row>, String> {
         if tid.len() != 16 || !dir.is_dir() {
             continue;
         }
-        let title_id = u64::from_str_radix(tid, 16)
-            .map_err(|e| format!("{}: bad title id: {e}", dir.display()))?;
+        let title_id = u64::from_str_radix(tid, 16).map_err(|e| format!("{}: bad title id: {e}", dir.display()))?;
         let lib = read(&dir.join("src/lib.rs"))?;
         let api = parse_api(&lib).map_err(|e| format!("{tid}: {e}"))?;
         let engine = parse_engine(&lib).map_err(|e| format!("{tid}: {e}"))?;
-        let name =
-            parse_name(&read(&dir.join("profile.toml"))?).map_err(|e| format!("{tid}: {e}"))?;
-        rows.push(Row {
-            title_id,
-            api,
-            engine,
-            name,
-        });
+        let name = parse_name(&read(&dir.join("profile.toml"))?).map_err(|e| format!("{tid}: {e}"))?;
+        rows.push(Row { title_id, api, engine, name });
     }
     rows.sort_by_key(|r| r.title_id);
     if let Some(w) = rows.windows(2).find(|w| w[0].title_id == w[1].title_id) {
@@ -116,12 +106,9 @@ pub fn parse_api(lib: &str) -> Result<&'static str, String> {
         return Err(String::from("more than one Fact<GraphicsApi>"));
     }
     let rest = lib[at + FACT.len()..].trim_start();
-    let ident = rest
-        .strip_prefix("GraphicsApi::")
-        .ok_or("Fact<GraphicsApi> does not start with a GraphicsApi value")?;
-    let end = ident
-        .find(|c: char| !c.is_ascii_alphanumeric())
-        .unwrap_or(ident.len());
+    let ident =
+        rest.strip_prefix("GraphicsApi::").ok_or("Fact<GraphicsApi> does not start with a GraphicsApi value")?;
+    let end = ident.find(|c: char| !c.is_ascii_alphanumeric()).unwrap_or(ident.len());
     match &ident[..end] {
         "Nvn" => Ok("Nvn"),
         "Vulkan" => Ok("Vulkan"),
@@ -160,10 +147,8 @@ pub fn parse_name(profile: &str) -> Result<String, String> {
             if let Some(v) = line.strip_prefix("title").map(str::trim_start) {
                 if let Some(v) = v.strip_prefix('=') {
                     let v = v.trim();
-                    let inner = v
-                        .strip_prefix('"')
-                        .and_then(|s| s.strip_suffix('"'))
-                        .ok_or("title is not a basic string")?;
+                    let inner =
+                        v.strip_prefix('"').and_then(|s| s.strip_suffix('"')).ok_or("title is not a basic string")?;
                     return Ok(inner.replace("\\\"", "\"").replace("\\\\", "\\"));
                 }
             }
@@ -219,10 +204,7 @@ mod tests {
         assert_eq!(parse_engine(engine).unwrap(), "re-engine");
         assert!(parse_engine(&format!("{engine}\n{engine}")).is_err());
         assert!(parse_engine("fn engine(&self) -> &'static str {\n        ENGINE\n    }").is_err());
-        assert!(
-            parse_engine("fn engine(&self) -> &'static str {\n        \"Unreal 4\"\n    }")
-                .is_err()
-        );
+        assert!(parse_engine("fn engine(&self) -> &'static str {\n        \"Unreal 4\"\n    }").is_err());
         assert!(parse_engine("fn x() {}").is_err());
 
         let profile = "title_id = \"X\"\n[declared]\ntitle = \"OCTOPATH TRAVELER II\"\n[other]\ntitle = \"no\"";

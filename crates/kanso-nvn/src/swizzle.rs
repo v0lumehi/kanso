@@ -24,24 +24,12 @@ pub fn tegra_block_linear_off(geom: &OvkLevelGeom, x: u32, y: u32, z: u32) -> Op
     let blocks_y = (geom.rows as usize).div_ceil(gob_rows);
     let blk = 512usize.checked_mul(bh)?.checked_mul(bd)?;
 
-    let z_blk = (z as usize / bd)
-        .checked_mul(gobs_x)?
-        .checked_mul(blocks_y)?
-        .checked_mul(blk)?;
-    let y_blk = (y as usize / gob_rows)
-        .checked_mul(gobs_x)?
-        .checked_mul(blk)?;
+    let z_blk = (z as usize / bd).checked_mul(gobs_x)?.checked_mul(blocks_y)?.checked_mul(blk)?;
+    let y_blk = (y as usize / gob_rows).checked_mul(gobs_x)?.checked_mul(blk)?;
     let x_blk = (x as usize / 64).checked_mul(blk)?;
-    let in_blk = (z as usize % bd)
-        .checked_mul(bh)?
-        .checked_add((y as usize % gob_rows) / 8)?
-        .checked_mul(512)?;
+    let in_blk = (z as usize % bd).checked_mul(bh)?.checked_add((y as usize % gob_rows) / 8)?.checked_mul(512)?;
 
-    z_blk
-        .checked_add(y_blk)?
-        .checked_add(x_blk)?
-        .checked_add(in_blk)?
-        .checked_add(tegra_gob_off(x, y))
+    z_blk.checked_add(y_blk)?.checked_add(x_blk)?.checked_add(in_blk)?.checked_add(tegra_gob_off(x, y))
 }
 
 #[derive(Copy, Clone)]
@@ -88,8 +76,7 @@ fn transfer_surface(
             };
             let mut x = 0u32;
             while x.checked_add(16).is_some_and(|nx| nx <= geom.row_bytes) {
-                let Some(blk_off) = tegra_block_linear_off(geom, x, y, z)
-                    .and_then(|o| geom.base_offset.checked_add(o))
+                let Some(blk_off) = tegra_block_linear_off(geom, x, y, z).and_then(|o| geom.base_offset.checked_add(o))
                 else {
                     return false;
                 };
@@ -106,16 +93,14 @@ fn transfer_surface(
                     TransferDir::Deswizzle => (blk_off..blk_end, lin_off..lin_end),
                     TransferDir::Swizzle => (lin_off..lin_end, blk_off..blk_end),
                 };
-                let (Some(s_slice), Some(d_slice)) = (src.get(s_range), dst.get_mut(d_range))
-                else {
+                let (Some(s_slice), Some(d_slice)) = (src.get(s_range), dst.get_mut(d_range)) else {
                     return false;
                 };
                 d_slice.copy_from_slice(s_slice);
                 x += 16;
             }
             while x < geom.row_bytes {
-                let Some(blk_off) = tegra_block_linear_off(geom, x, y, z)
-                    .and_then(|o| geom.base_offset.checked_add(o))
+                let Some(blk_off) = tegra_block_linear_off(geom, x, y, z).and_then(|o| geom.base_offset.checked_add(o))
                 else {
                     return false;
                 };
@@ -141,42 +126,16 @@ fn transfer_surface(
 ///
 /// Matches C `ovk_deswizzle_level_tegra`: validates `pitch >= geom.row_bytes` and all buffer bounds,
 /// returning `false` cleanly if any parameter or offset is out of bounds.
-pub fn deswizzle_level_tegra(
-    geom: &OvkLevelGeom,
-    storage: &[u8],
-    linear: &mut [u8],
-    pitch: usize,
-) -> bool {
-    transfer_surface(
-        storage.len(),
-        linear.len(),
-        geom,
-        pitch,
-        TransferDir::Deswizzle,
-        storage,
-        linear,
-    )
+pub fn deswizzle_level_tegra(geom: &OvkLevelGeom, storage: &[u8], linear: &mut [u8], pitch: usize) -> bool {
+    transfer_surface(storage.len(), linear.len(), geom, pitch, TransferDir::Deswizzle, storage, linear)
 }
 
 /// Copies one strided `linear` surface level into Tegra X1 block-linear `storage`.
 ///
 /// Matches C `ovk_swizzle_level_tegra`: validates `pitch >= geom.row_bytes` and all buffer bounds,
 /// returning `false` cleanly if any parameter or offset is out of bounds.
-pub fn swizzle_level_tegra(
-    geom: &OvkLevelGeom,
-    linear: &[u8],
-    pitch: usize,
-    storage: &mut [u8],
-) -> bool {
-    transfer_surface(
-        storage.len(),
-        linear.len(),
-        geom,
-        pitch,
-        TransferDir::Swizzle,
-        linear,
-        storage,
-    )
+pub fn swizzle_level_tegra(geom: &OvkLevelGeom, linear: &[u8], pitch: usize, storage: &mut [u8]) -> bool {
+    transfer_surface(storage.len(), linear.len(), geom, pitch, TransferDir::Swizzle, linear, storage)
 }
 
 /// A part of one level in the units of the level's linear layout: bytes across, rows down, slices deep.
@@ -193,46 +152,24 @@ pub struct LevelRegion {
 impl LevelRegion {
     /// The whole level.
     pub fn whole(geom: &OvkLevelGeom) -> Self {
-        Self {
-            x: 0,
-            y: 0,
-            z: 0,
-            bytes: geom.row_bytes,
-            rows: geom.rows,
-            slices: geom.slices,
-        }
+        Self { x: 0, y: 0, z: 0, bytes: geom.row_bytes, rows: geom.rows, slices: geom.slices }
     }
 
     /// The region that the texels at `origin` with `size` (x, y, z) cover in a level of format `fi`.
     ///
     /// `None` when the texels are not all inside the level, or when they do not start at a block of a
     /// compressed format.
-    pub fn from_texels(
-        geom: &OvkLevelGeom,
-        fi: &OvkFormatInfo,
-        origin: [i32; 3],
-        size: [i32; 3],
-    ) -> Option<Self> {
+    pub fn from_texels(geom: &OvkLevelGeom, fi: &OvkFormatInfo, origin: [i32; 3], size: [i32; 3]) -> Option<Self> {
         let bw = u32::from(fi.block_w.max(1));
         let bh = u32::from(fi.block_h.max(1));
         let bpb = u32::from(fi.bytes_per_block.max(1));
-        let [x, y, z] = [
-            u32::try_from(origin[0]).ok()?,
-            u32::try_from(origin[1]).ok()?,
-            u32::try_from(origin[2]).ok()?,
-        ];
-        let [w, h, d] = [
-            u32::try_from(size[0]).ok()?,
-            u32::try_from(size[1]).ok()?,
-            u32::try_from(size[2]).ok()?,
-        ];
+        let [x, y, z] =
+            [u32::try_from(origin[0]).ok()?, u32::try_from(origin[1]).ok()?, u32::try_from(origin[2]).ok()?];
+        let [w, h, d] = [u32::try_from(size[0]).ok()?, u32::try_from(size[1]).ok()?, u32::try_from(size[2]).ok()?];
         if w == 0 || h == 0 || d == 0 || !x.is_multiple_of(bw) || !y.is_multiple_of(bh) {
             return None;
         }
-        if x.checked_add(w)? > geom.width
-            || y.checked_add(h)? > geom.height
-            || z.checked_add(d)? > geom.slices
-        {
+        if x.checked_add(w)? > geom.width || y.checked_add(h)? > geom.height || z.checked_add(d)? > geom.slices {
             return None;
         }
         Some(Self {
@@ -329,15 +266,7 @@ mod tests {
     use kanso_abi::OvkTexDesc;
 
     fn desc2d(w: i32, h: i32, format: i32) -> OvkTexDesc {
-        OvkTexDesc {
-            target: 1,
-            width: w,
-            height: h,
-            depth: 1,
-            levels: 1,
-            format,
-            ..OvkTexDesc::default()
-        }
+        OvkTexDesc { target: 1, width: w, height: h, depth: 1, levels: 1, format, ..OvkTexDesc::default() }
     }
 
     #[test]

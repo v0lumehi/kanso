@@ -23,8 +23,7 @@ use kanso_vk::trace_chan::{parse_mask, unknown_names, Channel};
 use crate::ffi_switch::{close, open, read, O_RDONLY};
 use crate::prof::StackBuf;
 use crate::shims::core::{
-    kanso_shims_tls_enter, kanso_shims_tls_exit, write_log_line_locked,
-    write_log_line_nosync_locked,
+    kanso_shims_tls_enter, kanso_shims_tls_exit, write_log_line_locked, write_log_line_nosync_locked,
 };
 
 /// The file that lists the channels to turn on.
@@ -157,10 +156,7 @@ fn file_text(buf: &mut [u8], got: usize) -> &str {
     let got = got.min(buf.len());
     let mut end = got;
     if got == buf.len() {
-        end = buf[..got]
-            .iter()
-            .rposition(|&b| b == b',' || b == b'#' || b.is_ascii_whitespace())
-            .map_or(0, |i| i + 1);
+        end = buf[..got].iter().rposition(|&b| b == b',' || b == b'#' || b.is_ascii_whitespace()).map_or(0, |i| i + 1);
     }
     let bytes = &mut buf[..end];
     let mut from = 0;
@@ -288,10 +284,7 @@ mod tests {
         assert!(enabled(Channel::Thread));
         assert!(enabled(Channel::Fs));
         assert!(!enabled(Channel::Draw));
-        assert_eq!(
-            load_from_text("all,-draw"),
-            Channel::ALL_MASK & !Channel::Draw.bit()
-        );
+        assert_eq!(load_from_text("all,-draw"), Channel::ALL_MASK & !Channel::Draw.bit());
         assert!(!enabled(Channel::Draw) && enabled(Channel::Nvn));
         set_mask(u32::MAX);
         assert_eq!(mask(), Channel::ALL_MASK);

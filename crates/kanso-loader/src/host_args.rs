@@ -89,10 +89,7 @@ mod tests {
         let text = block[TEXT_OFFSET..text_end].to_vec();
         let mut out = Vec::new();
         let mut write = text_end;
-        for piece in text
-            .split(|b| b.is_ascii_whitespace())
-            .filter(|p| !p.is_empty())
-        {
+        for piece in text.split(|b| b.is_ascii_whitespace()).filter(|p| !p.is_empty()) {
             if out.len() as isize >= max_args {
                 break;
             }
@@ -102,20 +99,14 @@ mod tests {
             assert!(write <= argv_at, "the pieces run into the pointer array");
             out.push(String::from_utf8_lossy(piece).into_owned());
         }
-        assert!(
-            argv_at + (out.len() + 1) * 8 <= size,
-            "the pointer array leaves the block"
-        );
+        assert!(argv_at + (out.len() + 1) * 8 <= size, "the pointer array leaves the block");
         out
     }
 
     #[test]
     fn the_sdk_reads_the_program_name_and_every_argument() {
         let mut block = [0xAAu8; BLOCK_SIZE];
-        assert_eq!(
-            fill(&mut block, "-nothreadtimeout"),
-            Some("game -nothreadtimeout".len())
-        );
+        assert_eq!(fill(&mut block, "-nothreadtimeout"), Some("game -nothreadtimeout".len()));
         assert_eq!(sdk_split(&mut block), ["game", "-nothreadtimeout"]);
 
         let mut block = [0u8; BLOCK_SIZE];

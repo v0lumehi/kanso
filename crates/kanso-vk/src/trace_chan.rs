@@ -86,10 +86,7 @@ impl Channel {
 
     /// Finds a channel by name. Case does not matter. `None` for an unknown name (and for `all`).
     pub fn from_name(name: &str) -> Option<Channel> {
-        Channel::ALL
-            .iter()
-            .copied()
-            .find(|c| c.name().eq_ignore_ascii_case(name))
+        Channel::ALL.iter().copied().find(|c| c.name().eq_ignore_ascii_case(name))
     }
 }
 
@@ -111,14 +108,8 @@ fn tokens(text: &str) -> impl Iterator<Item = Token<'_>> {
         .filter(|w| !w.is_empty())
         .filter_map(|w| match w.strip_prefix('-') {
             Some("") => None,
-            Some(rest) => Some(Token {
-                name: rest,
-                remove: true,
-            }),
-            None => Some(Token {
-                name: w,
-                remove: false,
-            }),
+            Some(rest) => Some(Token { name: rest, remove: true }),
+            None => Some(Token { name: w, remove: false }),
         })
 }
 
@@ -147,7 +138,5 @@ pub fn parse_mask(text: &str) -> (u32, usize) {
 /// The names in the text that are not channels, in file order (a leading `-` is not part of the name).
 /// The loader logs them so that a typo in the file is visible.
 pub fn unknown_names(text: &str) -> impl Iterator<Item = &str> {
-    tokens(text)
-        .filter(|t| bits_of(t.name).is_none())
-        .map(|t| t.name)
+    tokens(text).filter(|t| bits_of(t.name).is_none()).map(|t| t.name)
 }

@@ -75,11 +75,8 @@ fn shade_yuv420_default_impl<const RV: i32, const GU: i32, const GV: i32, const 
     let (y_pairs, y_tail) = y.split_at(pairs * 2);
     let (dst_pairs, dst_tail) = dst_rgba[..n * 4].split_at_mut(pairs * 8);
 
-    for (((out, yp), &uu), &vv) in dst_pairs
-        .chunks_exact_mut(8)
-        .zip(y_pairs.chunks_exact(2))
-        .zip(&u[..pairs])
-        .zip(&v[..pairs])
+    for (((out, yp), &uu), &vv) in
+        dst_pairs.chunks_exact_mut(8).zip(y_pairs.chunks_exact(2)).zip(&u[..pairs]).zip(&v[..pairs])
     {
         let d = uu as i32 - 128;
         let e = vv as i32 - 128;
@@ -124,11 +121,8 @@ fn shade_yuv420_matrix_i32(dst_rgba: &mut [u8], y: &[u8], u: &[u8], v: &[u8], m:
     let (r0c, r1c, r2c) = (&m.coeff[0], &m.coeff[1], &m.coeff[2]);
     let (shift, lo, hi) = (m.shift, m.lo, m.hi);
 
-    for (((out, yp), &uu), &vv) in dst_pairs
-        .chunks_exact_mut(8)
-        .zip(y_pairs.chunks_exact(2))
-        .zip(&u[..pairs])
-        .zip(&v[..pairs])
+    for (((out, yp), &uu), &vv) in
+        dst_pairs.chunks_exact_mut(8).zip(y_pairs.chunks_exact(2)).zip(&u[..pairs]).zip(&v[..pairs])
     {
         let (ui, vi) = (uu as i32, vv as i32);
         let uv0 = ui * r0c[1] + vi * r0c[2];
@@ -186,9 +180,15 @@ pub(crate) fn shade_yuv420_row_rgba(
     }
     if default_convert {
         match (cs, bgr) {
-            (ColorSpace::Bt601, false) => shade_yuv420_default_impl::<409, 100, 208, 516, false>(dst_rgba, y, u, v, alpha),
-            (ColorSpace::Bt601, true) => shade_yuv420_default_impl::<409, 100, 208, 516, true>(dst_rgba, y, u, v, alpha),
-            (ColorSpace::Bt709, false) => shade_yuv420_default_impl::<459, 55, 136, 541, false>(dst_rgba, y, u, v, alpha),
+            (ColorSpace::Bt601, false) => {
+                shade_yuv420_default_impl::<409, 100, 208, 516, false>(dst_rgba, y, u, v, alpha)
+            }
+            (ColorSpace::Bt601, true) => {
+                shade_yuv420_default_impl::<409, 100, 208, 516, true>(dst_rgba, y, u, v, alpha)
+            }
+            (ColorSpace::Bt709, false) => {
+                shade_yuv420_default_impl::<459, 55, 136, 541, false>(dst_rgba, y, u, v, alpha)
+            }
             (ColorSpace::Bt709, true) => shade_yuv420_default_impl::<459, 55, 136, 541, true>(dst_rgba, y, u, v, alpha),
         }
         return;

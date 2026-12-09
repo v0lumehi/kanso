@@ -6,14 +6,11 @@ use alloc::vec::Vec;
 
 use crate::draw::{DrawCmd, DrawList, Rect, TextAlign, TextureId};
 use crate::font::{FontAtlas, FontWeight};
-use crate::layeredfs::{
-    GameDisplayMode, GameFpsCaps, GameFpsMode, GameGraphicsPreset, GameUpscaler, LaunchMode,
-};
+use crate::layeredfs::{GameDisplayMode, GameFpsCaps, GameFpsMode, GameGraphicsPreset, GameUpscaler, LaunchMode};
 use crate::library::{GameEntry, GameStatus};
 use crate::tokens::{color, console, radius, space, Color};
 use crate::views::common::{
-    draw_grouped_row, draw_grouped_row_with_tone, draw_hint_bar, draw_stats_card, draw_tag_pill,
-    HintItem, RowTone,
+    draw_grouped_row, draw_grouped_row_with_tone, draw_hint_bar, draw_stats_card, draw_tag_pill, HintItem, RowTone,
 };
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -75,22 +72,11 @@ pub struct GamePageHits {
     pub rows: Vec<(usize, Rect)>,
 }
 
-fn upscaler_row_display(
-    preset: GameGraphicsPreset,
-    upscaler: GameUpscaler,
-) -> (&'static str, &'static str, RowTone) {
+fn upscaler_row_display(preset: GameGraphicsPreset, upscaler: GameUpscaler) -> (&'static str, &'static str, RowTone) {
     if preset.bypasses_upscaler() {
-        (
-            "Bypassed in Quality (Native 4K) · renders at 2× resolution",
-            "Bypassed (2× Native)",
-            RowTone::Inactive,
-        )
+        ("Bypassed in Quality (Native 4K) · renders at 2× resolution", "Bypassed (2× Native)", RowTone::Inactive)
     } else {
-        (
-            "Choose Tensor AI (3D / 2D), AMD FSR 1, Pixel-Sharp, or Off",
-            upscaler.label(),
-            RowTone::Normal,
-        )
+        ("Choose Tensor AI (3D / 2D), AMD FSR 1, Pixel-Sharp, or Off", upscaler.label(), RowTone::Normal)
     }
 }
 
@@ -140,13 +126,7 @@ pub fn draw_game_page(
     } else {
         dl.rect(art_rect, radius::CONSOLE_ART, color::SURFACE);
     }
-    dl.stroked_rect(
-        art_rect,
-        radius::CONSOLE_ART,
-        Color::rgba_u8(0, 0, 0, 0),
-        color::SEPARATOR,
-        1.5,
-    );
+    dl.stroked_rect(art_rect, radius::CONSOLE_ART, Color::rgba_u8(0, 0, 0, 0), color::SEPARATOR, 1.5);
 
     // Pills under artwork
     let tags_y = art_rect.bottom() + 24.0;
@@ -177,17 +157,7 @@ pub fn draw_game_page(
     let mut ly = tags_y + 42.0;
     let lines = fonts.layout_lines(&game.title, 44.0, -1.0, FontWeight::ExtraBold, art_w, 3);
     for line in &lines {
-        dl.text_box(
-            line.as_str(),
-            gutter,
-            ly,
-            44.0,
-            -1.0,
-            color::TEXT_PRIMARY,
-            art_w,
-            1,
-            TextAlign::Left,
-        );
+        dl.text_box(line.as_str(), gutter, ly, 44.0, -1.0, color::TEXT_PRIMARY, art_w, 1, TextAlign::Left);
         ly += 50.0;
     }
 
@@ -298,17 +268,9 @@ pub fn draw_game_page(
             cy += console::ROW_HEIGHT + space::S;
 
             let (mode_title, mode_sub, mode_val) = if game.format == crate::library::GameFormat::Rom {
-                (
-                    "Emulator Core",
-                    "Cycle Auto / Standalone / RetroArch core",
-                    launch_mode.rom_label(),
-                )
+                ("Emulator Core", "Cycle Auto / Standalone / RetroArch core", launch_mode.rom_label())
             } else {
-                (
-                    "Launch Mode",
-                    "Switch between direct NUP loader and kaiHEN LayeredFS",
-                    launch_mode.label(),
-                )
+                ("Launch Mode", "Switch between direct NUP loader and kaiHEN LayeredFS", launch_mode.label())
             };
             row_hits.push((
                 1,
@@ -360,9 +322,7 @@ pub fn draw_game_page(
                 let start = if total_rows <= max_vis {
                     0
                 } else {
-                    focused_row
-                        .saturating_sub(max_vis / 2)
-                        .min(total_rows - max_vis)
+                    focused_row.saturating_sub(max_vis / 2).min(total_rows - max_vis)
                 };
                 let end = (start + max_vis).min(total_rows);
 
@@ -511,9 +471,7 @@ pub fn draw_game_page(
             let start = if total_rows <= max_vis {
                 0
             } else {
-                focused_row
-                    .saturating_sub(max_vis / 2)
-                    .min(total_rows - max_vis)
+                focused_row.saturating_sub(max_vis / 2).min(total_rows - max_vis)
             };
             let end = (start + max_vis).min(total_rows);
             for (row_idx, row) in rows.iter().enumerate().take(end).skip(start) {
@@ -543,33 +501,14 @@ pub fn draw_game_page(
         hint_y,
         gutter,
         &[
-            HintItem {
-                key: "X",
-                label: "Play",
-                primary: true,
-            },
-            HintItem {
-                key: "A",
-                label: if tab == GameTab::Mods { "Toggle" } else { "Select" },
-                primary: false,
-            },
-            HintItem {
-                key: "L/R",
-                label: "Switch Tab",
-                primary: false,
-            },
+            HintItem { key: "X", label: "Play", primary: true },
+            HintItem { key: "A", label: if tab == GameTab::Mods { "Toggle" } else { "Select" }, primary: false },
+            HintItem { key: "L/R", label: "Switch Tab", primary: false },
         ],
-        &[HintItem {
-            key: "B",
-            label: "Back",
-            primary: false,
-        }],
+        &[HintItem { key: "B", label: "Back", primary: false }],
     );
 
-    GamePageHits {
-        tabs: tab_rects,
-        rows: row_hits,
-    }
+    GamePageHits { tabs: tab_rects, rows: row_hits }
 }
 
 #[cfg(test)]
@@ -577,15 +516,9 @@ mod tests {
     use super::*;
     use crate::library::preview_sample_library;
 
-    fn render_launch_tab(
-        preset: GameGraphicsPreset,
-        upscaler: GameUpscaler,
-    ) -> DrawList {
+    fn render_launch_tab(preset: GameGraphicsPreset, upscaler: GameUpscaler) -> DrawList {
         let games = preview_sample_library();
-        let game = games
-            .iter()
-            .find(|g| launch_tab_shows_fps(g))
-            .expect("sample library has Switch 1 title");
+        let game = games.iter().find(|g| launch_tab_shows_fps(g)).expect("sample library has Switch 1 title");
         let mut dl = DrawList::default();
         dl.clear(1920.0, 1080.0);
         let mut fonts = FontAtlas::new();
@@ -617,10 +550,7 @@ mod tests {
     #[test]
     fn quality_preset_displays_bypassed_dimmed_upscaler_row() {
         let dl = render_launch_tab(GameGraphicsPreset::Quality, GameUpscaler::Fsr1);
-        assert_eq!(
-            find_text_color(&dl, "Bypassed (2× Native)"),
-            Some(color::TEXT_TERTIARY)
-        );
+        assert_eq!(find_text_color(&dl, "Bypassed (2× Native)"), Some(color::TEXT_TERTIARY));
         assert_eq!(find_text_color(&dl, GameUpscaler::Fsr1.label()), None);
         assert_eq!(find_text_color(&dl, "Upscaler"), Some(color::TEXT_SECONDARY));
     }
@@ -635,10 +565,7 @@ mod tests {
         ] {
             let dl = render_launch_tab(preset, GameUpscaler::Fsr1);
             assert_eq!(find_text_color(&dl, "Bypassed (2× Native)"), None);
-            assert_eq!(
-                find_text_color(&dl, GameUpscaler::Fsr1.label()),
-                Some(color::ACCENT)
-            );
+            assert_eq!(find_text_color(&dl, GameUpscaler::Fsr1.label()), Some(color::ACCENT));
             assert_eq!(find_text_color(&dl, "Upscaler"), Some(color::TEXT_PRIMARY));
         }
     }

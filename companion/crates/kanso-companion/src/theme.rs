@@ -6,8 +6,8 @@ use std::sync::OnceLock;
 
 use rune::{Color, Pixels, TextStyle};
 use rune_kit::{
-    ButtonMetrics, BySize, CheckboxColors, Elevation, Kit, PaletteFocus, PaletteSeed,
-    ProgressMetrics, SegmentedMetrics, StateColors, SwitchLook,
+    ButtonMetrics, BySize, CheckboxColors, Elevation, Kit, PaletteFocus, PaletteSeed, ProgressMetrics,
+    SegmentedMetrics, StateColors, SwitchLook,
 };
 
 pub const FONTS: &[&[u8]] = &[
@@ -43,12 +43,7 @@ pub fn brand_icon() -> &'static Pixels {
 
 fn status(hex: &str) -> StateColors {
     let fg = color(hex);
-    StateColors {
-        fg,
-        icon: fg,
-        bg: fg.alpha(0.08),
-        border: fg.alpha(0.18),
-    }
+    StateColors { fg, icon: fg, bg: fg.alpha(0.08), border: fg.alpha(0.18) }
 }
 
 pub fn kanso_kit() -> Kit {
@@ -60,14 +55,7 @@ pub fn kanso_kit() -> Kit {
     let secondary = Color::WHITE.alpha(0.62);
     let tertiary = Color::WHITE.alpha(0.42);
     let rule = Color::WHITE.alpha(0.11);
-    let mut k = Kit::from_palette_focus(
-        PaletteSeed {
-            bg,
-            fg: primary,
-            accent: cream,
-        },
-        PaletteFocus::Accent,
-    );
+    let mut k = Kit::from_palette_focus(PaletteSeed { bg, fg: primary, accent: cream }, PaletteFocus::Accent);
     let c = &mut k.c;
     c.page = bg;
     c.bg_base = bg;
@@ -138,12 +126,7 @@ pub fn kanso_kit() -> Kit {
     k.radius.md = 8.0;
     k.radius.lg = CARD_RADIUS;
     k.radius.xl = 18.0;
-    let button = |height, padding_x| ButtonMetrics {
-        height,
-        padding_x,
-        radius: height / 2.0,
-        icon: 16.0,
-    };
+    let button = |height, padding_x| ButtonMetrics { height, padding_x, radius: height / 2.0, icon: 16.0 };
     k.metrics.button = Some(BySize {
         mini: button(28.0, 10.0),
         small: button(32.0, 12.0),
@@ -151,24 +134,10 @@ pub fn kanso_kit() -> Kit {
         large: button(40.0, 20.0),
         extra_large: button(44.0, 24.0),
     });
-    k.metrics.checkbox = Some(CheckboxColors {
-        fill: cream,
-        border: cream,
-        mark: Color::BLACK,
-    });
+    k.metrics.checkbox = Some(CheckboxColors { fill: cream, border: cream, mark: Color::BLACK });
     k.metrics.switch_look = Some(SwitchLook::flat(&k));
-    k.metrics.segmented = Some(SegmentedMetrics {
-        height: 36.0,
-        padding_x: 12.0,
-        radius: 18.0,
-        inset: 3.0,
-        gap: 2.0,
-    });
-    k.metrics.progress = Some(ProgressMetrics {
-        height: 4.0,
-        border_width: 0.0,
-        fill_radius: 2.0,
-    });
+    k.metrics.segmented = Some(SegmentedMetrics { height: 36.0, padding_x: 12.0, radius: 18.0, inset: 3.0, gap: 2.0 });
+    k.metrics.progress = Some(ProgressMetrics { height: 4.0, border_width: 0.0, fill_radius: 2.0 });
     k
 }
 

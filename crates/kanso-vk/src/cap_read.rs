@@ -10,8 +10,8 @@ use alloc::vec::Vec;
 
 use crate::cap_format::{section, CapError, CapFile, CapHeader, MEM_VIEW_GUEST};
 use crate::cap_tables::{
-    decode_list, CapDeferred, CapGlobal, CapGpuRange, CapNote, CapPool, CapProgram, CapRecord,
-    CapSampSlot, CapShader, CapTexSlot, CapTexture,
+    decode_list, CapDeferred, CapGlobal, CapGpuRange, CapNote, CapPool, CapProgram, CapRecord, CapSampSlot, CapShader,
+    CapTexSlot, CapTexture,
 };
 use crate::cmd_codec::{decode_stream, ByteReader, Wire};
 use crate::cmd_codec_state::decode_replay_state;
@@ -99,11 +99,7 @@ impl<'a> CapBatch<'a> {
             let mut r = ByteReader::new(file.payload(s));
             let addr = u64::read(&mut r)?;
             let bytes = r.take(r.remaining())?;
-            mem.push(CapMem {
-                view: s.param,
-                addr,
-                bytes,
-            });
+            mem.push(CapMem { view: s.param, addr, bytes });
         }
         mem.sort_by_key(|m| (m.view, m.addr));
 
@@ -138,9 +134,7 @@ impl<'a> CapBatch<'a> {
     /// `None` if one snapshot does not cover the whole range. (The writer
     /// merges ranges that touch, so one range is never split over two.)
     pub fn mem_at(&self, view: u32, addr: u64, len: usize) -> Option<&'a [u8]> {
-        let after = self
-            .mem
-            .partition_point(|m| (m.view, m.addr) <= (view, addr));
+        let after = self.mem.partition_point(|m| (m.view, m.addr) <= (view, addr));
         let m = self.mem.get(after.checked_sub(1)?)?;
         if m.view != view {
             return None;
@@ -157,9 +151,7 @@ impl<'a> CapBatch<'a> {
     /// The live-pointer bytes of the deferred bind at command `cmd` of
     /// command buffer `cmdbuf`.
     pub fn deferred_for(&self, cmdbuf: u32, cmd: u32) -> Option<&CapDeferred> {
-        self.deferred
-            .iter()
-            .find(|d| d.cmdbuf == cmdbuf && d.cmd == cmd)
+        self.deferred.iter().find(|d| d.cmdbuf == cmdbuf && d.cmd == cmd)
     }
 
     /// The SPIR-V of the shader with key `hash`.

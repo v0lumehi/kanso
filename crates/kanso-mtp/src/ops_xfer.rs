@@ -4,15 +4,12 @@ use alloc::format;
 use alloc::string::String;
 
 use crate::fs_ops::{
-    copy_tree, fmt_size, resolve_child_path, resolve_obj_path, rm_rf, sync_dir_from_fs,
-    truncate_utf8,
+    copy_tree, fmt_size, resolve_child_path, resolve_obj_path, rm_rf, sync_dir_from_fs, truncate_utf8,
 };
-use crate::objdb::{OBJ_INVALID, OBJ_ROOT, parent_from_mtp};
-use crate::packet::{
-    ALL_HANDLES, CommandRequest, LEN_UNKNOWN_64, ResponseCode, ResponseContainer, STORAGE_ID,
-};
+use crate::objdb::{parent_from_mtp, OBJ_INVALID, OBJ_ROOT};
+use crate::packet::{CommandRequest, ResponseCode, ResponseContainer, ALL_HANDLES, LEN_UNKNOWN_64, STORAGE_ID};
 use crate::responder::MtpState;
-use crate::status::{MtpStatus, STATUS_LINE_LEN, XferDir};
+use crate::status::{MtpStatus, XferDir, STATUS_LINE_LEN};
 use crate::stream::tx_stream;
 use crate::traits::{MtpFs, MtpTransport, OpenFlags, TransportError};
 
@@ -100,11 +97,7 @@ fn send_file<F: MtpFs, T: MtpTransport>(
         }
     }
 
-    rs.code = if src_failed {
-        ResponseCode::IncompleteTransfer as u16
-    } else {
-        ResponseCode::Ok as u16
-    };
+    rs.code = if src_failed { ResponseCode::IncompleteTransfer as u16 } else { ResponseCode::Ok as u16 };
     if slice.partial {
         rs.params[0] = len as u32;
         rs.param_count = 1;
@@ -120,15 +113,7 @@ pub fn op_get_object<F: MtpFs, T: MtpTransport>(
     rq: &CommandRequest,
     rs: &mut ResponseContainer,
 ) -> Result<(), TransportError> {
-    send_file(
-        state,
-        status,
-        fs,
-        tp,
-        rq,
-        rs,
-        ReadSlice { offset: 0, max_len: u64::MAX, partial: false },
-    )
+    send_file(state, status, fs, tp, rq, rs, ReadSlice { offset: 0, max_len: u64::MAX, partial: false })
 }
 
 pub fn op_get_partial_object<F: MtpFs, T: MtpTransport>(
@@ -150,11 +135,7 @@ pub fn op_get_partial_object<F: MtpFs, T: MtpTransport>(
         tp,
         rq,
         rs,
-        ReadSlice {
-            offset: rq.param(1) as u64,
-            max_len: rq.param(2) as u64,
-            partial: true,
-        },
+        ReadSlice { offset: rq.param(1) as u64, max_len: rq.param(2) as u64, partial: true },
     )
 }
 
@@ -171,19 +152,7 @@ pub fn op_get_partial_object64<F: MtpFs, T: MtpTransport>(
         return Ok(());
     }
     let offset = (rq.param(1) as u64) | ((rq.param(2) as u64) << 32);
-    send_file(
-        state,
-        status,
-        fs,
-        tp,
-        rq,
-        rs,
-        ReadSlice {
-            offset,
-            max_len: rq.param(3) as u64,
-            partial: true,
-        },
-    )
+    send_file(state, status, fs, tp, rq, rs, ReadSlice { offset, max_len: rq.param(3) as u64, partial: true })
 }
 
 pub fn op_delete_object<F: MtpFs, T: MtpTransport>(
@@ -223,11 +192,7 @@ pub fn op_delete_object<F: MtpFs, T: MtpTransport>(
         rs.code = ResponseCode::Ok as u16;
     } else {
         status.log(&format!("!! delete {name} failed"));
-        rs.code = if gone {
-            ResponseCode::Ok as u16
-        } else {
-            ResponseCode::PartialDeletion as u16
-        };
+        rs.code = if gone { ResponseCode::Ok as u16 } else { ResponseCode::PartialDeletion as u16 };
     }
     Ok(())
 }
@@ -254,10 +219,8 @@ pub fn op_move_object<F: MtpFs>(
         rs.code = ResponseCode::InvalidParentObject as u16;
         return Ok(());
     }
-    let (Some(from), Some(to)) = (
-        resolve_obj_path(fs, &state.db, h),
-        resolve_child_path(fs, &state.db, np, &name),
-    ) else {
+    let (Some(from), Some(to)) = (resolve_obj_path(fs, &state.db, h), resolve_child_path(fs, &state.db, np, &name))
+    else {
         rs.code = ResponseCode::GeneralError as u16;
         return Ok(());
     };
@@ -305,10 +268,9 @@ pub fn op_copy_object<F: MtpFs, T: MtpTransport>(
         rs.code = ResponseCode::InvalidParentObject as u16;
         return Ok(());
     }
-    let (Some(from), Some(to)) = (
-        resolve_obj_path(fs, &state.db, h),
-        resolve_child_path(fs, &state.db, np, &full_name),
-    ) else {
+    let (Some(from), Some(to)) =
+        (resolve_obj_path(fs, &state.db, h), resolve_child_path(fs, &state.db, np, &full_name))
+    else {
         rs.code = ResponseCode::GeneralError as u16;
         return Ok(());
     };
@@ -317,11 +279,7 @@ pub fn op_copy_object<F: MtpFs, T: MtpTransport>(
         return Ok(());
     }
 
-    let size_hint = if is_dir {
-        LEN_UNKNOWN_64
-    } else {
-        fs.stat(&from).map_or(0, |s| s.size)
-    };
+    let size_hint = if is_dir { LEN_UNKNOWN_64 } else { fs.stat(&from).map_or(0, |s| s.size) };
     status.xfer_begin(XferDir::Copy, &name, size_hint, fs.now_ms());
     let ok = copy_tree(fs, tp, status, &mut state.buf0, &from, &to);
     status.xfer_end(ok);

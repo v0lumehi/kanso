@@ -79,10 +79,7 @@ unsafe fn log_cstr<'a>(p: *const c_char, max: usize) -> &'a str {
 /// `nn::err::ShowError(ErrorCode)`: logs the code (`CCCC-NNNN`), returns as if the dialog was closed.
 unsafe extern "C" fn shim_err_ShowError_ErrorCode(code: u64) {
     let (cat, num) = error_code_parts(code);
-    log_rust(format_args!(
-        "nn::err::ShowError(ErrorCode {:04}-{:04})",
-        cat, num
-    ));
+    log_rust(format_args!("nn::err::ShowError(ErrorCode {:04}-{:04})", cat, num));
 }
 
 /// `nn::err::ShowApplicationError(ApplicationErrorArg const&)`: logs the number and dialog message.
@@ -94,33 +91,23 @@ unsafe extern "C" fn shim_err_ShowApplicationError(arg: *const u8) {
     let num = core::ptr::read_unaligned(arg.add(APP_ERR_NUMBER) as *const u32);
     let max = (APP_ERR_MESSAGE_LEN - 1).min(LOG_TEXT_MAX);
     let msg = log_cstr(arg.add(APP_ERR_DIALOG) as *const c_char, max);
-    log_rust(format_args!(
-        "nn::err::ShowApplicationError(number={} message=\"{}\")",
-        num, msg
-    ));
+    log_rust(format_args!("nn::err::ShowApplicationError(number={} message=\"{}\")", num, msg));
 }
 
 /// `nn::err::ShowUnacceptableApplicationVersionError()`: logs it, returns as if the dialog was closed.
 unsafe extern "C" fn shim_err_ShowUnacceptableApplicationVersionError() {
-    log_rust(format_args!(
-        "nn::err::ShowUnacceptableApplicationVersionError(): game version mismatch"
-    ));
+    log_rust(format_args!("nn::err::ShowUnacceptableApplicationVersionError(): game version mismatch"));
 }
 
 /// `nn::err::ShowUnacceptableAddOnContentVersionError()`: logs it, returns as if the dialog was closed.
 unsafe extern "C" fn shim_err_ShowUnacceptableAddOnContentVersionError() {
-    log_rust(format_args!(
-        "nn::err::ShowUnacceptableAddOnContentVersionError(): add-on content version mismatch"
-    ));
+    log_rust(format_args!("nn::err::ShowUnacceptableAddOnContentVersionError(): add-on content version mismatch"));
 }
 
 /// `nn::err::ReportMultimediaError(Result, movie::MultimediaTelemetryReport const&)`: the SDK
 /// sends the report to an error service (and aborts if that fails); Kanso only logs the Result.
 unsafe extern "C" fn shim_err_ReportMultimediaError(res: u32, _report: *const c_void) {
-    log_rust(format_args!(
-        "nn::err::ReportMultimediaError(0x{:08x})",
-        res
-    ));
+    log_rust(format_args!("nn::err::ReportMultimediaError(0x{:08x})", res));
 }
 
 /// `int nn::diag::GetBacktrace(uintptr_t* out, int count)`: no backtrace (0 frames).
@@ -190,10 +177,7 @@ pub fn register_err(linker: &mut Linker) {
         linker.register_shim(sym, addr);
     };
 
-    reg(
-        "_ZN2nn3err9ShowErrorENS0_9ErrorCodeE",
-        shim_err_ShowError_ErrorCode as *const () as usize,
-    );
+    reg("_ZN2nn3err9ShowErrorENS0_9ErrorCodeE", shim_err_ShowError_ErrorCode as *const () as usize);
     reg(
         "_ZN2nn3err20ShowApplicationErrorERKNS0_19ApplicationErrorArgE",
         shim_err_ShowApplicationError as *const () as usize,
@@ -210,22 +194,13 @@ pub fn register_err(linker: &mut Linker) {
         "_ZN2nn3err21ReportMultimediaErrorENS_6ResultERKN5movie25MultimediaTelemetryReportE",
         shim_err_ReportMultimediaError as *const () as usize,
     );
-    reg(
-        "_ZN2nn4diag12GetBacktraceEPmi",
-        shim_diag_GetBacktrace as *const () as usize,
-    );
-    reg(
-        "_ZN2nn4diag13GetModulePathEPcmm",
-        shim_diag_GetModulePath as *const () as usize,
-    );
+    reg("_ZN2nn4diag12GetBacktraceEPmi", shim_diag_GetBacktrace as *const () as usize);
+    reg("_ZN2nn4diag13GetModulePathEPcmm", shim_diag_GetModulePath as *const () as usize);
     reg(
         "_ZN2nn4diag6detail18OnAssertionFailureENS0_13AssertionTypeEPKcS4_S4_i",
         shim_diag_OnAssertionFailure as *const () as usize,
     );
-    reg(
-        "_ZN2nn4diag6detail7LogImplERKNS0_11LogMetaDataEPKcz",
-        shim_diag_LogImpl as *const () as usize,
-    );
+    reg("_ZN2nn4diag6detail7LogImplERKNS0_11LogMetaDataEPKcz", shim_diag_LogImpl as *const () as usize);
 }
 
 #[cfg(test)]
@@ -258,14 +233,8 @@ mod tests {
         let mut linker = Linker::new();
         crate::shims::register_all(&mut linker, false);
         for sym in NATIVE_OK {
-            assert!(
-                !linker.resolve_symbol(sym).1,
-                "{sym} is both shimmed and in NATIVE_OK"
-            );
-            assert!(matches!(
-                crate::shim_audit::library_of(sym),
-                Some("err") | Some("diag")
-            ));
+            assert!(!linker.resolve_symbol(sym).1, "{sym} is both shimmed and in NATIVE_OK");
+            assert!(matches!(crate::shim_audit::library_of(sym), Some("err") | Some("diag")));
         }
     }
 
@@ -304,23 +273,14 @@ mod tests {
     #[test]
     fn module_path_is_empty_and_respects_the_size() {
         let mut buf = [b'a' as c_char; 4];
-        assert_eq!(
-            unsafe { shim_diag_GetModulePath(buf.as_mut_ptr(), buf.len(), 0x1000) },
-            0
-        );
+        assert_eq!(unsafe { shim_diag_GetModulePath(buf.as_mut_ptr(), buf.len(), 0x1000) }, 0);
         assert_eq!(buf[0], 0);
         assert_eq!(buf[1], b'a' as c_char);
 
         let mut untouched = [b'a' as c_char; 1];
-        assert_eq!(
-            unsafe { shim_diag_GetModulePath(untouched.as_mut_ptr(), 0, 0) },
-            0
-        );
+        assert_eq!(unsafe { shim_diag_GetModulePath(untouched.as_mut_ptr(), 0, 0) }, 0);
         assert_eq!(untouched[0], b'a' as c_char);
-        assert_eq!(
-            unsafe { shim_diag_GetModulePath(core::ptr::null_mut(), 16, 0) },
-            0
-        );
+        assert_eq!(unsafe { shim_diag_GetModulePath(core::ptr::null_mut(), 16, 0) }, 0);
     }
 
     #[test]
@@ -328,26 +288,9 @@ mod tests {
         let mut buf = [0u8; 64];
         let fmt = c"value=%d name=%s\n";
         let name = c"kanso";
-        let msg = unsafe {
-            format_log_message(
-                &mut buf,
-                fmt.as_ptr(),
-                [7, name.as_ptr() as u64, 0, 0, 0, 0],
-            )
-        };
+        let msg = unsafe { format_log_message(&mut buf, fmt.as_ptr(), [7, name.as_ptr() as u64, 0, 0, 0, 0]) };
         assert_eq!(msg, "value=7 name=kanso");
-        unsafe {
-            shim_diag_LogImpl(
-                core::ptr::null(),
-                fmt.as_ptr(),
-                7,
-                name.as_ptr() as u64,
-                0,
-                0,
-                0,
-                0,
-            )
-        };
+        unsafe { shim_diag_LogImpl(core::ptr::null(), fmt.as_ptr(), 7, name.as_ptr() as u64, 0, 0, 0, 0) };
         unsafe { shim_diag_LogImpl(core::ptr::null(), core::ptr::null(), 0, 0, 0, 0, 0, 0) };
     }
 

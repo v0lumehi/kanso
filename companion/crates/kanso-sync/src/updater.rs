@@ -50,10 +50,7 @@ pub fn platform_asset_name() -> &'static str {
 
 fn parse_semver_nums(v: &str) -> Vec<u32> {
     let clean = normalize_version(v).split(['-', '+']).next().unwrap_or("");
-    clean
-        .split('.')
-        .filter_map(|p| p.parse::<u32>().ok())
-        .collect()
+    clean.split('.').filter_map(|p| p.parse::<u32>().ok()).collect()
 }
 
 pub fn is_newer_version(current: &str, candidate: &str) -> bool {
@@ -75,10 +72,8 @@ pub fn is_newer_version(current: &str, candidate: &str) -> bool {
 
 /// Checks GitHub Releases (`v0lumehi/kanso`) for a newer Kanso Companion release.
 pub fn check_companion_update(current_version: &str) -> Option<CompanionUpdateInfo> {
-    let agent = ureq::AgentBuilder::new()
-        .timeout_connect(Duration::from_secs(3))
-        .timeout_read(Duration::from_secs(4))
-        .build();
+    let agent =
+        ureq::AgentBuilder::new().timeout_connect(Duration::from_secs(3)).timeout_read(Duration::from_secs(4)).build();
     let resp = agent
         .get("https://api.github.com/repos/v0lumehi/kanso/releases/latest")
         .set("User-Agent", &format!("KansoCompanion/{current_version}"))
@@ -91,10 +86,7 @@ pub fn check_companion_update(current_version: &str) -> Option<CompanionUpdateIn
         return None;
     }
     let want_asset = platform_asset_name();
-    let asset = rel
-        .assets
-        .iter()
-        .find(|a| a.name.eq_ignore_ascii_case(want_asset))?;
+    let asset = rel.assets.iter().find(|a| a.name.eq_ignore_ascii_case(want_asset))?;
     Some(CompanionUpdateInfo {
         latest_version: latest,
         asset_name: asset.name.clone(),
@@ -107,10 +99,7 @@ pub fn check_companion_update(current_version: &str) -> Option<CompanionUpdateIn
 }
 
 fn temp_update_dir() -> PathBuf {
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
+    let nanos = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
     std::env::temp_dir().join(format!("kanso-companion-update-{nanos}"))
 }
 
@@ -146,8 +135,7 @@ pub fn download_and_install_companion_update(
     mut on_progress: impl FnMut(u64, u64),
 ) -> Result<String, String> {
     let work_dir = temp_update_dir();
-    std::fs::create_dir_all(&work_dir)
-        .map_err(|e| format!("Cannot create temp update directory: {e}"))?;
+    std::fs::create_dir_all(&work_dir).map_err(|e| format!("Cannot create temp update directory: {e}"))?;
     let archive_path = work_dir.join(&info.asset_name);
 
     let agent = ureq::AgentBuilder::new()
@@ -160,35 +148,27 @@ pub fn download_and_install_companion_update(
         .call()
         .map_err(|e| format!("Download {} failed: {e}", info.download_url))?;
 
-    let total = resp
-        .header("Content-Length")
-        .and_then(|v| v.parse::<u64>().ok())
-        .unwrap_or(0);
+    let total = resp.header("Content-Length").and_then(|v| v.parse::<u64>().ok()).unwrap_or(0);
 
-    let mut out = std::fs::File::create(&archive_path)
-        .map_err(|e| format!("Create {}: {e}", archive_path.display()))?;
+    let mut out =
+        std::fs::File::create(&archive_path).map_err(|e| format!("Create {}: {e}", archive_path.display()))?;
     let mut reader = resp.into_reader();
     let mut buf = [0u8; 65_536];
     let mut done = 0u64;
     loop {
-        let n = reader
-            .read(&mut buf)
-            .map_err(|e| format!("Download read error: {e}"))?;
+        let n = reader.read(&mut buf).map_err(|e| format!("Download read error: {e}"))?;
         if n == 0 {
             break;
         }
-        std::io::Write::write_all(&mut out, &buf[..n])
-            .map_err(|e| format!("Write error: {e}"))?;
+        std::io::Write::write_all(&mut out, &buf[..n]).map_err(|e| format!("Write error: {e}"))?;
         done += n as u64;
         on_progress(done, total);
     }
     drop(out);
 
     let extract_dir = work_dir.join("extracted");
-    std::fs::create_dir_all(&extract_dir)
-        .map_err(|e| format!("Create extract dir failed: {e}"))?;
-    let cur_exe = std::env::current_exe()
-        .map_err(|e| format!("Locate current executable failed: {e}"))?;
+    std::fs::create_dir_all(&extract_dir).map_err(|e| format!("Create extract dir failed: {e}"))?;
+    let cur_exe = std::env::current_exe().map_err(|e| format!("Locate current executable failed: {e}"))?;
 
     #[cfg(target_os = "macos")]
     {
@@ -238,18 +218,13 @@ pub fn download_and_install_companion_update(
                 .spawn()
                 .map_err(|e| format!("Failed launching updater script: {e}"))?;
         }
-        return Ok(format!(
-            "Updated to Kanso Companion v{}. Relaunching…",
-            info.latest_version
-        ));
+        return Ok(format!("Updated to Kanso Companion v{}. Relaunching…", info.latest_version));
     }
 
     #[cfg(target_os = "windows")]
     {
-        let file = std::fs::File::open(&archive_path)
-            .map_err(|e| format!("Open update zip failed: {e}"))?;
-        let mut zip = zip::ZipArchive::new(file)
-            .map_err(|e| format!("Invalid update zip: {e}"))?;
+        let file = std::fs::File::open(&archive_path).map_err(|e| format!("Open update zip failed: {e}"))?;
+        let mut zip = zip::ZipArchive::new(file).map_err(|e| format!("Invalid update zip: {e}"))?;
         let mut new_exe_path: Option<PathBuf> = None;
         for i in 0..zip.len() {
             let mut ent = zip.by_index(i).map_err(|e| format!("Zip read error: {e}"))?;
@@ -260,16 +235,14 @@ pub fn download_and_install_companion_update(
             if let Some(parent) = out_p.parent() {
                 let _ = std::fs::create_dir_all(parent);
             }
-            let mut dst = std::fs::File::create(&out_p)
-                .map_err(|e| format!("Extract {} failed: {e}", out_p.display()))?;
-            std::io::copy(&mut ent, &mut dst)
-                .map_err(|e| format!("Extract copy failed: {e}"))?;
+            let mut dst =
+                std::fs::File::create(&out_p).map_err(|e| format!("Extract {} failed: {e}", out_p.display()))?;
+            std::io::copy(&mut ent, &mut dst).map_err(|e| format!("Extract copy failed: {e}"))?;
             if out_p.file_name().and_then(|n| n.to_str()) == Some("kanso-companion.exe") {
                 new_exe_path = Some(out_p);
             }
         }
-        let new_exe = new_exe_path
-            .ok_or_else(|| String::from("Update zip is missing kanso-companion.exe"))?;
+        let new_exe = new_exe_path.ok_or_else(|| String::from("Update zip is missing kanso-companion.exe"))?;
         let cmdline = format!(
             "ping 127.0.0.1 -n 2 > nul & move /Y \"{}\" \"{}\" & start \"\" \"{}\"",
             new_exe.display(),
@@ -283,10 +256,7 @@ pub fn download_and_install_companion_update(
             .stderr(Stdio::null())
             .spawn()
             .map_err(|e| format!("Failed launching Windows updater: {e}"))?;
-        return Ok(format!(
-            "Updated to Kanso Companion v{}. Relaunching…",
-            info.latest_version
-        ));
+        return Ok(format!("Updated to Kanso Companion v{}. Relaunching…", info.latest_version));
     }
 
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
@@ -317,10 +287,7 @@ pub fn download_and_install_companion_update(
             .stderr(Stdio::null())
             .spawn()
             .map_err(|e| format!("Failed launching Linux updater: {e}"))?;
-        Ok(format!(
-            "Updated to Kanso Companion v{}. Relaunching…",
-            info.latest_version
-        ))
+        Ok(format!("Updated to Kanso Companion v{}. Relaunching…", info.latest_version))
     }
 }
 

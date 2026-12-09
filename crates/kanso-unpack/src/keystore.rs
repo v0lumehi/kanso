@@ -116,11 +116,9 @@ impl KeyStore {
         let mut file = opened.ok_or(UnpackError::ProdKeysNotFound)?;
 
         let sz = file.size()?;
-        let cap = usize::try_from(sz.min(4 * 1024 * 1024))
-            .map_err(|_| UnpackError::Overflow("prod.keys size"))?;
+        let cap = usize::try_from(sz.min(4 * 1024 * 1024)).map_err(|_| UnpackError::Overflow("prod.keys size"))?;
         let mut raw = Vec::new();
-        raw.try_reserve_exact(cap)
-            .map_err(|_| UnpackError::Io(String::from("Out of memory reading prod.keys")))?;
+        raw.try_reserve_exact(cap).map_err(|_| UnpackError::Io(String::from("Out of memory reading prod.keys")))?;
         let mut chunk = [0u8; 4096];
         loop {
             let n = file.read(&mut chunk)?;
@@ -130,9 +128,7 @@ impl KeyStore {
             if let Some(slice) = chunk.get(..n) {
                 if raw.len() + slice.len() > 4 * 1024 * 1024 {
                     zeroize_bytes(&mut raw);
-                    return Err(UnpackError::InvalidFormat(String::from(
-                        "prod.keys exceeds 4 MiB limit",
-                    )));
+                    return Err(UnpackError::InvalidFormat(String::from("prod.keys exceeds 4 MiB limit")));
                 }
                 raw.extend_from_slice(slice);
             }
@@ -167,9 +163,7 @@ impl KeyStore {
         }
         if let Some(hex_rev) = name.strip_prefix("titlekek_") {
             if let Some(rev) = parse_rev_hex(hex_rev) {
-                if let (Some(dst), Some(flag)) =
-                    (self.titlekek.get_mut(rev), self.has_titlekek.get_mut(rev))
-                {
+                if let (Some(dst), Some(flag)) = (self.titlekek.get_mut(rev), self.has_titlekek.get_mut(rev)) {
                     if parse_hex_bytes(val, dst) {
                         *flag = true;
                     }
@@ -178,11 +172,7 @@ impl KeyStore {
             return;
         }
 
-        let area_prefixes = [
-            "key_area_key_application_",
-            "key_area_key_ocean_",
-            "key_area_key_system_",
-        ];
+        let area_prefixes = ["key_area_key_application_", "key_area_key_ocean_", "key_area_key_system_"];
         for (a, prefix) in area_prefixes.iter().enumerate() {
             if let Some(hex_rev) = name.strip_prefix(prefix) {
                 if let Some(rev) = parse_rev_hex(hex_rev) {
@@ -209,19 +199,13 @@ impl KeyStore {
             }
         }
         if self.title_keys.len() < MAX_TITLE_KEYS {
-            self.title_keys.push(TitleKeyEntry {
-                rights_id: *rights_id,
-                enc_key: *enc_key,
-            });
+            self.title_keys.push(TitleKeyEntry { rights_id: *rights_id, enc_key: *enc_key });
         }
     }
 
     /// Looks up the encrypted title key associated with `rights_id`.
     pub fn find_title_key(&self, rights_id: &[u8; 16]) -> Option<[u8; 16]> {
-        self.title_keys
-            .iter()
-            .find(|e| &e.rights_id == rights_id)
-            .map(|e| e.enc_key)
+        self.title_keys.iter().find(|e| &e.rights_id == rights_id).map(|e| e.enc_key)
     }
 }
 

@@ -3,10 +3,9 @@
 //! Matches Horizon OS IPC layout, `kanso_svc_ipc.c`, and `nxkit-ipc`.
 
 pub use crate::cmif::{
-    decode_service_name_8, find_magic, parse_cmif_domain, parse_cmif_session, parse_hipc_cmif_raw,
-    CmifCall, CmifError, CONTROL_CLONE, CONTROL_CLONE_EX, CONTROL_CONVERT_TO_DOMAIN,
-    CONTROL_COPY_FROM_DOMAIN, CONTROL_QUERY_POINTER_BUFFER_SIZE, DOMAIN_CLOSE, DOMAIN_SEND,
-    SFCI_MAGIC, SFCO_MAGIC,
+    decode_service_name_8, find_magic, parse_cmif_domain, parse_cmif_session, parse_hipc_cmif_raw, CmifCall, CmifError,
+    CONTROL_CLONE, CONTROL_CLONE_EX, CONTROL_CONVERT_TO_DOMAIN, CONTROL_COPY_FROM_DOMAIN,
+    CONTROL_QUERY_POINTER_BUFFER_SIZE, DOMAIN_CLOSE, DOMAIN_SEND, SFCI_MAGIC, SFCO_MAGIC,
 };
 
 use alloc::vec;
@@ -69,12 +68,8 @@ impl fmt::Display for HipcError {
         match self {
             HipcError::Truncated => f.write_str("HIPC message is shorter than its header declares"),
             HipcError::Unsupported(msg) => write!(f, "unsupported HIPC form: {msg}"),
-            HipcError::BufferTooSmall => {
-                f.write_str("destination buffer is too small for HIPC reply")
-            }
-            HipcError::TooManyHandles => {
-                f.write_str("too many handles for 4-bit special header field")
-            }
+            HipcError::BufferTooSmall => f.write_str("destination buffer is too small for HIPC reply"),
+            HipcError::TooManyHandles => f.write_str("too many handles for 4-bit special header field"),
             HipcError::TooManyObjects => f.write_str("too many domain objects in reply"),
         }
     }
@@ -143,9 +138,7 @@ pub fn write_u32_le(buf: &mut [u8], offset: usize, val: u32) -> bool {
 #[inline]
 pub fn write_u64_le(buf: &mut [u8], offset: usize, val: u64) -> bool {
     write_u32_le(buf, offset, val as u32)
-        && offset
-            .checked_add(4)
-            .is_some_and(|next| write_u32_le(buf, next, (val >> 32) as u32))
+        && offset.checked_add(4).is_some_and(|next| write_u32_le(buf, next, (val >> 32) as u32))
 }
 
 #[inline]
@@ -163,12 +156,7 @@ pub fn parse_hipc(msg: &[u8]) -> Result<ParsedHipc<'_>, HipcError> {
     let w0 = word(msg, 0)?;
     let w1 = word(msg, 4)?;
     let msg_type = (w0 & 0xFFFF) as u16;
-    let counts = [
-        (w0 >> 16) & 0xF,
-        (w0 >> 20) & 0xF,
-        (w0 >> 24) & 0xF,
-        (w0 >> 28) & 0xF,
-    ];
+    let counts = [(w0 >> 16) & 0xF, (w0 >> 20) & 0xF, (w0 >> 24) & 0xF, (w0 >> 28) & 0xF];
     let data_words = (w1 & 0x3FF) as usize;
     let recv_list_mode = (w1 >> 10) & 0xF;
 
@@ -199,36 +187,22 @@ pub fn parse_hipc(msg: &[u8]) -> Result<ParsedHipc<'_>, HipcError> {
         let a = word(msg, at)?;
         let b = word(msg, at + 4)?;
         at += 8;
-        let addr =
-            u64::from(b) | (u64::from((a >> 12) & 0xF) << 32) | (u64::from((a >> 6) & 0x3F) << 36);
-        buffers.push(HipcBuffer {
-            addr,
-            size: u64::from(a >> 16),
-            kind: BufferKind::Pointer,
-            index: i,
-        });
+        let addr = u64::from(b) | (u64::from((a >> 12) & 0xF) << 32) | (u64::from((a >> 6) & 0x3F) << 36);
+        buffers.push(HipcBuffer { addr, size: u64::from(a >> 16), kind: BufferKind::Pointer, index: i });
     }
 
-    for (kind, count) in [
-        (BufferKind::Send, counts[1]),
-        (BufferKind::Receive, counts[2]),
-        (BufferKind::Exchange, counts[3]),
-    ] {
+    for (kind, count) in
+        [(BufferKind::Send, counts[1]), (BufferKind::Receive, counts[2]), (BufferKind::Exchange, counts[3])]
+    {
         for i in 0..count {
             let size_lo = word(msg, at)?;
             let addr_lo = word(msg, at + 4)?;
             let hi = word(msg, at + 8)?;
             at += 12;
-            let addr = u64::from(addr_lo)
-                | (u64::from((hi >> 28) & 0xF) << 32)
-                | (u64::from((hi >> 2) & 0x3F_FFFF) << 36);
+            let addr =
+                u64::from(addr_lo) | (u64::from((hi >> 28) & 0xF) << 32) | (u64::from((hi >> 2) & 0x3F_FFFF) << 36);
             let size = u64::from(size_lo) | (u64::from((hi >> 24) & 0xF) << 32);
-            buffers.push(HipcBuffer {
-                addr,
-                size,
-                kind,
-                index: i,
-            });
+            buffers.push(HipcBuffer { addr, size, kind, index: i });
         }
     }
 
@@ -240,20 +214,14 @@ pub fn parse_hipc(msg: &[u8]) -> Result<ParsedHipc<'_>, HipcError> {
         return Err(HipcError::Truncated);
     }
 
-    let raw = if raw_end > raw_offset {
-        &msg[raw_offset..raw_end]
-    } else {
-        &[]
-    };
+    let raw = if raw_end > raw_offset { &msg[raw_offset..raw_end] } else { &[] };
 
     let mut c_buf = None;
     match recv_list_mode {
         0 => {}
         1 => return Err(HipcError::Unsupported("receive list at explicit offset")),
         2 => {
-            if let (Some(c_lo), Some(c_hi)) =
-                (read_u32_le(msg, raw_end), read_u32_le(msg, raw_end + 4))
-            {
+            if let (Some(c_lo), Some(c_hi)) = (read_u32_le(msg, raw_end), read_u32_le(msg, raw_end + 4)) {
                 let c_addr = u64::from(c_lo) | (u64::from(c_hi & 0xFFFF) << 32);
                 let c_size = u64::from(c_hi >> 16);
                 if c_addr != 0 || c_size != 0 {
@@ -272,12 +240,7 @@ pub fn parse_hipc(msg: &[u8]) -> Result<ParsedHipc<'_>, HipcError> {
                 if i == 0 && (addr != 0 || size != 0) {
                     c_buf = Some((addr, size));
                 }
-                buffers.push(HipcBuffer {
-                    addr,
-                    size,
-                    kind: BufferKind::ReceiveList,
-                    index: i,
-                });
+                buffers.push(HipcBuffer { addr, size, kind: BufferKind::ReceiveList, index: i });
             }
         }
     }
@@ -298,11 +261,7 @@ pub fn parse_hipc(msg: &[u8]) -> Result<ParsedHipc<'_>, HipcError> {
 
 /// Resolves the primary receive buffer `(addr, size)` matching `ipc_parse_cmif` in `kanso_svc_ipc.c`.
 pub fn primary_receive_buffer(parsed: &ParsedHipc<'_>) -> (u64, u64) {
-    if let Some(b) = parsed
-        .buffers
-        .iter()
-        .find(|buf| buf.kind == BufferKind::Receive)
-    {
+    if let Some(b) = parsed.buffers.iter().find(|buf| buf.kind == BufferKind::Receive) {
         if b.addr != 0 || b.size != 0 {
             return (b.addr, b.size);
         }
@@ -377,18 +336,10 @@ pub fn encode_cmif_reply_into(dst: &mut [u8], reply: &HipcReply<'_>) -> Result<u
     }
 
     let has_special = !reply.copy_handles.is_empty() || !reply.move_handles.is_empty();
-    let at = 8 + if has_special {
-        4 + 4 * (reply.copy_handles.len() + reply.move_handles.len())
-    } else {
-        0
-    };
+    let at = 8 + if has_special { 4 + 4 * (reply.copy_handles.len() + reply.move_handles.len()) } else { 0 };
     let body_start = align16(at);
     let pad = body_start - at;
-    let domain_hdr = if reply.domain_objects.is_some() {
-        16
-    } else {
-        0
-    };
+    let domain_hdr = if reply.domain_objects.is_some() { 16 } else { 0 };
     let domain_tail = reply.domain_objects.map_or(0, |ids| ids.len() * 4);
     let raw_end = body_start
         .checked_add(domain_hdr + 16)
@@ -462,15 +413,8 @@ pub fn encode_tipc_reply_into(dst: &mut [u8], reply: &TipcReply<'_>) -> Result<u
         return Err(HipcError::TooManyHandles);
     }
     let has_special = !reply.copy_handles.is_empty() || !reply.move_handles.is_empty();
-    let off = 8 + if has_special {
-        4 + 4 * (reply.copy_handles.len() + reply.move_handles.len())
-    } else {
-        0
-    };
-    let needed = off
-        .checked_add(4)
-        .and_then(|v| v.checked_add(reply.data.len()))
-        .ok_or(HipcError::BufferTooSmall)?;
+    let off = 8 + if has_special { 4 + 4 * (reply.copy_handles.len() + reply.move_handles.len()) } else { 0 };
+    let needed = off.checked_add(4).and_then(|v| v.checked_add(reply.data.len())).ok_or(HipcError::BufferTooSmall)?;
     if needed > dst.len() {
         return Err(HipcError::BufferTooSmall);
     }
@@ -558,12 +502,7 @@ mod tests {
         let mut tipc = [0u8; TLS_MSG_SIZE];
         encode_tipc_reply_into(
             &mut tipc,
-            &TipcReply {
-                result: 0,
-                data: &100u32.to_le_bytes(),
-                copy_handles: &[],
-                move_handles: &[0x4000_0001],
-            },
+            &TipcReply { result: 0, data: &100u32.to_le_bytes(), copy_handles: &[], move_handles: &[0x4000_0001] },
         )
         .unwrap();
         assert_eq!(first_answer_handle(&tipc), 0x4000_0001);
@@ -574,9 +513,6 @@ mod tests {
     fn rejects_truncated_and_small_buffers() {
         assert_eq!(parse_hipc(&[0; 4]).unwrap_err(), HipcError::Truncated);
         let mut tiny = [0u8; 8];
-        assert_eq!(
-            encode_domain_answer_into(&mut tiny, 0, &[], None).unwrap_err(),
-            HipcError::BufferTooSmall
-        );
+        assert_eq!(encode_domain_answer_into(&mut tiny, 0, &[], None).unwrap_err(), HipcError::BufferTooSmall);
     }
 }

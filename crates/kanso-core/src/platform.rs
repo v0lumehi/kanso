@@ -9,14 +9,14 @@ pub enum InputAction {
     Right,
     Up,
     Down,
-    Activate,   // A / Enter
-    Back,       // B / Esc
-    Options,    // Y / Settings for game
-    Play,       // X / Quick play
-    PrevTab,    // L
-    NextTab,    // R
-    QuickMenu,  // Minus (-) / Tab (switch view on home)
-    Menu,       // Plus (+) / Global Settings
+    Activate,  // A / Enter
+    Back,      // B / Esc
+    Options,   // Y / Settings for game
+    Play,      // X / Quick play
+    PrevTab,   // L
+    NextTab,   // R
+    QuickMenu, // Minus (-) / Tab (switch view on home)
+    Menu,      // Plus (+) / Global Settings
 }
 
 #[derive(Clone, Debug)]
@@ -182,13 +182,7 @@ pub trait PlatformSys {
     fn supports_async_cover_decode(&self) -> bool {
         false
     }
-    fn submit_cover_decode(
-        &self,
-        _gen: u32,
-        _slot: usize,
-        _path: Option<&str>,
-        _embedded: Option<&[u8]>,
-    ) -> bool {
+    fn submit_cover_decode(&self, _gen: u32, _slot: usize, _path: Option<&str>, _embedded: Option<&[u8]>) -> bool {
         false
     }
     fn poll_cover_decode(&self) -> Option<(u32, usize, Option<crate::image::RgbaImage>)> {

@@ -3,11 +3,11 @@
 use serde::Deserialize;
 
 use super::catalog::{push_unique_url, title_match_key, url_encode_form};
-use super::nintendo::CoverLookupCache;
-use std::collections::HashMap;
 use super::community::search_libretro_thumbnails;
 use super::nintendo::BROWSER_UA;
+use super::nintendo::CoverLookupCache;
 use crate::storage::StorageBackend;
+use std::collections::HashMap;
 
 const GC_MAGIC: [u8; 4] = [0xC2, 0x33, 0x9F, 0x3D];
 /// First data block of a CISO image (header + 0x7FF8 byte block map).
@@ -18,9 +18,7 @@ const EU_PACKSHOT_DIR: &str = "/05_packshots/";
 
 /// Extensions that can hold a GameCube disc (`.iso` is also PSP, so the folder decides).
 pub fn is_disc_image_name(lower_name: &str) -> bool {
-    [".iso", ".gcm", ".ciso", ".gcz", ".rvz", ".wia"]
-        .iter()
-        .any(|e| lower_name.ends_with(e))
+    [".iso", ".gcm", ".ciso", ".gcz", ".rvz", ".wia"].iter().any(|e| lower_name.ends_with(e))
 }
 
 /// What a GameCube disc header says about itself.
@@ -113,10 +111,7 @@ pub fn gametdb_region(disc_id: &str) -> &'static str {
 pub fn gametdb_urls(disc_id: &str) -> Vec<String> {
     let mut urls = Vec::new();
     for region in [gametdb_region(disc_id), "EN", "US"] {
-        push_unique_url(
-            &mut urls,
-            format!("https://art.gametdb.com/wii/cover/{region}/{disc_id}.png"),
-        );
+        push_unique_url(&mut urls, format!("https://art.gametdb.com/wii/cover/{region}/{disc_id}.png"));
     }
     urls
 }
@@ -200,11 +195,7 @@ fn search_nintendo_eu_gamecube(agent: &ureq::Agent, title: &str) -> Vec<EuDoc> {
     let Ok(resp) = agent.get(&url).set("User-Agent", BROWSER_UA).call() else {
         return Vec::new();
     };
-    resp.into_json::<EuResp>()
-        .ok()
-        .and_then(|r| r.response)
-        .map(|b| b.docs)
-        .unwrap_or_default()
+    resp.into_json::<EuResp>().ok().and_then(|r| r.response).map(|b| b.docs).unwrap_or_default()
 }
 
 /// Joins the sources in order. Wide art fits the menu tiles, so portrait art
@@ -220,11 +211,7 @@ pub fn order_sources(groups: [(&'static str, Vec<String>); 4]) -> (Vec<String>, 
             push_unique_url(&mut urls, u);
         }
     }
-    let label = if labels.is_empty() {
-        String::from("none")
-    } else {
-        labels.join("+")
-    };
+    let label = if labels.is_empty() { String::from("none") } else { labels.join("+") };
     (urls, format!("dynamic:{label}"))
 }
 
@@ -235,7 +222,8 @@ pub fn parse_wiitdb(text: &str) -> HashMap<String, String> {
     text.lines()
         .filter_map(|line| line.split_once(" = "))
         .filter(|(id, t)| {
-            id.len() == 6 && *id != "TITLES"
+            id.len() == 6
+                && *id != "TITLES"
                 && id.bytes().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
                 && !t.trim().is_empty()
         })
@@ -368,10 +356,7 @@ mod tests {
         assert_eq!(gametdb_region("GZLK01"), "KO");
         assert_eq!(
             gametdb_urls("GALE01"),
-            vec![
-                "https://art.gametdb.com/wii/cover/US/GALE01.png",
-                "https://art.gametdb.com/wii/cover/EN/GALE01.png",
-            ]
+            vec!["https://art.gametdb.com/wii/cover/US/GALE01.png", "https://art.gametdb.com/wii/cover/EN/GALE01.png",]
         );
         assert_eq!(
             gametdb_urls("GZLF01"),
@@ -384,14 +369,11 @@ mod tests {
     }
 
     fn doc(t: &str, wide: Option<&str>, img: Option<&str>) -> EuDoc {
-        EuDoc {
-            title: Some(t.into()),
-            image_url: img.map(Into::into),
-            image_url_h2x1_s: wide.map(Into::into),
-        }
+        EuDoc { title: Some(t.into()), image_url: img.map(Into::into), image_url_h2x1_s: wide.map(Into::into) }
     }
 
-    const WIDE: &str = "https://www.nintendo.com/eu/media/images/10_share_images/games_15/gamecube_12/SI_GCN_Pikmin_image500w.jpg";
+    const WIDE: &str =
+        "https://www.nintendo.com/eu/media/images/10_share_images/games_15/gamecube_12/SI_GCN_Pikmin_image500w.jpg";
 
     #[test]
     fn builds_wide_candidates_in_order() {
@@ -417,10 +399,7 @@ mod tests {
         assert!(pick_eu_wide(&docs, "Pikmin").is_empty());
         assert_eq!(pick_eu_wide(&docs, "Pikmin 2").len(), 4);
         assert_eq!(pick_eu_wide(&docs, "Legend of Zelda - The Wind Waker").len(), 4);
-        assert_eq!(
-            pick_eu_wide(&docs, "The Legend of Zelda: The Wind Waker").len(),
-            4
-        );
+        assert_eq!(pick_eu_wide(&docs, "The Legend of Zelda: The Wind Waker").len(), 4);
         assert_eq!(pick_eu_wide(&docs, "legend of zelda the wind waker").len(), 4);
         assert_eq!(title_match_key("The Pikmin"), title_match_key("Pikmin"));
     }
@@ -472,11 +451,8 @@ mod tests {
 
     #[test]
     fn title_from_id_beats_file_name_and_dedupes() {
-        let c = title_candidates(
-            Some("The Legend of Zelda: The Wind Waker"),
-            Some("ZELDA THE WIND WAKER"),
-            "Wind Waker",
-        );
+        let c =
+            title_candidates(Some("The Legend of Zelda: The Wind Waker"), Some("ZELDA THE WIND WAKER"), "Wind Waker");
         assert_eq!(c.len(), 3);
         assert_eq!(c[0], "The Legend of Zelda: The Wind Waker");
         let same = title_candidates(Some("Pikmin"), Some("PIKMIN"), "pikmin");

@@ -1,9 +1,4 @@
-#![allow(
-    dead_code,
-    non_camel_case_types,
-    non_snake_case,
-    non_upper_case_globals
-)]
+#![allow(dead_code, non_camel_case_types, non_snake_case, non_upper_case_globals)]
 
 use core::ffi::{c_char, c_int, c_void};
 use core::mem::{align_of, offset_of, size_of};
@@ -457,10 +452,7 @@ pub struct KansoTlsGuard {
 
 impl Default for KansoTlsGuard {
     fn default() -> Self {
-        Self {
-            saved_ipc: [0u8; 0x100],
-            saved_tail: [0u64; 4],
-        }
+        Self { saved_ipc: [0u8; 0x100], saved_tail: [0u64; 4] }
     }
 }
 
@@ -581,10 +573,7 @@ pub unsafe fn pad_initialize_with_mask(pad: *mut PadState, mask: u64) {
 /// `pad` must be a valid writable pointer to `PadState`.
 #[inline(always)]
 pub unsafe fn pad_initialize_default(pad: *mut PadState) {
-    pad_initialize_with_mask(
-        pad,
-        (1u64 << HID_NPAD_ID_NO1) | (1u64 << HID_NPAD_ID_HANDHELD),
-    );
+    pad_initialize_with_mask(pad, (1u64 << HID_NPAD_ID_NO1) | (1u64 << HID_NPAD_ID_HANDHELD));
 }
 
 /// # Safety
@@ -626,18 +615,8 @@ unsafe extern "C" {
     pub fn svcSetMemoryPermission(addr: *mut c_void, size: u64, perm: u32) -> ResultCode;
     pub fn svcSetMemoryAttribute(addr: *mut c_void, size: u64, val0: u32, val1: u32) -> ResultCode;
     pub fn svcMapMemory(dst_addr: *mut c_void, src_addr: *mut c_void, size: u64) -> ResultCode;
-    pub fn svcMapSharedMemory(
-        handle: Handle,
-        addr: *mut c_void,
-        size: usize,
-        perm: u32,
-    ) -> ResultCode;
-    pub fn svcCreateTransferMemory(
-        out: *mut Handle,
-        addr: *mut c_void,
-        size: usize,
-        perm: u32,
-    ) -> ResultCode;
+    pub fn svcMapSharedMemory(handle: Handle, addr: *mut c_void, size: usize, perm: u32) -> ResultCode;
+    pub fn svcCreateTransferMemory(out: *mut Handle, addr: *mut c_void, size: usize, perm: u32) -> ResultCode;
     pub fn svcCreateEvent(server_handle: *mut Handle, client_handle: *mut Handle) -> ResultCode;
     /// libounce: the limit of one resource (`which`: 0 memory, 1 threads, 2 events, 3 transfer memories,
     /// 4 sessions) of a resource limit.
@@ -656,25 +635,13 @@ unsafe extern "C" {
     ) -> ResultCode;
     pub fn appletGetServiceSession_Proxy() -> *mut Service;
 
-    pub fn svcQueryMemory(
-        meminfo_ptr: *mut MemoryInfo,
-        pageinfo: *mut u32,
-        addr: u64,
-    ) -> ResultCode;
+    pub fn svcQueryMemory(meminfo_ptr: *mut MemoryInfo, pageinfo: *mut u32, addr: u64) -> ResultCode;
     pub fn svcSetHeapSize(out_addr: *mut *mut c_void, size: u64) -> ResultCode;
-    pub fn svcSetThreadCoreMask(
-        handle: Handle,
-        preferred_core: i32,
-        affinity_mask: u32,
-    ) -> ResultCode;
+    pub fn svcSetThreadCoreMask(handle: Handle, preferred_core: i32, affinity_mask: u32) -> ResultCode;
     pub fn svcArbitrateLock(wait_tag: u32, tag_location: *mut u32, self_tag: u32) -> ResultCode;
     pub fn svcArbitrateUnlock(tag_location: *mut u32) -> ResultCode;
     pub fn svcGetThreadPriority(priority: *mut i32, handle: Handle) -> ResultCode;
-    pub fn svcGetThreadCoreMask(
-        preferred_core: *mut i32,
-        affinity_mask: *mut u64,
-        handle: Handle,
-    ) -> ResultCode;
+    pub fn svcGetThreadCoreMask(preferred_core: *mut i32, affinity_mask: *mut u64, handle: Handle) -> ResultCode;
     pub fn heapGetFreeSize() -> u64;
     pub fn heapGetTotalSize() -> u64;
     pub fn svcSleepThread(nano: i64);
@@ -740,11 +707,7 @@ unsafe extern "C" {
     pub fn accountInitialize(service_type: u32) -> ResultCode;
     pub fn accountExit();
     pub fn accountGetPreselectedUser(uid: *mut AccountUid) -> ResultCode;
-    pub fn accountListAllUsers(
-        uids: *mut AccountUid,
-        max_uids: i32,
-        actual_total: *mut i32,
-    ) -> ResultCode;
+    pub fn accountListAllUsers(uids: *mut AccountUid, max_uids: i32, actual_total: *mut i32) -> ResultCode;
 
     pub fn appletGetAppletResourceUserId() -> u64;
     pub fn appletGetOperationMode() -> u32;
@@ -781,32 +744,14 @@ unsafe extern "C" {
     pub fn vi2CloseDisplay(display: *mut Vi2Display) -> ResultCode;
     pub fn vi2CreateLayer(out: *mut Vi2Layer) -> ResultCode;
     pub fn vi2CloseLayer(layer: *mut Vi2Layer) -> ResultCode;
-    pub fn vi2QueryDisplayModeCapability(
-        display: *mut Vi2Display,
-        out: *mut Vi2DisplayModeCapability,
-    ) -> ResultCode;
-    pub fn vi2QueryDisplayRefreshRate(
-        display: *mut Vi2Display,
-        out_hz: *mut u32,
-        out_vrr: *mut bool,
-    ) -> ResultCode;
+    pub fn vi2QueryDisplayModeCapability(display: *mut Vi2Display, out: *mut Vi2DisplayModeCapability) -> ResultCode;
+    pub fn vi2QueryDisplayRefreshRate(display: *mut Vi2Display, out_hz: *mut u32, out_vrr: *mut bool) -> ResultCode;
 
     pub fn nwindowGetDefault() -> *mut NWindow;
     pub fn nwindowReleaseVi2Layer(nw: *mut NWindow) -> ResultCode;
     pub fn nwindowGetVi2Display(nw: *mut NWindow, out_display: *mut *mut Vi2Display) -> ResultCode;
-    pub fn nwindowSetModeDimensions(
-        nw: *mut NWindow,
-        hh_w: u32,
-        hh_h: u32,
-        dk_w: u32,
-        dk_h: u32,
-    ) -> ResultCode;
-    pub fn nwindowSetFrameRates(
-        nw: *mut NWindow,
-        fps_120: u32,
-        fps_60: u32,
-        vrr: bool,
-    ) -> ResultCode;
+    pub fn nwindowSetModeDimensions(nw: *mut NWindow, hh_w: u32, hh_h: u32, dk_w: u32, dk_h: u32) -> ResultCode;
+    pub fn nwindowSetFrameRates(nw: *mut NWindow, fps_120: u32, fps_60: u32, vrr: bool) -> ResultCode;
 
     pub fn framebufferCreate(
         fb: *mut Framebuffer,
@@ -848,12 +793,7 @@ unsafe extern "C" {
     pub fn padUpdate(pad: *mut PadState);
 
     // libzstd
-    pub fn ZSTD_decompress(
-        dst: *mut c_void,
-        dst_cap: usize,
-        src: *const c_void,
-        src_len: usize,
-    ) -> usize;
+    pub fn ZSTD_decompress(dst: *mut c_void, dst_cap: usize, src: *const c_void, src_len: usize) -> usize;
     pub fn ZSTD_isError(code: usize) -> u32;
 
     // newlib POSIX I/O & allocator
@@ -919,23 +859,13 @@ mod host_stubs {
     pub unsafe fn svcSetMemoryPermission(_addr: *mut c_void, _size: u64, _perm: u32) -> ResultCode {
         1
     }
-    pub unsafe fn svcSetMemoryAttribute(
-        _addr: *mut c_void,
-        _size: u64,
-        _v0: u32,
-        _v1: u32,
-    ) -> ResultCode {
+    pub unsafe fn svcSetMemoryAttribute(_addr: *mut c_void, _size: u64, _v0: u32, _v1: u32) -> ResultCode {
         1
     }
     pub unsafe fn svcMapMemory(_dst: *mut c_void, _src: *mut c_void, _size: u64) -> ResultCode {
         1
     }
-    pub unsafe fn svcMapSharedMemory(
-        _h: Handle,
-        _addr: *mut c_void,
-        _size: usize,
-        _perm: u32,
-    ) -> ResultCode {
+    pub unsafe fn svcMapSharedMemory(_h: Handle, _addr: *mut c_void, _size: usize, _perm: u32) -> ResultCode {
         1
     }
     pub unsafe fn svcCreateTransferMemory(
@@ -975,29 +905,17 @@ mod host_stubs {
         core::ptr::null_mut()
     }
 
-    pub unsafe fn svcQueryMemory(
-        _meminfo_ptr: *mut MemoryInfo,
-        _pageinfo: *mut u32,
-        _addr: u64,
-    ) -> ResultCode {
+    pub unsafe fn svcQueryMemory(_meminfo_ptr: *mut MemoryInfo, _pageinfo: *mut u32, _addr: u64) -> ResultCode {
         1
     }
     pub unsafe fn svcSetHeapSize(_out_addr: *mut *mut c_void, _size: u64) -> ResultCode {
         1
     }
-    pub unsafe fn svcSetThreadCoreMask(
-        _handle: Handle,
-        _preferred_core: i32,
-        _affinity_mask: u32,
-    ) -> ResultCode {
+    pub unsafe fn svcSetThreadCoreMask(_handle: Handle, _preferred_core: i32, _affinity_mask: u32) -> ResultCode {
         0
     }
     /// Off the device no kernel arbitrates: the call fails, and the caller looks at the lock again.
-    pub unsafe fn svcArbitrateLock(
-        _wait_tag: u32,
-        _tag_location: *mut u32,
-        _self_tag: u32,
-    ) -> ResultCode {
+    pub unsafe fn svcArbitrateLock(_wait_tag: u32, _tag_location: *mut u32, _self_tag: u32) -> ResultCode {
         1
     }
     /// Off the device no thread waits in a kernel: the lock is free after the call.
@@ -1124,11 +1042,7 @@ mod host_stubs {
     pub unsafe fn accountGetPreselectedUser(_uid: *mut AccountUid) -> ResultCode {
         1
     }
-    pub unsafe fn accountListAllUsers(
-        _uids: *mut AccountUid,
-        _max_uids: i32,
-        _actual_total: *mut i32,
-    ) -> ResultCode {
+    pub unsafe fn accountListAllUsers(_uids: *mut AccountUid, _max_uids: i32, _actual_total: *mut i32) -> ResultCode {
         1
     }
     pub unsafe fn appletGetAppletResourceUserId() -> u64 {
@@ -1160,13 +1074,7 @@ mod host_stubs {
         1
     }
     pub unsafe fn ldrRoExit() {}
-    pub unsafe fn ldrRoLoadNro(
-        _out: *mut u64,
-        _na: u64,
-        _ns: u64,
-        _ba: u64,
-        _bs: u64,
-    ) -> ResultCode {
+    pub unsafe fn ldrRoLoadNro(_out: *mut u64, _na: u64, _ns: u64, _ba: u64, _bs: u64) -> ResultCode {
         1
     }
     pub unsafe fn ldrRoUnloadNro(_na: u64) -> ResultCode {
@@ -1207,11 +1115,7 @@ mod host_stubs {
     ) -> ResultCode {
         1
     }
-    pub unsafe fn vi2QueryDisplayRefreshRate(
-        _d: *mut Vi2Display,
-        _hz: *mut u32,
-        _vrr: *mut bool,
-    ) -> ResultCode {
+    pub unsafe fn vi2QueryDisplayRefreshRate(_d: *mut Vi2Display, _hz: *mut u32, _vrr: *mut bool) -> ResultCode {
         1
     }
 
@@ -1221,10 +1125,7 @@ mod host_stubs {
     pub unsafe fn nwindowReleaseVi2Layer(_nw: *mut NWindow) -> ResultCode {
         0
     }
-    pub unsafe fn nwindowGetVi2Display(
-        _nw: *mut NWindow,
-        out_display: *mut *mut Vi2Display,
-    ) -> ResultCode {
+    pub unsafe fn nwindowGetVi2Display(_nw: *mut NWindow, out_display: *mut *mut Vi2Display) -> ResultCode {
         if !out_display.is_null() {
             *out_display = core::ptr::null_mut();
         }
@@ -1239,12 +1140,7 @@ mod host_stubs {
     ) -> ResultCode {
         0
     }
-    pub unsafe fn nwindowSetFrameRates(
-        _nw: *mut NWindow,
-        _fps_120: u32,
-        _fps_60: u32,
-        _vrr: bool,
-    ) -> ResultCode {
+    pub unsafe fn nwindowSetFrameRates(_nw: *mut NWindow, _fps_120: u32, _fps_60: u32, _vrr: bool) -> ResultCode {
         0
     }
 
@@ -1310,12 +1206,7 @@ mod host_stubs {
     pub unsafe fn padConfigureInput(_m: u32, _s: u32) {}
     pub unsafe fn padUpdate(_p: *mut PadState) {}
 
-    pub unsafe fn ZSTD_decompress(
-        _d: *mut c_void,
-        _dc: usize,
-        _s: *const c_void,
-        _sl: usize,
-    ) -> usize {
+    pub unsafe fn ZSTD_decompress(_d: *mut c_void, _dc: usize, _s: *const c_void, _sl: usize) -> usize {
         usize::MAX
     }
     pub unsafe fn ZSTD_isError(code: usize) -> u32 {

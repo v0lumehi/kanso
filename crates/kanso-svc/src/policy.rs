@@ -187,10 +187,7 @@ pub struct ThreadCorePolicy {
 impl ThreadCorePolicy {
     /// Builds a [`ThreadCorePolicy`] from a title's [`RuntimeProfile`].
     pub const fn from_profile(profile: &RuntimeProfile, is_switch2: bool) -> Self {
-        Self {
-            is_switch2,
-            pin_default_core0: profile.pin_default_core0,
-        }
+        Self { is_switch2, pin_default_core0: profile.pin_default_core0 }
     }
 }
 
@@ -225,24 +222,12 @@ pub const fn clamp_create_thread_core(core: i32, is_switch2: bool) -> i32 {
 }
 
 /// Returns `true` when a newly created default-core (`-2`) thread should be pinned to core 0.
-pub const fn should_pin_default_core0(
-    requested_core: i32,
-    allowed_core_mask: u64,
-    policy: ThreadCorePolicy,
-) -> bool {
-    !policy.is_switch2
-        && policy.pin_default_core0
-        && requested_core == -2
-        && (allowed_core_mask & 1) != 0
+pub const fn should_pin_default_core0(requested_core: i32, allowed_core_mask: u64, policy: ThreadCorePolicy) -> bool {
+    !policy.is_switch2 && policy.pin_default_core0 && requested_core == -2 && (allowed_core_mask & 1) != 0
 }
 
 /// Masks `InfoType_CoreMask` (`type == 0`) on Switch 1 to the 3 game cores when bits `0..3` are set.
-pub const fn clamp_get_info_core_mask(
-    info_type: u32,
-    handle: u32,
-    cur_process_handle: u32,
-    val: u64,
-) -> u64 {
+pub const fn clamp_get_info_core_mask(info_type: u32, handle: u32, cur_process_handle: u32, val: u64) -> u64 {
     if info_type == 0 && handle == cur_process_handle && (val & 0x7) != 0 {
         val & 0x7
     } else {
@@ -266,9 +251,7 @@ impl SvcWatchdogCounters {
     pub const fn new() -> Self {
         #[allow(clippy::declare_interior_mutable_const)]
         const ZERO: AtomicU32 = AtomicU32::new(0);
-        Self {
-            counts: [ZERO; SVC_TABLE_LEN],
-        }
+        Self { counts: [ZERO; SVC_TABLE_LEN] }
     }
 
     /// Atomically increments the counter for `svc_id`, returning the previous count if in range.
@@ -279,9 +262,7 @@ impl SvcWatchdogCounters {
 
     /// Returns the current count for `svc_id` (or `0` if out of range).
     pub fn count(&self, svc_id: u32) -> u32 {
-        self.counts
-            .get(svc_id as usize)
-            .map_or(0, |slot| slot.load(Ordering::Relaxed))
+        self.counts.get(svc_id as usize).map_or(0, |slot| slot.load(Ordering::Relaxed))
     }
 
     /// Snapshots the 8 watchdog SVC counters matching `kanso_svc_get_watchdog_counts`.
@@ -316,10 +297,7 @@ impl Default for VerboseBudget {
 impl VerboseBudget {
     /// Creates a disabled verbose gate with `budget` log lines.
     pub const fn new(budget: i32) -> Self {
-        Self {
-            enabled: AtomicBool::new(false),
-            remaining: AtomicI32::new(budget),
-        }
+        Self { enabled: AtomicBool::new(false), remaining: AtomicI32::new(budget) }
     }
 
     /// Enables or disables verbose SVC logging.

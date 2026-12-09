@@ -48,10 +48,7 @@ pub const fn bound_layers(recorded: u16, tex_layers: u32) -> BoundLayers {
         return BoundLayers { base: 0, count: n };
     }
     let layer = recorded as u32;
-    BoundLayers {
-        base: if layer < n { layer } else { n - 1 },
-        count: 1,
-    }
+    BoundLayers { base: if layer < n { layer } else { n - 1 }, count: 1 }
 }
 
 /// The one layer (or the one slice of a 3D texture) for code that binds or reads a single layer: the

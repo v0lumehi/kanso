@@ -66,11 +66,8 @@ mod imp {
         }
         let snap = server::status();
         let now_ms = unsafe { arm_ticks_to_ms(arm_get_system_tick()) };
-        let speed_kbs = if snap.state == AppState::Transfer {
-            compute_speed_kbs(snap.done, snap.start_ms, now_ms)
-        } else {
-            0
-        };
+        let speed_kbs =
+            if snap.state == AppState::Transfer { compute_speed_kbs(snap.done, snap.start_ms, now_ms) } else { 0 };
         let name = if snap.state == AppState::Error && !snap.error_str().is_empty() {
             String::from(snap.error_str())
         } else {

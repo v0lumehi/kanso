@@ -309,13 +309,7 @@ fn make_ctr_block(upper: &[u8; 8], block: u64) -> [u8; 16] {
     ks
 }
 
-fn aes128_ctr_apply_impl(
-    ctx: &Aes128Ctx,
-    upper: &[u8; 8],
-    offset: u64,
-    data: &mut [u8],
-    use_neon: bool,
-) {
+fn aes128_ctr_apply_impl(ctx: &Aes128Ctx, upper: &[u8; 8], offset: u64, data: &mut [u8], use_neon: bool) {
     let mut block = offset / 16;
     let skip = (offset % 16) as usize;
     let mut pos = 0usize;
@@ -374,13 +368,7 @@ pub fn aes128_ctr_apply_scalar(ctx: &Aes128Ctx, upper: &[u8; 8], offset: u64, da
 }
 
 /// Decrypts `data` in place using Nintendo AES-128-XTS (`sector_size` = `0x200`).
-pub fn xts_decrypt_nintendo(
-    k1: &Aes128Ctx,
-    k2: &Aes128Ctx,
-    data: &mut [u8],
-    sector_size: usize,
-    first_sector: u64,
-) {
+pub fn xts_decrypt_nintendo(k1: &Aes128Ctx, k2: &Aes128Ctx, data: &mut [u8], sector_size: usize, first_sector: u64) {
     if sector_size == 0 {
         return;
     }

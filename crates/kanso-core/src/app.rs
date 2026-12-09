@@ -6,41 +6,37 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 use crate::draw::{DrawList, Rect, TextAlign, TextureId};
+use crate::file_browser::{protected_paths, FileBrowser, FilesDialog, FilesOutcome};
 use crate::font::FontAtlas;
 use crate::image::RgbaImage;
 use crate::layeredfs::{
-    find_emulator_for_rom, game_history_key, is_kanso_default_launcher, launch_game,
-    load_game_display_mode, load_game_fps_caps, load_game_fps_mode,
-    load_game_graphics_preset, load_game_upscaler, load_play_history, load_settings,
-    record_play_history, restore_hbmenu_default, restore_previous, save_disabled_mods,
-    save_game_display_mode, save_game_fps_mode, save_game_graphics_preset, save_game_upscaler,
-    save_settings, set_kanso_as_default, sync_default_launcher_if_needed, GameDisplayMode,
-    GameFpsCaps, GameFpsMode, GameGraphicsPreset, GameSortOrder, GameUpscaler, KansoSettings,
-    LaunchMode,
+    find_emulator_for_rom, game_history_key, is_kanso_default_launcher, launch_game, load_game_display_mode,
+    load_game_fps_caps, load_game_fps_mode, load_game_graphics_preset, load_game_upscaler, load_play_history,
+    load_settings, record_play_history, restore_hbmenu_default, restore_previous, save_disabled_mods,
+    save_game_display_mode, save_game_fps_mode, save_game_graphics_preset, save_game_upscaler, save_settings,
+    set_kanso_as_default, sync_default_launcher_if_needed, GameDisplayMode, GameFpsCaps, GameFpsMode,
+    GameGraphicsPreset, GameSortOrder, GameUpscaler, KansoSettings, LaunchMode,
 };
 use crate::library::{
-    is_emulator_tool, load_cover_or_placeholder, preview_sample_library, preview_sample_tools,
-    scan_library, scan_tools, GameEntry, GameFormat, GameKind, GameStatus,
+    is_emulator_tool, load_cover_or_placeholder, preview_sample_library, preview_sample_tools, scan_library,
+    scan_tools, GameEntry, GameFormat, GameKind, GameStatus,
 };
-use crate::platform::{
-    FrameInput, InputAction, PlatformFs, PlatformSys, UnpackState, UsbMtpState, UsbMtpStatus,
-};
+use crate::motion::{AnimValue, SpringValue};
+use crate::platform::{FrameInput, InputAction, PlatformFs, PlatformSys, UnpackState, UsbMtpState, UsbMtpStatus};
+use crate::save_import;
 use crate::tokens::{color, console, launch, Color};
 use crate::views::apps::{draw_apps_page, AppsFilter};
 use crate::views::common::{
-    draw_launch_screen, draw_modal_dialog, draw_modal_dialog_ex, draw_progress_modal,
-    draw_startup_screen, draw_toast, draw_usb_hud, HomeMode,
+    draw_launch_screen, draw_modal_dialog, draw_modal_dialog_ex, draw_progress_modal, draw_startup_screen, draw_toast,
+    draw_usb_hud, HomeMode,
 };
 use crate::views::console_home::draw_console_home;
 use crate::views::cover_flow::draw_cover_flow;
-use crate::file_browser::{protected_paths, FileBrowser, FilesDialog, FilesOutcome};
-use crate::save_import;
 use crate::views::files::draw_files_page;
 use crate::views::game_page::{
     draw_game_page, launch_tab_row_count, launch_tab_shows_fps, GameTab, LAUNCH_TAB_SAVE_ROW,
 };
 use crate::views::settings::draw_settings_page;
-use crate::motion::{AnimValue, SpringValue};
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum ViewId {
@@ -285,11 +281,7 @@ impl KansoApp {
     pub fn new(fs: &dyn PlatformFs, sys: &dyn PlatformSys, sample_fallback: bool) -> Self {
         let games_root = String::from("/games");
         let host_pid = sys.current_program_id();
-        let donor_tid = if host_pid != 0 {
-            format!("{host_pid:016x}")
-        } else {
-            String::from("0100000000010000")
-        };
+        let donor_tid = if host_pid != 0 { format!("{host_pid:016x}") } else { String::from("0100000000010000") };
 
         // Automatically return any active LayeredFS game back to its folder on startup.
         let _ = restore_previous(fs);
@@ -299,10 +291,7 @@ impl KansoApp {
         sys.set_usb_mtp_enabled(settings.usb_mtp_enabled);
         sync_default_launcher_if_needed(fs);
         let kanso_is_default = is_kanso_default_launcher(fs);
-        let modal = if fs.exists("/switch/kanso/kanso.nro")
-            && !settings.default_prompted
-            && !kanso_is_default
-        {
+        let modal = if fs.exists("/switch/kanso/kanso.nro") && !settings.default_prompted && !kanso_is_default {
             Some(ModalState::DefaultLauncherPrompt { focused: 0 })
         } else {
             None
@@ -317,10 +306,7 @@ impl KansoApp {
         if tools.is_empty() && sample_fallback {
             tools = preview_sample_tools();
         }
-        let mut cover_images: Vec<RgbaImage> = games
-            .iter()
-            .map(|g| load_cover_or_placeholder(fs, g))
-            .collect();
+        let mut cover_images: Vec<RgbaImage> = games.iter().map(|g| load_cover_or_placeholder(fs, g)).collect();
         for t in &tools {
             cover_images.push(load_cover_or_placeholder(fs, t));
         }
@@ -398,11 +384,7 @@ impl KansoApp {
     pub fn new_deferred(sys: &dyn PlatformSys, sample_fallback: bool) -> Self {
         let games_root = String::from("/games");
         let host_pid = sys.current_program_id();
-        let donor_tid = if host_pid != 0 {
-            format!("{host_pid:016x}")
-        } else {
-            String::from("0100000000010000")
-        };
+        let donor_tid = if host_pid != 0 { format!("{host_pid:016x}") } else { String::from("0100000000010000") };
 
         Self {
             games: Vec::new(),
@@ -497,21 +479,11 @@ impl KansoApp {
             | (ViewId::Apps | ViewId::GamePage, ViewId::Settings)
             | (ViewId::Settings, ViewId::Files) => (22.0, 0.0, -14.0, 0.0),
             (ViewId::GamePage | ViewId::Settings, ViewId::ConsoleHome | ViewId::CoverFlow)
-            | (ViewId::Files, ViewId::Settings) => {
-                (-16.0, 0.0, 20.0, 0.0)
-            }
+            | (ViewId::Files, ViewId::Settings) => (-16.0, 0.0, 20.0, 0.0),
             _ => (0.0, 12.0, 0.0, -8.0),
         };
-        self.transition = Some(ScreenTransition {
-            from,
-            to,
-            elapsed: 0.0,
-            duration: 0.17,
-            in_dx,
-            in_dy,
-            out_dx,
-            out_dy,
-        });
+        self.transition =
+            Some(ScreenTransition { from, to, elapsed: 0.0, duration: 0.17, in_dx, in_dy, out_dx, out_dy });
     }
 
     fn navigate_to(&mut self, next: Screen) {
@@ -553,20 +525,13 @@ impl KansoApp {
             let new_sel = order.iter().position(|&idx| idx == old_sel).unwrap_or(0);
             let old_games = core::mem::take(&mut self.games);
             let mut game_slots: Vec<Option<GameEntry>> = old_games.into_iter().map(Some).collect();
-            self.games = order
-                .iter()
-                .filter_map(|&idx| game_slots[idx].take())
-                .collect();
+            self.games = order.iter().filter_map(|&idx| game_slots[idx].take()).collect();
 
             let t_len = self.tools.len();
             if self.cover_images.len() == order.len() + t_len {
                 let old_imgs = core::mem::take(&mut self.cover_images);
-                let mut img_slots: Vec<Option<RgbaImage>> =
-                    old_imgs.into_iter().map(Some).collect();
-                let mut new_imgs: Vec<RgbaImage> = order
-                    .iter()
-                    .filter_map(|&idx| img_slots[idx].take())
-                    .collect();
+                let mut img_slots: Vec<Option<RgbaImage>> = old_imgs.into_iter().map(Some).collect();
+                let mut new_imgs: Vec<RgbaImage> = order.iter().filter_map(|&idx| img_slots[idx].take()).collect();
                 new_imgs.extend(img_slots[order.len()..].iter_mut().filter_map(Option::take));
                 self.cover_images = new_imgs;
             }
@@ -636,9 +601,7 @@ impl KansoApp {
         let t_len = self.tools.len();
         let total = g_len + t_len;
         self.textures = (0..g_len).map(|i| TextureId(i as u32)).collect();
-        self.tool_textures = (0..t_len)
-            .map(|i| TextureId((g_len + i) as u32))
-            .collect();
+        self.tool_textures = (0..t_len).map(|i| TextureId((g_len + i) as u32)).collect();
         self.cover_images.clear();
         self.textures_dirty = false;
         self.pending_texture_reset = Some(total);
@@ -664,8 +627,7 @@ impl KansoApp {
     }
 
     fn decode_slot(&self, fs: &dyn PlatformFs, slot: usize) -> Option<RgbaImage> {
-        self.slot_entry(slot)
-            .map(|entry| load_cover_or_placeholder(fs, entry))
+        self.slot_entry(slot).map(|entry| load_cover_or_placeholder(fs, entry))
     }
 
     fn find_nearest_unloaded(&self, start: usize, len: usize, focus: usize) -> Option<usize> {
@@ -709,15 +671,11 @@ impl KansoApp {
         if sys.supports_async_cover_decode() {
             if let Some((gen, slot, maybe_img)) = sys.poll_cover_decode() {
                 self.cover_inflight = None;
-                if gen == self.cover_generation
-                    && slot < self.cover_loaded.len()
-                    && !self.cover_loaded[slot]
-                {
+                if gen == self.cover_generation && slot < self.cover_loaded.len() && !self.cover_loaded[slot] {
                     self.cover_loaded[slot] = true;
-                    if let Some(img) = maybe_img.or_else(|| {
-                        self.slot_entry(slot)
-                            .map(|e| RgbaImage::placeholder_for_title(&e.title))
-                    }) {
+                    if let Some(img) =
+                        maybe_img.or_else(|| self.slot_entry(slot).map(|e| RgbaImage::placeholder_for_title(&e.title)))
+                    {
                         self.pending_texture_uploads.push((slot, img));
                     }
                 }
@@ -808,14 +766,12 @@ impl KansoApp {
                     self.usb_mtp_enabled = settings.usb_mtp_enabled;
                     self.launch_mode = settings.launch_mode;
                     sys.set_usb_mtp_enabled(self.usb_mtp_enabled);
-                    self.modal = if fs.exists("/switch/kanso/kanso.nro")
-                        && !settings.default_prompted
-                        && !kanso_is_default
-                    {
-                        Some(ModalState::DefaultLauncherPrompt { focused: 0 })
-                    } else {
-                        None
-                    };
+                    self.modal =
+                        if fs.exists("/switch/kanso/kanso.nro") && !settings.default_prompted && !kanso_is_default {
+                            Some(ModalState::DefaultLauncherPrompt { focused: 0 })
+                        } else {
+                            None
+                        };
 
                     let mut games = scan_library(fs, &self.games_root, false);
                     if games.is_empty() && self.sample_fallback {
@@ -833,20 +789,10 @@ impl KansoApp {
                     if self.startup_initial_count == 0 {
                         self.startup_stage = StartupStage::Ready;
                         self.startup_fade = Some(0.0);
-                        draw_startup_screen(
-                            &mut self.draw_list,
-                            &mut self.fonts,
-                            "Preparing display...",
-                            1.0,
-                        );
+                        draw_startup_screen(&mut self.draw_list, &mut self.fonts, "Preparing display...", 1.0);
                     } else {
                         self.startup_stage = StartupStage::DecodeCovers { next_idx: 0 };
-                        draw_startup_screen(
-                            &mut self.draw_list,
-                            &mut self.fonts,
-                            "Scanning library...",
-                            0.24,
-                        );
+                        draw_startup_screen(&mut self.draw_list, &mut self.fonts, "Scanning library...", 0.24);
                     }
                 }
                 StartupStage::DecodeCovers { next_idx } => {
@@ -860,12 +806,7 @@ impl KansoApp {
                     if end >= total {
                         self.startup_stage = StartupStage::Ready;
                         self.startup_fade = Some(0.0);
-                        draw_startup_screen(
-                            &mut self.draw_list,
-                            &mut self.fonts,
-                            "Preparing display...",
-                            1.0,
-                        );
+                        draw_startup_screen(&mut self.draw_list, &mut self.fonts, "Preparing display...", 1.0);
                     } else {
                         self.startup_stage = StartupStage::DecodeCovers { next_idx: end };
                         let frac = 0.24 + 0.72 * (end as f32 / total.max(1) as f32);
@@ -971,16 +912,8 @@ impl KansoApp {
         let (released_tap, released_swipe) = self.process_touch_input(dt, vw, vh, input);
 
         enum UnpackDoneAction {
-            Success {
-                title: String,
-                unpacked_dir: String,
-                delete_source: bool,
-                source_paths: Vec<String>,
-            },
-            Failed {
-                title: String,
-                error: String,
-            },
+            Success { title: String, unpacked_dir: String, delete_source: bool, source_paths: Vec<String> },
+            Failed { title: String, error: String },
             Cancelled,
         }
         let mut unpack_done_action = None;
@@ -1006,11 +939,7 @@ impl KansoApp {
                         }
                     }
                     UnpackState::Done => {
-                        let unpacked_dir = if !st.out_dir.is_empty() {
-                            st.out_dir
-                        } else {
-                            target_dir.clone()
-                        };
+                        let unpacked_dir = if !st.out_dir.is_empty() { st.out_dir } else { target_dir.clone() };
                         unpack_done_action = Some(UnpackDoneAction::Success {
                             title: title.clone(),
                             unpacked_dir,
@@ -1020,11 +949,7 @@ impl KansoApp {
                     }
                     UnpackState::Failed => {
                         let t = title.clone();
-                        let err = if st.error.is_empty() {
-                            String::from("Unknown unpack error")
-                        } else {
-                            st.error
-                        };
+                        let err = if st.error.is_empty() { String::from("Unknown unpack error") } else { st.error };
                         unpack_done_action = Some(UnpackDoneAction::Failed { title: t, error: err });
                     }
                     UnpackState::Cancelled => {
@@ -1037,12 +962,7 @@ impl KansoApp {
 
         if let Some(done) = unpack_done_action {
             match done {
-                UnpackDoneAction::Success {
-                    title,
-                    unpacked_dir,
-                    delete_source,
-                    source_paths,
-                } => {
+                UnpackDoneAction::Success { title, unpacked_dir, delete_source, source_paths } => {
                     // The title id of the package, to find the game folder when its path differs.
                     let package_tid = self.games.get(self.selected).map(|g| g.title_id).unwrap_or(0);
                     let unpacked_tid = unpacked_title_id(fs, &unpacked_dir).unwrap_or(package_tid);
@@ -1063,11 +983,8 @@ impl KansoApp {
                             }
                             let idx = find_unpacked_game(&self.games, &unpacked_dir, unpacked_tid).unwrap_or(0);
                             self.select_game(idx, true);
-                            self.modal = Some(ModalState::UnpackComplete {
-                                game_idx: self.selected,
-                                focused: 0,
-                                deleted_count,
-                            });
+                            self.modal =
+                                Some(ModalState::UnpackComplete { game_idx: self.selected, focused: 0, deleted_count });
                         }
                         None => {
                             self.modal = Some(ModalState::UnpackError {
@@ -1109,8 +1026,11 @@ impl KansoApp {
         self.draw_list.clear(vw, vh);
 
         let fade_start = if self.startup_fade.is_some() {
-            self.draw_list
-                .rect(Rect::new(0.0, 0.0, vw, vh), 0.0, crate::tokens::Color::rgba_u8(0x00, 0x00, 0x00, 0xFF));
+            self.draw_list.rect(
+                Rect::new(0.0, 0.0, vw, vh),
+                0.0,
+                crate::tokens::Color::rgba_u8(0x00, 0x00, 0x00, 0xFF),
+            );
             Some(self.draw_list.cmds.len())
         } else {
             None
@@ -1121,27 +1041,16 @@ impl KansoApp {
             let inv = 1.0 - t;
             let eased = 1.0 - inv * inv * inv;
 
-            self.draw_list
-                .rect(Rect::new(0.0, 0.0, vw, vh), 0.0, color::BACKGROUND);
+            self.draw_list.rect(Rect::new(0.0, 0.0, vw, vh), 0.0, color::BACKGROUND);
 
             let out_start = self.draw_list.cmds.len();
             let _ = self.draw_view_only(tr.from, input, false);
-            self.draw_list.transform_range(
-                out_start,
-                tr.out_dx * eased,
-                tr.out_dy * eased,
-                1.0 - eased * 0.55,
-            );
+            self.draw_list.transform_range(out_start, tr.out_dx * eased, tr.out_dy * eased, 1.0 - eased * 0.55);
 
             let in_start = self.draw_list.cmds.len();
             let active_view = self.current_view_id();
             let active_hits = self.draw_view_only(active_view, input, true);
-            self.draw_list.transform_range(
-                in_start,
-                tr.in_dx * (1.0 - eased),
-                tr.in_dy * (1.0 - eased),
-                eased,
-            );
+            self.draw_list.transform_range(in_start, tr.in_dx * (1.0 - eased), tr.in_dy * (1.0 - eased), eased);
             active_hits
         } else {
             let active_view = self.current_view_id();
@@ -1160,26 +1069,31 @@ impl KansoApp {
             let t = (f / 0.30).clamp(0.0, 1.0);
             let inv = 1.0 - t;
             let eased = 1.0 - inv * inv * inv;
-            self.draw_list
-                .transform_range(start_idx, 0.0, 10.0 * (1.0 - eased), eased);
+            self.draw_list.transform_range(start_idx, 0.0, 10.0 * (1.0 - eased), eased);
         }
 
         if let Some((start_x, _start_y, dx, dy, vx, _vy)) = released_swipe {
             self.handle_swipe_release(vw, vh, start_x, dx, dy, vx);
         } else {
             let tap_pt = released_tap.or_else(|| {
-                input.tap.map(|(rx, ry)| {
-                    (
-                        rx * (vw / input.width.max(1.0)),
-                        ry * (vh / input.height.max(1.0)),
-                    )
-                })
+                input.tap.map(|(rx, ry)| (rx * (vw / input.width.max(1.0)), ry * (vh / input.height.max(1.0))))
             });
             if let Some((tx, ty)) = tap_pt {
                 if let (Some(fh), None) = (files_hits, &self.modal) {
                     self.handle_files_tap(tx, ty, fh, fs);
                 } else {
-                    self.handle_tap(tx, ty, modal_hits, home_hits, flow_hits, apps_hits, game_hits, settings_hits, fs, sys);
+                    self.handle_tap(
+                        tx,
+                        ty,
+                        modal_hits,
+                        home_hits,
+                        flow_hits,
+                        apps_hits,
+                        game_hits,
+                        settings_hits,
+                        fs,
+                        sys,
+                    );
                 }
             }
         }
@@ -1217,12 +1131,7 @@ impl KansoApp {
         }
     }
 
-    fn draw_view_only(
-        &mut self,
-        view: ViewId,
-        input: &FrameInput,
-        update_apps_metrics: bool,
-    ) -> ViewHits {
+    fn draw_view_only(&mut self, view: ViewId, input: &FrameInput, update_apps_metrics: bool) -> ViewHits {
         let mut hits = ViewHits::default();
         let top_focus = match self.home_focus {
             HomeFocus::TopBar(i) => Some(i),
@@ -1242,11 +1151,7 @@ impl KansoApp {
                     self.prev_selected,
                     self.art_fade.current,
                     self.row_offset.current,
-                    if self.home_focus == HomeFocus::Cards {
-                        self.focus_scale.current
-                    } else {
-                        1.0
-                    },
+                    if self.home_focus == HomeFocus::Cards { self.focus_scale.current } else { 1.0 },
                     top_focus,
                 ));
             }
@@ -1264,11 +1169,7 @@ impl KansoApp {
                 ));
             }
             ViewId::Apps => {
-                let scroll_arg = if update_apps_metrics {
-                    self.apps_scroll_y
-                } else {
-                    Some(self.apps_last_scroll)
-                };
+                let scroll_arg = if update_apps_metrics { self.apps_scroll_y } else { Some(self.apps_last_scroll) };
                 let ah = draw_apps_page(
                     &mut self.draw_list,
                     &mut self.fonts,
@@ -1331,12 +1232,7 @@ impl KansoApp {
             }
             ViewId::Files => {
                 let tex = self.textures.get(self.selected).copied();
-                hits.files_hits = Some(draw_files_page(
-                    &mut self.draw_list,
-                    &mut self.fonts,
-                    tex,
-                    &self.files,
-                ));
+                hits.files_hits = Some(draw_files_page(&mut self.draw_list, &mut self.fonts, tex, &self.files));
             }
         }
         hits
@@ -1521,24 +1417,19 @@ impl KansoApp {
             ModalState::DefaultLauncherPrompt { .. } => 2,
             ModalState::UnpackPrompt { .. } => 2,
             ModalState::UnpackComplete { game_idx, .. } => {
-                let has_red = self
-                    .games
-                    .get(*game_idx)
-                    .is_some_and(|g| !g.redundant_packages.is_empty());
-                if has_red { 3 } else { 2 }
+                let has_red = self.games.get(*game_idx).is_some_and(|g| !g.redundant_packages.is_empty());
+                if has_red {
+                    3
+                } else {
+                    2
+                }
             }
             ModalState::UnpackError { .. } => 1,
             ModalState::DeletePackagesConfirm { .. } => 2,
             ModalState::ReplaceSaveConfirm { .. } => 2,
             ModalState::UnpackProgress { .. } => 1,
         };
-        if let ModalState::UnpackPrompt {
-            delete_source,
-            focus_checkbox,
-            focused_btn,
-            ..
-        } = modal
-        {
+        if let ModalState::UnpackPrompt { delete_source, focus_checkbox, focused_btn, .. } = modal {
             match action {
                 InputAction::Up => {
                     if let Some(ModalState::UnpackPrompt { focus_checkbox: fc, .. }) = &mut self.modal {
@@ -1551,22 +1442,14 @@ impl KansoApp {
                     }
                 }
                 InputAction::Left => {
-                    if let Some(ModalState::UnpackPrompt {
-                        focus_checkbox: fc,
-                        focused_btn: fb,
-                        ..
-                    }) = &mut self.modal
+                    if let Some(ModalState::UnpackPrompt { focus_checkbox: fc, focused_btn: fb, .. }) = &mut self.modal
                     {
                         *fc = false;
                         *fb = fb.saturating_sub(1);
                     }
                 }
                 InputAction::Right => {
-                    if let Some(ModalState::UnpackPrompt {
-                        focus_checkbox: fc,
-                        focused_btn: fb,
-                        ..
-                    }) = &mut self.modal
+                    if let Some(ModalState::UnpackPrompt { focus_checkbox: fc, focused_btn: fb, .. }) = &mut self.modal
                     {
                         *fc = false;
                         *fb = (*fb + 1).min(1);
@@ -1580,11 +1463,7 @@ impl KansoApp {
                         let new_val = !delete_source;
                         self.delete_after_unpack = new_val;
                         self.persist_settings(fs);
-                        if let Some(ModalState::UnpackPrompt {
-                            delete_source: ds,
-                            ..
-                        }) = &mut self.modal
-                        {
+                        if let Some(ModalState::UnpackPrompt { delete_source: ds, .. }) = &mut self.modal {
                             *ds = new_val;
                         }
                     } else {
@@ -1672,11 +1551,7 @@ impl KansoApp {
                     self.set_toast("Keeping hbmenu as default (changeable in Settings)");
                 }
             }
-            ModalState::UnpackPrompt {
-                game_idx,
-                delete_source,
-                ..
-            } => {
+            ModalState::UnpackPrompt { game_idx, delete_source, .. } => {
                 if btn_idx == 0 {
                     if let Some(game) = self.games.get(game_idx).cloned() {
                         let out_dir = unpack_target_dir(&self.games_root, &game);
@@ -1705,39 +1580,26 @@ impl KansoApp {
                                 });
                             }
                             Err(err) => {
-                                self.modal = Some(ModalState::UnpackError {
-                                    title: game.title,
-                                    error: err,
-                                });
+                                self.modal = Some(ModalState::UnpackError { title: game.title, error: err });
                             }
                         }
                     }
                 }
             }
             ModalState::UnpackComplete { game_idx, .. } => {
-                let has_red = self
-                    .games
-                    .get(game_idx)
-                    .is_some_and(|g| !g.redundant_packages.is_empty());
+                let has_red = self.games.get(game_idx).is_some_and(|g| !g.redundant_packages.is_empty());
                 if btn_idx == 0 {
                     self.selected = game_idx.min(self.games.len().saturating_sub(1));
                     self.trigger_primary(fs, sys);
                 } else if has_red && btn_idx == 1 {
-                    self.modal = Some(ModalState::DeletePackagesConfirm {
-                        game_idx,
-                        focused: 1,
-                    });
+                    self.modal = Some(ModalState::DeletePackagesConfirm { game_idx, focused: 1 });
                 }
             }
             ModalState::UnpackError { .. } | ModalState::UnpackProgress { .. } => {}
             ModalState::DeletePackagesConfirm { game_idx, .. } => {
                 if btn_idx == 0 {
                     if let Some(game) = self.games.get(game_idx).cloned() {
-                        let removed = remove_redundant_packages(
-                            fs,
-                            &self.games_root,
-                            &game.redundant_packages,
-                        );
+                        let removed = remove_redundant_packages(fs, &self.games_root, &game.redundant_packages);
                         self.rescan(fs, self.sample_fallback);
                         self.set_toast(format!("Deleted {removed} redundant package file(s)"));
                     }
@@ -2020,13 +1882,7 @@ impl KansoApp {
         }
     }
 
-    fn handle_files_tap(
-        &mut self,
-        tx: f32,
-        ty: f32,
-        hits: crate::views::files::FilesHits,
-        fs: &dyn PlatformFs,
-    ) {
+    fn handle_files_tap(&mut self, tx: f32, ty: f32, hits: crate::views::files::FilesHits, fs: &dyn PlatformFs) {
         if let Some(mh) = hits.dialog {
             for (idx, r) in mh.buttons.iter().enumerate() {
                 if r.contains(tx, ty) {
@@ -2081,12 +1937,8 @@ impl KansoApp {
         vh: f32,
         input: &FrameInput,
     ) -> (Option<(f32, f32)>, Option<(f32, f32, f32, f32, f32, f32)>) {
-        let touch_virt = input.touch.map(|(rx, ry)| {
-            (
-                rx * (vw / input.width.max(1.0)),
-                ry * (vh / input.height.max(1.0)),
-            )
-        });
+        let touch_virt =
+            input.touch.map(|(rx, ry)| (rx * (vw / input.width.max(1.0)), ry * (vh / input.height.max(1.0))));
 
         match (self.touch_gesture.active, touch_virt) {
             (false, Some((x, y))) => {
@@ -2146,8 +1998,7 @@ impl KansoApp {
                             self.art_fade.set_target(1.0, console::MOTION_ARTWORK);
                         }
                     } else if self.screen == Screen::Apps && dy.abs() >= dx.abs() * 0.8 {
-                        let next_scroll = (self.touch_gesture.drag_start_scroll - dy)
-                            .clamp(0.0, self.apps_max_scroll);
+                        let next_scroll = (self.touch_gesture.drag_start_scroll - dy).clamp(0.0, self.apps_max_scroll);
                         self.apps_scroll_y = Some(next_scroll);
                     }
                 }
@@ -2173,11 +2024,7 @@ impl KansoApp {
         if self.modal.is_some() || (self.screen == Screen::Files && self.files.is_busy()) {
             return;
         }
-        if !matches!(self.screen, Screen::Home)
-            && start_x < 80.0
-            && dx > 120.0
-            && dx.abs() > dy.abs() * 1.4
-        {
+        if !matches!(self.screen, Screen::Home) && start_x < 80.0 && dx > 120.0 && dx.abs() > dy.abs() * 1.4 {
             self.navigate_to(Screen::Home);
             return;
         }
@@ -2201,9 +2048,7 @@ impl KansoApp {
                 };
                 let projected = round_pos(cur_pos - (vx * 0.14) / stride).clamp(0, max_idx);
                 let start_idx = round_pos(self.touch_gesture.drag_start_pos).clamp(0, max_idx);
-                let clamped = projected
-                    .clamp(start_idx - 3, start_idx + 3)
-                    .clamp(0, max_idx) as usize;
+                let clamped = projected.clamp(start_idx - 3, start_idx + 3).clamp(0, max_idx) as usize;
                 self.select_game(clamped, false);
             }
             Screen::GamePage => {
@@ -2235,11 +2080,7 @@ impl KansoApp {
     fn toggle_default_launcher(&mut self, fs: &dyn PlatformFs) {
         self.default_prompted = true;
         self.persist_settings(fs);
-        let res = if self.kanso_is_default {
-            restore_hbmenu_default(fs)
-        } else {
-            set_kanso_as_default(fs)
-        };
+        let res = if self.kanso_is_default { restore_hbmenu_default(fs) } else { set_kanso_as_default(fs) };
         match res {
             Ok(msg) => {
                 self.rescan(fs, self.sample_fallback);
@@ -2269,12 +2110,7 @@ impl KansoApp {
                     let new_val = !self.delete_after_unpack;
                     self.delete_after_unpack = new_val;
                     self.persist_settings(fs);
-                    if let Some(ModalState::UnpackPrompt {
-                        delete_source,
-                        focus_checkbox,
-                        ..
-                    }) = &mut self.modal
-                    {
+                    if let Some(ModalState::UnpackPrompt { delete_source, focus_checkbox, .. }) = &mut self.modal {
                         *delete_source = new_val;
                         *focus_checkbox = true;
                     }
@@ -2452,10 +2288,7 @@ impl KansoApp {
         // The loader shows its own screen while it loads a Switch title. Every other game is on the display
         // at once, so the launch screen stays long enough for the console logo to be seen.
         let loader_title = game.format != GameFormat::Rom
-            && matches!(
-                game.kind,
-                GameKind::Switch1 | GameKind::Switch2 | GameKind::EnhancedEdition
-            );
+            && matches!(game.kind, GameKind::Switch1 | GameKind::Switch2 | GameKind::EnhancedEdition);
         self.pending_launch = Some(PendingLaunch {
             kind: PendingLaunchKind::Game(self.selected),
             console_mark: game.kind.mark(),
@@ -2471,35 +2304,20 @@ impl KansoApp {
     }
 
     fn selected_title_id_hex(&self) -> Option<String> {
-        self.games
-            .get(self.selected)
-            .filter(|g| g.title_id != 0)
-            .map(|g| g.title_id_hex())
+        self.games.get(self.selected).filter(|g| g.title_id != 0).map(|g| g.title_id_hex())
     }
 
     fn refresh_selected_game_fps(&mut self, fs: &dyn PlatformFs) {
         let tid = self.selected_title_id_hex();
-        let caps = tid
-            .as_deref()
-            .map(|t| load_game_fps_caps(fs, t))
-            .unwrap_or_default();
+        let caps = tid.as_deref().map(|t| load_game_fps_caps(fs, t)).unwrap_or_default();
         self.game_fps_caps = caps;
-        self.game_fps_mode = tid
-            .as_deref()
-            .map(|t| caps.clamp_mode(load_game_fps_mode(fs, t)))
-            .unwrap_or(GameFpsMode::Fps60);
-        self.game_display_mode = tid
-            .as_deref()
-            .map(|t| load_game_display_mode(fs, t))
-            .unwrap_or(GameDisplayMode::Docked);
-        self.game_graphics_preset = tid
-            .as_deref()
-            .map(|t| load_game_graphics_preset(fs, t))
-            .unwrap_or(GameGraphicsPreset::Auto);
-        self.game_upscaler = tid
-            .as_deref()
-            .map(|t| load_game_upscaler(fs, t))
-            .unwrap_or(GameUpscaler::Auto);
+        self.game_fps_mode =
+            tid.as_deref().map(|t| caps.clamp_mode(load_game_fps_mode(fs, t))).unwrap_or(GameFpsMode::Fps60);
+        self.game_display_mode =
+            tid.as_deref().map(|t| load_game_display_mode(fs, t)).unwrap_or(GameDisplayMode::Docked);
+        self.game_graphics_preset =
+            tid.as_deref().map(|t| load_game_graphics_preset(fs, t)).unwrap_or(GameGraphicsPreset::Auto);
+        self.game_upscaler = tid.as_deref().map(|t| load_game_upscaler(fs, t)).unwrap_or(GameUpscaler::Auto);
     }
 
     fn activate_game_page_row(&mut self, fs: &dyn PlatformFs, sys: &dyn PlatformSys) {
@@ -2519,10 +2337,7 @@ impl KansoApp {
                 self.persist_settings(fs);
             }
             (GameTab::Launch, row) => {
-                let show_fps = self
-                    .games
-                    .get(self.selected)
-                    .is_some_and(launch_tab_shows_fps);
+                let show_fps = self.games.get(self.selected).is_some_and(launch_tab_shows_fps);
                 let graphics_row = 2;
                 let upscaler_row = 3;
                 let display_row = 4;
@@ -2543,10 +2358,7 @@ impl KansoApp {
                         if let Some(tid) = self.selected_title_id_hex() {
                             save_game_fps_mode(fs, &tid, next);
                         }
-                        self.set_toast(format!(
-                            "Frame rate target: {}",
-                            self.game_fps_caps.label_for(next)
-                        ));
+                        self.set_toast(format!("Frame rate target: {}", self.game_fps_caps.label_for(next)));
                     }
                 } else if show_fps && row == graphics_row {
                     let next = self.game_graphics_preset.next();
@@ -2582,15 +2394,9 @@ impl KansoApp {
                         Err(e) => self.set_toast(e),
                     }
                 } else if row == delete_row
-                    && self
-                        .games
-                        .get(self.selected)
-                        .is_some_and(|g| !g.redundant_packages.is_empty())
+                    && self.games.get(self.selected).is_some_and(|g| !g.redundant_packages.is_empty())
                 {
-                    self.modal = Some(ModalState::DeletePackagesConfirm {
-                        game_idx: self.selected,
-                        focused: 1,
-                    });
+                    self.modal = Some(ModalState::DeletePackagesConfirm { game_idx: self.selected, focused: 1 });
                 }
             }
             _ => {}
@@ -2620,20 +2426,11 @@ impl KansoApp {
             }
         } else if let Some(item) = mods.items.get_mut(row - 1) {
             item.enabled = !item.enabled;
-            format!(
-                "{} {}",
-                if item.enabled { "Enabled" } else { "Disabled" },
-                item.name
-            )
+            format!("{} {}", if item.enabled { "Enabled" } else { "Disabled" }, item.name)
         } else {
             return;
         };
-        let disabled: Vec<String> = mods
-            .items
-            .iter()
-            .filter(|m| !m.enabled)
-            .map(|m| m.id.clone())
-            .collect();
+        let disabled: Vec<String> = mods.items.iter().filter(|m| !m.enabled).map(|m| m.id.clone()).collect();
         save_disabled_mods(fs, &tid_hex, &disabled);
         self.set_toast(msg);
     }
@@ -2655,11 +2452,8 @@ impl KansoApp {
             0 => self.toggle_home_mode(fs),
             1 => self.toggle_sort_order(fs),
             2 => {
-                self.games_root = if self.games_root == "/games" {
-                    String::from("/kanso/games")
-                } else {
-                    String::from("/games")
-                };
+                self.games_root =
+                    if self.games_root == "/games" { String::from("/kanso/games") } else { String::from("/games") };
             }
             4 => {
                 self.show_fps = !self.show_fps;
@@ -2710,17 +2504,10 @@ fn compare_games_by_order(
             (None, None) => {}
         }
     }
-    a.title
-        .to_ascii_lowercase()
-        .cmp(&b.title.to_ascii_lowercase())
-        .then_with(|| a.title_id.cmp(&b.title_id))
+    a.title.to_ascii_lowercase().cmp(&b.title.to_ascii_lowercase()).then_with(|| a.title_id.cmp(&b.title_id))
 }
 
-fn sorted_game_indices(
-    games: &[GameEntry],
-    order: GameSortOrder,
-    history: &[String],
-) -> Vec<usize> {
+fn sorted_game_indices(games: &[GameEntry], order: GameSortOrder, history: &[String]) -> Vec<usize> {
     let mut idx: Vec<usize> = (0..games.len()).collect();
     idx.sort_by(|&ia, &ib| compare_games_by_order(&games[ia], &games[ib], order, history));
     idx
@@ -2742,11 +2529,8 @@ fn sort_games_vec(games: &mut [GameEntry], order: GameSortOrder, history: &[Stri
 /// other letters become `_`.
 pub fn unpack_target_dir(games_root: &str, game: &GameEntry) -> String {
     let root = games_root.trim_end_matches('/');
-    let sub = if game.kind == GameKind::Switch2 || game.kind == GameKind::EnhancedEdition {
-        "switch2"
-    } else {
-        "switch1"
-    };
+    let sub =
+        if game.kind == GameKind::Switch2 || game.kind == GameKind::EnhancedEdition { "switch2" } else { "switch1" };
     let parent_dir = game.path.rsplit_once('/').map(|(d, _)| d).unwrap_or("");
     let games_dirs = [
         String::from(root),
@@ -2849,9 +2633,7 @@ fn find_unpacked_game(games: &[GameEntry], dir: &str, tid: u64) -> Option<usize>
         if tid == 0 {
             return None;
         }
-        games
-            .iter()
-            .position(|g| g.title_id == tid && g.status != GameStatus::NeedsExtract)
+        games.iter().position(|g| g.title_id == tid && g.status != GameStatus::NeedsExtract)
     })
 }
 
@@ -2869,11 +2651,7 @@ fn is_removable_source_dir(dir: &str, root: &str) -> bool {
     !matches!(rel, "/switch1" | "/switch2" | "/homebrew")
 }
 
-pub fn remove_redundant_packages(
-    fs: &dyn PlatformFs,
-    games_root: &str,
-    paths: &[String],
-) -> usize {
+pub fn remove_redundant_packages(fs: &dyn PlatformFs, games_root: &str, paths: &[String]) -> usize {
     let mut removed = 0usize;
     let mut seen: Vec<&str> = Vec::new();
     let mut candidate_dirs: Vec<String> = Vec::new();
@@ -2954,10 +2732,7 @@ mod tests {
     }
     impl DummySys {
         fn new() -> Self {
-            Self {
-                poll_state: core::cell::Cell::new(0),
-                launched_app: core::cell::RefCell::new(None),
-            }
+            Self { poll_state: core::cell::Cell::new(0), launched_app: core::cell::RefCell::new(None) }
         }
     }
     impl PlatformSys for DummySys {
@@ -3046,14 +2821,7 @@ mod tests {
         // Activate "Unpack Now" -> enters UnpackProgress
         input.events = alloc::vec![InputAction::Activate];
         app.update(&input, &fs, &sys);
-        assert!(matches!(
-            app.modal,
-            Some(ModalState::UnpackProgress {
-                bytes_done: 50,
-                bytes_total: 100,
-                ..
-            })
-        ));
+        assert!(matches!(app.modal, Some(ModalState::UnpackProgress { bytes_done: 50, bytes_total: 100, .. })));
 
         // Done, but this file system has no game folder: an error, never another game's "Play Now".
         // (The way to UnpackComplete is in successful_unpack_cleans_up_source_files_only_on_success.)
@@ -3121,22 +2889,14 @@ mod tests {
                 for f in self.files.borrow().iter() {
                     if let Some(rest) = f.strip_prefix(&prefix) {
                         if !rest.contains('/') {
-                            entries.push(DirEntry {
-                                name: String::from(rest),
-                                is_dir: false,
-                                size: 1024,
-                            });
+                            entries.push(DirEntry { name: String::from(rest), is_dir: false, size: 1024 });
                         }
                     }
                 }
                 for d in self.dirs.borrow().iter() {
                     if let Some(rest) = d.strip_prefix(&prefix) {
                         if !rest.is_empty() && !rest.contains('/') {
-                            entries.push(DirEntry {
-                                name: String::from(rest),
-                                is_dir: true,
-                                size: 0,
-                            });
+                            entries.push(DirEntry { name: String::from(rest), is_dir: true, size: 0 });
                         }
                     }
                 }
@@ -3218,15 +2978,9 @@ mod tests {
         });
         sys_ok.poll_state.set(2);
         app_ok.update(&FrameInput::default(), &fs_ok, &sys_ok);
-        assert!(matches!(
-            app_ok.modal,
-            Some(ModalState::UnpackComplete { deleted_count: 2, .. })
-        ));
+        assert!(matches!(app_ok.modal, Some(ModalState::UnpackComplete { deleted_count: 2, .. })));
         assert_eq!(fs_ok.removed_files.borrow().len(), 2);
-        assert_eq!(
-            fs_ok.removed_dirs.borrow().as_slice(),
-            &[String::from("/games/switch1/TestPkg")]
-        );
+        assert_eq!(fs_ok.removed_dirs.borrow().as_slice(), &[String::from("/games/switch1/TestPkg")]);
         assert!(fs_ok.is_dir("/games/switch1"));
         // "Play Now" starts the unpacked game, not the first game of the list.
         let ModalState::UnpackComplete { game_idx, .. } = app_ok.modal.clone().expect("modal") else {
@@ -3348,11 +3102,7 @@ mod tests {
         let fs = DummyFs { has_nup_loader: false };
         let sys = DummySys::new();
         let mut app = KansoApp::new(&fs, &sys, true);
-        let nsz_idx = app
-            .games
-            .iter()
-            .position(|g| g.status == GameStatus::NeedsExtract)
-            .unwrap();
+        let nsz_idx = app.games.iter().position(|g| g.status == GameStatus::NeedsExtract).unwrap();
         app.select_game(nsz_idx, true);
 
         let mut input = FrameInput::default();
@@ -3360,29 +3110,13 @@ mod tests {
         app.update(&input, &fs, &sys);
         assert!(matches!(
             app.modal,
-            Some(ModalState::UnpackPrompt {
-                delete_source: true,
-                focus_checkbox: false,
-                focused_btn: 0,
-                ..
-            })
+            Some(ModalState::UnpackPrompt { delete_source: true, focus_checkbox: false, focused_btn: 0, .. })
         ));
 
         // Up focuses checkbox, Activate unchecks it, Down moves back to Unpack button, Activate starts unpack
-        input.events = alloc::vec![
-            InputAction::Up,
-            InputAction::Activate,
-            InputAction::Down,
-            InputAction::Activate,
-        ];
+        input.events = alloc::vec![InputAction::Up, InputAction::Activate, InputAction::Down, InputAction::Activate,];
         app.update(&input, &fs, &sys);
-        assert!(matches!(
-            app.modal,
-            Some(ModalState::UnpackProgress {
-                delete_source: false,
-                ..
-            })
-        ));
+        assert!(matches!(app.modal, Some(ModalState::UnpackProgress { delete_source: false, .. })));
     }
 
     #[test]
@@ -3486,24 +3220,39 @@ mod tests {
     fn launching_game_renders_launch_screen_before_executing_handoff() {
         struct LaunchFs;
         impl PlatformFs for LaunchFs {
-            fn exists(&self, _path: &str) -> bool { false }
-            fn is_dir(&self, path: &str) -> bool { path.ends_with("/exefs") }
-            fn read_dir(&self, _path: &str) -> Vec<DirEntry> { Vec::new() }
-            fn read_file(&self, _path: &str) -> Option<Vec<u8>> { None }
-            fn write_file(&self, _path: &str, _data: &[u8]) -> bool { false }
-            fn create_dir_all(&self, _path: &str) -> bool { true }
-            fn remove_file(&self, _path: &str) -> bool { false }
-            fn remove_dir_all(&self, _path: &str) -> bool { false }
-            fn rename(&self, _from: &str, _to: &str) -> bool { true }
+            fn exists(&self, _path: &str) -> bool {
+                false
+            }
+            fn is_dir(&self, path: &str) -> bool {
+                path.ends_with("/exefs")
+            }
+            fn read_dir(&self, _path: &str) -> Vec<DirEntry> {
+                Vec::new()
+            }
+            fn read_file(&self, _path: &str) -> Option<Vec<u8>> {
+                None
+            }
+            fn write_file(&self, _path: &str, _data: &[u8]) -> bool {
+                false
+            }
+            fn create_dir_all(&self, _path: &str) -> bool {
+                true
+            }
+            fn remove_file(&self, _path: &str) -> bool {
+                false
+            }
+            fn remove_dir_all(&self, _path: &str) -> bool {
+                false
+            }
+            fn rename(&self, _from: &str, _to: &str) -> bool {
+                true
+            }
         }
         let fs = LaunchFs;
         let sys = DummySys::new();
         let mut app = KansoApp::new(&fs, &sys, true);
-        let ready_idx = app
-            .games
-            .iter()
-            .position(|g| g.status == GameStatus::Ready && g.format == GameFormat::GameFolder)
-            .unwrap();
+        let ready_idx =
+            app.games.iter().position(|g| g.status == GameStatus::Ready && g.format == GameFormat::GameFolder).unwrap();
         app.select_game(ready_idx, true);
 
         // Frame 0: Activate queues pending_launch and renders launch screen immediately without launching yet
@@ -3645,9 +3394,7 @@ mod tests {
             }
         }
 
-        let fs = ModToggleFs {
-            files: RefCell::new(Vec::new()),
-        };
+        let fs = ModToggleFs { files: RefCell::new(Vec::new()) };
         let sys = DummySys::new();
         let mut app = KansoApp::new(&fs, &sys, true);
         let ot2_idx = app
@@ -3697,8 +3444,12 @@ mod tests {
             fn exists(&self, path: &str) -> bool {
                 self.files.borrow().iter().any(|(p, _)| p == path)
             }
-            fn is_dir(&self, _path: &str) -> bool { false }
-            fn read_dir(&self, _path: &str) -> Vec<DirEntry> { Vec::new() }
+            fn is_dir(&self, _path: &str) -> bool {
+                false
+            }
+            fn read_dir(&self, _path: &str) -> Vec<DirEntry> {
+                Vec::new()
+            }
             fn read_file(&self, path: &str) -> Option<Vec<u8>> {
                 self.files.borrow().iter().find(|(p, _)| p == path).map(|(_, d)| d.clone())
             }
@@ -3711,15 +3462,21 @@ mod tests {
                 }
                 true
             }
-            fn create_dir_all(&self, _path: &str) -> bool { true }
-            fn remove_file(&self, _path: &str) -> bool { true }
-            fn remove_dir_all(&self, _path: &str) -> bool { true }
-            fn rename(&self, _from: &str, _to: &str) -> bool { false }
+            fn create_dir_all(&self, _path: &str) -> bool {
+                true
+            }
+            fn remove_file(&self, _path: &str) -> bool {
+                true
+            }
+            fn remove_dir_all(&self, _path: &str) -> bool {
+                true
+            }
+            fn rename(&self, _from: &str, _to: &str) -> bool {
+                false
+            }
         }
 
-        let fs = FpsTestFs {
-            files: RefCell::new(Vec::new()),
-        };
+        let fs = FpsTestFs { files: RefCell::new(Vec::new()) };
         let sys = DummySys::new();
         let mut app = KansoApp::new(&fs, &sys, true);
         let sw1_idx = app
@@ -3742,28 +3499,19 @@ mod tests {
         app.update(&input, &fs, &sys);
         assert_eq!(app.game_row, 1);
         assert_eq!(app.game_fps_mode, GameFpsMode::Fps120);
-        assert_eq!(
-            crate::layeredfs::load_game_fps_mode(&fs, &tid),
-            GameFpsMode::Fps120
-        );
+        assert_eq!(crate::layeredfs::load_game_fps_mode(&fs, &tid), GameFpsMode::Fps120);
 
         // Cycle 120 -> Stock (30 FPS)
         input.events = alloc::vec![InputAction::Activate];
         app.update(&input, &fs, &sys);
         assert_eq!(app.game_fps_mode, GameFpsMode::Stock);
-        assert_eq!(
-            crate::layeredfs::load_game_fps_mode(&fs, &tid),
-            GameFpsMode::Stock
-        );
+        assert_eq!(crate::layeredfs::load_game_fps_mode(&fs, &tid), GameFpsMode::Stock);
 
         // Cycle Stock -> 60
         input.events = alloc::vec![InputAction::Activate];
         app.update(&input, &fs, &sys);
         assert_eq!(app.game_fps_mode, GameFpsMode::Fps60);
-        assert_eq!(
-            crate::layeredfs::load_game_fps_mode(&fs, &tid),
-            GameFpsMode::Fps60
-        );
+        assert_eq!(crate::layeredfs::load_game_fps_mode(&fs, &tid), GameFpsMode::Fps60);
 
         // Move to row 3 ("Upscaler") and cycle all modes
         app.game_row = 3;
@@ -3801,14 +3549,14 @@ mod tests {
             fn exists(&self, path: &str) -> bool {
                 self.files.borrow().iter().any(|(p, _)| p == path)
             }
-            fn is_dir(&self, _path: &str) -> bool { false }
-            fn read_dir(&self, _path: &str) -> Vec<crate::platform::DirEntry> { Vec::new() }
+            fn is_dir(&self, _path: &str) -> bool {
+                false
+            }
+            fn read_dir(&self, _path: &str) -> Vec<crate::platform::DirEntry> {
+                Vec::new()
+            }
             fn read_file(&self, path: &str) -> Option<Vec<u8>> {
-                self.files
-                    .borrow()
-                    .iter()
-                    .find(|(p, _)| p == path)
-                    .map(|(_, d)| d.clone())
+                self.files.borrow().iter().find(|(p, _)| p == path).map(|(_, d)| d.clone())
             }
             fn write_file(&self, path: &str, data: &[u8]) -> bool {
                 let mut f = self.files.borrow_mut();
@@ -3819,15 +3567,21 @@ mod tests {
                 }
                 true
             }
-            fn create_dir_all(&self, _path: &str) -> bool { true }
-            fn remove_file(&self, _path: &str) -> bool { true }
-            fn remove_dir_all(&self, _path: &str) -> bool { true }
-            fn rename(&self, _from: &str, _to: &str) -> bool { false }
+            fn create_dir_all(&self, _path: &str) -> bool {
+                true
+            }
+            fn remove_file(&self, _path: &str) -> bool {
+                true
+            }
+            fn remove_dir_all(&self, _path: &str) -> bool {
+                true
+            }
+            fn rename(&self, _from: &str, _to: &str) -> bool {
+                false
+            }
         }
 
-        let fs = RuntimeIniFs {
-            files: RefCell::new(Vec::new()),
-        };
+        let fs = RuntimeIniFs { files: RefCell::new(Vec::new()) };
         let sys = DummySys::new();
         let mut app = KansoApp::new(&fs, &sys, true);
         let sw1_idx = app
@@ -3845,11 +3599,7 @@ mod tests {
         // Pick an explicit upscaler first: Auto -> Tensor3D -> Tensor2D -> Fsr1
         app.game_row = 3;
         let mut input = FrameInput::default();
-        for expected in [
-            GameUpscaler::Tensor3D,
-            GameUpscaler::Tensor2D,
-            GameUpscaler::Fsr1,
-        ] {
+        for expected in [GameUpscaler::Tensor3D, GameUpscaler::Tensor2D, GameUpscaler::Fsr1] {
             input.events = alloc::vec![InputAction::Activate];
             app.update(&input, &fs, &sys);
             assert_eq!(app.game_upscaler, expected);
@@ -3878,10 +3628,7 @@ mod tests {
             app.update(&input, &fs, &sys);
             assert_eq!(app.game_upscaler, GameUpscaler::Fsr1);
             assert_eq!(crate::layeredfs::load_game_upscaler(&fs, &tid), GameUpscaler::Fsr1);
-            assert_eq!(
-                app.toast_msg.as_str(),
-                "Upscaler bypassed in Quality (2× Native)"
-            );
+            assert_eq!(app.toast_msg.as_str(), "Upscaler bypassed in Quality (2× Native)");
         }
 
         // Switching Graphics preset Quality -> Performance restores normal Upscaler selection
@@ -3900,10 +3647,7 @@ mod tests {
         input.events = alloc::vec![InputAction::Activate];
         app.update(&input, &fs, &sys);
         assert_eq!(app.game_upscaler, GameUpscaler::PixelSharp);
-        assert_eq!(
-            crate::layeredfs::load_game_upscaler(&fs, &tid),
-            GameUpscaler::PixelSharp
-        );
+        assert_eq!(crate::layeredfs::load_game_upscaler(&fs, &tid), GameUpscaler::PixelSharp);
 
         // Switching to Off (Native) (Performance -> PixelArt -> Off) keeps Upscaler selectable
         app.game_row = 2;
@@ -3931,34 +3675,27 @@ mod tests {
         }
         impl AsyncSys {
             fn new() -> Self {
-                Self {
-                    pending: RefCell::new(None),
-                    submit_count: RefCell::new(0),
-                }
+                Self { pending: RefCell::new(None), submit_count: RefCell::new(0) }
             }
         }
         impl PlatformSys for AsyncSys {
             fn log(&self, _msg: &str) {}
-            fn launch_application(&self, _title_id: u64) -> Result<(), String> { Ok(()) }
-            fn launch_homebrew(&self, _path: &str, _argv: &str) -> Result<(), String> { Ok(()) }
+            fn launch_application(&self, _title_id: u64) -> Result<(), String> {
+                Ok(())
+            }
+            fn launch_homebrew(&self, _path: &str, _argv: &str) -> Result<(), String> {
+                Ok(())
+            }
             fn request_exit(&self) {}
-            fn supports_async_cover_decode(&self) -> bool { true }
-            fn submit_cover_decode(
-                &self,
-                gen: u32,
-                slot: usize,
-                path: Option<&str>,
-                _embedded: Option<&[u8]>,
-            ) -> bool {
+            fn supports_async_cover_decode(&self) -> bool {
+                true
+            }
+            fn submit_cover_decode(&self, gen: u32, slot: usize, path: Option<&str>, _embedded: Option<&[u8]>) -> bool {
                 *self.submit_count.borrow_mut() += 1;
                 let res = if path == Some("/fail.jpg") {
                     None
                 } else {
-                    Some(RgbaImage {
-                        width: 2,
-                        height: 2,
-                        pixels: alloc::vec![255; 16],
-                    })
+                    Some(RgbaImage { width: 2, height: 2, pixels: alloc::vec![255; 16] })
                 };
                 *self.pending.borrow_mut() = Some((gen, slot, res));
                 true
@@ -3997,15 +3734,8 @@ mod tests {
         app.pending_texture_uploads.clear();
         let old_gen = app.cover_generation.wrapping_sub(1);
         let target_slot = g_len + 1;
-        *sys.pending.borrow_mut() = Some((
-            old_gen,
-            target_slot,
-            Some(RgbaImage {
-                width: 4,
-                height: 4,
-                pixels: alloc::vec![1; 64],
-            }),
-        ));
+        *sys.pending.borrow_mut() =
+            Some((old_gen, target_slot, Some(RgbaImage { width: 4, height: 4, pixels: alloc::vec![1; 64] })));
         app.update(&input, &fs, &sys);
         assert!(!app.cover_loaded[target_slot]);
         assert!(app.pending_texture_uploads.is_empty());
@@ -4013,8 +3743,8 @@ mod tests {
 
     #[test]
     fn usb_mtp_settings_toggle_and_live_transfer_hud_refreshes_library() {
-        use core::cell::RefCell;
         use crate::platform::UsbMtpDir;
+        use core::cell::RefCell;
 
         struct UsbSys {
             enabled_calls: RefCell<Vec<bool>>,
@@ -4022,16 +3752,17 @@ mod tests {
         }
         impl UsbSys {
             fn new() -> Self {
-                Self {
-                    enabled_calls: RefCell::new(Vec::new()),
-                    status: RefCell::new(UsbMtpStatus::default()),
-                }
+                Self { enabled_calls: RefCell::new(Vec::new()), status: RefCell::new(UsbMtpStatus::default()) }
             }
         }
         impl PlatformSys for UsbSys {
             fn log(&self, _msg: &str) {}
-            fn launch_application(&self, _title_id: u64) -> Result<(), String> { Ok(()) }
-            fn launch_homebrew(&self, _path: &str, _argv: &str) -> Result<(), String> { Ok(()) }
+            fn launch_application(&self, _title_id: u64) -> Result<(), String> {
+                Ok(())
+            }
+            fn launch_homebrew(&self, _path: &str, _argv: &str) -> Result<(), String> {
+                Ok(())
+            }
             fn request_exit(&self) {}
             fn set_usb_mtp_enabled(&self, enabled: bool) {
                 self.enabled_calls.borrow_mut().push(enabled);
@@ -4106,14 +3837,14 @@ mod tests {
             fn exists(&self, path: &str) -> bool {
                 self.files.borrow().iter().any(|(p, _)| p == path)
             }
-            fn is_dir(&self, _path: &str) -> bool { false }
-            fn read_dir(&self, _path: &str) -> Vec<crate::platform::DirEntry> { Vec::new() }
+            fn is_dir(&self, _path: &str) -> bool {
+                false
+            }
+            fn read_dir(&self, _path: &str) -> Vec<crate::platform::DirEntry> {
+                Vec::new()
+            }
             fn read_file(&self, path: &str) -> Option<Vec<u8>> {
-                self.files
-                    .borrow()
-                    .iter()
-                    .find(|(p, _)| p == path)
-                    .map(|(_, d)| d.clone())
+                self.files.borrow().iter().find(|(p, _)| p == path).map(|(_, d)| d.clone())
             }
             fn write_file(&self, path: &str, data: &[u8]) -> bool {
                 let mut files = self.files.borrow_mut();
@@ -4124,10 +3855,18 @@ mod tests {
                 }
                 true
             }
-            fn create_dir_all(&self, _path: &str) -> bool { true }
-            fn remove_file(&self, _path: &str) -> bool { false }
-            fn remove_dir_all(&self, _path: &str) -> bool { false }
-            fn rename(&self, _from: &str, _to: &str) -> bool { false }
+            fn create_dir_all(&self, _path: &str) -> bool {
+                true
+            }
+            fn remove_file(&self, _path: &str) -> bool {
+                false
+            }
+            fn remove_dir_all(&self, _path: &str) -> bool {
+                false
+            }
+            fn rename(&self, _from: &str, _to: &str) -> bool {
+                false
+            }
         }
 
         let fs = SortFs::new();
@@ -4163,93 +3902,41 @@ mod tests {
 
         let mut dl_connected = crate::draw::DrawList::default();
         dl_connected.clear(1920.0, 1080.0);
-        let usb_connected = UsbMtpStatus {
-            state: UsbMtpState::Connected,
-            ..UsbMtpStatus::default()
-        };
-        let rect_c = crate::views::common::draw_usb_pill(
-            &mut dl_connected,
-            &mut fonts,
-            &usb_connected,
-            1600.0,
-            40.0,
-            58.0,
-        )
-        .expect("Connected state renders compact USB pill");
+        let usb_connected = UsbMtpStatus { state: UsbMtpState::Connected, ..UsbMtpStatus::default() };
+        let rect_c =
+            crate::views::common::draw_usb_pill(&mut dl_connected, &mut fonts, &usb_connected, 1600.0, 40.0, 58.0)
+                .expect("Connected state renders compact USB pill");
         assert!((rect_c.w - 58.0).abs() < 0.01);
         assert!(!has_text(&dl_connected, "Companion"));
 
         let mut dl_session = crate::draw::DrawList::default();
         dl_session.clear(1920.0, 1080.0);
-        let usb_session = UsbMtpStatus {
-            state: UsbMtpState::Session,
-            speed_mps: 512,
-            ..UsbMtpStatus::default()
-        };
-        let rect_s = crate::views::common::draw_usb_pill(
-            &mut dl_session,
-            &mut fonts,
-            &usb_session,
-            1600.0,
-            40.0,
-            58.0,
-        )
-        .expect("Session state renders Companion pill");
+        let usb_session = UsbMtpStatus { state: UsbMtpState::Session, speed_mps: 512, ..UsbMtpStatus::default() };
+        let rect_s = crate::views::common::draw_usb_pill(&mut dl_session, &mut fonts, &usb_session, 1600.0, 40.0, 58.0)
+            .expect("Session state renders Companion pill");
         assert!(rect_s.w > 58.0);
         assert!(has_text(&dl_session, "Companion"));
 
         let mut dl_session_usb3 = crate::draw::DrawList::default();
         dl_session_usb3.clear(1920.0, 1080.0);
-        let usb3_session = UsbMtpStatus {
-            state: UsbMtpState::Session,
-            speed_mps: 1024,
-            ..UsbMtpStatus::default()
-        };
-        let _ = crate::views::common::draw_usb_pill(
-            &mut dl_session_usb3,
-            &mut fonts,
-            &usb3_session,
-            1600.0,
-            40.0,
-            58.0,
-        )
-        .expect("USB 3.0 Session renders Companion 3.0 pill");
+        let usb3_session = UsbMtpStatus { state: UsbMtpState::Session, speed_mps: 1024, ..UsbMtpStatus::default() };
+        let _ =
+            crate::views::common::draw_usb_pill(&mut dl_session_usb3, &mut fonts, &usb3_session, 1600.0, 40.0, 58.0)
+                .expect("USB 3.0 Session renders Companion 3.0 pill");
         assert!(has_text(&dl_session_usb3, "Companion 3.0"));
 
         let mut dl_syncing = crate::draw::DrawList::default();
         dl_syncing.clear(1920.0, 1080.0);
-        let usb_sync = UsbMtpStatus {
-            state: UsbMtpState::Transferring,
-            speed_mps: 512,
-            ..UsbMtpStatus::default()
-        };
-        let _ = crate::views::common::draw_usb_pill(
-            &mut dl_syncing,
-            &mut fonts,
-            &usb_sync,
-            1600.0,
-            40.0,
-            58.0,
-        )
-        .expect("Transferring state renders Syncing pill");
+        let usb_sync = UsbMtpStatus { state: UsbMtpState::Transferring, speed_mps: 512, ..UsbMtpStatus::default() };
+        let _ = crate::views::common::draw_usb_pill(&mut dl_syncing, &mut fonts, &usb_sync, 1600.0, 40.0, 58.0)
+            .expect("Transferring state renders Syncing pill");
         assert!(has_text(&dl_syncing, "Syncing"));
 
         let mut dl_syncing_usb3 = crate::draw::DrawList::default();
         dl_syncing_usb3.clear(1920.0, 1080.0);
-        let usb3_sync = UsbMtpStatus {
-            state: UsbMtpState::Transferring,
-            speed_mps: 1024,
-            ..UsbMtpStatus::default()
-        };
-        let _ = crate::views::common::draw_usb_pill(
-            &mut dl_syncing_usb3,
-            &mut fonts,
-            &usb3_sync,
-            1600.0,
-            40.0,
-            58.0,
-        )
-        .expect("USB 3.0 Transferring renders Syncing 3.0 pill");
+        let usb3_sync = UsbMtpStatus { state: UsbMtpState::Transferring, speed_mps: 1024, ..UsbMtpStatus::default() };
+        let _ = crate::views::common::draw_usb_pill(&mut dl_syncing_usb3, &mut fonts, &usb3_sync, 1600.0, 40.0, 58.0)
+            .expect("USB 3.0 Transferring renders Syncing 3.0 pill");
         assert!(has_text(&dl_syncing_usb3, "Syncing 3.0"));
     }
 
@@ -4264,14 +3951,14 @@ mod tests {
             fn exists(&self, path: &str) -> bool {
                 self.files.borrow().iter().any(|(p, _)| p == path)
             }
-            fn is_dir(&self, _path: &str) -> bool { false }
-            fn read_dir(&self, _path: &str) -> Vec<crate::platform::DirEntry> { Vec::new() }
+            fn is_dir(&self, _path: &str) -> bool {
+                false
+            }
+            fn read_dir(&self, _path: &str) -> Vec<crate::platform::DirEntry> {
+                Vec::new()
+            }
             fn read_file(&self, path: &str) -> Option<Vec<u8>> {
-                self.files
-                    .borrow()
-                    .iter()
-                    .find(|(p, _)| p == path)
-                    .map(|(_, b)| b.clone())
+                self.files.borrow().iter().find(|(p, _)| p == path).map(|(_, b)| b.clone())
             }
             fn write_file(&self, path: &str, data: &[u8]) -> bool {
                 let mut files = self.files.borrow_mut();
@@ -4282,15 +3969,21 @@ mod tests {
                 }
                 true
             }
-            fn create_dir_all(&self, _path: &str) -> bool { true }
-            fn remove_file(&self, _path: &str) -> bool { false }
-            fn remove_dir_all(&self, _path: &str) -> bool { false }
-            fn rename(&self, _from: &str, _to: &str) -> bool { false }
+            fn create_dir_all(&self, _path: &str) -> bool {
+                true
+            }
+            fn remove_file(&self, _path: &str) -> bool {
+                false
+            }
+            fn remove_dir_all(&self, _path: &str) -> bool {
+                false
+            }
+            fn rename(&self, _from: &str, _to: &str) -> bool {
+                false
+            }
         }
 
-        let fs = SettingsMemFs {
-            files: RefCell::new(Vec::new()),
-        };
+        let fs = SettingsMemFs { files: RefCell::new(Vec::new()) };
         let sys = DummySys::new();
         let mut app = KansoApp::new(&fs, &sys, true);
         assert!(!app.show_log);

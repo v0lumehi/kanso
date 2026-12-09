@@ -18,10 +18,9 @@ mod imp {
 
     use crate::ffi::{
         cmif_domain_dispatch, eventClose, eventLoadRemote, r_failed, r_succeeded, service_close,
-        usbDsAddUsbLanguageStringDescriptor, usbDsAddUsbStringDescriptor, usbDsEnable,
-        usbDsEndpoint_Cancel, usbDsExit, usbDsGetServiceSession, usbDsInitialize,
-        usbDsSetBinaryObjectStore, usbDsSetUsbDeviceDescriptor, CmifBufKind, Handle, ResultCode,
-        UsbDeviceSpeed, UsbDsEndpoint, UsbDsInterface, INVALID_HANDLE, USB_DEVICE_SPEED_FULL,
+        usbDsAddUsbLanguageStringDescriptor, usbDsAddUsbStringDescriptor, usbDsEnable, usbDsEndpoint_Cancel, usbDsExit,
+        usbDsGetServiceSession, usbDsInitialize, usbDsSetBinaryObjectStore, usbDsSetUsbDeviceDescriptor, CmifBufKind,
+        Handle, ResultCode, UsbDeviceSpeed, UsbDsEndpoint, UsbDsInterface, INVALID_HANDLE, USB_DEVICE_SPEED_FULL,
         USB_DEVICE_SPEED_HIGH, USB_DEVICE_SPEED_SUPER,
     };
     use crate::paths::to_cstr;
@@ -78,16 +77,7 @@ mod imp {
             let mut last_rc = 0u32;
             for slot in 0..MAX_INTERFACE_SLOTS {
                 self.intf_obj = UsbDsInterface::default();
-                let res = unsafe {
-                    cmif_domain_dispatch(
-                        &*ds,
-                        1,
-                        &[slot],
-                        None,
-                        Some(&mut self.intf_obj.s),
-                        None,
-                    )
-                };
+                let res = unsafe { cmif_domain_dispatch(&*ds, 1, &[slot], None, Some(&mut self.intf_obj.s), None) };
                 match res {
                     Ok(()) => {
                         self.intf_obj.initialized = true;
@@ -100,23 +90,11 @@ mod imp {
             last_rc
         }
 
-        pub(super) fn register_endpoint(
-            &mut self,
-            idx: usize,
-            address: u8,
-            event_step: &mut bool,
-        ) -> ResultCode {
+        pub(super) fn register_endpoint(&mut self, idx: usize, address: u8, event_step: &mut bool) -> ResultCode {
             *event_step = false;
             self.ep_obj[idx] = UsbDsEndpoint::default();
             let res = unsafe {
-                cmif_domain_dispatch(
-                    &self.intf_obj.s,
-                    0,
-                    &[address],
-                    None,
-                    Some(&mut self.ep_obj[idx].s),
-                    None,
-                )
+                cmif_domain_dispatch(&self.intf_obj.s, 0, &[address], None, Some(&mut self.ep_obj[idx].s), None)
             };
             if let Err(rc) = res {
                 return rc;
@@ -125,16 +103,7 @@ mod imp {
 
             *event_step = true;
             let mut h: Handle = INVALID_HANDLE;
-            let res2 = unsafe {
-                cmif_domain_dispatch(
-                    &self.ep_obj[idx].s,
-                    2,
-                    &[],
-                    None,
-                    None,
-                    Some(&mut h),
-                )
-            };
+            let res2 = unsafe { cmif_domain_dispatch(&self.ep_obj[idx].s, 2, &[], None, None, Some(&mut h)) };
             match res2 {
                 Ok(()) => {
                     unsafe {
@@ -168,12 +137,7 @@ mod imp {
             self.wr_posted = false;
         }
 
-        pub(super) fn append_raw(
-            &self,
-            p: &UsbPlan,
-            speed: UsbDeviceSpeed,
-            buf: &[u8],
-        ) -> ResultCode {
+        pub(super) fn append_raw(&self, p: &UsbPlan, speed: UsbDeviceSpeed, buf: &[u8]) -> ResultCode {
             let kind = match p.buf {
                 BufKind::Auto => CmifBufKind::Auto,
                 BufKind::Ptr => CmifBufKind::Ptr,
@@ -266,27 +230,19 @@ mod imp {
             let mut i_serial = 0u8;
             let mut i_interface = 0u8;
 
-            let rc = unsafe {
-                usbDsAddUsbLanguageStringDescriptor(core::ptr::null_mut(), langs.as_ptr(), 1)
-            };
+            let rc = unsafe { usbDsAddUsbLanguageStringDescriptor(core::ptr::null_mut(), langs.as_ptr(), 1) };
             self.try_step("language string", rc)?;
 
             let mfg = to_cstr("Nintendo");
-            let rc = unsafe {
-                usbDsAddUsbStringDescriptor(&mut i_manufacturer, mfg.as_ptr() as *const c_char)
-            };
+            let rc = unsafe { usbDsAddUsbStringDescriptor(&mut i_manufacturer, mfg.as_ptr() as *const c_char) };
             self.try_step("string descriptors", rc)?;
 
             let prod = to_cstr("Nintendo Switch 2");
-            let rc = unsafe {
-                usbDsAddUsbStringDescriptor(&mut i_product, prod.as_ptr() as *const c_char)
-            };
+            let rc = unsafe { usbDsAddUsbStringDescriptor(&mut i_product, prod.as_ptr() as *const c_char) };
             self.try_step("string descriptors", rc)?;
 
             let ser = to_cstr(&self.serial);
-            let rc = unsafe {
-                usbDsAddUsbStringDescriptor(&mut i_serial, ser.as_ptr() as *const c_char)
-            };
+            let rc = unsafe { usbDsAddUsbStringDescriptor(&mut i_serial, ser.as_ptr() as *const c_char) };
             self.try_step("string descriptors", rc)?;
 
             let mut dev = fill_device_descriptor(i_manufacturer, i_product, i_serial);
@@ -299,17 +255,13 @@ mod imp {
                 if r_failed(rc) {
                     p.full = false;
                     if !quiet {
-                        self.status.log(&format!(
-                            "USB: USB 1 descriptor refused ({}), skipped",
-                            rc_short(rc)
-                        ));
+                        self.status.log(&format!("USB: USB 1 descriptor refused ({}), skipped", rc_short(rc)));
                     }
                 }
             }
 
             if p.super_ {
-                let mut rc =
-                    unsafe { usbDsSetBinaryObjectStore(K_BOS.as_ptr() as *const c_void, K_BOS.len()) };
+                let mut rc = unsafe { usbDsSetBinaryObjectStore(K_BOS.as_ptr() as *const c_void, K_BOS.len()) };
                 if r_succeeded(rc) {
                     dev.bcd_usb = 0x0300;
                     dev.b_max_packet_size0 = 0x09;
@@ -318,10 +270,7 @@ mod imp {
                 if r_failed(rc) {
                     p.super_ = false;
                     if !quiet {
-                        self.status.log(&format!(
-                            "USB: USB 3 descriptor refused ({}), skipped",
-                            rc_short(rc)
-                        ));
+                        self.status.log(&format!("USB: USB 3 descriptor refused ({}), skipped", rc_short(rc)));
                     }
                 }
             }
@@ -330,9 +279,7 @@ mod imp {
             self.try_step("register interface", rc)?;
 
             let mtp_s = to_cstr("MTP");
-            let rc = unsafe {
-                usbDsAddUsbStringDescriptor(&mut i_interface, mtp_s.as_ptr() as *const c_char)
-            };
+            let rc = unsafe { usbDsAddUsbStringDescriptor(&mut i_interface, mtp_s.as_ptr() as *const c_char) };
             self.try_step("string descriptors", rc)?;
 
             let mut descs = fill_descs(self.intf_obj.interface_index, i_interface);
@@ -349,22 +296,13 @@ mod imp {
 
             let mut ev = false;
             let rc = self.register_endpoint(0, descs.in_ep.b_endpoint_address, &mut ev);
-            self.try_step(
-                if ev { "bulk IN endpoint event" } else { "register bulk IN endpoint" },
-                rc,
-            )?;
+            self.try_step(if ev { "bulk IN endpoint event" } else { "register bulk IN endpoint" }, rc)?;
 
             let rc = self.register_endpoint(1, descs.out_ep.b_endpoint_address, &mut ev);
-            self.try_step(
-                if ev { "bulk OUT endpoint event" } else { "register bulk OUT endpoint" },
-                rc,
-            )?;
+            self.try_step(if ev { "bulk OUT endpoint event" } else { "register bulk OUT endpoint" }, rc)?;
 
             let rc = self.register_endpoint(2, descs.irq_ep.b_endpoint_address, &mut ev);
-            self.try_step(
-                if ev { "interrupt endpoint event" } else { "register interrupt endpoint" },
-                rc,
-            )?;
+            self.try_step(if ev { "interrupt endpoint event" } else { "register interrupt endpoint" }, rc)?;
 
             let rc = unsafe { usbDsEnable() };
             self.try_step("enable device", rc)?;
@@ -388,15 +326,10 @@ mod imp {
                 return Err(UsbSetupError);
             }
 
-            self.status.log(&format!(
-                "!! USB, Switch 2 form: {} {}",
-                self.fail_step,
-                rc_short(self.last_rc)
-            ));
+            self.status.log(&format!("!! USB, Switch 2 form: {} {}", self.fail_step, rc_short(self.last_rc)));
 
             let Some(mut found) = self.probe() else {
-                self.status
-                    .log("!! USB: no configuration form worked (log above)");
+                self.status.log("!! USB: no configuration form worked (log above)");
                 return Err(UsbSetupError);
             };
             self.status.log(&format!(

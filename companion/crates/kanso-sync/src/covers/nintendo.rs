@@ -3,8 +3,7 @@ use std::collections::HashMap;
 use serde::Deserialize;
 
 use super::catalog::{
-    expand_eu_highres, push_unique_url, rewrite_nintendo_assets_url, slug_match_score, slugify,
-    url_encode_form,
+    expand_eu_highres, push_unique_url, rewrite_nintendo_assets_url, slug_match_score, slugify, url_encode_form,
 };
 
 pub const BROWSER_UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) \
@@ -62,10 +61,7 @@ impl CoverLookupCache {
             let qs = url_encode_form(&[
                 ("q", "*"),
                 ("fq", &fq),
-                (
-                    "fl",
-                    "application_id_s,image_url_h16x9_s,image_url_h2x1_s,title,type",
-                ),
+                ("fl", "application_id_s,image_url_h16x9_s,image_url_h2x1_s,title,type"),
                 ("rows", &rows),
                 ("wt", "json"),
             ]);
@@ -147,11 +143,7 @@ impl CoverLookupCache {
                 }
                 self.titledb_by_list.insert(list_name, by_id);
             }
-            if let Some(hit) = self
-                .titledb_by_list
-                .get(list_name)
-                .and_then(|m| m.get(&tid_u))
-            {
+            if let Some(hit) = self.titledb_by_list.get(list_name).and_then(|m| m.get(&tid_u)) {
                 return Some(hit.clone());
             }
         }
@@ -177,11 +169,7 @@ pub fn extract_us_store_asset_url(html: &str) -> Option<String> {
 }
 
 /// Searches Nintendo Europe CleanArt Solr API by title when no TitleID is available.
-pub fn search_nintendo_eu_by_title(
-    agent: &ureq::Agent,
-    title: &str,
-    slug: &str,
-) -> Vec<String> {
+pub fn search_nintendo_eu_by_title(agent: &ureq::Agent, title: &str, slug: &str) -> Vec<String> {
     if slug.is_empty() || title.is_empty() {
         return Vec::new();
     }
@@ -238,7 +226,9 @@ mod tests {
         let html = r#"<meta property="og:image" content="https://assets.nintendo.com/image/upload/ar_16:9,c_lpad,w_1240/b_white/f_auto/q_auto/store/software/switch2/70010000096904/deadbeef01" />"#;
         assert_eq!(
             extract_us_store_asset_url(html).as_deref(),
-            Some("https://assets.nintendo.com/image/upload/c_fill,w_1920,h_1080/q_92/f_jpg/store/software/switch2/70010000096904/deadbeef01")
+            Some(
+                "https://assets.nintendo.com/image/upload/c_fill,w_1920,h_1080/q_92/f_jpg/store/software/switch2/70010000096904/deadbeef01"
+            )
         );
     }
 }

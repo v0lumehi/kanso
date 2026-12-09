@@ -164,18 +164,15 @@ impl fmt::Display for CapError {
             CapError::Decode(e) => write!(f, "{e}"),
             CapError::NoTrailer => write!(f, "no trailer: the capture is not complete"),
             CapError::BadIndex { offset } => write!(f, "no index section at offset {offset}"),
-            CapError::IndexLength {
-                entries,
-                payload_len,
-            } => write!(f, "index holds {payload_len} bytes, not {entries} entries"),
-            CapError::SectionOutOfRange { kind, offset, len } => write!(
-                f,
-                "section kind {kind} at offset {offset} with {len} bytes is outside the file"
-            ),
-            CapError::IndexMismatch { kind, offset } => write!(
-                f,
-                "index entry of kind {kind} does not match the section at offset {offset}"
-            ),
+            CapError::IndexLength { entries, payload_len } => {
+                write!(f, "index holds {payload_len} bytes, not {entries} entries")
+            }
+            CapError::SectionOutOfRange { kind, offset, len } => {
+                write!(f, "section kind {kind} at offset {offset} with {len} bytes is outside the file")
+            }
+            CapError::IndexMismatch { kind, offset } => {
+                write!(f, "index entry of kind {kind} does not match the section at offset {offset}")
+            }
             CapError::MissingSection(kind) => write!(f, "section kind {kind} is missing"),
         }
     }
@@ -210,13 +207,7 @@ pub struct CapWriter<'a, S: ByteSink + ?Sized> {
 impl<'a, S: ByteSink + ?Sized> CapWriter<'a, S> {
     /// Writes the file header and returns the writer.
     pub fn begin(out: &'a mut S, header: &CapHeader) -> Self {
-        let mut w = Self {
-            out,
-            pos: 0,
-            index: Vec::new(),
-            open_left: 0,
-            bad_sections: 0,
-        };
+        let mut w = Self { out, pos: 0, index: Vec::new(), open_left: 0, bad_sections: 0 };
         w.raw(&CAP_MAGIC);
         w.raw(&CAP_VERSION.to_le_bytes());
         w.raw(&0u16.to_le_bytes());
@@ -259,12 +250,7 @@ impl<'a, S: ByteSink + ?Sized> CapWriter<'a, S> {
     /// payload with [`Self::put`], then call [`Self::end_section`].
     pub fn begin_section(&mut self, kind: u32, param: u32, len: u64) {
         self.end_section();
-        self.index.push(SectionRef {
-            kind,
-            param,
-            offset: self.pos,
-            len,
-        });
+        self.index.push(SectionRef { kind, param, offset: self.pos, len });
         self.raw(&kind.to_le_bytes());
         self.raw(&param.to_le_bytes());
         self.raw(&len.to_le_bytes());
@@ -360,25 +346,14 @@ fn read_header(r: &mut ByteReader<'_>) -> Result<CapHeader, CapError> {
 /// Reads the 16-byte section header at `offset`.
 fn section_at(bytes: &[u8], offset: u64) -> Result<SectionRef, CapError> {
     let start = usize::try_from(offset).map_err(|_| DecodeError::UsizeOverflow(offset))?;
-    let eof = DecodeError::UnexpectedEof {
-        offset: start,
-        needed: SECTION_HEADER_LEN,
-    };
+    let eof = DecodeError::UnexpectedEof { offset: start, needed: SECTION_HEADER_LEN };
     let mut r = ByteReader::new(bytes.get(start..).ok_or(eof)?);
-    Ok(SectionRef {
-        kind: u32::read(&mut r)?,
-        param: u32::read(&mut r)?,
-        offset,
-        len: u64::read(&mut r)?,
-    })
+    Ok(SectionRef { kind: u32::read(&mut r)?, param: u32::read(&mut r)?, offset, len: u64::read(&mut r)? })
 }
 
 /// The end offset of a section's payload, if it lies inside `limit`.
 fn section_end(s: &SectionRef, limit: u64) -> Option<u64> {
-    let end = s
-        .offset
-        .checked_add(SECTION_HEADER_LEN as u64)?
-        .checked_add(s.len)?;
+    let end = s.offset.checked_add(SECTION_HEADER_LEN as u64)?.checked_add(s.len)?;
     (end <= limit).then_some(end)
 }
 
@@ -386,11 +361,8 @@ impl<'a> CapFile<'a> {
     /// Reads a complete capture file through its index.
     pub fn parse(bytes: &'a [u8]) -> Result<Self, CapError> {
         let header = read_header(&mut ByteReader::new(bytes))?;
-        let trailer_at = bytes
-            .len()
-            .checked_sub(CAP_TRAILER_LEN)
-            .filter(|&at| at >= CAP_HEADER_LEN)
-            .ok_or(CapError::NoTrailer)?;
+        let trailer_at =
+            bytes.len().checked_sub(CAP_TRAILER_LEN).filter(|&at| at >= CAP_HEADER_LEN).ok_or(CapError::NoTrailer)?;
         let mut t = ByteReader::new(bytes.get(trailer_at..).ok_or(CapError::NoTrailer)?);
         let index_offset = u64::read(&mut t)?;
         let count = u32::read(&mut t)?;
@@ -398,9 +370,7 @@ impl<'a> CapFile<'a> {
         if end_magic != CAP_END_MAGIC {
             return Err(CapError::NoTrailer);
         }
-        let bad_index = CapError::BadIndex {
-            offset: index_offset,
-        };
+        let bad_index = CapError::BadIndex { offset: index_offset };
         if index_offset < CAP_HEADER_LEN as u64 {
             return Err(bad_index);
         }
@@ -411,16 +381,9 @@ impl<'a> CapFile<'a> {
             return Err(bad_index);
         }
         if index.len != u64::from(count) * INDEX_ENTRY_LEN as u64 {
-            return Err(CapError::IndexLength {
-                entries: count,
-                payload_len: index.len,
-            });
+            return Err(CapError::IndexLength { entries: count, payload_len: index.len });
         }
-        let file = Self {
-            bytes,
-            header,
-            sections: Vec::new(),
-        };
+        let file = Self { bytes, header, sections: Vec::new() };
         let mut r = ByteReader::new(file.payload(&index));
         let mut sections = Vec::with_capacity(count as usize);
         for _ in 0..count {
@@ -431,17 +394,10 @@ impl<'a> CapFile<'a> {
                 len: u64::read(&mut r)?,
             };
             if s.offset < CAP_HEADER_LEN as u64 || section_end(&s, index_offset).is_none() {
-                return Err(CapError::SectionOutOfRange {
-                    kind: s.kind,
-                    offset: s.offset,
-                    len: s.len,
-                });
+                return Err(CapError::SectionOutOfRange { kind: s.kind, offset: s.offset, len: s.len });
             }
             if section_at(bytes, s.offset)? != s {
-                return Err(CapError::IndexMismatch {
-                    kind: s.kind,
-                    offset: s.offset,
-                });
+                return Err(CapError::IndexMismatch { kind: s.kind, offset: s.offset });
             }
             sections.push(s);
         }
@@ -467,11 +423,7 @@ impl<'a> CapFile<'a> {
             sections.push(s);
             at = end;
         }
-        let file = Self {
-            bytes,
-            header,
-            sections,
-        };
+        let file = Self { bytes, header, sections };
         Ok((file, complete))
     }
 
@@ -498,9 +450,6 @@ impl<'a> CapFile<'a> {
 
     /// The payload of the first section of `kind`.
     pub fn first(&self, kind: u32) -> Result<&'a [u8], CapError> {
-        self.of_kind(kind)
-            .next()
-            .map(|s| self.payload(s))
-            .ok_or(CapError::MissingSection(kind))
+        self.of_kind(kind).next().map(|s| self.payload(s)).ok_or(CapError::MissingSection(kind))
     }
 }

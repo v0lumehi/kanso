@@ -35,8 +35,7 @@ fn u16le(b: &[u8], o: usize) -> u16 {
 }
 
 fn u32le(b: &[u8], o: usize) -> u32 {
-    b.get(o..o + 4)
-        .map_or(0, |s| u32::from_le_bytes([s[0], s[1], s[2], s[3]]))
+    b.get(o..o + 4).map_or(0, |s| u32::from_le_bytes([s[0], s[1], s[2], s[3]]))
 }
 
 fn u64le(b: &[u8], o: usize) -> u64 {
@@ -107,23 +106,17 @@ impl Nup {
             return Err(bad("not a NUP"));
         }
         if h[3] != 1 {
-            return Err(UnpackError::UnsupportedVersion(format!(
-                "NUP format version {}; this reads version 1",
-                h[3]
-            )));
+            return Err(UnpackError::UnsupportedVersion(format!("NUP format version {}; this reads version 1", h[3])));
         }
         let (hsize, toc_off, toc_size) = (u64::from(u16le(&h, 4)), u64le(&h, 8), u64le(&h, 16));
         let mut toc_sha = [0u8; 32];
         toc_sha.copy_from_slice(&h[24..56]);
-        let (blob, declared, npkg, flags) =
-            (u64le(&h, 56), u64le(&h, 64), u32le(&h, 72) as usize, u32le(&h, 76));
+        let (blob, declared, npkg, flags) = (u64le(&h, 56), u64le(&h, 64), u32le(&h, 72) as usize, u32le(&h, 76));
         if hsize < 0x80 || toc_off != hsize || flags != 0 {
             return Err(bad("unsupported NUP header"));
         }
         if declared != fsize {
-            return Err(bad(format!(
-                "the file has {fsize} bytes, its header says {declared} (copied partly?)"
-            )));
+            return Err(bad(format!("the file has {fsize} bytes, its header says {declared} (copied partly?)")));
         }
         if toc_size > MAX_TOC || blob < toc_off + toc_size || blob % 16 != 0 || blob > fsize {
             return Err(bad("NUP table of contents and data overlap"));
@@ -137,13 +130,8 @@ impl Nup {
     }
 
     fn parse_toc(toc: &[u8], npkg: usize, blob: u64, fsize: u64) -> Result<Self, UnpackError> {
-        let (tpkg, ndirs, nfiles, pool_off, pool_size) = (
-            u32le(toc, 4) as usize,
-            u64le(toc, 8),
-            u64le(toc, 16),
-            u64le(toc, 24),
-            u64le(toc, 32),
-        );
+        let (tpkg, ndirs, nfiles, pool_off, pool_size) =
+            (u32le(toc, 4) as usize, u64le(toc, 8), u64le(toc, 16), u64le(toc, 24), u64le(toc, 32));
         let need = 0x30u64
             .checked_add((tpkg as u64).saturating_mul(0x40))
             .and_then(|x| x.checked_add(ndirs.saturating_mul(0x18)))
@@ -190,8 +178,7 @@ impl Nup {
             if u64::from(root) >= ndirs
                 || dir_bad(k.exefs)
                 || dir_bad(k.romfs)
-                || (k.meta_size != 0
-                    && k.meta_off.checked_add(u64::from(k.meta_size)).is_none_or(|e| e > fsize))
+                || (k.meta_size != 0 && k.meta_off.checked_add(u64::from(k.meta_size)).is_none_or(|e| e > fsize))
             {
                 return Err(bad(format!("NUP package {i} out of bounds")));
             }
@@ -236,10 +223,7 @@ impl Nup {
         }
         for (n, first, count) in &dirs {
             if u64::from(*first) + u64::from(*count) > slots.len() as u64 {
-                return Err(bad(format!(
-                    "NUP folder {:?} out of bounds",
-                    String::from_utf8_lossy(n)
-                )));
+                return Err(bad(format!("NUP folder {:?} out of bounds", String::from_utf8_lossy(n))));
             }
         }
         if slots.iter().any(|&s| u64::from(s) >= ndirs + nfiles) {
@@ -254,10 +238,7 @@ impl Nup {
             return Vec::new();
         };
         let nd = self.dirs.len();
-        let slots = self
-            .slots
-            .get(*first as usize..(*first as usize + *count as usize))
-            .unwrap_or(&[]);
+        let slots = self.slots.get(*first as usize..(*first as usize + *count as usize)).unwrap_or(&[]);
         let mut out: Vec<(Vec<u8>, bool, usize)> = slots
             .iter()
             .filter_map(|&s| {
@@ -276,10 +257,7 @@ impl Nup {
 
     /// The file `name` directly in folder `d`.
     pub fn child_file(&self, d: u32, name: &[u8]) -> Option<usize> {
-        self.children(d)
-            .into_iter()
-            .find(|(n, isdir, _)| n == name && !isdir)
-            .map(|x| x.2)
+        self.children(d).into_iter().find(|(n, isdir, _)| n == name && !isdir).map(|x| x.2)
     }
 
     /// The meta records of package `k` (first record of each type kept).
@@ -297,9 +275,7 @@ impl Nup {
         while p + 8 <= b.len() {
             let (t, n) = (u16le(&b, p), u32le(&b, p + 4) as usize);
             p += 8;
-            let v = b
-                .get(p..p.saturating_add(n))
-                .ok_or_else(|| bad("NUP meta record runs past its block"))?;
+            let v = b.get(p..p.saturating_add(n)).ok_or_else(|| bad("NUP meta record runs past its block"))?;
             out.entry(t).or_insert_with(|| v.to_vec());
             p += n;
         }
@@ -336,10 +312,7 @@ impl Nup {
             read_exact_at(file, f.off, 0, &mut data)?;
         }
         if sha256(&data) != f.sha {
-            return Err(bad(format!(
-                "{} does not match its SHA-256 (damaged file)",
-                String::from_utf8_lossy(&f.name)
-            )));
+            return Err(bad(format!("{} does not match its SHA-256 (damaged file)", String::from_utf8_lossy(&f.name))));
         }
         Ok(data)
     }
@@ -348,14 +321,9 @@ impl Nup {
     /// the update's code, and its RomFS (else the base game's). The package must have `exefs/main` and
     /// `exefs/main.npdm`.
     pub fn pick<F: UnpackFile, Z: ZstdCodec>(&self, file: &mut F, zstd: &Z) -> Result<Choice, UnpackError> {
-        let bases: Vec<usize> = (0..self.packages.len())
-            .filter(|&i| self.packages[i].kind == BASE)
-            .collect();
-        let base = bases
-            .iter()
-            .copied()
-            .find(|&i| self.packages[i].title_id >> 56 == 0x04)
-            .or_else(|| bases.first().copied());
+        let bases: Vec<usize> = (0..self.packages.len()).filter(|&i| self.packages[i].kind == BASE).collect();
+        let base =
+            bases.iter().copied().find(|&i| self.packages[i].title_id >> 56 == 0x04).or_else(|| bases.first().copied());
         let family = base.map(|b| self.packages[b].title_id & !0xFFF);
         let update = (0..self.packages.len())
             .filter(|&i| {
@@ -367,22 +335,13 @@ impl Nup {
                     }
             })
             .max_by_key(|&i| self.packages[i].version);
-        let chosen = update
-            .or(base)
-            .ok_or_else(|| bad("no base game in this NUP (and no standalone update)"))?;
+        let chosen = update.or(base).ok_or_else(|| bad("no base game in this NUP (and no standalone update)"))?;
         let k = &self.packages[chosen];
-        let (Some(npdm), Some(_)) = (
-            self.child_file(k.exefs, b"main.npdm"),
-            self.child_file(k.exefs, b"main"),
-        ) else {
+        let (Some(npdm), Some(_)) = (self.child_file(k.exefs, b"main.npdm"), self.child_file(k.exefs, b"main")) else {
             return Err(bad("the NUP package has no exefs/main and exefs/main.npdm"));
         };
         let program_id = npdm_program_id(&self.read_small(file, zstd, npdm)?)?;
-        let romfs = if k.romfs != NO_DIR {
-            k.romfs
-        } else {
-            base.map_or(NO_DIR, |b| self.packages[b].romfs)
-        };
+        let romfs = if k.romfs != NO_DIR { k.romfs } else { base.map_or(NO_DIR, |b| self.packages[b].romfs) };
         if romfs == NO_DIR {
             return Err(bad("no romfs/ in this NUP"));
         }

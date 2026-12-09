@@ -129,9 +129,7 @@ impl<'a, F: UnpackFs> NcaFile<'a, F> {
             }
             if st == 0 || en <= st || en > src.virtual_size {
                 zeroize_bytes(&mut h);
-                return Err(UnpackError::InvalidFormat(String::from(
-                    "Invalid NCA section bounds",
-                )));
+                return Err(UnpackError::InvalidFormat(String::from("Invalid NCA section bounds")));
             }
             sec.valid = true;
             sec.start = st;
@@ -162,25 +160,18 @@ impl<'a, F: UnpackFs> NcaFile<'a, F> {
         if self.ctr_ctx.is_none() {
             let rev = usize::from(self.key_generation.saturating_sub(1));
             if rev >= MAX_KEY_REVS {
-                return Err(UnpackError::UnsupportedVersion(format!(
-                    "Unsupported key revision {rev}"
-                )));
+                return Err(UnpackError::UnsupportedVersion(format!("Unsupported key revision {rev}")));
             }
 
             let has_rid = self.rights_id.iter().any(|&b| b != 0);
             let mut sec_key = if has_rid {
                 let has_tk = ks.has_titlekek.get(rev).copied().unwrap_or(false);
                 if !has_tk {
-                    return Err(UnpackError::MissingKey {
-                        kind: "titlekek",
-                        detail: format!("titlekek_{rev:02x}"),
-                    });
+                    return Err(UnpackError::MissingKey { kind: "titlekek", detail: format!("titlekek_{rev:02x}") });
                 }
-                let mut tk_key = ks.find_title_key(&self.rights_id).ok_or_else(|| {
-                    UnpackError::MissingKey {
-                        kind: "common ticket/title key",
-                        detail: format!("title_id {:016x}", self.title_id),
-                    }
+                let mut tk_key = ks.find_title_key(&self.rights_id).ok_or_else(|| UnpackError::MissingKey {
+                    kind: "common ticket/title key",
+                    detail: format!("title_id {:016x}", self.title_id),
                 })?;
                 let tk_bytes = ks.titlekek.get(rev).ok_or(UnpackError::Overflow("rev"))?;
                 let tk = Aes128Ctx::new(tk_bytes);
@@ -188,23 +179,14 @@ impl<'a, F: UnpackFs> NcaFile<'a, F> {
                 tk_key
             } else {
                 let area = usize::from(self.key_area);
-                let has_kak = ks
-                    .has_kak
-                    .get(area)
-                    .and_then(|a| a.get(rev))
-                    .copied()
-                    .unwrap_or(false);
+                let has_kak = ks.has_kak.get(area).and_then(|a| a.get(rev)).copied().unwrap_or(false);
                 if area >= 3 || !has_kak {
                     return Err(UnpackError::MissingKey {
                         kind: "key_area_key",
                         detail: format!("area {area} rev {rev:02x}"),
                     });
                 }
-                let kak_bytes = ks
-                    .kak
-                    .get(area)
-                    .and_then(|a| a.get(rev))
-                    .ok_or(UnpackError::Overflow("kak"))?;
+                let kak_bytes = ks.kak.get(area).and_then(|a| a.get(rev)).ok_or(UnpackError::Overflow("kak"))?;
                 let mut key = self.enc_key_area[2];
                 let kk = Aes128Ctx::new(kak_bytes);
                 kk.decrypt_ecb(&mut key);
@@ -216,9 +198,7 @@ impl<'a, F: UnpackFs> NcaFile<'a, F> {
             self.ctr_ctx = Some(ctx);
         }
 
-        self.ctr_ctx
-            .as_ref()
-            .ok_or_else(|| UnpackError::Io(String::from("CTR context unavailable")))
+        self.ctr_ctx.as_ref().ok_or_else(|| UnpackError::Io(String::from("CTR context unavailable")))
     }
 
     /// Reads decrypted bytes from section `sec_idx` at section-relative offset `rel_off`.
@@ -241,24 +221,15 @@ impl<'a, F: UnpackFs> NcaFile<'a, F> {
                 .ok_or_else(|| UnpackError::InvalidFormat(String::from("Invalid section index")))?;
             (s.valid, s.start, s.end, s.encryption, s.upper)
         };
-        let len_u64 =
-            u64::try_from(dst.len()).map_err(|_| UnpackError::Overflow("section read len"))?;
-        let rel_end = rel_off
-            .checked_add(len_u64)
-            .ok_or(UnpackError::Overflow("section read end"))?;
+        let len_u64 = u64::try_from(dst.len()).map_err(|_| UnpackError::Overflow("section read len"))?;
+        let rel_end = rel_off.checked_add(len_u64).ok_or(UnpackError::Overflow("section read end"))?;
         if !valid || rel_end > (end - start) {
-            return Err(UnpackError::InvalidFormat(String::from(
-                "Section read out of bounds",
-            )));
+            return Err(UnpackError::InvalidFormat(String::from("Section read out of bounds")));
         }
-        let abs_off = start
-            .checked_add(rel_off)
-            .ok_or(UnpackError::Overflow("section abs_off"))?;
+        let abs_off = start.checked_add(rel_off).ok_or(UnpackError::Overflow("section abs_off"))?;
 
         if self.src.is_ncz {
-            return self
-                .src
-                .read_ncz_plain(abs_off, dst, zstd, cancel, progress, prog_state);
+            return self.src.read_ncz_plain(abs_off, dst, zstd, cancel, progress, prog_state);
         }
 
         self.src.read_pkg_exact(abs_off, dst)?;
@@ -270,9 +241,7 @@ impl<'a, F: UnpackFs> NcaFile<'a, F> {
             aes128_ctr_apply(ctx, &upper, abs_off, dst);
             return Ok(());
         }
-        Err(UnpackError::UnsupportedVersion(format!(
-            "Unsupported section encryption {encryption}"
-        )))
+        Err(UnpackError::UnsupportedVersion(format!("Unsupported section encryption {encryption}")))
     }
 }
 
@@ -317,9 +286,7 @@ impl<'a, F: UnpackFs> Package<'a, F> {
         let mut file = fs.open(&real_path, OpenMode::Read)?;
         let sz = file.size()?;
         if sz == 0 {
-            return Err(UnpackError::InvalidFormat(format!(
-                "Empty package file: {real_path}"
-            )));
+            return Err(UnpackError::InvalidFormat(format!("Empty package file: {real_path}")));
         }
 
         let entries = read_pfs0_entries(&mut file, 0, sz)?;
@@ -350,16 +317,7 @@ impl<'a, F: UnpackFs> Package<'a, F> {
                 continue;
             }
             let tmp_id = format!("{tmp_prefix}_{i}");
-            let nca = NcaFile::open(
-                fs,
-                ks,
-                Rc::clone(&pkg_file),
-                entry.offset,
-                entry.size,
-                is_ncz,
-                tmp_dir,
-                &tmp_id,
-            )?;
+            let nca = NcaFile::open(fs, ks, Rc::clone(&pkg_file), entry.offset, entry.size, is_ncz, tmp_dir, &tmp_id)?;
             ncas.push(nca);
         }
 

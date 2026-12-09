@@ -85,10 +85,7 @@ pub fn read_crash_log(text: &str) -> CrashFacts {
         } else if f.at.is_none()
             && let Some(bt) = rest.strip_prefix("bt=[")
         {
-            let mut frames = bt
-                .trim_end_matches(']')
-                .split(" <- ")
-                .filter(|s| !s.is_empty());
+            let mut frames = bt.trim_end_matches(']').split(" <- ").filter(|s| !s.is_empty());
             f.at = frames.next().map(str::to_string);
             f.caller = frames.next().map(str::to_string);
         }
@@ -116,7 +113,8 @@ pub fn last_log_lines(text: &str, n: usize) -> Vec<String> {
 mod tests {
     use super::*;
 
-    const CRASH_WITH_SVC: &str = "CRASH DataAbort (desc=0x100) esr=0x92000006 far=0x10 pc=0x9bb5510 lr=0x9bb5500 sp=0x50de527010
+    const CRASH_WITH_SVC: &str =
+        "CRASH DataAbort (desc=0x100) esr=0x92000006 far=0x10 pc=0x9bb5510 lr=0x9bb5500 sp=0x50de527010
 CRASH x0=0x0 x1=0x1 x2=0x2 x3=0x3
 CRASH fp=0x50de527100
 CRASH bt=[main+0x510 <- main+0x500 <- sdk+0x1234]
@@ -132,14 +130,8 @@ CRASH last_svc thread=any name=WaitSynchronization n=0x18 from=sdk+0x90 since=0
         assert_eq!(f.at.as_deref(), Some("main+0x510"));
         assert_eq!(f.caller.as_deref(), Some("main+0x500"));
         assert_eq!(f.far.as_deref(), Some("0x10"));
-        assert_eq!(
-            f.at_text().as_deref(),
-            Some("DataAbort at main+0x510 (far=0x10)")
-        );
-        assert_eq!(
-            f.last_svc.as_deref(),
-            Some("QueryMemory (0x6) from sdk+0x88, 2 SVCs later")
-        );
+        assert_eq!(f.at_text().as_deref(), Some("DataAbort at main+0x510 (far=0x10)"));
+        assert_eq!(f.last_svc.as_deref(), Some("QueryMemory (0x6) from sdk+0x88, 2 SVCs later"));
     }
 
     #[test]
@@ -158,8 +150,7 @@ CRASH last_svc thread=any name=WaitSynchronization n=0x18 from=sdk+0x90 since=0
 
     #[test]
     fn an_older_crash_log_has_no_svc() {
-        let f =
-            read_crash_log("CRASH DataAbort (desc=0x100) esr=0x0 far=0x0 pc=0x1 lr=0x2 sp=0x3\n");
+        let f = read_crash_log("CRASH DataAbort (desc=0x100) esr=0x0 far=0x0 pc=0x1 lr=0x2 sp=0x3\n");
         assert_eq!(f.last_svc, None);
         assert_eq!(f.at, None);
         assert_eq!(f.at_text(), None);
@@ -168,10 +159,7 @@ CRASH last_svc thread=any name=WaitSynchronization n=0x18 from=sdk+0x90 since=0
     #[test]
     fn last_lines_skip_heartbeats_and_empty_lines() {
         let log = "STAGE0: main\nSTAGE1: pre-linker\n\n[hb] 250ms presents=0 | batch #0 done\n[svc] first CreateThread (0x8)\n[hb] 500ms presents=0 | batch #0 done\n";
-        assert_eq!(
-            last_log_lines(log, 2),
-            ["STAGE1: pre-linker", "[svc] first CreateThread (0x8)"]
-        );
+        assert_eq!(last_log_lines(log, 2), ["STAGE1: pre-linker", "[svc] first CreateThread (0x8)"]);
         assert_eq!(last_log_lines(log, 10).len(), 3);
         assert!(last_log_lines("", 3).is_empty());
     }

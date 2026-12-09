@@ -23,11 +23,7 @@ const USAGE: &str = "usage:\n  kanso-sd ls   <sd-dir>\n  kanso-sd pull <sd-file>
 
 /// Takes `--timeout <s>` (and `--gone` when `allow_gone`) out of `args`; returns the other
 /// arguments, the timeout and whether `--gone` was given.
-fn wait_flags(
-    args: &[String],
-    default_secs: u64,
-    allow_gone: bool,
-) -> Result<(Vec<String>, Duration, bool), String> {
+fn wait_flags(args: &[String], default_secs: u64, allow_gone: bool) -> Result<(Vec<String>, Duration, bool), String> {
     let (mut rest, mut secs, mut gone) = (Vec::new(), default_secs, false);
     let mut it = args.iter();
     while let Some(a) = it.next() {
@@ -89,10 +85,7 @@ fn run(args: &[String]) -> Result<(), String> {
         let dir = testrun::push_autolaunch(&mut mtp, &dir)?;
         // Close the session: the menu should see an idle MTP server when it reads the file.
         drop(mtp);
-        eprintln!(
-            "wrote {} for {dir}; waiting for the game to start",
-            testrun::AUTOLAUNCH_PATH
-        );
+        eprintln!("wrote {} for {dir}; waiting for the game to start", testrun::AUTOLAUNCH_PATH);
         return match testrun::wait_until_gone(limit, &never) {
             Ok(()) => {
                 println!("launched {dir}");
@@ -144,9 +137,7 @@ fn run(args: &[String]) -> Result<(), String> {
             let dst = match rest.first() {
                 Some(d) => PathBuf::from(d),
                 None => PathBuf::from(
-                    Path::new(src.trim_start_matches("sdmc:"))
-                        .file_name()
-                        .ok_or("source has no file name")?,
+                    Path::new(src.trim_start_matches("sdmc:")).file_name().ok_or("source has no file name")?,
                 ),
             };
             let data = mtp.read_file(src)?;
@@ -172,9 +163,7 @@ fn run(args: &[String]) -> Result<(), String> {
             let off: u64 = parse_num(off)?;
             let len: usize = parse_num(len)? as usize;
             let data = mtp.read_range(sd, off, len)?;
-            std::io::stdout()
-                .write_all(&data)
-                .map_err(|e| e.to_string())
+            std::io::stdout().write_all(&data).map_err(|e| e.to_string())
         }
         ("size", [sd]) => {
             // The MTP object size field saturates at 4 GiB, so find the real end with one-byte reads.

@@ -1,11 +1,11 @@
 mod common;
 
-use common::{MockFs, MockTransport, open_test_session, test_config};
+use common::{open_test_session, test_config, MockFs, MockTransport};
 use kanso_mtp::{
-    ALL_HANDLES, AppState, DEVPROP_FRIENDLY_NAME, DataType, DatasetBuf, DatasetReader, DeviceInfo,
-    MtpResponder, MtpStatus, OBJ_ROOT, ObjectFormat, ObjectInfo, ObjectProp, ObjectPropDesc,
-    Opcode, PERSISTENT_UID_HI, PropValue, ResponseCode, STORAGE_ID, SUPPORTED_PROPS, StepOutcome,
-    StorageInfo, TransportError, resolve_child_path, resolve_obj_path,
+    resolve_child_path, resolve_obj_path, AppState, DataType, DatasetBuf, DatasetReader, DeviceInfo, MtpResponder,
+    MtpStatus, ObjectFormat, ObjectInfo, ObjectProp, ObjectPropDesc, Opcode, PropValue, ResponseCode, StepOutcome,
+    StorageInfo, TransportError, ALL_HANDLES, DEVPROP_FRIENDLY_NAME, OBJ_ROOT, PERSISTENT_UID_HI, STORAGE_ID,
+    SUPPORTED_PROPS,
 };
 
 #[test]
@@ -21,10 +21,7 @@ fn lifecycle_session_disconnect_and_pre_session_drain() {
     assert_eq!(r.step(&mut fs, &mut tp), StepOutcome::Continue);
     assert_eq!(status.snapshot().state, AppState::Connected);
     assert_eq!(status.snapshot().usb_speed_mps, 1024);
-    assert_eq!(
-        status.snapshot().recent_log(0),
-        Some("PC connected (USB 3 SuperSpeed)")
-    );
+    assert_eq!(status.snapshot().recent_log(0), Some("PC connected (USB 3 SuperSpeed)"));
     let (_hdr, data, resp) = tp.pop_tx_data_and_response();
     assert_eq!(resp.code, ResponseCode::Ok as u16);
     let dev = DeviceInfo::parse(&data).expect("device info");

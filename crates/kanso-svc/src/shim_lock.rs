@@ -94,9 +94,7 @@ impl ShimLock {
     /// Takes the lock when it is free. `true` when the caller owns it now.
     #[inline(always)]
     pub fn try_acquire(&self) -> bool {
-        self.word
-            .compare_exchange(LOCK_FREE, LOCK_BUSY, Ordering::Acquire, Ordering::Relaxed)
-            .is_ok()
+        self.word.compare_exchange(LOCK_FREE, LOCK_BUSY, Ordering::Acquire, Ordering::Relaxed).is_ok()
     }
 
     /// Waits until the caller owns the lock. Call it after [`ShimLock::try_acquire`] gave `false`.
@@ -121,11 +119,7 @@ impl ShimLock {
             }
             if me == 0 {
                 let handle = own_handle.take().map_or(0, |f| f());
-                me = if is_thread_handle(handle) {
-                    handle
-                } else {
-                    u32::MAX
-                };
+                me = if is_thread_handle(handle) { handle } else { u32::MAX };
             }
             let owner = value & !LOCK_WAITERS;
             if me == u32::MAX || me == owner {
@@ -137,12 +131,7 @@ impl ShimLock {
             if value & LOCK_WAITERS == 0
                 && self
                     .word
-                    .compare_exchange(
-                        value,
-                        value | LOCK_WAITERS,
-                        Ordering::Relaxed,
-                        Ordering::Relaxed,
-                    )
+                    .compare_exchange(value, value | LOCK_WAITERS, Ordering::Relaxed, Ordering::Relaxed)
                     .is_err()
             {
                 continue;
@@ -171,9 +160,7 @@ impl ShimLock {
     pub fn publish(&self, handle: u32) {
         if is_thread_handle(handle) && !self.spin_only.load(Ordering::Relaxed) {
             // Fails when the word has the handle already (the lock came from the kernel).
-            let _ =
-                self.word
-                    .compare_exchange(LOCK_BUSY, handle, Ordering::Release, Ordering::Relaxed);
+            let _ = self.word.compare_exchange(LOCK_BUSY, handle, Ordering::Release, Ordering::Relaxed);
         }
     }
 
@@ -186,12 +173,7 @@ impl ShimLock {
                 self.release_to_waiter(kernel);
                 return;
             }
-            match self.word.compare_exchange_weak(
-                value,
-                LOCK_FREE,
-                Ordering::Release,
-                Ordering::Relaxed,
-            ) {
+            match self.word.compare_exchange_weak(value, LOCK_FREE, Ordering::Release, Ordering::Relaxed) {
                 Ok(_) => return,
                 Err(now) => value = now,
             }

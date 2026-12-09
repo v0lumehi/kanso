@@ -376,20 +376,12 @@ pub fn patch_nro_svc_thunks(
     ro_start: usize,
     svc_entry_addr: usize,
 ) -> SvcPatchReport {
-    let mut report = SvcPatchReport {
-        patched_count: 0,
-        far_count: 0,
-        skipped_count: 0,
-        next_header_off: 0x200,
-    };
+    let mut report = SvcPatchReport { patched_count: 0, far_count: 0, skipped_count: 0, next_header_off: 0x200 };
     if svc_entry_addr == 0 || nro_buf.len() <= 0x1000 {
         return report;
     }
 
-    let text_limit = 0x1000usize
-        .saturating_add(text_size_raw.min(ro_start))
-        .min(nro_buf.len())
-        & !3usize;
+    let text_limit = 0x1000usize.saturating_add(text_size_raw.min(ro_start)).min(nro_buf.len()) & !3usize;
     if text_limit <= 0x1000 {
         return report;
     }
@@ -429,11 +421,7 @@ pub fn patch_nro_svc_thunks(
     let far_base = align_up(text_limit, 8);
     let ro_limit = 0x1000usize.saturating_add(ro_start).min(nro_buf.len());
     let avail_far_bytes = ro_limit.saturating_sub(far_base);
-    let max_far_slots = if avail_far_bytes >= 32 {
-        (avail_far_bytes - 8) / 24
-    } else {
-        0
-    };
+    let max_far_slots = if avail_far_bytes >= 32 { (avail_far_bytes - 8) / 24 } else { 0 };
     if far_sites.len() > max_far_slots {
         report.skipped_count += far_sites.len() - max_far_slots;
         far_sites.truncate(max_far_slots);
@@ -444,38 +432,25 @@ pub fn patch_nro_svc_thunks(
         nro_buf[far_lit..far_lit + 8].copy_from_slice(&entry_bytes);
     }
 
-    let emit_thunk =
-        |buf: &mut [u8], here: usize, lit: usize, call_site: usize, svc_num: u32| -> bool {
-            let to_delta = here as isize - call_site as isize;
-            let back_delta = (call_site as isize + 4) - (here as isize + 20);
-            let lit_delta = lit as isize - (here as isize + 8);
-            if !(-BRANCH_REACH..BRANCH_REACH).contains(&to_delta)
-                || !(-BRANCH_REACH..BRANCH_REACH).contains(&back_delta)
-                || lit_delta.abs() >= 0x10_0000
-            {
-                return false;
-            }
-            wr32(buf, here, 0xA9BF_7BF0); // stp x16, x30, [sp, #-16]!
-            wr32(buf, here + 4, 0x5280_0010 | (svc_num << 5)); // mov w16, #svc_num
-            wr32(
-                buf,
-                here + 8,
-                0x5800_001E | ((((lit_delta >> 2) as u32) & 0x7FFFF) << 5),
-            ); // ldr x30, lit
-            wr32(buf, here + 12, 0xD63F_03C0); // blr x30
-            wr32(buf, here + 16, 0xA8C1_7BF0); // ldp x16, x30, [sp], #16
-            wr32(
-                buf,
-                here + 20,
-                0x1400_0000 | (((back_delta >> 2) as u32) & 0x03FF_FFFF),
-            ); // b site + 4
-            wr32(
-                buf,
-                call_site,
-                0x1400_0000 | (((to_delta >> 2) as u32) & 0x03FF_FFFF),
-            ); // b here
-            true
-        };
+    let emit_thunk = |buf: &mut [u8], here: usize, lit: usize, call_site: usize, svc_num: u32| -> bool {
+        let to_delta = here as isize - call_site as isize;
+        let back_delta = (call_site as isize + 4) - (here as isize + 20);
+        let lit_delta = lit as isize - (here as isize + 8);
+        if !(-BRANCH_REACH..BRANCH_REACH).contains(&to_delta)
+            || !(-BRANCH_REACH..BRANCH_REACH).contains(&back_delta)
+            || lit_delta.abs() >= 0x10_0000
+        {
+            return false;
+        }
+        wr32(buf, here, 0xA9BF_7BF0); // stp x16, x30, [sp, #-16]!
+        wr32(buf, here + 4, 0x5280_0010 | (svc_num << 5)); // mov w16, #svc_num
+        wr32(buf, here + 8, 0x5800_001E | ((((lit_delta >> 2) as u32) & 0x7FFFF) << 5)); // ldr x30, lit
+        wr32(buf, here + 12, 0xD63F_03C0); // blr x30
+        wr32(buf, here + 16, 0xA8C1_7BF0); // ldp x16, x30, [sp], #16
+        wr32(buf, here + 20, 0x1400_0000 | (((back_delta >> 2) as u32) & 0x03FF_FFFF)); // b site + 4
+        wr32(buf, call_site, 0x1400_0000 | (((to_delta >> 2) as u32) & 0x03FF_FFFF)); // b here
+        true
+    };
 
     for (idx, (call_site, svc_num)) in near_sites.into_iter().enumerate() {
         let here = NEAR_BASE + idx * 24;
@@ -541,10 +516,7 @@ impl Default for Linker {
 
 impl Linker {
     pub fn new() -> Self {
-        Self {
-            modules: Vec::new(),
-            shims: BTreeMap::new(),
-        }
+        Self { modules: Vec::new(), shims: BTreeMap::new() }
     }
 
     pub fn add_module(&mut self, m: ElfModule) {
@@ -658,11 +630,7 @@ impl Linker {
         self.relocate(Pass::Added(idx), &mut |_, _, _, _| {})
     }
 
-    unsafe fn relocate(
-        &self,
-        pass: Pass,
-        on_progress: &mut impl FnMut(&str, usize, usize, usize),
-    ) -> LinkReport {
+    unsafe fn relocate(&self, pass: Pass, on_progress: &mut impl FnMut(&str, usize, usize, usize)) -> LinkReport {
         let mut report = LinkReport {
             modules_linked: self.modules.len(),
             relocs_applied: 0,
@@ -740,10 +708,7 @@ impl Linker {
                         R_AARCH64_RELATIVE => {
                             if full && r_offset + 8 <= m.mem_span {
                                 let val = (m.game_base as i64).wrapping_add(r_addend) as u64;
-                                core::ptr::write_unaligned(
-                                    (m.game_base + r_offset) as *mut u64,
-                                    val,
-                                );
+                                core::ptr::write_unaligned((m.game_base + r_offset) as *mut u64, val);
                                 report.relocs_applied += 1;
                             }
                         }
@@ -753,17 +718,14 @@ impl Linker {
                             }
                             let resolved = if sym_idx == 0 {
                                 Some((m.game_base, false))
-                            } else if let Some((st_name, st_info, st_shndx, st_val)) =
-                                m.sym_entry(sym_idx)
-                            {
+                            } else if let Some((st_name, st_info, st_shndx, st_val)) = m.sym_entry(sym_idx) {
                                 let name_opt = m.sym_name(st_name);
                                 if let Some(name) = name_opt {
-                                    let (sym_addr, is_shim) =
-                                        if let Some(&addr) = self.shims.get(name) {
-                                            (Some(addr), true)
-                                        } else {
-                                            (exports.get(name).map(|&(addr, _)| addr), false)
-                                        };
+                                    let (sym_addr, is_shim) = if let Some(&addr) = self.shims.get(name) {
+                                        (Some(addr), true)
+                                    } else {
+                                        (exports.get(name).map(|&(addr, _)| addr), false)
+                                    };
                                     if let Some(addr) = sym_addr {
                                         Some((addr, is_shim))
                                     } else if st_shndx != 0 && st_val != 0 {
@@ -775,15 +737,10 @@ impl Linker {
                                             report.unresolved_count += 1;
                                         }
                                         if full && report.unresolved_sample.len() < 16 {
-                                            report
-                                                .unresolved_sample
-                                                .push(format!("{}:{}", m.name, name));
+                                            report.unresolved_sample.push(format!("{}:{}", m.name, name));
                                         }
                                         if is_optional_import_symbol(name) {
-                                            Some((
-                                                optional_import_noop_stub as *const () as usize,
-                                                false,
-                                            ))
+                                            Some((optional_import_noop_stub as *const () as usize, false))
                                         } else {
                                             None
                                         }
@@ -797,15 +754,11 @@ impl Linker {
 
                             let resolved = match bind_to {
                                 None => resolved,
-                                Some((lo, hi)) => resolved
-                                    .filter(|&(a, shim)| !shim && a >= lo && a < hi),
+                                Some((lo, hi)) => resolved.filter(|&(a, shim)| !shim && a >= lo && a < hi),
                             };
                             if let Some((sym_addr, is_shim)) = resolved {
                                 let val = (sym_addr as i64).wrapping_add(r_addend) as u64;
-                                core::ptr::write_unaligned(
-                                    (m.game_base + r_offset) as *mut u64,
-                                    val,
-                                );
+                                core::ptr::write_unaligned((m.game_base + r_offset) as *mut u64, val);
                                 report.relocs_applied += 1;
                                 if is_shim {
                                     report.shims_bound += 1;
@@ -930,11 +883,7 @@ impl Linker {
         start_slot_off: usize,
         fallback_abort_addr: usize,
     ) -> InlineHookReport {
-        let mut report = InlineHookReport {
-            patched_count: 0,
-            skipped_count: 0,
-            sample: Vec::new(),
-        };
+        let mut report = InlineHookReport { patched_count: 0, skipped_count: 0, sample: Vec::new() };
         if nro_buf.len() <= 0x1000 || ro_start > nro_buf.len() - 0x1000 {
             return report;
         }
@@ -951,11 +900,7 @@ impl Linker {
                 continue;
             };
             let st_value = st_value_u64 as usize;
-            if st_shndx == 0
-                || st_value == 0
-                || (st_value & 3) != 0
-                || st_value.saturating_add(4) > ro_start
-            {
+            if st_shndx == 0 || st_value == 0 || (st_value & 3) != 0 || st_value.saturating_add(4) > ro_start {
                 continue;
             }
             let bind = st_info >> 4;
@@ -987,18 +932,14 @@ impl Linker {
         for (st_value, (target_addr, name, _)) in targets {
             let func_off = 0x1000usize + st_value;
             let delta = (slot_off as isize) - (func_off as isize);
-            if slot_off + 16 > 0x1000
-                || (delta & 3) != 0
-                || !(-(1isize << 27)..(1isize << 27)).contains(&delta)
-            {
+            if slot_off + 16 > 0x1000 || (delta & 3) != 0 || !(-(1isize << 27)..(1isize << 27)).contains(&delta) {
                 report.skipped_count += 1;
                 continue;
             }
 
             wr32(nro_buf, slot_off, 0x5800_0050); // ldr x16, #8
             wr32(nro_buf, slot_off + 4, 0xD61F_0200); // br x16
-            nro_buf[slot_off + 8..slot_off + 16]
-                .copy_from_slice(&(target_addr as u64).to_le_bytes());
+            nro_buf[slot_off + 8..slot_off + 16].copy_from_slice(&(target_addr as u64).to_le_bytes());
 
             let b_insn = 0x1400_0000u32 | (((delta >> 2) as u32) & 0x03FF_FFFF);
             wr32(nro_buf, func_off, b_insn);
@@ -1041,14 +982,13 @@ mod tests {
         let strsz = str_pos - 0x400;
 
         // SYMTAB at 0x500: [0]=UNDEF, [1]=export, [2]=import(optional)
-        let write_sym =
-            |b: &mut [u8], idx: usize, name_off: u32, info: u8, shndx: u16, val: u64| {
-                let o = 0x500 + idx * 24;
-                wr32(b, o, name_off);
-                b[o + 4] = info;
-                b[o + 6..o + 8].copy_from_slice(&shndx.to_le_bytes());
-                b[o + 8..o + 16].copy_from_slice(&val.to_le_bytes());
-            };
+        let write_sym = |b: &mut [u8], idx: usize, name_off: u32, info: u8, shndx: u16, val: u64| {
+            let o = 0x500 + idx * 24;
+            wr32(b, o, name_off);
+            b[o + 4] = info;
+            b[o + 6..o + 8].copy_from_slice(&shndx.to_le_bytes());
+            b[o + 8..o + 16].copy_from_slice(&val.to_le_bytes());
+        };
         write_sym(&mut buf, 1, sym_str_off, (STB_GLOBAL << 4) | 2, 1, 0x900);
         let nsyms = if let Some(imp_off) = imp_str_off {
             write_sym(&mut buf, 2, imp_off, (STB_GLOBAL << 4) | 2, 0, 0);
@@ -1080,15 +1020,8 @@ mod tests {
         }
 
         // PT_DYNAMIC at 0x120
-        let dyn_entries = [
-            (4i64, 0x600u64),
-            (5, 0x400),
-            (6, 0x500),
-            (7, 0x700),
-            (8, rela_sz as u64),
-            (10, strsz as u64),
-            (0, 0),
-        ];
+        let dyn_entries =
+            [(4i64, 0x600u64), (5, 0x400), (6, 0x500), (7, 0x700), (8, rela_sz as u64), (10, strsz as u64), (0, 0)];
         for (i, (t, v)) in dyn_entries.iter().enumerate() {
             let o = 0x120 + i * 16;
             buf[o..o + 8].copy_from_slice(&t.to_le_bytes());
@@ -1121,10 +1054,7 @@ mod tests {
         // Shim overrides sdk's MountRom symbol!
         assert_eq!(rd64(&main, 0xA08), 0xDEAD_BEEF_1234);
         // Original sdk symbol remains inspectable directly if shim wants to forward.
-        assert_eq!(
-            linker.find_module_symbol("_ZN2nn2fs8MountRomEPKcPvm"),
-            Some(sdk_base + 0x900)
-        );
+        assert_eq!(linker.find_module_symbol("_ZN2nn2fs8MountRomEPKcPvm"), Some(sdk_base + 0x900));
     }
 
     #[test]
@@ -1187,13 +1117,9 @@ mod tests {
         write_arrays(&mut subsdk, 0x1002, 0x2003, 0x2004);
         write_arrays(&mut main, 0x1003, 0x2005, 0x2006);
 
-        let sdk_mod =
-            unsafe { ElfModule::parse("sdk", sdk.as_mut_ptr() as usize, sdk.len()).unwrap() };
-        let sub_mod = unsafe {
-            ElfModule::parse("subsdk0", subsdk.as_mut_ptr() as usize, subsdk.len()).unwrap()
-        };
-        let main_mod =
-            unsafe { ElfModule::parse("main", main.as_mut_ptr() as usize, main.len()).unwrap() };
+        let sdk_mod = unsafe { ElfModule::parse("sdk", sdk.as_mut_ptr() as usize, sdk.len()).unwrap() };
+        let sub_mod = unsafe { ElfModule::parse("subsdk0", subsdk.as_mut_ptr() as usize, subsdk.len()).unwrap() };
+        let main_mod = unsafe { ElfModule::parse("main", main.as_mut_ptr() as usize, main.len()).unwrap() };
 
         let mut linker = Linker::new();
         // Add out-of-order to verify collect_* enforces sdk -> subsdk -> main (and reverse for fini)
@@ -1201,14 +1127,8 @@ mod tests {
         linker.add_module(sub_mod);
         linker.add_module(sdk_mod);
 
-        assert_eq!(
-            linker.collect_init_arrays(),
-            alloc::vec![0x1001, 0x1002, 0x1003]
-        );
-        assert_eq!(
-            linker.collect_fini_arrays(),
-            alloc::vec![0x2006, 0x2005, 0x2004, 0x2003, 0x2002, 0x2001]
-        );
+        assert_eq!(linker.collect_init_arrays(), alloc::vec![0x1001, 0x1002, 0x1003]);
+        assert_eq!(linker.collect_fini_arrays(), alloc::vec![0x2006, 0x2005, 0x2004, 0x2003, 0x2002, 0x2001]);
     }
 
     #[test]
@@ -1236,17 +1156,13 @@ mod tests {
 
         let sdk_base = sdk.as_ptr() as usize;
         let sdk_mod = unsafe { ElfModule::parse("sdk", sdk_base, sdk.len()).unwrap() };
-        let main_mod =
-            unsafe { ElfModule::parse("main", main.as_ptr() as usize, main.len()).unwrap() };
+        let main_mod = unsafe { ElfModule::parse("main", main.as_ptr() as usize, main.len()).unwrap() };
 
         let mut linker = Linker::new();
         linker.add_module(main_mod);
         linker.add_module(sdk_mod);
 
-        assert_eq!(
-            linker.collect_init_arrays(),
-            alloc::vec![sdk_base + 0x60, 0x2002]
-        );
+        assert_eq!(linker.collect_init_arrays(), alloc::vec![sdk_base + 0x60, 0x2002]);
     }
 
     #[test]
@@ -1273,14 +1189,13 @@ mod tests {
         str_pos += s_abort.len() + 1;
         let strsz = str_pos - 0x400;
 
-        let write_sym =
-            |b: &mut [u8], idx: usize, name_off: u32, info: u8, shndx: u16, val: u64| {
-                let o = 0x500 + idx * 24;
-                wr32(b, o, name_off);
-                b[o + 4] = info;
-                b[o + 6..o + 8].copy_from_slice(&shndx.to_le_bytes());
-                b[o + 8..o + 16].copy_from_slice(&val.to_le_bytes());
-            };
+        let write_sym = |b: &mut [u8], idx: usize, name_off: u32, info: u8, shndx: u16, val: u64| {
+            let o = 0x500 + idx * 24;
+            wr32(b, o, name_off);
+            b[o + 4] = info;
+            b[o + 6..o + 8].copy_from_slice(&shndx.to_le_bytes());
+            b[o + 8..o + 16].copy_from_slice(&val.to_le_bytes());
+        };
         // Exact shim at 0x900, alias at same offset 0x900, unregistered abort at 0x920
         write_sym(elf, 1, off_exact, (STB_GLOBAL << 4) | 2, 1, 0x900);
         write_sym(elf, 2, off_alias, (STB_WEAK << 4) | 2, 1, 0x900);
@@ -1293,13 +1208,7 @@ mod tests {
         wr32(elf, 0x610, 2);
         wr32(elf, 0x614, 3);
 
-        let dyn_entries = [
-            (4i64, 0x600u64),
-            (5, 0x400),
-            (6, 0x500),
-            (10, strsz as u64),
-            (0, 0),
-        ];
+        let dyn_entries = [(4i64, 0x600u64), (5, 0x400), (6, 0x500), (10, strsz as u64), (0, 0)];
         for (i, (t, v)) in dyn_entries.iter().enumerate() {
             let o = 0x120 + i * 16;
             elf[o..o + 8].copy_from_slice(&t.to_le_bytes());
@@ -1311,8 +1220,7 @@ mod tests {
         let abort_target = 0xAABB_CCDD_EEFF_0011usize;
         linker.register_shim(s_exact, exact_target);
 
-        let report =
-            unsafe { linker.patch_nro_inline_shims("sdk", &mut nro, 0x1000, 0x200, abort_target) };
+        let report = unsafe { linker.patch_nro_inline_shims("sdk", &mut nro, 0x1000, 0x200, abort_target) };
         assert_eq!(report.patched_count, 2);
         assert_eq!(report.skipped_count, 0);
 
@@ -1378,14 +1286,13 @@ mod tests {
         elf_sdk[0x500..0x500 + strs.len()].copy_from_slice(strs);
         elf_main[0x500..0x500 + strs.len()].copy_from_slice(strs);
 
-        let write_sym =
-            |b: &mut [u8], idx: usize, name_off: u32, info: u8, shndx: u16, val: u64| {
-                let o = 0x400 + idx * 24;
-                wr32(b, o, name_off);
-                b[o + 4] = info;
-                b[o + 6..o + 8].copy_from_slice(&shndx.to_le_bytes());
-                b[o + 8..o + 16].copy_from_slice(&val.to_le_bytes());
-            };
+        let write_sym = |b: &mut [u8], idx: usize, name_off: u32, info: u8, shndx: u16, val: u64| {
+            let o = 0x400 + idx * 24;
+            wr32(b, o, name_off);
+            b[o + 4] = info;
+            b[o + 6..o + 8].copy_from_slice(&shndx.to_le_bytes());
+            b[o + 8..o + 16].copy_from_slice(&val.to_le_bytes());
+        };
         // sdk exports global `foo` (off 1) at 0x800 and weak `bar` (off 5) at 0x810
         write_sym(&mut elf_sdk, 1, 1, (STB_GLOBAL << 4) | 2, 1, 0x800);
         write_sym(&mut elf_sdk, 2, 5, (STB_WEAK << 4) | 2, 1, 0x810);
@@ -1411,14 +1318,8 @@ mod tests {
             wr32(b, 4, 0x20);
             b[0x20..0x24].copy_from_slice(b"MOD0");
             wr32(b, 0x24, 0xE0); // dyn at 0x100
-            let dyn_entries: [(i64, u64); 6] = [
-                (5, 0x500),
-                (6, 0x400),
-                (10, strs.len() as u64),
-                (7, 0x600),
-                (8, 0),
-                (0, 0),
-            ];
+            let dyn_entries: [(i64, u64); 6] =
+                [(5, 0x500), (6, 0x400), (10, strs.len() as u64), (7, 0x600), (8, 0), (0, 0)];
             for (i, (t, v)) in dyn_entries.iter().enumerate() {
                 let o = 0x100 + i * 16;
                 b[o..o + 8].copy_from_slice(&t.to_le_bytes());
@@ -1471,7 +1372,8 @@ mod tests {
         assert!(!is_optional_import_symbol("required_missing_fn"));
 
         let mut elf_main = alloc::vec![0u8; 0x1200];
-        let strs = b"\0EOS_Initialize\0_ZN2nn4bcat10InitializeEv\0_ZN2nn3ssl10InitializeEv\0EOS_Weak\0required_missing\0";
+        let strs =
+            b"\0EOS_Initialize\0_ZN2nn4bcat10InitializeEv\0_ZN2nn3ssl10InitializeEv\0EOS_Weak\0required_missing\0";
         elf_main[0x500..0x500 + strs.len()].copy_from_slice(strs);
 
         let off_eos = 1u32;
@@ -1510,14 +1412,8 @@ mod tests {
         wr32(&mut elf_main, 4, 0x20);
         elf_main[0x20..0x24].copy_from_slice(b"MOD0");
         wr32(&mut elf_main, 0x24, 0xE0);
-        let dyn_entries: [(i64, u64); 6] = [
-            (5, 0x500),
-            (6, 0x400),
-            (10, strs.len() as u64),
-            (7, 0x600),
-            (8, 5 * 24),
-            (0, 0),
-        ];
+        let dyn_entries: [(i64, u64); 6] =
+            [(5, 0x500), (6, 0x400), (10, strs.len() as u64), (7, 0x600), (8, 5 * 24), (0, 0)];
         for (i, (t, v)) in dyn_entries.iter().enumerate() {
             let o = 0x100 + i * 16;
             elf_main[o..o + 8].copy_from_slice(&t.to_le_bytes());

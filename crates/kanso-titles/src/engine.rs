@@ -39,17 +39,11 @@ mod tests {
     #[test]
     fn families_come_from_nxkit_engine_ids() {
         assert_eq!(nxkit_engine(0x0100_a350_1946_e000), Some("unreal"));
-        assert_eq!(
-            engine_family(0x0100_a350_1946_e000),
-            EngineFamily::UnrealEngine4
-        );
+        assert_eq!(engine_family(0x0100_a350_1946_e000), EngineFamily::UnrealEngine4);
         assert_eq!(engine_family(0x0100_99c0_22b9_6000), EngineFamily::Hagi);
         assert_eq!(engine_family(0x0100_0000_11d9_0000), EngineFamily::Unity); // Pokémon Brilliant Diamond
         assert_eq!(nxkit_engine(0x0100_abf0_0896_8000), Some("trinity")); // Pokémon Sword
-        assert_eq!(
-            engine_family(0x0100_abf0_0896_8000),
-            EngineFamily::GameFreak
-        );
+        assert_eq!(engine_family(0x0100_abf0_0896_8000), EngineFamily::GameFreak);
         assert_eq!(nxkit_engine(0x0100_dead_beef_0000), None);
         assert_eq!(engine_family(0x0100_dead_beef_0000), EngineFamily::Unknown);
     }

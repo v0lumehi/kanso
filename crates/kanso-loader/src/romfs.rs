@@ -53,9 +53,7 @@ impl RomFsIndex {
     /// or IVFC-prefixed image). Only metadata tables are loaded into RAM.
     pub fn parse(reader: &dyn RomFsRead) -> Result<Self, String> {
         let mut head = [0u8; 0x60];
-        let got = reader
-            .read_at(0, &mut head)
-            .map_err(|_| String::from("Failed reading romfs.bin header"))?;
+        let got = reader.read_at(0, &mut head).map_err(|_| String::from("Failed reading romfs.bin header"))?;
         if got < 0x50 {
             return Err(String::from("romfs.bin too small"));
         }
@@ -100,18 +98,10 @@ impl RomFsIndex {
         let dir_meta = Self::read_exact_table(reader, romfs_base + dir_meta_off, dir_meta_sz)?;
         let file_meta = Self::read_exact_table(reader, romfs_base + file_meta_off, file_meta_sz)?;
 
-        Ok(Self {
-            data_base_offset: romfs_base + data_off,
-            dir_meta,
-            file_meta,
-        })
+        Ok(Self { data_base_offset: romfs_base + data_off, dir_meta, file_meta })
     }
 
-    fn read_exact_table(
-        reader: &dyn RomFsRead,
-        offset: u64,
-        size: usize,
-    ) -> Result<Vec<u8>, String> {
+    fn read_exact_table(reader: &dyn RomFsRead, offset: u64, size: usize) -> Result<Vec<u8>, String> {
         let mut out = vec![0u8; size];
         let mut done = 0usize;
         while done < size {
@@ -250,11 +240,7 @@ impl RomFsIndex {
             }
             d_steps += 1;
             let (sib, _, _, name) = self.read_dir_node(child_dir)?;
-            out.push(RomFsDirChild {
-                name: String::from(name),
-                is_dir: true,
-                file_size: 0,
-            });
+            out.push(RomFsDirChild { name: String::from(name), is_dir: true, file_size: 0 });
             child_dir = sib;
         }
         let mut f_steps = 0usize;
@@ -264,11 +250,7 @@ impl RomFsIndex {
             }
             f_steps += 1;
             let (sib, _, size, name) = self.read_file_node(child_file)?;
-            out.push(RomFsDirChild {
-                name: String::from(name),
-                is_dir: false,
-                file_size: size,
-            });
+            out.push(RomFsDirChild { name: String::from(name), is_dir: false, file_size: size });
             child_file = sib;
         }
         Some(out)
@@ -285,12 +267,7 @@ mod tests {
         let mut dir_meta = Vec::new();
         let mut file_meta = Vec::new();
 
-        let push_dir = |buf: &mut Vec<u8>,
-                        parent: u32,
-                        sib: u32,
-                        child_dir: u32,
-                        child_file: u32,
-                        name: &str| {
+        let push_dir = |buf: &mut Vec<u8>, parent: u32, sib: u32, child_dir: u32, child_file: u32, name: &str| {
             let start = buf.len();
             let total = align_up(0x18 + name.len(), 4);
             buf.resize(start + total, 0);
@@ -302,19 +279,18 @@ mod tests {
             buf[start + 20..start + 24].copy_from_slice(&(name.len() as u32).to_le_bytes());
             buf[start + 24..start + 24 + name.len()].copy_from_slice(name.as_bytes());
         };
-        let push_file =
-            |buf: &mut Vec<u8>, parent: u32, sib: u32, off: u64, sz: u64, name: &str| {
-                let start = buf.len();
-                let total = align_up(0x20 + name.len(), 4);
-                buf.resize(start + total, 0);
-                buf[start..start + 4].copy_from_slice(&parent.to_le_bytes());
-                buf[start + 4..start + 8].copy_from_slice(&sib.to_le_bytes());
-                buf[start + 8..start + 16].copy_from_slice(&off.to_le_bytes());
-                buf[start + 16..start + 24].copy_from_slice(&sz.to_le_bytes());
-                buf[start + 24..start + 28].copy_from_slice(&ROMFS_EMPTY.to_le_bytes());
-                buf[start + 28..start + 32].copy_from_slice(&(name.len() as u32).to_le_bytes());
-                buf[start + 32..start + 32 + name.len()].copy_from_slice(name.as_bytes());
-            };
+        let push_file = |buf: &mut Vec<u8>, parent: u32, sib: u32, off: u64, sz: u64, name: &str| {
+            let start = buf.len();
+            let total = align_up(0x20 + name.len(), 4);
+            buf.resize(start + total, 0);
+            buf[start..start + 4].copy_from_slice(&parent.to_le_bytes());
+            buf[start + 4..start + 8].copy_from_slice(&sib.to_le_bytes());
+            buf[start + 8..start + 16].copy_from_slice(&off.to_le_bytes());
+            buf[start + 16..start + 24].copy_from_slice(&sz.to_le_bytes());
+            buf[start + 24..start + 28].copy_from_slice(&ROMFS_EMPTY.to_le_bytes());
+            buf[start + 28..start + 32].copy_from_slice(&(name.len() as u32).to_le_bytes());
+            buf[start + 32..start + 32 + name.len()].copy_from_slice(name.as_bytes());
+        };
 
         push_dir(&mut dir_meta, 0, ROMFS_EMPTY, 0x18, ROMFS_EMPTY, "");
         push_dir(&mut dir_meta, 0, ROMFS_EMPTY, ROMFS_EMPTY, 0, "data");
@@ -331,10 +307,8 @@ mod tests {
         img[0x38..0x40].copy_from_slice(&file_meta_off.to_le_bytes());
         img[0x40..0x48].copy_from_slice(&(file_meta.len() as u64).to_le_bytes());
         img[0x48..0x50].copy_from_slice(&data_off.to_le_bytes());
-        img[dir_meta_off as usize..dir_meta_off as usize + dir_meta.len()]
-            .copy_from_slice(&dir_meta);
-        img[file_meta_off as usize..file_meta_off as usize + file_meta.len()]
-            .copy_from_slice(&file_meta);
+        img[dir_meta_off as usize..dir_meta_off as usize + dir_meta.len()].copy_from_slice(&dir_meta);
+        img[file_meta_off as usize..file_meta_off as usize + file_meta.len()].copy_from_slice(&file_meta);
         img[data_off as usize..].copy_from_slice(b"KANSO");
         img
     }
@@ -346,28 +320,11 @@ mod tests {
         let idx = RomFsIndex::parse(&slice).unwrap();
         let entry = idx.lookup_file("rom:/data/level.bin").unwrap();
         assert_eq!(entry.size, 5);
-        assert_eq!(
-            &raw[entry.data_offset as usize..entry.data_offset as usize + 5],
-            b"KANSO"
-        );
+        assert_eq!(&raw[entry.data_offset as usize..entry.data_offset as usize + 5], b"KANSO");
         let root_items = idx.list_dir("rom:/").unwrap();
-        assert_eq!(
-            root_items,
-            vec![RomFsDirChild {
-                name: String::from("data"),
-                is_dir: true,
-                file_size: 0
-            }]
-        );
+        assert_eq!(root_items, vec![RomFsDirChild { name: String::from("data"), is_dir: true, file_size: 0 }]);
         let data_items = idx.list_dir("rom:/data").unwrap();
-        assert_eq!(
-            data_items,
-            vec![RomFsDirChild {
-                name: String::from("level.bin"),
-                is_dir: false,
-                file_size: 5
-            }]
-        );
+        assert_eq!(data_items, vec![RomFsDirChild { name: String::from("level.bin"), is_dir: false, file_size: 5 }]);
     }
 
     #[test]
@@ -375,8 +332,7 @@ mod tests {
         let mut raw = build_synthetic_romfs();
         // Corrupt subdir "data" (dir_meta + 0x18) sibling field (offset +4) to point to itself (0x18)
         let dir_meta_off = 0x60usize;
-        raw[dir_meta_off + 0x18 + 4..dir_meta_off + 0x18 + 8]
-            .copy_from_slice(&0x18u32.to_le_bytes());
+        raw[dir_meta_off + 0x18 + 4..dir_meta_off + 0x18 + 8].copy_from_slice(&0x18u32.to_le_bytes());
         // Also corrupt file "level.bin" (file_meta + 0) sibling field (offset +4) to point to itself (0)
         let file_meta_off = 0x60 + 0x18 + align_up(0x18 + 4, 4);
         raw[file_meta_off + 4..file_meta_off + 8].copy_from_slice(&0u32.to_le_bytes());

@@ -15,10 +15,8 @@ pub use tensor_conv0_spv::k_ovk_tensor_conv0_spv;
 pub use tensor_conv56x12_spv::k_ovk_tensor_conv56x12_spv;
 pub use tensor_conv8x4_spv::k_ovk_tensor_conv8x4_spv;
 pub use tensor_weights::{
-    k_websr_m_3d_fp16, k_websr_m_an_fp16, WEBSR_M_B0_OFF, WEBSR_M_BLAST_OFF,
-    WEBSR_M_MID_BASE_OFF, WEBSR_M_MID_BIAS_OFF, WEBSR_M_MID_STRIDE, WEBSR_M_MODEL_BYTES,
-    WEBSR_M_MODEL_STRIDE, WEBSR_M_W0_OFF, WEBSR_M_WLAST_OFF,
+    k_websr_m_3d_fp16, k_websr_m_an_fp16, WEBSR_M_B0_OFF, WEBSR_M_BLAST_OFF, WEBSR_M_MID_BASE_OFF,
+    WEBSR_M_MID_BIAS_OFF, WEBSR_M_MID_STRIDE, WEBSR_M_MODEL_BYTES, WEBSR_M_MODEL_STRIDE, WEBSR_M_W0_OFF,
+    WEBSR_M_WLAST_OFF,
 };
-pub use upscale_spv::{
-    k_ovk_fsr1_easu_spv, k_ovk_fsr1_rcas_spv, k_ovk_pixel_sharp_spv, k_ovk_upscale_vs_spv,
-};
+pub use upscale_spv::{k_ovk_fsr1_easu_spv, k_ovk_fsr1_rcas_spv, k_ovk_pixel_sharp_spv, k_ovk_upscale_vs_spv};

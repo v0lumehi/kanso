@@ -18,9 +18,8 @@ use kanso_vk::cmd_ir::OvkReplayState;
 
 use crate::ovk_types::OvkSubmitCtx;
 use crate::vk_ffi::{
-    vkCmdSetDepthBounds, vkGetDeviceProcAddr, PFN_vkCmdSetDepthBoundsTestEnable, VkCommandBuffer,
-    VkDevice, VkDynamicState, VK_DYNAMIC_STATE_DEPTH_BOUNDS,
-    VK_DYNAMIC_STATE_DEPTH_BOUNDS_TEST_ENABLE, VK_FALSE, VK_TRUE,
+    vkCmdSetDepthBounds, vkGetDeviceProcAddr, PFN_vkCmdSetDepthBoundsTestEnable, VkCommandBuffer, VkDevice,
+    VkDynamicState, VK_DYNAMIC_STATE_DEPTH_BOUNDS, VK_DYNAMIC_STATE_DEPTH_BOUNDS_TEST_ENABLE, VK_FALSE, VK_TRUE,
 };
 
 /// The address of `vkCmdSetDepthBoundsTestEnableEXT`, or 0 when the device cannot do the depth bounds test.
@@ -28,10 +27,7 @@ use crate::vk_ffi::{
 static SET_TEST_ENABLE: AtomicUsize = AtomicUsize::new(0);
 
 /// The dynamic states that every guest graphics pipeline lists when the test is available.
-const DYNAMIC_STATES: [VkDynamicState; 2] = [
-    VK_DYNAMIC_STATE_DEPTH_BOUNDS,
-    VK_DYNAMIC_STATE_DEPTH_BOUNDS_TEST_ENABLE,
-];
+const DYNAMIC_STATES: [VkDynamicState; 2] = [VK_DYNAMIC_STATE_DEPTH_BOUNDS, VK_DYNAMIC_STATE_DEPTH_BOUNDS_TEST_ENABLE];
 
 /// The depth bounds state recorded into a command buffer: test on or off, min, max.
 pub(crate) type DepthBounds = (bool, f32, f32);
@@ -104,16 +100,8 @@ pub(crate) fn pipeline_dynamic_states() -> &'static [VkDynamicState] {
 /// Makes the range valid for `vkCmdSetDepthBounds`: without VK_EXT_depth_range_unrestricted both values must
 /// be in `0.0..=1.0`. A NaN becomes the end of the full range, so the test then keeps everything.
 pub(crate) fn clamp_bounds(min: f32, max: f32) -> (f32, f32) {
-    let lo = if min.is_nan() {
-        0.0
-    } else {
-        min.clamp(0.0, 1.0)
-    };
-    let hi = if max.is_nan() {
-        1.0
-    } else {
-        max.clamp(0.0, 1.0)
-    };
+    let lo = if min.is_nan() { 0.0 } else { min.clamp(0.0, 1.0) };
+    let hi = if max.is_nan() { 1.0 } else { max.clamp(0.0, 1.0) };
     (lo, hi)
 }
 
@@ -194,18 +182,9 @@ mod tests {
     fn unavailable_device_lists_no_dynamic_state_and_records_nothing() {
         // Host stubs: no device, so init reports what is missing and the flag stays off.
         unsafe {
-            assert_eq!(
-                init_for_device(core::ptr::null_mut(), false, true),
-                Some(Missing::Feature)
-            );
-            assert_eq!(
-                init_for_device(core::ptr::null_mut(), true, false),
-                Some(Missing::ExtendedDynamicState)
-            );
-            assert_eq!(
-                init_for_device(core::ptr::null_mut(), true, true),
-                Some(Missing::Function)
-            );
+            assert_eq!(init_for_device(core::ptr::null_mut(), false, true), Some(Missing::Feature));
+            assert_eq!(init_for_device(core::ptr::null_mut(), true, false), Some(Missing::ExtendedDynamicState));
+            assert_eq!(init_for_device(core::ptr::null_mut(), true, true), Some(Missing::Function));
         }
         assert!(!available());
         assert!(pipeline_dynamic_states().is_empty());

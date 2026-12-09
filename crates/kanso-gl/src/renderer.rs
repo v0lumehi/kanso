@@ -89,36 +89,16 @@ impl GlRenderer {
             (gl.bind_buffer)(GL_ARRAY_BUFFER, vbo);
 
             let g = gl.is_gles;
-            let prog_rect = Program::compile(
-                &gl,
-                &shaders::rect_vs(g),
-                &shaders::rect_fs(g),
-                &[(0, "a_pos"), (1, "a_uv")],
-            );
-            let prog_grad = Program::compile(
-                &gl,
-                &shaders::rect_vs(g),
-                &shaders::grad_fs(g),
-                &[(0, "a_pos"), (1, "a_uv")],
-            );
-            let prog_img = Program::compile(
-                &gl,
-                &shaders::image_vs(g),
-                &shaders::image_fs(g),
-                &[(0, "a_pos"), (1, "a_uviw")],
-            );
-            let prog_blur = Program::compile(
-                &gl,
-                &shaders::rect_vs(g),
-                &shaders::blur_fs(g),
-                &[(0, "a_pos"), (1, "a_uv")],
-            );
-            let prog_text = Program::compile(
-                &gl,
-                &shaders::rect_vs(g),
-                &shaders::text_fs(g),
-                &[(0, "a_pos"), (1, "a_uv")],
-            );
+            let prog_rect =
+                Program::compile(&gl, &shaders::rect_vs(g), &shaders::rect_fs(g), &[(0, "a_pos"), (1, "a_uv")]);
+            let prog_grad =
+                Program::compile(&gl, &shaders::rect_vs(g), &shaders::grad_fs(g), &[(0, "a_pos"), (1, "a_uv")]);
+            let prog_img =
+                Program::compile(&gl, &shaders::image_vs(g), &shaders::image_fs(g), &[(0, "a_pos"), (1, "a_uviw")]);
+            let prog_blur =
+                Program::compile(&gl, &shaders::rect_vs(g), &shaders::blur_fs(g), &[(0, "a_pos"), (1, "a_uv")]);
+            let prog_text =
+                Program::compile(&gl, &shaders::rect_vs(g), &shaders::text_fs(g), &[(0, "a_pos"), (1, "a_uv")]);
 
             // Glyph atlas texture
             let mut atlas_tex = 0;
@@ -187,13 +167,7 @@ impl GlRenderer {
                     core::ptr::null(),
                 );
                 (gl.bind_framebuffer)(GL_FRAMEBUFFER, blur_fbo[i]);
-                (gl.framebuffer_texture_2d)(
-                    GL_FRAMEBUFFER,
-                    GL_COLOR_ATTACHMENT0,
-                    GL_TEXTURE_2D,
-                    blur_tex[i],
-                    0,
-                );
+                (gl.framebuffer_texture_2d)(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, blur_tex[i], 0);
             }
             (gl.bind_framebuffer)(GL_FRAMEBUFFER, 0);
 
@@ -218,12 +192,8 @@ impl GlRenderer {
     }
 
     unsafe fn delete_owned_textures(&mut self) {
-        let to_delete: Vec<GLuint> = self
-            .textures
-            .iter()
-            .copied()
-            .filter(|&t| t != 0 && t != self.placeholder_tex)
-            .collect();
+        let to_delete: Vec<GLuint> =
+            self.textures.iter().copied().filter(|&t| t != 0 && t != self.placeholder_tex).collect();
         if !to_delete.is_empty() {
             (self.gl.delete_textures)(to_delete.len() as GLsizei, to_delete.as_ptr());
         }
@@ -257,11 +227,7 @@ impl GlRenderer {
                 while (self.gl.get_error)() != 0 {}
                 gen_mip(GL_TEXTURE_2D);
                 if (self.gl.get_error)() == 0 {
-                    (self.gl.tex_parameteri)(
-                        GL_TEXTURE_2D,
-                        GL_TEXTURE_MIN_FILTER,
-                        GL_LINEAR_MIPMAP_LINEAR,
-                    );
+                    (self.gl.tex_parameteri)(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
                 }
             }
         }
@@ -305,9 +271,7 @@ impl GlRenderer {
     }
 
     pub fn sync_textures(&mut self, images: &[RgbaImage]) -> Vec<TextureId> {
-        if self.textures.len() == images.len()
-            && self.textures.iter().all(|&t| t != 0 && t != self.placeholder_tex)
-        {
+        if self.textures.len() == images.len() && self.textures.iter().all(|&t| t != 0 && t != self.placeholder_tex) {
             return (0..self.textures.len()).map(|i| TextureId(i as u32)).collect();
         }
         unsafe {
@@ -321,14 +285,7 @@ impl GlRenderer {
         (0..self.textures.len()).map(|i| TextureId(i as u32)).collect()
     }
 
-    pub fn render(
-        &mut self,
-        dl: &DrawList,
-        fonts: &mut FontAtlas,
-        fb_width: i32,
-        fb_height: i32,
-        default_fbo: GLuint,
-    ) {
+    pub fn render(&mut self, dl: &DrawList, fonts: &mut FontAtlas, fb_width: i32, fb_height: i32, default_fbo: GLuint) {
         unsafe {
             let gl = self.gl;
             if let Some(bind_vao) = gl.bind_vertex_array {
@@ -403,30 +360,10 @@ impl GlRenderer {
                             (gl.disable)(GL_SCISSOR_TEST);
                         }
                     }
-                    DrawCmd::RoundedRect {
-                        rect,
-                        radius,
-                        fill,
-                        border_color,
-                        border_width,
-                    } => {
-                        self.draw_rounded_rect(
-                            dl,
-                            *rect,
-                            *radius,
-                            aa,
-                            *fill,
-                            *border_color,
-                            *border_width,
-                        );
+                    DrawCmd::RoundedRect { rect, radius, fill, border_color, border_width } => {
+                        self.draw_rounded_rect(dl, *rect, *radius, aa, *fill, *border_color, *border_width);
                     }
-                    DrawCmd::LinearGradient {
-                        rect,
-                        radius,
-                        top,
-                        bottom,
-                        dir,
-                    } => {
+                    DrawCmd::LinearGradient { rect, radius, top, bottom, dir } => {
                         self.draw_gradient(dl, *rect, *radius, aa, *top, *bottom, *dir);
                     }
                     DrawCmd::ImageQuad {
@@ -441,11 +378,7 @@ impl GlRenderer {
                         ..
                     } => {
                         if let Some(&gl_tex) = self.textures.get(texture.0 as usize) {
-                            let tex_size = self
-                                .tex_sizes
-                                .get(texture.0 as usize)
-                                .copied()
-                                .unwrap_or((1920, 1080));
+                            let tex_size = self.tex_sizes.get(texture.0 as usize).copied().unwrap_or((1920, 1080));
                             self.draw_image_quad(
                                 dl,
                                 gl_tex,
@@ -462,13 +395,7 @@ impl GlRenderer {
                             );
                         }
                     }
-                    DrawCmd::BlurredBackdrop {
-                        texture,
-                        rect,
-                        darken,
-                        opacity,
-                        ..
-                    } => {
+                    DrawCmd::BlurredBackdrop { texture, rect, darken, opacity, .. } => {
                         if let Some(&gl_tex) = self.textures.get(texture.0 as usize) {
                             self.draw_blurred_backdrop(
                                 gl_tex,
@@ -482,31 +409,9 @@ impl GlRenderer {
                             );
                         }
                     }
-                    DrawCmd::Text {
-                        text,
-                        x,
-                        y,
-                        size,
-                        tracking,
-                        weight,
-                        color,
-                        max_width,
-                        max_lines,
-                        align,
-                    } => {
+                    DrawCmd::Text { text, x, y, size, tracking, weight, color, max_width, max_lines, align } => {
                         self.draw_text(
-                            dl,
-                            fonts,
-                            dpi,
-                            text,
-                            *x,
-                            *y,
-                            *size,
-                            *tracking,
-                            *weight,
-                            *color,
-                            *max_width,
-                            *max_lines,
+                            dl, fonts, dpi, text, *x, *y, *size, *tracking, *weight, *color, *max_width, *max_lines,
                             *align,
                         );
                     }
@@ -545,12 +450,8 @@ impl GlRenderer {
         (gl.uniform4f)(u_fill, fill.r, fill.g, fill.b, fill.a);
         (gl.uniform4f)(u_stroke, stroke.r, stroke.g, stroke.b, stroke.a);
 
-        let verts: [f32; 16] = [
-            r.x, r.y, 0.0, 0.0,
-            r.x + r.w, r.y, 1.0, 0.0,
-            r.x, r.y + r.h, 0.0, 1.0,
-            r.x + r.w, r.y + r.h, 1.0, 1.0,
-        ];
+        let verts: [f32; 16] =
+            [r.x, r.y, 0.0, 0.0, r.x + r.w, r.y, 1.0, 0.0, r.x, r.y + r.h, 0.0, 1.0, r.x + r.w, r.y + r.h, 1.0, 1.0];
         (gl.buffer_data)(
             GL_ARRAY_BUFFER,
             core::mem::size_of_val(&verts) as GLsizeiptr,
@@ -591,12 +492,8 @@ impl GlRenderer {
         (gl.uniform4f)(self.prog_grad.uniform(gl, "u_top"), top.r, top.g, top.b, top.a);
         (gl.uniform4f)(self.prog_grad.uniform(gl, "u_bot"), bot.r, bot.g, bot.b, bot.a);
 
-        let verts: [f32; 16] = [
-            r.x, r.y, 0.0, 0.0,
-            r.x + r.w, r.y, 1.0, 0.0,
-            r.x, r.y + r.h, 0.0, 1.0,
-            r.x + r.w, r.y + r.h, 1.0, 1.0,
-        ];
+        let verts: [f32; 16] =
+            [r.x, r.y, 0.0, 0.0, r.x + r.w, r.y, 1.0, 0.0, r.x, r.y + r.h, 0.0, 1.0, r.x + r.w, r.y + r.h, 1.0, 1.0];
         (gl.buffer_data)(
             GL_ARRAY_BUFFER,
             core::mem::size_of_val(&verts) as GLsizeiptr,
@@ -643,26 +540,32 @@ impl GlRenderer {
         let scale_x = (size.0 * fb_scale.0) / tex_size.0.max(1) as f32;
         let scale_y = (size.1 * fb_scale.1) / tex_size.1.max(1) as f32;
         let upscale = ((scale_x.max(scale_y) - 1.02) / 0.35).clamp(0.0, 1.0);
-        let sharpen = if fb_scale.0 > 0.0 && size.0 >= 140.0 {
-            0.22 + 0.28 * upscale
-        } else {
-            0.0
-        };
+        let sharpen = if fb_scale.0 > 0.0 && size.0 >= 140.0 { 0.22 + 0.28 * upscale } else { 0.0 };
         (gl.uniform1f)(self.prog_img.uniform(gl, "u_upscale"), upscale);
-        (gl.uniform4f)(
-            self.prog_img.uniform(gl, "u_params"),
-            opacity,
-            saturation,
-            brightness,
-            sharpen,
-        );
+        (gl.uniform4f)(self.prog_img.uniform(gl, "u_params"), opacity, saturation, brightness, sharpen);
 
         // Strip order: TL (0), TR (1), BL (3), BR (2)
         let verts: [f32; 20] = [
-            corners[0].0, corners[0].1, 0.0, 0.0, inv_w[0],
-            corners[1].0, corners[1].1, 1.0, 0.0, inv_w[1],
-            corners[3].0, corners[3].1, 0.0, 1.0, inv_w[3],
-            corners[2].0, corners[2].1, 1.0, 1.0, inv_w[2],
+            corners[0].0,
+            corners[0].1,
+            0.0,
+            0.0,
+            inv_w[0],
+            corners[1].0,
+            corners[1].1,
+            1.0,
+            0.0,
+            inv_w[1],
+            corners[3].0,
+            corners[3].1,
+            0.0,
+            1.0,
+            inv_w[3],
+            corners[2].0,
+            corners[2].1,
+            1.0,
+            1.0,
+            inv_w[2],
         ];
         (gl.buffer_data)(
             GL_ARRAY_BUFFER,
@@ -695,17 +598,25 @@ impl GlRenderer {
             (gl.viewport)(0, 0, BLUR_W, BLUR_H);
             (gl.use_program)(self.prog_blur.id);
             (gl.uniform1i)(self.prog_blur.uniform(gl, "u_tex"), 0);
-            (gl.uniform2f)(
-                self.prog_blur.uniform(gl, "u_screen"),
-                BLUR_W as f32,
-                BLUR_H as f32,
-            );
+            (gl.uniform2f)(self.prog_blur.uniform(gl, "u_screen"), BLUR_W as f32, BLUR_H as f32);
 
             let verts: [f32; 16] = [
-                0.0, 0.0, 0.0, 0.0,
-                BLUR_W as f32, 0.0, 1.0, 0.0,
-                0.0, BLUR_H as f32, 0.0, 1.0,
-                BLUR_W as f32, BLUR_H as f32, 1.0, 1.0,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                BLUR_W as f32,
+                0.0,
+                1.0,
+                0.0,
+                0.0,
+                BLUR_H as f32,
+                0.0,
+                1.0,
+                BLUR_W as f32,
+                BLUR_H as f32,
+                1.0,
+                1.0,
             ];
             (gl.buffer_data)(
                 GL_ARRAY_BUFFER,
@@ -826,12 +737,8 @@ impl GlRenderer {
                     let x1 = x0 + g.width / dpi;
                     let y1 = y0 + g.height / dpi;
                     verts.extend_from_slice(&[
-                        x0, y0, g.u0, g.v0,
-                        x1, y0, g.u1, g.v0,
-                        x1, y1, g.u1, g.v1,
-                        x0, y0, g.u0, g.v0,
-                        x1, y1, g.u1, g.v1,
-                        x0, y1, g.u0, g.v1,
+                        x0, y0, g.u0, g.v0, x1, y0, g.u1, g.v0, x1, y1, g.u1, g.v1, x0, y0, g.u0, g.v0, x1, y1, g.u1,
+                        g.v1, x0, y1, g.u0, g.v1,
                     ]);
                 }
                 cur_x += g.advance / dpi + tracking;
@@ -848,13 +755,7 @@ impl GlRenderer {
         (gl.bind_texture)(GL_TEXTURE_2D, self.atlas_tex);
         (gl.uniform1i)(self.prog_text.uniform(gl, "u_tex"), 0);
         (gl.uniform2f)(self.prog_text.uniform(gl, "u_screen"), dl.width, dl.height);
-        (gl.uniform4f)(
-            self.prog_text.uniform(gl, "u_color"),
-            color.r,
-            color.g,
-            color.b,
-            color.a,
-        );
+        (gl.uniform4f)(self.prog_text.uniform(gl, "u_color"), color.r, color.g, color.b, color.a);
 
         (gl.buffer_data)(
             GL_ARRAY_BUFFER,
@@ -872,11 +773,7 @@ impl GlRenderer {
 
 fn snap_px(v: f32, dpi: f32) -> f32 {
     let p = v * dpi;
-    let r = if p >= 0.0 {
-        (p + 0.5) as i32 as f32
-    } else {
-        (p - 0.5) as i32 as f32
-    };
+    let r = if p >= 0.0 { (p + 0.5) as i32 as f32 } else { (p - 0.5) as i32 as f32 };
     r / dpi
 }
 

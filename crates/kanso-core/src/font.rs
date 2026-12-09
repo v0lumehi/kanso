@@ -52,11 +52,7 @@ pub struct FontAtlas {
 
 impl FontAtlas {
     pub fn new() -> Self {
-        let settings = FontSettings {
-            collection_index: 0,
-            scale: 120.0,
-            load_substitutions: true,
-        };
+        let settings = FontSettings { collection_index: 0, scale: 120.0, load_substitutions: true };
         Self {
             medium: Font::from_bytes(MANROPE_MEDIUM, settings).expect("Manrope-Medium.ttf"),
             semibold: Font::from_bytes(MANROPE_SEMIBOLD, settings).expect("Manrope-SemiBold.ttf"),
@@ -181,17 +177,7 @@ impl FontAtlas {
             v1 = (y0 + h) as f32 / ATLAS_SIZE as f32;
         }
 
-        let info = GlyphInfo {
-            u0,
-            v0,
-            u1,
-            v1,
-            width: w as f32,
-            height: h as f32,
-            xmin,
-            ymin,
-            advance,
-        };
+        let info = GlyphInfo { u0, v0, u1, v1, width: w as f32, height: h as f32, xmin, ymin, advance };
         self.glyphs.insert(key, info);
         info
     }
@@ -277,14 +263,7 @@ impl FontAtlas {
         lines
     }
 
-    fn truncate_line(
-        &mut self,
-        text: &str,
-        size: f32,
-        tracking: f32,
-        weight: FontWeight,
-        max_width: f32,
-    ) -> String {
+    fn truncate_line(&mut self, text: &str, size: f32, tracking: f32, weight: FontWeight, max_width: f32) -> String {
         if self.measure_line(text, size, tracking, weight) <= max_width {
             return String::from(text);
         }

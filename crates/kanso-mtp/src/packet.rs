@@ -212,14 +212,18 @@ fn read_u32_le(buf: &[u8], off: usize) -> Option<u32> {
 
 #[inline]
 fn write_u16_le(buf: &mut [u8], off: usize, v: u16) -> bool {
-    let Some(dst) = buf.get_mut(off..off + 2) else { return false; };
+    let Some(dst) = buf.get_mut(off..off + 2) else {
+        return false;
+    };
     dst.copy_from_slice(&v.to_le_bytes());
     true
 }
 
 #[inline]
 fn write_u32_le(buf: &mut [u8], off: usize, v: u32) -> bool {
-    let Some(dst) = buf.get_mut(off..off + 4) else { return false; };
+    let Some(dst) = buf.get_mut(off..off + 4) else {
+        return false;
+    };
     dst.copy_from_slice(&v.to_le_bytes());
     true
 }
@@ -240,8 +244,7 @@ impl ContainerHeader {
         let raw_type = read_u16_le(buf, 4).ok_or(PacketError::BufferTooSmall)?;
         let code = read_u16_le(buf, 6).ok_or(PacketError::BufferTooSmall)?;
         let transaction_id = read_u32_le(buf, 8).ok_or(PacketError::BufferTooSmall)?;
-        let container_type =
-            ContainerType::from_u16(raw_type).ok_or(PacketError::InvalidContainerType(raw_type))?;
+        let container_type = ContainerType::from_u16(raw_type).ok_or(PacketError::InvalidContainerType(raw_type))?;
         if length < CONTAINER_HEADER_SIZE as u32 {
             return Err(PacketError::InvalidLength(length));
         }
@@ -265,7 +268,11 @@ impl ContainerHeader {
 
     /// Returns the payload byte count if `length` is known (not `0xFFFFFFFF`).
     pub const fn payload_len(&self) -> Option<u32> {
-        if self.length == LEN_UNKNOWN_32 { None } else { Some(self.length - CONTAINER_HEADER_SIZE as u32) }
+        if self.length == LEN_UNKNOWN_32 {
+            None
+        } else {
+            Some(self.length - CONTAINER_HEADER_SIZE as u32)
+        }
     }
 }
 
@@ -350,9 +357,15 @@ impl CommandRequest {
         let _ = self.encode(&mut buf);
         buf
     }
-    pub const fn opcode(&self) -> Option<Opcode> { Opcode::from_u16(self.code) }
+    pub const fn opcode(&self) -> Option<Opcode> {
+        Opcode::from_u16(self.code)
+    }
     pub const fn param(&self, idx: usize) -> u32 {
-        if idx < self.param_count as usize && idx < MAX_PARAMS { self.params[idx] } else { 0 }
+        if idx < self.param_count as usize && idx < MAX_PARAMS {
+            self.params[idx]
+        } else {
+            0
+        }
     }
 }
 
@@ -370,7 +383,9 @@ impl ResponseContainer {
         let (params, param_count) = pack_params(params)?;
         Ok(Self { code, transaction_id, params, param_count })
     }
-    pub const fn ok(transaction_id: u32) -> Self { Self::status(ResponseCode::Ok, transaction_id) }
+    pub const fn ok(transaction_id: u32) -> Self {
+        Self::status(ResponseCode::Ok, transaction_id)
+    }
     pub const fn status(code: ResponseCode, transaction_id: u32) -> Self {
         Self { code: code as u16, transaction_id, params: [0u32; MAX_PARAMS], param_count: 0 }
     }
@@ -388,9 +403,15 @@ impl ResponseContainer {
         let _ = self.encode(&mut buf);
         buf
     }
-    pub const fn response_code(&self) -> Option<ResponseCode> { ResponseCode::from_u16(self.code) }
+    pub const fn response_code(&self) -> Option<ResponseCode> {
+        ResponseCode::from_u16(self.code)
+    }
     pub const fn param(&self, idx: usize) -> u32 {
-        if idx < self.param_count as usize && idx < MAX_PARAMS { self.params[idx] } else { 0 }
+        if idx < self.param_count as usize && idx < MAX_PARAMS {
+            self.params[idx]
+        } else {
+            0
+        }
     }
 }
 
@@ -422,9 +443,15 @@ impl EventContainer {
         let _ = self.encode(&mut buf);
         buf
     }
-    pub const fn event_code(&self) -> Option<EventCode> { EventCode::from_u16(self.code) }
+    pub const fn event_code(&self) -> Option<EventCode> {
+        EventCode::from_u16(self.code)
+    }
     pub const fn param(&self, idx: usize) -> u32 {
-        if idx < self.param_count as usize && idx < MAX_EVENT_PARAMS { self.params[idx] } else { 0 }
+        if idx < self.param_count as usize && idx < MAX_EVENT_PARAMS {
+            self.params[idx]
+        } else {
+            0
+        }
     }
 }
 

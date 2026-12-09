@@ -59,14 +59,7 @@ impl IovaSpace {
         if start.checked_add(len)? > IOVA_END {
             return None;
         }
-        self.ranges.insert(
-            at,
-            IovaRange {
-                iova: start,
-                size,
-                cpu,
-            },
-        );
+        self.ranges.insert(at, IovaRange { iova: start, size, cpu });
         Some(start)
     }
 
@@ -146,7 +139,12 @@ impl EngineHost for IovaHost<'_> {
         self.plat.decode(codec, data)
     }
 
-    fn submit_decode(&mut self, codec: Codec, data: &[u8], tag: u64) -> Result<Option<(u64, DecodedFrame)>, DecodeError> {
+    fn submit_decode(
+        &mut self,
+        codec: Codec,
+        data: &[u8],
+        tag: u64,
+    ) -> Result<Option<(u64, DecodedFrame)>, DecodeError> {
         self.plat.submit_decode(codec, data, tag)
     }
 

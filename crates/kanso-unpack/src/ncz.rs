@@ -23,10 +23,7 @@ pub struct NczSection {
     pub ctr: bool,
 }
 
-pub(crate) fn sections_are_contiguous_from_0x4000(
-    sections: &[NczSection],
-    virtual_size: u64,
-) -> bool {
+pub(crate) fn sections_are_contiguous_from_0x4000(sections: &[NczSection], virtual_size: u64) -> bool {
     if sections.is_empty() {
         return false;
     }
@@ -91,15 +88,13 @@ impl<'a, F: UnpackFs> NcaDataSource<'a, F> {
         entry_size: u64,
     ) -> Result<Self, UnpackError> {
         if entry_size < 0xC00 {
-            return Err(UnpackError::InvalidFormat(String::from(
-                "Truncated NCA header",
-            )));
+            return Err(UnpackError::InvalidFormat(String::from("Truncated NCA header")));
         }
         let mut header_4000 = vec![0u8; 0xC00];
         {
-            let mut f = pkg_file.try_borrow_mut().map_err(|_| {
-                UnpackError::Io(String::from("Package file handle already borrowed"))
-            })?;
+            let mut f = pkg_file
+                .try_borrow_mut()
+                .map_err(|_| UnpackError::Io(String::from("Package file handle already borrowed")))?;
             read_exact_at(&mut *f, entry_off, 0, &mut header_4000)?;
         }
         Ok(Self {
@@ -138,54 +133,40 @@ impl<'a, F: UnpackFs> NcaDataSource<'a, F> {
         tmp_id: &str,
     ) -> Result<Self, UnpackError> {
         if entry_size < 0x4010 {
-            return Err(UnpackError::InvalidFormat(String::from(
-                "Truncated NCZ header",
-            )));
+            return Err(UnpackError::InvalidFormat(String::from("Truncated NCZ header")));
         }
         let mut header_4000 = vec![0u8; 0x4000];
         let mut sec_hdr = [0u8; 16];
         {
-            let mut f = pkg_file.try_borrow_mut().map_err(|_| {
-                UnpackError::Io(String::from("Package file handle already borrowed"))
-            })?;
+            let mut f = pkg_file
+                .try_borrow_mut()
+                .map_err(|_| UnpackError::Io(String::from("Package file handle already borrowed")))?;
             read_exact_at(&mut *f, entry_off, 0, &mut header_4000)?;
             read_exact_at(&mut *f, entry_off, 0x4000, &mut sec_hdr)?;
         }
         if sec_hdr.get(..8) != Some(b"NCZSECTN".as_slice()) {
-            return Err(UnpackError::InvalidFormat(String::from(
-                "Missing NCZSECTN header",
-            )));
+            return Err(UnpackError::InvalidFormat(String::from("Missing NCZSECTN header")));
         }
         let count = read_u64_le(&sec_hdr, 8)?;
         if count == 0 || count > (1u64 << 16) {
-            return Err(UnpackError::InvalidFormat(String::from(
-                "Invalid NCZ section count",
-            )));
+            return Err(UnpackError::InvalidFormat(String::from("Invalid NCZ section count")));
         }
-        let tbl_bytes = count
-            .checked_mul(0x40)
-            .ok_or(UnpackError::Overflow("NCZSECTN table"))?;
-        let pos = 0x4010u64
-            .checked_add(tbl_bytes)
-            .ok_or(UnpackError::Overflow("NCZSECTN end"))?;
+        let tbl_bytes = count.checked_mul(0x40).ok_or(UnpackError::Overflow("NCZSECTN table"))?;
+        let pos = 0x4010u64.checked_add(tbl_bytes).ok_or(UnpackError::Overflow("NCZSECTN end"))?;
         if pos > entry_size {
-            return Err(UnpackError::InvalidFormat(String::from(
-                "NCZ section table truncated",
-            )));
+            return Err(UnpackError::InvalidFormat(String::from("NCZ section table truncated")));
         }
 
-        let tbl_usize =
-            usize::try_from(tbl_bytes).map_err(|_| UnpackError::Overflow("NCZSECTN alloc"))?;
+        let tbl_usize = usize::try_from(tbl_bytes).map_err(|_| UnpackError::Overflow("NCZSECTN alloc"))?;
         let mut tbl = vec![0u8; tbl_usize];
         {
-            let mut f = pkg_file.try_borrow_mut().map_err(|_| {
-                UnpackError::Io(String::from("Package file handle already borrowed"))
-            })?;
+            let mut f = pkg_file
+                .try_borrow_mut()
+                .map_err(|_| UnpackError::Io(String::from("Package file handle already borrowed")))?;
             read_exact_at(&mut *f, entry_off, 0x4010, &mut tbl)?;
         }
 
-        let count_usize =
-            usize::try_from(count).map_err(|_| UnpackError::Overflow("NCZ section count"))?;
+        let count_usize = usize::try_from(count).map_err(|_| UnpackError::Overflow("NCZ section count"))?;
         let mut secs = Vec::with_capacity(count_usize);
         let mut stream_sum = 0u64;
         let mut max_end = 0x4000u64;
@@ -194,18 +175,9 @@ impl<'a, F: UnpackFs> NcaDataSource<'a, F> {
             let s_off = read_u64_le(&tbl, off)?;
             let s_size = read_u64_le(&tbl, off + 8)?;
             let s_kind = read_u64_le(&tbl, off + 16)?;
-            let s_end = s_off
-                .checked_add(s_size)
-                .ok_or(UnpackError::Overflow("NCZ section end"))?;
-            secs.push(NczSection {
-                start: s_off,
-                end: s_end,
-                stream_off: stream_sum,
-                ctr: s_kind == 3 || s_kind == 4,
-            });
-            stream_sum = stream_sum
-                .checked_add(s_size)
-                .ok_or(UnpackError::Overflow("NCZ stream sum"))?;
+            let s_end = s_off.checked_add(s_size).ok_or(UnpackError::Overflow("NCZ section end"))?;
+            secs.push(NczSection { start: s_off, end: s_end, stream_off: stream_sum, ctr: s_kind == 3 || s_kind == 4 });
+            stream_sum = stream_sum.checked_add(s_size).ok_or(UnpackError::Overflow("NCZ stream sum"))?;
             if s_end > max_end {
                 max_end = s_end;
             }
@@ -217,22 +189,14 @@ impl<'a, F: UnpackFs> NcaDataSource<'a, F> {
 
         let mut magic8 = [0u8; 8];
         if pos + 8 <= entry_size {
-            let mut f = pkg_file.try_borrow_mut().map_err(|_| {
-                UnpackError::Io(String::from("Package file handle already borrowed"))
-            })?;
+            let mut f = pkg_file
+                .try_borrow_mut()
+                .map_err(|_| UnpackError::Io(String::from("Package file handle already borrowed")))?;
             read_exact_at(&mut *f, entry_off, pos, &mut magic8)?;
         }
 
         if magic8.as_slice() == b"NCZBLOCK" {
-            let bh = parse_nczblock_header(
-                &pkg_file,
-                entry_off,
-                entry_size,
-                pos,
-                span_len,
-                stream_sum,
-                contiguous,
-            )?;
+            let bh = parse_nczblock_header(&pkg_file, entry_off, entry_size, pos, span_len, stream_sum, contiguous)?;
             Ok(Self {
                 fs,
                 pkg_file,
@@ -289,17 +253,14 @@ impl<'a, F: UnpackFs> NcaDataSource<'a, F> {
 
     /// Reads exact bytes from the underlying package file relative to this NCA/NCZ entry.
     pub(crate) fn read_pkg_exact(&self, rel_off: u64, dst: &mut [u8]) -> Result<(), UnpackError> {
-        let mut f = self.pkg_file.try_borrow_mut().map_err(|_| {
-            UnpackError::Io(String::from("Package file handle already borrowed"))
-        })?;
+        let mut f = self
+            .pkg_file
+            .try_borrow_mut()
+            .map_err(|_| UnpackError::Io(String::from("Package file handle already borrowed")))?;
         read_exact_at(&mut *f, self.entry_off, rel_off, dst)
     }
 
-    fn decode_block_slot<Z: ZstdCodec>(
-        &mut self,
-        idx: u64,
-        zstd: &Z,
-    ) -> Result<usize, UnpackError> {
+    fn decode_block_slot<Z: ZstdCodec>(&mut self, idx: u64, zstd: &Z) -> Result<usize, UnpackError> {
         for (slot, entry) in self.block_cache.iter().enumerate() {
             if let Some(b) = entry {
                 if b.idx == idx {
@@ -309,20 +270,14 @@ impl<'a, F: UnpackFs> NcaDataSource<'a, F> {
         }
 
         let bs = 1u64 << self.block_shift;
-        let blk_start = idx
-            .checked_mul(bs)
-            .ok_or(UnpackError::Overflow("NCZ block start"))?;
+        let blk_start = idx.checked_mul(bs).ok_or(UnpackError::Overflow("NCZ block start"))?;
         if blk_start >= self.block_total {
-            return Err(UnpackError::InvalidFormat(String::from(
-                "NCZBLOCK index out of range",
-            )));
+            return Err(UnpackError::InvalidFormat(String::from("NCZBLOCK index out of range")));
         }
         let rem = self.block_total - blk_start;
-        let want = usize::try_from(rem.min(bs))
-            .map_err(|_| UnpackError::Overflow("NCZBLOCK block size"))?;
+        let want = usize::try_from(rem.min(bs)).map_err(|_| UnpackError::Overflow("NCZBLOCK block size"))?;
 
-        let idx_usize =
-            usize::try_from(idx).map_err(|_| UnpackError::Overflow("NCZBLOCK block index"))?;
+        let idx_usize = usize::try_from(idx).map_err(|_| UnpackError::Overflow("NCZBLOCK block index"))?;
         let c_start = *self
             .block_offsets
             .get(idx_usize)
@@ -331,12 +286,9 @@ impl<'a, F: UnpackFs> NcaDataSource<'a, F> {
             .block_offsets
             .get(idx_usize + 1)
             .ok_or_else(|| UnpackError::InvalidFormat(String::from("Missing block end")))?;
-        let c_len = usize::try_from(
-            c_end
-                .checked_sub(c_start)
-                .ok_or(UnpackError::Overflow("NCZBLOCK compressed len"))?,
-        )
-        .map_err(|_| UnpackError::Overflow("NCZBLOCK compressed alloc"))?;
+        let c_len =
+            usize::try_from(c_end.checked_sub(c_start).ok_or(UnpackError::Overflow("NCZBLOCK compressed len"))?)
+                .map_err(|_| UnpackError::Overflow("NCZBLOCK compressed alloc"))?;
 
         let mut raw = vec![0u8; c_len];
         if c_len > 0 {
@@ -349,9 +301,7 @@ impl<'a, F: UnpackFs> NcaDataSource<'a, F> {
         } else {
             let dec = zstd.decompress_into(&raw, &mut out)?;
             if dec != want {
-                return Err(UnpackError::Zstd(format!(
-                    "NCZBLOCK {idx} decompressed {dec} bytes, expected {want}"
-                )));
+                return Err(UnpackError::Zstd(format!("NCZBLOCK {idx} decompressed {dec} bytes, expected {want}")));
             }
         }
 
@@ -373,22 +323,13 @@ impl<'a, F: UnpackFs> NcaDataSource<'a, F> {
         let mask = bs - 1;
         let mut pos = 0usize;
         while pos < dst.len() {
-            let s = stream_off
-                .checked_add(pos as u64)
-                .ok_or(UnpackError::Overflow("NCZBLOCK stream offset"))?;
+            let s = stream_off.checked_add(pos as u64).ok_or(UnpackError::Overflow("NCZBLOCK stream offset"))?;
             let blk = s >> self.block_shift;
             let within = (s & mask) as usize;
             let slot = self.decode_block_slot(blk, zstd)?;
-            let blen = self
-                .block_cache
-                .get(slot)
-                .and_then(|o| o.as_ref())
-                .map(|b| b.data.len())
-                .unwrap_or(0);
+            let blen = self.block_cache.get(slot).and_then(|o| o.as_ref()).map(|b| b.data.len()).unwrap_or(0);
             if within >= blen {
-                return Err(UnpackError::InvalidFormat(String::from(
-                    "NCZBLOCK offset past decoded block",
-                )));
+                return Err(UnpackError::InvalidFormat(String::from("NCZBLOCK offset past decoded block")));
             }
             let n = (blen - within).min(dst.len() - pos);
             let src_slice = self
@@ -397,9 +338,7 @@ impl<'a, F: UnpackFs> NcaDataSource<'a, F> {
                 .and_then(|o| o.as_ref())
                 .and_then(|b| b.data.get(within..within + n))
                 .ok_or_else(|| UnpackError::InvalidFormat(String::from("Bad block cache slice")))?;
-            let dst_slice = dst
-                .get_mut(pos..pos + n)
-                .ok_or(UnpackError::Overflow("NCZBLOCK dst slice"))?;
+            let dst_slice = dst.get_mut(pos..pos + n).ok_or(UnpackError::Overflow("NCZBLOCK dst slice"))?;
             dst_slice.copy_from_slice(src_slice);
             pos += n;
         }
@@ -417,13 +356,9 @@ impl<'a, F: UnpackFs> NcaDataSource<'a, F> {
         prog_state: &mut UnpackProgress,
     ) -> Result<(), UnpackError> {
         let len_u64 = u64::try_from(dst.len()).map_err(|_| UnpackError::Overflow("NCZ read len"))?;
-        let end_off = abs_off
-            .checked_add(len_u64)
-            .ok_or(UnpackError::Overflow("NCZ read end"))?;
+        let end_off = abs_off.checked_add(len_u64).ok_or(UnpackError::Overflow("NCZ read end"))?;
         if end_off > self.virtual_size {
-            return Err(UnpackError::InvalidFormat(String::from(
-                "NCZ read past virtual size",
-            )));
+            return Err(UnpackError::InvalidFormat(String::from("NCZ read past virtual size")));
         }
 
         let mut head = 0usize;
@@ -440,9 +375,7 @@ impl<'a, F: UnpackFs> NcaDataSource<'a, F> {
         }
 
         let rem_off = abs_off + head as u64;
-        let rem_dst = dst
-            .get_mut(head..)
-            .ok_or(UnpackError::Overflow("NCZ remainder slice"))?;
+        let rem_dst = dst.get_mut(head..).ok_or(UnpackError::Overflow("NCZ remainder slice"))?;
         let rem_len = rem_dst.len();
 
         if !self.is_block {
@@ -468,11 +401,8 @@ impl<'a, F: UnpackFs> NcaDataSource<'a, F> {
             let b = s.end.min(end);
             let soff = s.stream_off + (a - s.start);
             let n = usize::try_from(b - a).map_err(|_| UnpackError::Overflow("NCZ span"))?;
-            let out_off = usize::try_from(a - rem_off)
-                .map_err(|_| UnpackError::Overflow("NCZ out offset"))?;
-            let outp = rem_dst
-                .get_mut(out_off..out_off + n)
-                .ok_or(UnpackError::Overflow("NCZ out slice"))?;
+            let out_off = usize::try_from(a - rem_off).map_err(|_| UnpackError::Overflow("NCZ out offset"))?;
+            let outp = rem_dst.get_mut(out_off..out_off + n).ok_or(UnpackError::Overflow("NCZ out slice"))?;
             if self.is_block {
                 self.read_block_stream_range(soff, outp, zstd)?;
             } else {

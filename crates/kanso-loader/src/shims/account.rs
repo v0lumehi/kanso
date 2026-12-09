@@ -40,16 +40,13 @@ const STORAGE_SIZE: i64 = 256 << 20;
 
 /// Imports of these libraries that stay native on purpose: the SDK constructors only write the vtable
 /// and zero the fields (no service); a no-op shim would leave the vtable unset for the virtual destructor.
-pub const NATIVE_OK: &[&str] = &[
-    "_ZN2nn7account12AsyncContextC1Ev",
-    "_ZN2nn7account37AsyncNetworkServiceLicenseInfoContextC1Ev",
-];
+pub const NATIVE_OK: &[&str] =
+    &["_ZN2nn7account12AsyncContextC1Ev", "_ZN2nn7account37AsyncNetworkServiceLicenseInfoContextC1Ev"];
 
 /// `nn::os::EventClearMode_ManualClear`: a signalled completion event stays signalled for every wait.
 const EVENT_CLEAR_MODE_MANUAL: c_int = 0;
 
-const SYM_CREATE_SYSTEM_EVENT: &str =
-    "_ZN2nn2os17CreateSystemEventEPNS0_15SystemEventTypeENS0_14EventClearModeEb";
+const SYM_CREATE_SYSTEM_EVENT: &str = "_ZN2nn2os17CreateSystemEventEPNS0_15SystemEventTypeENS0_14EventClearModeEb";
 const SYM_SIGNAL_SYSTEM_EVENT: &str = "_ZN2nn2os17SignalSystemEventEPNS0_15SystemEventTypeE";
 
 // ---------------------------------------------------------------------------
@@ -98,10 +95,7 @@ unsafe fn fire_system_event_at(out: *mut c_void) {
     }
     let guard = kanso_shims_tls_enter();
     let fns = active_linker_with_mut(|l| {
-        (
-            l.resolve_symbol(SYM_CREATE_SYSTEM_EVENT).0,
-            l.resolve_symbol(SYM_SIGNAL_SYSTEM_EVENT).0,
-        )
+        (l.resolve_symbol(SYM_CREATE_SYSTEM_EVENT).0, l.resolve_symbol(SYM_SIGNAL_SYSTEM_EVENT).0)
     });
     kanso_shims_tls_exit(guard);
     if let Some((create, signal)) = fns {
@@ -137,20 +131,12 @@ fn is_mounted_in(m: &MountState, name: &[u8]) -> bool {
 // ---------------------------------------------------------------------------
 
 /// `ListOpenUsers(int*, Uid*, int)`: the local user, open for the whole run (as `PopOpenUsers` reports).
-unsafe extern "C" fn shim_account_ListOpenUsers(
-    n: *mut c_int,
-    out: *mut AccountUid,
-    max: c_int,
-) -> u32 {
+unsafe extern "C" fn shim_account_ListOpenUsers(n: *mut c_int, out: *mut AccountUid, max: c_int) -> u32 {
     list_local_user(n, out, max)
 }
 
 /// `ListQualifiedUsers(int*, Uid*, int)`: the local user, qualified for offline play.
-unsafe extern "C" fn shim_account_ListQualifiedUsers(
-    n: *mut c_int,
-    out: *mut AccountUid,
-    max: c_int,
-) -> u32 {
+unsafe extern "C" fn shim_account_ListQualifiedUsers(n: *mut c_int, out: *mut AccountUid, max: c_int) -> u32 {
     list_local_user(n, out, max)
 }
 
@@ -166,10 +152,7 @@ unsafe extern "C" fn shim_account_GetUserExistence(out: *mut bool, uid: *const A
 /// `ShowUserSelector(Uid*, UserSelectionSettings const&)`: no UI, picks the local user. Fails (offline) when
 /// the settings require a network service account and forbid unqualified users (flags at +0x81 / +0x84),
 /// and is cancelled when the settings exclude the local user (eight excluded Uids at +0).
-unsafe extern "C" fn shim_account_ShowUserSelector(
-    out: *mut AccountUid,
-    settings: *const u8,
-) -> u32 {
+unsafe extern "C" fn shim_account_ShowUserSelector(out: *mut AccountUid, settings: *const u8) -> u32 {
     if out.is_null() {
         return RES_ACCOUNT_CANCELLED;
     }
@@ -197,30 +180,26 @@ unsafe extern "C" fn shim_account_ShowUserCreator() -> u32 {
 /// A plain 256x256 baseline JPEG (670 bytes; the profile image of nxkit, MIT): games decode the profile
 /// image without checking the Result, so an empty one is not an option.
 const PROFILE_JPEG_HEAD: [u8; 285] = [
-    0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01, 0x01, 0x00, 0x00, 0x01,
-    0x00, 0x01, 0x00, 0x00, 0xff, 0xdb, 0x00, 0x43, 0x00, 0x08, 0x06, 0x06, 0x07, 0x06, 0x05, 0x08,
-    0x07, 0x07, 0x07, 0x09, 0x09, 0x08, 0x0a, 0x0c, 0x14, 0x0d, 0x0c, 0x0b, 0x0b, 0x0c, 0x19, 0x12,
-    0x13, 0x0f, 0x14, 0x1d, 0x1a, 0x1f, 0x1e, 0x1d, 0x1a, 0x1c, 0x1c, 0x20, 0x24, 0x2e, 0x27, 0x20,
-    0x22, 0x2c, 0x23, 0x1c, 0x1c, 0x28, 0x37, 0x29, 0x2c, 0x30, 0x31, 0x34, 0x34, 0x34, 0x1f, 0x27,
-    0x39, 0x3d, 0x38, 0x32, 0x3c, 0x2e, 0x33, 0x34, 0x32, 0xff, 0xdb, 0x00, 0x43, 0x01, 0x09, 0x09,
-    0x09, 0x0c, 0x0b, 0x0c, 0x18, 0x0d, 0x0d, 0x18, 0x32, 0x21, 0x1c, 0x21, 0x32, 0x32, 0x32, 0x32,
-    0x32, 0x32, 0x32, 0x32, 0x32, 0x32, 0x32, 0x32, 0x32, 0x32, 0x32, 0x32, 0x32, 0x32, 0x32, 0x32,
-    0x32, 0x32, 0x32, 0x32, 0x32, 0x32, 0x32, 0x32, 0x32, 0x32, 0x32, 0x32, 0x32, 0x32, 0x32, 0x32,
-    0x32, 0x32, 0x32, 0x32, 0x32, 0x32, 0x32, 0x32, 0x32, 0x32, 0x32, 0x32, 0x32, 0x32, 0xff, 0xc0,
-    0x00, 0x11, 0x08, 0x01, 0x00, 0x01, 0x00, 0x03, 0x01, 0x22, 0x00, 0x02, 0x11, 0x01, 0x03, 0x11,
-    0x01, 0xff, 0xc4, 0x00, 0x15, 0x00, 0x01, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x05, 0xff, 0xc4, 0x00, 0x14, 0x10, 0x01, 0x00, 0x00,
-    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xff, 0xc4,
-    0x00, 0x15, 0x01, 0x01, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-    0x00, 0x00, 0x00, 0x00, 0x05, 0xff, 0xc4, 0x00, 0x14, 0x11, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00,
-    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xff, 0xda, 0x00, 0x0c, 0x03,
-    0x01, 0x00, 0x02, 0x11, 0x03, 0x11, 0x00, 0x3f, 0x00, 0x8e, 0x02, 0xe2, 0x50,
+    0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01, 0x01, 0x00, 0x00, 0x01, 0x00, 0x01, 0x00,
+    0x00, 0xff, 0xdb, 0x00, 0x43, 0x00, 0x08, 0x06, 0x06, 0x07, 0x06, 0x05, 0x08, 0x07, 0x07, 0x07, 0x09, 0x09, 0x08,
+    0x0a, 0x0c, 0x14, 0x0d, 0x0c, 0x0b, 0x0b, 0x0c, 0x19, 0x12, 0x13, 0x0f, 0x14, 0x1d, 0x1a, 0x1f, 0x1e, 0x1d, 0x1a,
+    0x1c, 0x1c, 0x20, 0x24, 0x2e, 0x27, 0x20, 0x22, 0x2c, 0x23, 0x1c, 0x1c, 0x28, 0x37, 0x29, 0x2c, 0x30, 0x31, 0x34,
+    0x34, 0x34, 0x1f, 0x27, 0x39, 0x3d, 0x38, 0x32, 0x3c, 0x2e, 0x33, 0x34, 0x32, 0xff, 0xdb, 0x00, 0x43, 0x01, 0x09,
+    0x09, 0x09, 0x0c, 0x0b, 0x0c, 0x18, 0x0d, 0x0d, 0x18, 0x32, 0x21, 0x1c, 0x21, 0x32, 0x32, 0x32, 0x32, 0x32, 0x32,
+    0x32, 0x32, 0x32, 0x32, 0x32, 0x32, 0x32, 0x32, 0x32, 0x32, 0x32, 0x32, 0x32, 0x32, 0x32, 0x32, 0x32, 0x32, 0x32,
+    0x32, 0x32, 0x32, 0x32, 0x32, 0x32, 0x32, 0x32, 0x32, 0x32, 0x32, 0x32, 0x32, 0x32, 0x32, 0x32, 0x32, 0x32, 0x32,
+    0x32, 0x32, 0x32, 0x32, 0x32, 0x32, 0xff, 0xc0, 0x00, 0x11, 0x08, 0x01, 0x00, 0x01, 0x00, 0x03, 0x01, 0x22, 0x00,
+    0x02, 0x11, 0x01, 0x03, 0x11, 0x01, 0xff, 0xc4, 0x00, 0x15, 0x00, 0x01, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x05, 0xff, 0xc4, 0x00, 0x14, 0x10, 0x01, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xff, 0xc4, 0x00, 0x15, 0x01, 0x01,
+    0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x05, 0xff, 0xc4,
+    0x00, 0x14, 0x11, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0xff, 0xda, 0x00, 0x0c, 0x03, 0x01, 0x00, 0x02, 0x11, 0x03, 0x11, 0x00, 0x3f, 0x00, 0x8e, 0x02, 0xe2, 0x50,
 ];
 /// Zero bytes of entropy-coded data between the head and the end of the image.
 const PROFILE_JPEG_ZEROS: usize = 382;
 const PROFILE_JPEG_TAIL: [u8; 3] = [0x3f, 0xff, 0xd9];
-const PROFILE_JPEG_LEN: usize =
-    PROFILE_JPEG_HEAD.len() + PROFILE_JPEG_ZEROS + PROFILE_JPEG_TAIL.len();
+const PROFILE_JPEG_LEN: usize = PROFILE_JPEG_HEAD.len() + PROFILE_JPEG_ZEROS + PROFILE_JPEG_TAIL.len();
 
 const fn profile_jpeg() -> [u8; PROFILE_JPEG_LEN] {
     let mut v = [0u8; PROFILE_JPEG_LEN];
@@ -247,9 +226,7 @@ unsafe extern "C" fn shim_account_LoadProfileImage(
     _uid: *const AccountUid,
 ) -> u32 {
     if !buf.is_null() {
-        let n = usize::try_from(cap)
-            .unwrap_or(usize::MAX)
-            .min(PROFILE_JPEG_LEN);
+        let n = usize::try_from(cap).unwrap_or(usize::MAX).min(PROFILE_JPEG_LEN);
         core::ptr::copy_nonoverlapping(PROFILE_JPEG.as_ptr(), buf, n);
     }
     if !out_size.is_null() {
@@ -279,17 +256,12 @@ unsafe extern "C" fn shim_account_DeleteSaveDataThumbnailImage(_uid: *const Acco
 
 /// `GetNetworkServiceAccountId(NetworkServiceAccountId*, UserHandle const&)`: no network account; fails,
 /// writes nothing.
-unsafe extern "C" fn shim_account_GetNetworkServiceAccountId(
-    _out: *mut u64,
-    _handle: *const AccountUid,
-) -> u32 {
+unsafe extern "C" fn shim_account_GetNetworkServiceAccountId(_out: *mut u64, _handle: *const AccountUid) -> u32 {
     RES_OFFLINE
 }
 
 /// `ShowLicenseRequirementsForNetworkService(UserHandle const&)`: the online membership applet is cut; fails.
-unsafe extern "C" fn shim_account_ShowLicenseRequirementsForNetworkService(
-    _handle: *const AccountUid,
-) -> u32 {
+unsafe extern "C" fn shim_account_ShowLicenseRequirementsForNetworkService(_handle: *const AccountUid) -> u32 {
     RES_OFFLINE
 }
 
@@ -326,10 +298,7 @@ unsafe extern "C" fn shim_account_NaContext_CtorDtor(_this: *mut c_void) {}
 
 /// `NintendoAccountAuthorizationRequestContext::GetSystemEvent(SystemEvent*)`: the completion event fires
 /// immediately.
-unsafe extern "C" fn shim_account_NaContext_GetSystemEvent(
-    _this: *mut c_void,
-    ev: *mut c_void,
-) -> u32 {
+unsafe extern "C" fn shim_account_NaContext_GetSystemEvent(_this: *mut c_void, ev: *mut c_void) -> u32 {
     fire_system_event_at(ev);
     RES_OK
 }
@@ -362,18 +331,12 @@ unsafe extern "C" fn shim_account_NaContext_GetString(
 unsafe extern "C" fn shim_account_AsyncContext_Dtor(_this: *mut c_void) {}
 
 /// `AsyncContext::operator=(AsyncContext&&)`: the object holds no Kanso state; returns `this` unchanged.
-unsafe extern "C" fn shim_account_AsyncContext_MoveAssign(
-    this: *mut c_void,
-    _other: *mut c_void,
-) -> *mut c_void {
+unsafe extern "C" fn shim_account_AsyncContext_MoveAssign(this: *mut c_void, _other: *mut c_void) -> *mut c_void {
     this
 }
 
 /// `AsyncContext::GetSystemEvent(SystemEvent*)`: the completion event fires immediately.
-unsafe extern "C" fn shim_account_AsyncContext_GetSystemEvent(
-    _this: *mut c_void,
-    ev: *mut c_void,
-) -> u32 {
+unsafe extern "C" fn shim_account_AsyncContext_GetSystemEvent(_this: *mut c_void, ev: *mut c_void) -> u32 {
     fire_system_event_at(ev);
     RES_OK
 }
@@ -402,10 +365,7 @@ unsafe extern "C" fn shim_account_AsyncContext_Cancel(_this: *mut c_void) -> u32
 
 /// `ShowAddOnContentLostError(int const*, int)`: the error applet is cut; logged only.
 unsafe extern "C" fn shim_aoc_ShowAddOnContentLostError(_indices: *const c_int, n: c_int) {
-    log_rust(format_args!(
-        "nn::aoc::ShowAddOnContentLostError ({} entries) (cut)",
-        n
-    ));
+    log_rust(format_args!("nn::aoc::ShowAddOnContentLostError ({} entries) (cut)", n));
 }
 
 // ---------------------------------------------------------------------------
@@ -426,11 +386,7 @@ unsafe extern "C" fn shim_fs_IsSaveDataExisting_app(app: u64, uid: *const Accoun
 }
 
 /// `ExtendSaveData(Uid const&, long, long)`: the save directory has no size limit; success.
-unsafe extern "C" fn shim_fs_ExtendSaveData(
-    _uid: *const AccountUid,
-    _size: i64,
-    _journal: i64,
-) -> u32 {
+unsafe extern "C" fn shim_fs_ExtendSaveData(_uid: *const AccountUid, _size: i64, _journal: i64) -> u32 {
     RES_OK
 }
 
@@ -445,11 +401,7 @@ unsafe extern "C" fn shim_fs_GetFreeSpaceSize(out: *mut i64, _path: *const c_cha
 
 /// `GetCacheStorageSize(long*, long*, int)`: 256 MiB of data and of journal. `fs.rs` keeps no created size
 /// and reports every cache storage index as present (`OpenCacheStorageList`, `MountCacheStorage`).
-unsafe extern "C" fn shim_fs_GetCacheStorageSize(
-    size: *mut i64,
-    journal: *mut i64,
-    _index: c_int,
-) -> u32 {
+unsafe extern "C" fn shim_fs_GetCacheStorageSize(size: *mut i64, journal: *mut i64, _index: c_int) -> u32 {
     if !size.is_null() {
         *size = STORAGE_SIZE;
     }
@@ -584,14 +536,9 @@ mod tests {
             assert!(linker.resolve_symbol(sym).1, "missing shim {sym}");
         }
         assert_eq!(shim_table().len(), EXPECTED.len());
-        for native in [
-            "_ZN2nn7account12AsyncContextC1Ev",
-            "_ZN2nn7account37AsyncNetworkServiceLicenseInfoContextC1Ev",
-        ] {
-            assert!(
-                !linker.resolve_symbol(native).1,
-                "{native} must stay the SDK's"
-            );
+        for native in ["_ZN2nn7account12AsyncContextC1Ev", "_ZN2nn7account37AsyncNetworkServiceLicenseInfoContextC1Ev"]
+        {
+            assert!(!linker.resolve_symbol(native).1, "{native} must stay the SDK's");
         }
 
         // No other shim file registers these names (the first registration would be overridden silently).
@@ -599,10 +546,7 @@ mod tests {
         crate::shims::sys::register_sys(&mut others, false);
         crate::shims::fs::register_fs(&mut others);
         for sym in EXPECTED {
-            assert!(
-                !others.resolve_symbol(sym).1,
-                "{sym} is already shimmed elsewhere"
-            );
+            assert!(!others.resolve_symbol(sym).1, "{sym} is already shimmed elsewhere");
         }
     }
 
@@ -612,35 +556,21 @@ mod tests {
             let me = cached_uid();
             let mut cnt = -1;
             let mut out = [AccountUid { uid: [7, 7] }; 2];
-            assert_eq!(
-                shim_account_ListOpenUsers(&mut cnt, out.as_mut_ptr(), 2),
-                RES_OK
-            );
+            assert_eq!(shim_account_ListOpenUsers(&mut cnt, out.as_mut_ptr(), 2), RES_OK);
             assert_eq!((cnt, out[0], out[1]), (1, me, AccountUid { uid: [7, 7] }));
-            assert_eq!(
-                shim_account_ListQualifiedUsers(&mut cnt, out.as_mut_ptr(), 0),
-                RES_OK
-            );
+            assert_eq!(shim_account_ListQualifiedUsers(&mut cnt, out.as_mut_ptr(), 0), RES_OK);
             assert_eq!(cnt, 0);
-            assert_ne!(
-                shim_account_ListQualifiedUsers(core::ptr::null_mut(), out.as_mut_ptr(), 2),
-                RES_OK
-            );
+            assert_ne!(shim_account_ListQualifiedUsers(core::ptr::null_mut(), out.as_mut_ptr(), 2), RES_OK);
 
             let mut exists = false;
             assert_eq!(shim_account_GetUserExistence(&mut exists, &me), RES_OK);
             assert!(exists);
-            let other = AccountUid {
-                uid: [me.uid[0] ^ 1, me.uid[1]],
-            };
+            let other = AccountUid { uid: [me.uid[0] ^ 1, me.uid[1]] };
             assert_eq!(shim_account_GetUserExistence(&mut exists, &other), RES_OK);
             assert!(!exists);
 
             assert_eq!(shim_account_ShowUserCreator(), RES_OK);
-            assert_eq!(
-                shim_account_StoreSaveDataThumbnailImage(&me, [0u8; 4].as_ptr().cast(), 4),
-                RES_OK
-            );
+            assert_eq!(shim_account_StoreSaveDataThumbnailImage(&me, [0u8; 4].as_ptr().cast(), 4), RES_OK);
             assert_eq!(shim_account_DeleteSaveDataThumbnailImage(&me), RES_OK);
         }
     }
@@ -653,16 +583,11 @@ mod tests {
             let mut settings = [0u64; 0x88 / 8];
             let s = settings.as_mut_ptr() as *mut u8;
             let mut out = AccountUid { uid: [9, 9] };
-            assert_eq!(
-                shim_account_ShowUserSelector(&mut out, core::ptr::null()),
-                RES_OK
-            );
+            assert_eq!(shim_account_ShowUserSelector(&mut out, core::ptr::null()), RES_OK);
             assert_eq!(out, me);
 
             // Other users excluded: the local user is still picked.
-            let other = AccountUid {
-                uid: [me.uid[0] ^ 1, me.uid[1]],
-            };
+            let other = AccountUid { uid: [me.uid[0] ^ 1, me.uid[1]] };
             for i in 0..8 {
                 *(s as *mut AccountUid).add(i) = other;
             }
@@ -672,10 +597,7 @@ mod tests {
 
             *(s as *mut AccountUid).add(5) = me;
             out = AccountUid { uid: [9, 9] };
-            assert_eq!(
-                shim_account_ShowUserSelector(&mut out, s),
-                RES_ACCOUNT_CANCELLED
-            );
+            assert_eq!(shim_account_ShowUserSelector(&mut out, s), RES_ACCOUNT_CANCELLED);
             assert_eq!(out, AccountUid { uid: [9, 9] });
             *(s as *mut AccountUid).add(5) = other;
 
@@ -693,26 +615,17 @@ mod tests {
             let me = cached_uid();
             let mut size = 0u64;
             let mut buf = [0xAAu8; 16 + 8];
-            assert_eq!(
-                shim_account_LoadProfileImage(&mut size, buf.as_mut_ptr(), 16, &me),
-                RES_OK
-            );
+            assert_eq!(shim_account_LoadProfileImage(&mut size, buf.as_mut_ptr(), 16, &me), RES_OK);
             assert_eq!(size, 670);
             assert_eq!(&buf[..4], &[0xff, 0xd8, 0xff, 0xe0]);
             assert!(buf[16..].iter().all(|&b| b == 0xAA));
 
             let mut full = [0u8; 1024];
-            assert_eq!(
-                shim_account_LoadProfileImage(&mut size, full.as_mut_ptr(), 1024, &me),
-                RES_OK
-            );
+            assert_eq!(shim_account_LoadProfileImage(&mut size, full.as_mut_ptr(), 1024, &me), RES_OK);
             assert_eq!(&full[667..670], &[0x3f, 0xff, 0xd9]);
             assert!(full[670..].iter().all(|&b| b == 0));
 
-            assert_eq!(
-                shim_account_LoadProfileImage(&mut size, core::ptr::null_mut(), 0, &me),
-                RES_OK
-            );
+            assert_eq!(shim_account_LoadProfileImage(&mut size, core::ptr::null_mut(), 0, &me), RES_OK);
             assert_eq!(size, 670);
         }
     }
@@ -724,19 +637,10 @@ mod tests {
             let mut ctx = [0x55u8; 64];
             let c = ctx.as_mut_ptr() as *mut c_void;
             let mut nsa = 0x1234u64;
-            assert_eq!(
-                shim_account_GetNetworkServiceAccountId(&mut nsa, &h),
-                RES_OFFLINE
-            );
+            assert_eq!(shim_account_GetNetworkServiceAccountId(&mut nsa, &h), RES_OFFLINE);
             assert_eq!(nsa, 0x1234);
-            assert_eq!(
-                shim_account_ShowLicenseRequirementsForNetworkService(&h),
-                RES_OFFLINE
-            );
-            assert_eq!(
-                shim_account_LoadNetworkServiceLicenseInfoAsync(c, &h),
-                RES_OFFLINE
-            );
+            assert_eq!(shim_account_ShowLicenseRequirementsForNetworkService(&h), RES_OFFLINE);
+            assert_eq!(shim_account_LoadNetworkServiceLicenseInfoAsync(c, &h), RES_OFFLINE);
             assert_eq!(shim_account_GetNetworkServiceLicenseKind(c), 0);
             assert_eq!(
                 shim_account_CreateNintendoAccountAuthorizationRequest(
@@ -752,10 +656,7 @@ mod tests {
             assert_eq!(shim_account_NaContext_GetResult(c), RES_OFFLINE);
             let mut n = 99u64;
             let mut s = [0x11 as c_char; 8];
-            assert_eq!(
-                shim_account_NaContext_GetString(c, &mut n, s.as_mut_ptr(), 8),
-                RES_OFFLINE
-            );
+            assert_eq!(shim_account_NaContext_GetString(c, &mut n, s.as_mut_ptr(), 8), RES_OFFLINE);
             assert_eq!(n, 0);
             assert!(s.iter().all(|&b| b == 0x11));
 
@@ -765,24 +666,15 @@ mod tests {
             assert_eq!(shim_account_AsyncContext_Cancel(c), RES_OK);
             assert_eq!(shim_account_AsyncContext_GetResult(c), RES_OFFLINE);
             let mut other = [0u8; 64];
-            assert_eq!(
-                shim_account_AsyncContext_MoveAssign(c, other.as_mut_ptr().cast()),
-                c
-            );
+            assert_eq!(shim_account_AsyncContext_MoveAssign(c, other.as_mut_ptr().cast()), c);
             shim_account_AsyncContext_Dtor(c);
             // None of the context members wrote into the game-owned object.
             assert!(ctx.iter().all(|&b| b == 0x55));
 
             // Off-target there is no active linker: GetSystemEvent writes nothing and succeeds.
             let mut ev = [0x77u8; 48];
-            assert_eq!(
-                shim_account_AsyncContext_GetSystemEvent(c, ev.as_mut_ptr().cast()),
-                RES_OK
-            );
-            assert_eq!(
-                shim_account_NaContext_GetSystemEvent(c, ev.as_mut_ptr().cast()),
-                RES_OK
-            );
+            assert_eq!(shim_account_AsyncContext_GetSystemEvent(c, ev.as_mut_ptr().cast()), RES_OK);
+            assert_eq!(shim_account_NaContext_GetSystemEvent(c, ev.as_mut_ptr().cast()), RES_OK);
             assert!(ev.iter().all(|&b| b == 0x77));
         }
     }
@@ -794,11 +686,7 @@ mod tests {
         CREATED.store(ev as usize, Ordering::SeqCst);
     }
     unsafe extern "C" fn fake_signal(ev: *mut c_void) {
-        assert_eq!(
-            CREATED.load(Ordering::SeqCst),
-            ev as usize,
-            "signalled before created"
-        );
+        assert_eq!(CREATED.load(Ordering::SeqCst), ev as usize, "signalled before created");
         SIGNALLED.store(ev as usize, Ordering::SeqCst);
     }
 
@@ -809,11 +697,7 @@ mod tests {
             let p = ev.as_mut_ptr() as *mut c_void;
             fire_system_event_with(p, Some(fake_create as *const () as usize), None);
             assert_eq!(CREATED.load(Ordering::SeqCst), 0);
-            fire_system_event_with(
-                p,
-                Some(fake_create as *const () as usize),
-                Some(fake_signal as *const () as usize),
-            );
+            fire_system_event_with(p, Some(fake_create as *const () as usize), Some(fake_signal as *const () as usize));
             assert_eq!(CREATED.load(Ordering::SeqCst), p as usize);
             assert_eq!(SIGNALLED.load(Ordering::SeqCst), p as usize);
         }
@@ -826,9 +710,7 @@ mod tests {
             assert!(shim_fs_IsSaveDataExisting(&me));
             let tid = runtime_cfg_copy().title_id;
             assert!(shim_fs_IsSaveDataExisting_app(tid, &me));
-            let other = AccountUid {
-                uid: [me.uid[0] ^ 1, me.uid[1]],
-            };
+            let other = AccountUid { uid: [me.uid[0] ^ 1, me.uid[1]] };
             assert!(!shim_fs_IsSaveDataExisting_app(tid, &other));
             assert!(!shim_fs_IsSaveDataExisting_app(tid, core::ptr::null()));
             if tid != 0 {
@@ -837,26 +719,14 @@ mod tests {
             assert_eq!(shim_fs_ExtendSaveData(&me, 64 << 20, 16 << 20), RES_OK);
 
             let mut free = 0i64;
-            assert_eq!(
-                shim_fs_GetFreeSpaceSize(&mut free, c"save:/".as_ptr()),
-                RES_OK
-            );
+            assert_eq!(shim_fs_GetFreeSpaceSize(&mut free, c"save:/".as_ptr()), RES_OK);
             assert_eq!(free, STORAGE_SIZE);
-            assert_eq!(
-                shim_fs_GetFreeSpaceSize(core::ptr::null_mut(), c"save:/".as_ptr()),
-                RES_FS_INVALID_ARG
-            );
+            assert_eq!(shim_fs_GetFreeSpaceSize(core::ptr::null_mut(), c"save:/".as_ptr()), RES_FS_INVALID_ARG);
 
             let (mut size, mut journal) = (0i64, 0i64);
-            assert_eq!(
-                shim_fs_GetCacheStorageSize(&mut size, &mut journal, 0),
-                RES_OK
-            );
+            assert_eq!(shim_fs_GetCacheStorageSize(&mut size, &mut journal, 0), RES_OK);
             assert_eq!((size, journal), (STORAGE_SIZE, STORAGE_SIZE));
-            assert_eq!(
-                shim_fs_GetCacheStorageSize(&mut size, core::ptr::null_mut(), 1),
-                RES_OK
-            );
+            assert_eq!(shim_fs_GetCacheStorageSize(&mut size, core::ptr::null_mut(), 1), RES_OK);
         }
     }
 
@@ -888,15 +758,7 @@ mod tests {
         m.save_mounted = true;
         m.cache_mounted = true;
         m.temp_mounted = true;
-        for n in [
-            &b"ROM"[..],
-            b"romfs",
-            b"save",
-            b"cache",
-            b"scratch",
-            b"temp",
-            b"data",
-        ] {
+        for n in [&b"ROM"[..], b"romfs", b"save", b"cache", b"scratch", b"temp", b"data"] {
             assert!(is_mounted_in(&m, n), "{n:?}");
         }
         // A name the game mounted the RomFS under is mounted like `rom`.

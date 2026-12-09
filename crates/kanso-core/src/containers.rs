@@ -28,16 +28,7 @@ fn rd32(b: &[u8], off: usize) -> u32 {
 
 #[inline]
 fn rd64(b: &[u8], off: usize) -> u64 {
-    u64::from_le_bytes([
-        b[off],
-        b[off + 1],
-        b[off + 2],
-        b[off + 3],
-        b[off + 4],
-        b[off + 5],
-        b[off + 6],
-        b[off + 7],
-    ])
+    u64::from_le_bytes([b[off], b[off + 1], b[off + 2], b[off + 3], b[off + 4], b[off + 5], b[off + 6], b[off + 7]])
 }
 
 fn cstr_from_bytes(b: &[u8]) -> String {
@@ -119,12 +110,7 @@ pub fn parse_nup_metadata(fs: &dyn PlatformFs, path: &str) -> Option<ContainerMe
                 }
             }
         }
-        packages.push(Pkg {
-            title,
-            version,
-            kind,
-            facts,
-        });
+        packages.push(Pkg { title, version, kind, facts });
     }
 
     let base_fact = first_fact.unwrap_or(0);
@@ -177,10 +163,7 @@ pub fn parse_nup_metadata(fs: &dyn PlatformFs, path: &str) -> Option<ContainerMe
         npdm_pid
     };
 
-    let mut out = ContainerMeta {
-        title_id: resolved_tid,
-        ..ContainerMeta::default()
-    };
+    let mut out = ContainerMeta { title_id: resolved_tid, ..ContainerMeta::default() };
 
     for idx in [newest, base] {
         let pk = &packages[idx];
@@ -260,8 +243,8 @@ pub fn parse_nro_metadata(fs: &dyn PlatformFs, path: &str) -> Option<ContainerMe
 #[cfg(test)]
 mod tests {
     use super::*;
-    use alloc::vec;
     use crate::platform::DirEntry;
+    use alloc::vec;
 
     struct MemFs {
         path: &'static str,
@@ -269,17 +252,37 @@ mod tests {
     }
 
     impl PlatformFs for MemFs {
-        fn exists(&self, p: &str) -> bool { p == self.path }
-        fn is_dir(&self, _: &str) -> bool { false }
-        fn read_dir(&self, _: &str) -> Vec<DirEntry> { Vec::new() }
-        fn read_file(&self, p: &str) -> Option<Vec<u8>> {
-            if p == self.path { Some(self.data.clone()) } else { None }
+        fn exists(&self, p: &str) -> bool {
+            p == self.path
         }
-        fn write_file(&self, _: &str, _: &[u8]) -> bool { false }
-        fn create_dir_all(&self, _: &str) -> bool { false }
-        fn remove_file(&self, _: &str) -> bool { false }
-        fn remove_dir_all(&self, _: &str) -> bool { false }
-        fn rename(&self, _: &str, _: &str) -> bool { false }
+        fn is_dir(&self, _: &str) -> bool {
+            false
+        }
+        fn read_dir(&self, _: &str) -> Vec<DirEntry> {
+            Vec::new()
+        }
+        fn read_file(&self, p: &str) -> Option<Vec<u8>> {
+            if p == self.path {
+                Some(self.data.clone())
+            } else {
+                None
+            }
+        }
+        fn write_file(&self, _: &str, _: &[u8]) -> bool {
+            false
+        }
+        fn create_dir_all(&self, _: &str) -> bool {
+            false
+        }
+        fn remove_file(&self, _: &str) -> bool {
+            false
+        }
+        fn remove_dir_all(&self, _: &str) -> bool {
+            false
+        }
+        fn rename(&self, _: &str, _: &str) -> bool {
+            false
+        }
     }
 
     fn push_tlv(buf: &mut Vec<u8>, kind: u16, data: &[u8]) {

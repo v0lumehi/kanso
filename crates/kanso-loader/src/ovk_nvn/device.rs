@@ -15,8 +15,8 @@ use kanso_vk::nvn_shadow::{NvnBufBuilderShadow, NvnBufferInline, OVK_BUF_MAGIC};
 
 use crate::ffi_switch::{armDCacheFlush, arm_get_system_tick, arm_get_system_tick_freq};
 use crate::ovk_nvn::{
-    kanso_ouncevk_get_proc_address, ovk_cpu_ptr_range, ovk_find_pool, ovk_find_samp_pool,
-    ovk_find_tex_pool, ovk_find_texture, ovk_find_window, register_table, NVN_TABLES, OVK_VK,
+    kanso_ouncevk_get_proc_address, ovk_cpu_ptr_range, ovk_find_pool, ovk_find_samp_pool, ovk_find_tex_pool,
+    ovk_find_texture, ovk_find_window, register_table, NVN_TABLES, OVK_VK,
 };
 use crate::ovk_types::{OuncePool, OunceWindow};
 use crate::prof::SpinLock;
@@ -52,23 +52,14 @@ unsafe fn vwatch_hash_bytes(cpu: *const u8, len: usize) -> Option<u64> {
     let (chunks, rest) = bytes.as_chunks::<8>();
     let mut h: u64 = 0x9E37_79B9_7F4A_7C15;
     let mut any = 0u64;
-    for w in chunks
-        .iter()
-        .map(|w| u64::from_le_bytes(*w))
-        .chain(rest.iter().map(|&b| u64::from(b)))
-    {
+    for w in chunks.iter().map(|w| u64::from_le_bytes(*w)).chain(rest.iter().map(|&b| u64::from(b))) {
         any |= w;
         h = (h ^ w).wrapping_mul(0x0100_0000_01B3).rotate_left(29);
     }
     (any != 0).then_some(h)
 }
 
-unsafe fn vwatch_record_map(
-    virt_pool: *mut OuncePool,
-    vaddr: u64,
-    size: u64,
-    phys_cpu: Option<*const u8>,
-) {
+unsafe fn vwatch_record_map(virt_pool: *mut OuncePool, vaddr: u64, size: u64, phys_cpu: Option<*const u8>) {
     if virt_pool.is_null() || size == 0 {
         return;
     }
@@ -122,11 +113,7 @@ pub(crate) unsafe fn vwatch_step_now() -> usize {
             } else {
                 w.hash = now;
                 w.quiet = 0;
-                changed.push((
-                    w.virt_pool,
-                    w.virt_start,
-                    w.virt_start.saturating_add(w.size),
-                ));
+                changed.push((w.virt_pool, w.virt_start, w.virt_start.saturating_add(w.size)));
             }
             let settled = w.hash.is_some() && w.quiet >= VWATCH_QUIET_STEPS;
             !settled && w.age < VWATCH_MAX_STEPS
@@ -148,10 +135,7 @@ pub(crate) unsafe fn vwatch_step_now() -> usize {
         let t_vstart = (*t.pool).gpu_base.wrapping_add(t.pool_offset.max(0) as u64);
         let t_sz = tex_calc_layout(&t.to_desc()).size.max(1) as u64;
         let t_vend = t_vstart.saturating_add(t_sz);
-        if changed
-            .iter()
-            .any(|&(vp, cs, ce)| vp == tp && cs < t_vend && ce > t_vstart)
-        {
+        if changed.iter().any(|&(vp, cs, ce)| vp == tp && cs < t_vend && ce > t_vstart) {
             t.content_dirty = true;
             dirtied += 1;
         }
@@ -263,11 +247,7 @@ unsafe fn event_value(e: *const NvnEventShadow) -> u32 {
 ///
 /// # Safety
 /// `e` must be null or a game `NVNevent` that `nvnEventInitialize` filled.
-pub(crate) unsafe fn event_record_gpu_signal(
-    e: *mut NvnEventShadow,
-    mode: i32,
-    value: u32,
-) -> Option<(u32, u64)> {
+pub(crate) unsafe fn event_record_gpu_signal(e: *mut NvnEventShadow, mode: i32, value: u32) -> Option<(u32, u64)> {
     if e.is_null() {
         return None;
     }
@@ -348,11 +328,7 @@ unsafe extern "C" fn ovk_nvnDeviceGetDepthMode(_dev: *const c_void) -> i32 {
     OVK_VK.lock().depth_mode
 }
 
-unsafe extern "C" fn ovk_nvnDeviceRegisterFastClearColor(
-    _dev: *mut c_void,
-    _color: *const f32,
-    _fmt: i32,
-) -> i32 {
+unsafe extern "C" fn ovk_nvnDeviceRegisterFastClearColor(_dev: *mut c_void, _color: *const f32, _fmt: i32) -> i32 {
     if kanso_vk::nvn_shadow::register_fast_clear_color_supported() {
         1
     } else {
@@ -360,11 +336,7 @@ unsafe extern "C" fn ovk_nvnDeviceRegisterFastClearColor(
     }
 }
 
-unsafe extern "C" fn ovk_nvnDeviceRegisterFastClearColori(
-    _dev: *mut c_void,
-    _color: *const i32,
-    _fmt: i32,
-) -> i32 {
+unsafe extern "C" fn ovk_nvnDeviceRegisterFastClearColori(_dev: *mut c_void, _color: *const i32, _fmt: i32) -> i32 {
     if kanso_vk::nvn_shadow::register_fast_clear_color_supported() {
         1
     } else {
@@ -372,11 +344,7 @@ unsafe extern "C" fn ovk_nvnDeviceRegisterFastClearColori(
     }
 }
 
-unsafe extern "C" fn ovk_nvnDeviceRegisterFastClearColorui(
-    _dev: *mut c_void,
-    _color: *const u32,
-    _fmt: i32,
-) -> i32 {
+unsafe extern "C" fn ovk_nvnDeviceRegisterFastClearColorui(_dev: *mut c_void, _color: *const u32, _fmt: i32) -> i32 {
     if kanso_vk::nvn_shadow::register_fast_clear_color_supported() {
         1
     } else {
@@ -408,11 +376,7 @@ unsafe extern "C" fn ovk_nvnPoolBuilderSetDevice(b: *mut NvnPoolBuilderShadow, d
         (*b).device = d;
     }
 }
-unsafe extern "C" fn ovk_nvnPoolBuilderSetStorage(
-    b: *mut NvnPoolBuilderShadow,
-    mem: *mut u8,
-    sz: usize,
-) {
+unsafe extern "C" fn ovk_nvnPoolBuilderSetStorage(b: *mut NvnPoolBuilderShadow, mem: *mut u8, sz: usize) {
     if !b.is_null() {
         (*b).memory = mem;
         (*b).size = sz;
@@ -452,10 +416,7 @@ unsafe extern "C" fn ovk_nvnPoolBuilderGetFlags(b: *const NvnPoolBuilderShadow) 
     }
 }
 
-unsafe extern "C" fn ovk_nvnPoolInitialize(
-    pool_obj: *mut c_void,
-    b: *const NvnPoolBuilderShadow,
-) -> i32 {
+unsafe extern "C" fn ovk_nvnPoolInitialize(pool_obj: *mut c_void, b: *const NvnPoolBuilderShadow) -> i32 {
     if pool_obj.is_null() || b.is_null() {
         return 0;
     }
@@ -577,11 +538,7 @@ unsafe extern "C" fn ovk_nvnPoolFinalize(pool_obj: *mut c_void) {
     }
     let key = pool_obj as usize as u64;
     let mut tbl = NVN_TABLES.lock();
-    if let Some(slot) = tbl
-        .pools
-        .iter_mut()
-        .find(|slot| slot.in_use && slot.key_obj == key)
-    {
+    if let Some(slot) = tbl.pools.iter_mut().find(|slot| slot.in_use && slot.key_obj == key) {
         slot.in_use = false;
     }
 }
@@ -688,11 +645,7 @@ struct NvnMappingReq {
     _pad: i32,
 }
 
-unsafe extern "C" fn ovk_nvnPoolMapVirtual(
-    virt_pool: *mut c_void,
-    n_reqs: i32,
-    reqs: *const NvnMappingReq,
-) -> i32 {
+unsafe extern "C" fn ovk_nvnPoolMapVirtual(virt_pool: *mut c_void, n_reqs: i32, reqs: *const NvnMappingReq) -> i32 {
     let vp = ovk_find_pool(virt_pool);
     if vp.is_null() || reqs.is_null() || n_reqs <= 0 {
         return 0;
@@ -741,12 +694,7 @@ unsafe extern "C" fn ovk_nvnBufBuilderSetDevice(b: *mut NvnBufBuilderShadow, d: 
         (*b).device = d;
     }
 }
-unsafe extern "C" fn ovk_nvnBufBuilderSetStorage(
-    b: *mut NvnBufBuilderShadow,
-    pool: u64,
-    off: i64,
-    sz: usize,
-) {
+unsafe extern "C" fn ovk_nvnBufBuilderSetStorage(b: *mut NvnBufBuilderShadow, pool: u64, off: i64, sz: usize) {
     if !b.is_null() {
         (*b).set_storage(pool, off, sz as u64);
     }
@@ -780,19 +728,12 @@ unsafe extern "C" fn ovk_nvnBufBuilderGetSize(b: *const NvnBufBuilderShadow) -> 
     }
 }
 
-unsafe extern "C" fn ovk_nvnBufInitialize(
-    buf: *mut NvnBufferInline,
-    b: *const NvnBufBuilderShadow,
-) -> i32 {
+unsafe extern "C" fn ovk_nvnBufInitialize(buf: *mut NvnBufferInline, b: *const NvnBufBuilderShadow) -> i32 {
     if buf.is_null() || b.is_null() {
         return 0;
     }
     let pool_ptr = ovk_find_pool((*b).pool as usize as *const c_void);
-    let pool_gpu = if pool_ptr.is_null() {
-        0
-    } else {
-        (*pool_ptr).gpu_base
-    };
+    let pool_gpu = if pool_ptr.is_null() { 0 } else { (*pool_ptr).gpu_base };
     (*buf).init((*b).pool, pool_gpu, (*b).offset, (*b).size);
     1
 }
@@ -872,19 +813,12 @@ unsafe extern "C" fn ovk_nvnWinBuilderSetDevice(b: *mut NvnWinBuilderShadow, d: 
         (*b).device = d;
     }
 }
-unsafe extern "C" fn ovk_nvnWinBuilderSetNativeWindow(
-    b: *mut NvnWinBuilderShadow,
-    nw: *mut c_void,
-) {
+unsafe extern "C" fn ovk_nvnWinBuilderSetNativeWindow(b: *mut NvnWinBuilderShadow, nw: *mut c_void) {
     if !b.is_null() {
         (*b).native_window = nw;
     }
 }
-unsafe extern "C" fn ovk_nvnWinBuilderSetTextures(
-    b: *mut NvnWinBuilderShadow,
-    n: i32,
-    texs: *const u64,
-) {
+unsafe extern "C" fn ovk_nvnWinBuilderSetTextures(b: *mut NvnWinBuilderShadow, n: i32, texs: *const u64) {
     if b.is_null() || texs.is_null() || n <= 0 {
         return;
     }
@@ -906,9 +840,7 @@ unsafe extern "C" fn ovk_nvnWinBuilderGetDevice(b: *const NvnWinBuilderShadow) -
         (*b).device
     }
 }
-unsafe extern "C" fn ovk_nvnWinBuilderGetNativeWindow(
-    b: *const NvnWinBuilderShadow,
-) -> *mut c_void {
+unsafe extern "C" fn ovk_nvnWinBuilderGetNativeWindow(b: *const NvnWinBuilderShadow) -> *mut c_void {
     if b.is_null() {
         null_mut()
     } else {
@@ -930,10 +862,7 @@ unsafe extern "C" fn ovk_nvnWinBuilderGetInterval(b: *const NvnWinBuilderShadow)
     }
 }
 
-unsafe extern "C" fn ovk_nvnWinInitialize(
-    win_obj: *mut c_void,
-    b: *const NvnWinBuilderShadow,
-) -> i32 {
+unsafe extern "C" fn ovk_nvnWinInitialize(win_obj: *mut c_void, b: *const NvnWinBuilderShadow) -> i32 {
     if win_obj.is_null() || b.is_null() {
         return 0;
     }
@@ -942,11 +871,7 @@ unsafe extern "C" fn ovk_nvnWinInitialize(
         let guard = kanso_shims_tls_enter();
         let entry = {
             let mut tbl = NVN_TABLES.lock();
-            let entry = if let Some(w) = tbl
-                .windows
-                .iter_mut()
-                .find(|w| w.in_use && w.key_obj == key)
-            {
+            let entry = if let Some(w) = tbl.windows.iter_mut().find(|w| w.in_use && w.key_obj == key) {
                 &mut **w as *mut OunceWindow
             } else if let Some(w) = tbl.windows.iter_mut().find(|w| !w.in_use) {
                 *w.as_mut() = OunceWindow::default();
@@ -982,11 +907,8 @@ unsafe extern "C" fn ovk_nvnWinInitialize(
     }
     let t0_addr = (*w_ptr).textures[0];
     let t0 = ovk_find_texture(t0_addr as usize as *const c_void);
-    let (t0_found, t0_w, t0_h, t0_fmt) = if !t0.is_null() {
-        (1u8, (*t0).width, (*t0).height, (*t0).vk_format)
-    } else {
-        (0u8, 0, 0, 0)
-    };
+    let (t0_found, t0_w, t0_h, t0_fmt) =
+        if !t0.is_null() { (1u8, (*t0).width, (*t0).height, (*t0).vk_format) } else { (0u8, 0, 0, 0) };
     let _ = crate::ovk_vk::init::ensure_surface_for_window((*w_ptr).native_window);
     log_rust(format_args!(
         "[ouncevk] nvnWindowInitialize n={} interval={} t0=0x{:x} found={} ({}x{} fmt={:#x})",
@@ -1023,11 +945,7 @@ unsafe extern "C" fn ovk_nvnWinFinalize(win_obj: *mut c_void) {
     }
 }
 
-unsafe extern "C" fn ovk_nvnWinAcquireTexture(
-    win_obj: *mut c_void,
-    _sync: *mut c_void,
-    out_idx: *mut i32,
-) -> i32 {
+unsafe extern "C" fn ovk_nvnWinAcquireTexture(win_obj: *mut c_void, _sync: *mut c_void, out_idx: *mut i32) -> i32 {
     let w = ovk_find_window(win_obj);
     if w.is_null() || out_idx.is_null() || (*w).num_textures <= 0 {
         return 2;
@@ -1078,9 +996,7 @@ unsafe extern "C" fn ovk_nvnWinSetCrop(win_obj: *mut c_void, x: i32, y: i32, w_p
         (*w).crop_h = h_px;
         // The first changes only: a game with a dynamic resolution sets a new crop often.
         if changed && CROP_CHANGES_LOGGED.fetch_add(1, Ordering::Relaxed) < 8 {
-            log_rust(format_args!(
-                "[ouncevk] window crop set to {x},{y} {w_px}x{h_px}"
-            ));
+            log_rust(format_args!("[ouncevk] window crop set to {x},{y} {w_px}x{h_px}"));
         }
     }
 }
@@ -1113,11 +1029,7 @@ unsafe extern "C" fn ovk_nvnQueueBuilderSetDevice(b: *mut NvnQueueBuilderShadow,
         (*b).device = d;
     }
 }
-unsafe extern "C" fn ovk_nvnQueueBuilderSetQueueMemory(
-    b: *mut NvnQueueBuilderShadow,
-    mem: *mut c_void,
-    sz: usize,
-) {
+unsafe extern "C" fn ovk_nvnQueueBuilderSetQueueMemory(b: *mut NvnQueueBuilderShadow, mem: *mut c_void, sz: usize) {
     if !b.is_null() {
         (*b).queue_mem = mem;
         (*b).queue_mem_sz = sz;
@@ -1152,36 +1064,28 @@ unsafe extern "C" fn ovk_nvnQueueBuilderGetMemory(b: *const NvnQueueBuilderShado
         (*b).queue_mem
     }
 }
-unsafe extern "C" fn ovk_nvnQueueBuilderGetQueueMemorySize(
-    b: *const NvnQueueBuilderShadow,
-) -> usize {
+unsafe extern "C" fn ovk_nvnQueueBuilderGetQueueMemorySize(b: *const NvnQueueBuilderShadow) -> usize {
     if b.is_null() {
         0x10000
     } else {
         (*b).queue_mem_sz.max(0x10000)
     }
 }
-unsafe extern "C" fn ovk_nvnQueueBuilderGetCommandMemorySize(
-    b: *const NvnQueueBuilderShadow,
-) -> usize {
+unsafe extern "C" fn ovk_nvnQueueBuilderGetCommandMemorySize(b: *const NvnQueueBuilderShadow) -> usize {
     if b.is_null() {
         0x10000
     } else {
         (*b).cmd_mem_sz
     }
 }
-unsafe extern "C" fn ovk_nvnQueueBuilderGetControlMemorySize(
-    b: *const NvnQueueBuilderShadow,
-) -> usize {
+unsafe extern "C" fn ovk_nvnQueueBuilderGetControlMemorySize(b: *const NvnQueueBuilderShadow) -> usize {
     if b.is_null() {
         0x10000
     } else {
         (*b).ctrl_mem_sz
     }
 }
-unsafe extern "C" fn ovk_nvnQueueBuilderGetComputeMemorySize(
-    b: *const NvnQueueBuilderShadow,
-) -> usize {
+unsafe extern "C" fn ovk_nvnQueueBuilderGetComputeMemorySize(b: *const NvnQueueBuilderShadow) -> usize {
     if b.is_null() {
         0
     } else {
@@ -1209,11 +1113,7 @@ unsafe extern "C" fn ovk_nvnQueueFinish(_q: *mut c_void) {
 unsafe extern "C" fn ovk_nvnQueueGetMemUsed() -> usize {
     0
 }
-unsafe extern "C" fn ovk_nvnQueueAcquireTexture(
-    _q: *mut c_void,
-    win_obj: *mut c_void,
-    out_idx: *mut i32,
-) -> i32 {
+unsafe extern "C" fn ovk_nvnQueueAcquireTexture(_q: *mut c_void, win_obj: *mut c_void, out_idx: *mut i32) -> i32 {
     ovk_nvnWinAcquireTexture(win_obj, null_mut(), out_idx)
 }
 
@@ -1230,12 +1130,7 @@ unsafe extern "C" fn ovk_nvnQueuePresentTexture(_q: *mut c_void, win_obj: *mut c
     crate::ovk_vk::present::present_frame(w, idx);
 }
 
-unsafe extern "C" fn ovk_nvnQueueFenceSync(
-    _q: *mut c_void,
-    sync: *mut NvnSyncInline,
-    _cond: i32,
-    _flags: i32,
-) {
+unsafe extern "C" fn ovk_nvnQueueFenceSync(_q: *mut c_void, sync: *mut NvnSyncInline, _cond: i32, _flags: i32) {
     if sync.is_null() {
         return;
     }
@@ -1259,11 +1154,7 @@ unsafe extern "C" fn ovk_nvnQueueGetError(_q: *mut c_void, _info: *mut c_void) -
 
 unsafe extern "C" fn ovk_nvnSyncInit(sync: *mut NvnSyncInline, _dev: *mut c_void) -> i32 {
     if !sync.is_null() {
-        *sync = NvnSyncInline {
-            magic: NVN_SYNC_MAGIC,
-            _pad: 0,
-            seq: 0,
-        };
+        *sync = NvnSyncInline { magic: NVN_SYNC_MAGIC, _pad: 0, seq: 0 };
     }
     1
 }
@@ -1311,17 +1202,9 @@ unsafe extern "C" fn ovk_nvnEventInit(e: *mut NvnEventShadow, b: *const NvnEvent
     }
     // The builder is smaller than the event: take its two fields, not the whole struct.
     let (pool, off) = ((*b).pool, (*b).off);
-    let mut ev = NvnEventShadow {
-        pool,
-        off,
-        ..NvnEventShadow::default()
-    };
+    let mut ev = NvnEventShadow { pool, off, ..NvnEventShadow::default() };
     let p = ovk_find_pool(pool as usize as *const c_void);
-    if !p.is_null()
-        && !(*p).cpu.is_null()
-        && off >= 0
-        && (off as usize).saturating_add(4) <= (*p).size
-    {
+    if !p.is_null() && !(*p).cpu.is_null() && off >= 0 && (off as usize).saturating_add(4) <= (*p).size {
         ev.cpu = (*p).cpu.add(off as usize) as u64;
         ev.gpu = (*p).gpu_base.wrapping_add(off as u64);
         ev.next = core::ptr::read_volatile(ev.cpu as *const u32);
@@ -1352,419 +1235,119 @@ unsafe extern "C" fn ovk_nvnEventSignal(e: *mut NvnEventShadow, mode: i32, val: 
 
 pub fn register_device_procs(table: &mut alloc::collections::BTreeMap<&'static str, usize>) {
     let entries: &[(&'static str, usize)] = &[
-        (
-            "nvnDeviceGetProcAddress",
-            kanso_ouncevk_get_proc_address as *const () as usize,
-        ),
-        (
-            "nvnDeviceBuilderSetDefaults",
-            ovk_nvnDeviceBuilderSetDefaults as *const () as usize,
-        ),
-        (
-            "nvnDeviceBuilderSetFlags",
-            ovk_nvnDeviceBuilderSetFlags as *const () as usize,
-        ),
-        (
-            "nvnDeviceInitialize",
-            ovk_nvnDeviceInitialize as *const () as usize,
-        ),
-        (
-            "nvnDeviceFinalize",
-            ovk_nvnDeviceFinalize as *const () as usize,
-        ),
-        (
-            "nvnDeviceFinalizeCommandHandle",
-            ovk_nvnDeviceFinalizeCommandHandle as *const () as usize,
-        ),
-        (
-            "nvnDeviceGetInteger",
-            kanso_nvn_device_get_integer as *const () as usize,
-        ),
-        (
-            "nvnDeviceGetCurrentTimestampInNanoseconds",
-            ovk_nvnDeviceGetTimestamp as *const () as usize,
-        ),
-        (
-            "nvnDeviceGetTimestampInNanoseconds",
-            ovk_nvnDeviceGetTimestamp as *const () as usize,
-        ),
-        (
-            "nvnDeviceGetTextureHandle",
-            ovk_nvnDeviceGetTexHandle as *const () as usize,
-        ),
-        (
-            "nvnDeviceGetTexelFetchHandle",
-            ovk_nvnDeviceGetTexHandle as *const () as usize,
-        ),
-        (
-            "nvnDeviceGetImageHandle",
-            ovk_nvnDeviceGetTexHandle as *const () as usize,
-        ),
-        (
-            "nvnDeviceGetSeparateTextureHandle",
-            ovk_nvnDeviceGetSepTexHandle as *const () as usize,
-        ),
-        (
-            "nvnDeviceGetSeparateSamplerHandle",
-            ovk_nvnDeviceGetSepSampHandle as *const () as usize,
-        ),
-        (
-            "nvnDeviceSetWindowOriginMode",
-            ovk_nvnDeviceSetWindowOriginMode as *const () as usize,
-        ),
-        (
-            "nvnDeviceGetWindowOriginMode",
-            ovk_nvnDeviceGetWindowOriginMode as *const () as usize,
-        ),
-        (
-            "nvnDeviceSetDepthMode",
-            ovk_nvnDeviceSetDepthMode as *const () as usize,
-        ),
-        (
-            "nvnDeviceGetDepthMode",
-            ovk_nvnDeviceGetDepthMode as *const () as usize,
-        ),
-        (
-            "nvnDeviceRegisterFastClearColor",
-            ovk_nvnDeviceRegisterFastClearColor as *const () as usize,
-        ),
-        (
-            "nvnDeviceRegisterFastClearColori",
-            ovk_nvnDeviceRegisterFastClearColori as *const () as usize,
-        ),
-        (
-            "nvnDeviceRegisterFastClearColorui",
-            ovk_nvnDeviceRegisterFastClearColorui as *const () as usize,
-        ),
-        (
-            "nvnDeviceRegisterFastClearDepth",
-            ovk_nvnDeviceRegisterFastClearDepth as *const () as usize,
-        ),
-        (
-            "nvnDeviceInstallDebugCallback",
-            ovk_nvnDeviceNoop as *const () as usize,
-        ),
-        (
-            "nvnMemoryPoolBuilderSetDefaults",
-            ovk_nvnPoolBuilderSetDefaults as *const () as usize,
-        ),
-        (
-            "nvnMemoryPoolBuilderSetDevice",
-            ovk_nvnPoolBuilderSetDevice as *const () as usize,
-        ),
-        (
-            "nvnMemoryPoolBuilderSetStorage",
-            ovk_nvnPoolBuilderSetStorage as *const () as usize,
-        ),
-        (
-            "nvnMemoryPoolBuilderSetFlags",
-            ovk_nvnPoolBuilderSetFlags as *const () as usize,
-        ),
-        (
-            "nvnMemoryPoolBuilderGetDevice",
-            ovk_nvnPoolBuilderGetDevice as *const () as usize,
-        ),
-        (
-            "nvnMemoryPoolBuilderGetMemory",
-            ovk_nvnPoolBuilderGetMemory as *const () as usize,
-        ),
-        (
-            "nvnMemoryPoolBuilderGetSize",
-            ovk_nvnPoolBuilderGetSize as *const () as usize,
-        ),
-        (
-            "nvnMemoryPoolBuilderGetFlags",
-            ovk_nvnPoolBuilderGetFlags as *const () as usize,
-        ),
-        (
-            "nvnMemoryPoolInitialize",
-            ovk_nvnPoolInitialize as *const () as usize,
-        ),
-        (
-            "nvnMemoryPoolFinalize",
-            ovk_nvnPoolFinalize as *const () as usize,
-        ),
+        ("nvnDeviceGetProcAddress", kanso_ouncevk_get_proc_address as *const () as usize),
+        ("nvnDeviceBuilderSetDefaults", ovk_nvnDeviceBuilderSetDefaults as *const () as usize),
+        ("nvnDeviceBuilderSetFlags", ovk_nvnDeviceBuilderSetFlags as *const () as usize),
+        ("nvnDeviceInitialize", ovk_nvnDeviceInitialize as *const () as usize),
+        ("nvnDeviceFinalize", ovk_nvnDeviceFinalize as *const () as usize),
+        ("nvnDeviceFinalizeCommandHandle", ovk_nvnDeviceFinalizeCommandHandle as *const () as usize),
+        ("nvnDeviceGetInteger", kanso_nvn_device_get_integer as *const () as usize),
+        ("nvnDeviceGetCurrentTimestampInNanoseconds", ovk_nvnDeviceGetTimestamp as *const () as usize),
+        ("nvnDeviceGetTimestampInNanoseconds", ovk_nvnDeviceGetTimestamp as *const () as usize),
+        ("nvnDeviceGetTextureHandle", ovk_nvnDeviceGetTexHandle as *const () as usize),
+        ("nvnDeviceGetTexelFetchHandle", ovk_nvnDeviceGetTexHandle as *const () as usize),
+        ("nvnDeviceGetImageHandle", ovk_nvnDeviceGetTexHandle as *const () as usize),
+        ("nvnDeviceGetSeparateTextureHandle", ovk_nvnDeviceGetSepTexHandle as *const () as usize),
+        ("nvnDeviceGetSeparateSamplerHandle", ovk_nvnDeviceGetSepSampHandle as *const () as usize),
+        ("nvnDeviceSetWindowOriginMode", ovk_nvnDeviceSetWindowOriginMode as *const () as usize),
+        ("nvnDeviceGetWindowOriginMode", ovk_nvnDeviceGetWindowOriginMode as *const () as usize),
+        ("nvnDeviceSetDepthMode", ovk_nvnDeviceSetDepthMode as *const () as usize),
+        ("nvnDeviceGetDepthMode", ovk_nvnDeviceGetDepthMode as *const () as usize),
+        ("nvnDeviceRegisterFastClearColor", ovk_nvnDeviceRegisterFastClearColor as *const () as usize),
+        ("nvnDeviceRegisterFastClearColori", ovk_nvnDeviceRegisterFastClearColori as *const () as usize),
+        ("nvnDeviceRegisterFastClearColorui", ovk_nvnDeviceRegisterFastClearColorui as *const () as usize),
+        ("nvnDeviceRegisterFastClearDepth", ovk_nvnDeviceRegisterFastClearDepth as *const () as usize),
+        ("nvnDeviceInstallDebugCallback", ovk_nvnDeviceNoop as *const () as usize),
+        ("nvnMemoryPoolBuilderSetDefaults", ovk_nvnPoolBuilderSetDefaults as *const () as usize),
+        ("nvnMemoryPoolBuilderSetDevice", ovk_nvnPoolBuilderSetDevice as *const () as usize),
+        ("nvnMemoryPoolBuilderSetStorage", ovk_nvnPoolBuilderSetStorage as *const () as usize),
+        ("nvnMemoryPoolBuilderSetFlags", ovk_nvnPoolBuilderSetFlags as *const () as usize),
+        ("nvnMemoryPoolBuilderGetDevice", ovk_nvnPoolBuilderGetDevice as *const () as usize),
+        ("nvnMemoryPoolBuilderGetMemory", ovk_nvnPoolBuilderGetMemory as *const () as usize),
+        ("nvnMemoryPoolBuilderGetSize", ovk_nvnPoolBuilderGetSize as *const () as usize),
+        ("nvnMemoryPoolBuilderGetFlags", ovk_nvnPoolBuilderGetFlags as *const () as usize),
+        ("nvnMemoryPoolInitialize", ovk_nvnPoolInitialize as *const () as usize),
+        ("nvnMemoryPoolFinalize", ovk_nvnPoolFinalize as *const () as usize),
         ("nvnMemoryPoolMap", ovk_nvnPoolMap as *const () as usize),
-        (
-            "nvnMemoryPoolFlushMappedRange",
-            ovk_nvnPoolFlush as *const () as usize,
-        ),
-        (
-            "nvnMemoryPoolInvalidateMappedRange",
-            ovk_nvnPoolInvalidate as *const () as usize,
-        ),
-        (
-            "nvnMemoryPoolGetBufferAddress",
-            ovk_nvnPoolGetBufferAddr as *const () as usize,
-        ),
-        (
-            "nvnMemoryPoolMapVirtual",
-            ovk_nvnPoolMapVirtual as *const () as usize,
-        ),
-        (
-            "nvnMemoryPoolGetSize",
-            ovk_nvnPoolGetSize as *const () as usize,
-        ),
-        (
-            "nvnMemoryPoolGetFlags",
-            ovk_nvnPoolGetFlags as *const () as usize,
-        ),
-        (
-            "nvnBufferBuilderSetDefaults",
-            ovk_nvnBufBuilderSetDefaults as *const () as usize,
-        ),
-        (
-            "nvnBufferBuilderSetDevice",
-            ovk_nvnBufBuilderSetDevice as *const () as usize,
-        ),
-        (
-            "nvnBufferBuilderSetStorage",
-            ovk_nvnBufBuilderSetStorage as *const () as usize,
-        ),
-        (
-            "nvnBufferBuilderGetDevice",
-            ovk_nvnBufBuilderGetDevice as *const () as usize,
-        ),
-        (
-            "nvnBufferBuilderGetMemoryPool",
-            ovk_nvnBufBuilderGetPool as *const () as usize,
-        ),
-        (
-            "nvnBufferBuilderGetMemoryOffset",
-            ovk_nvnBufBuilderGetOff as *const () as usize,
-        ),
-        (
-            "nvnBufferBuilderGetSize",
-            ovk_nvnBufBuilderGetSize as *const () as usize,
-        ),
-        (
-            "nvnBufferInitialize",
-            ovk_nvnBufInitialize as *const () as usize,
-        ),
-        (
-            "nvnBufferFinalize",
-            ovk_nvnBufFinalize as *const () as usize,
-        ),
+        ("nvnMemoryPoolFlushMappedRange", ovk_nvnPoolFlush as *const () as usize),
+        ("nvnMemoryPoolInvalidateMappedRange", ovk_nvnPoolInvalidate as *const () as usize),
+        ("nvnMemoryPoolGetBufferAddress", ovk_nvnPoolGetBufferAddr as *const () as usize),
+        ("nvnMemoryPoolMapVirtual", ovk_nvnPoolMapVirtual as *const () as usize),
+        ("nvnMemoryPoolGetSize", ovk_nvnPoolGetSize as *const () as usize),
+        ("nvnMemoryPoolGetFlags", ovk_nvnPoolGetFlags as *const () as usize),
+        ("nvnBufferBuilderSetDefaults", ovk_nvnBufBuilderSetDefaults as *const () as usize),
+        ("nvnBufferBuilderSetDevice", ovk_nvnBufBuilderSetDevice as *const () as usize),
+        ("nvnBufferBuilderSetStorage", ovk_nvnBufBuilderSetStorage as *const () as usize),
+        ("nvnBufferBuilderGetDevice", ovk_nvnBufBuilderGetDevice as *const () as usize),
+        ("nvnBufferBuilderGetMemoryPool", ovk_nvnBufBuilderGetPool as *const () as usize),
+        ("nvnBufferBuilderGetMemoryOffset", ovk_nvnBufBuilderGetOff as *const () as usize),
+        ("nvnBufferBuilderGetSize", ovk_nvnBufBuilderGetSize as *const () as usize),
+        ("nvnBufferInitialize", ovk_nvnBufInitialize as *const () as usize),
+        ("nvnBufferFinalize", ovk_nvnBufFinalize as *const () as usize),
         ("nvnBufferMap", ovk_nvnBufMap as *const () as usize),
-        (
-            "nvnBufferGetAddress",
-            ovk_nvnBufGetAddr as *const () as usize,
-        ),
+        ("nvnBufferGetAddress", ovk_nvnBufGetAddr as *const () as usize),
         ("nvnBufferGetSize", ovk_nvnBufGetSize as *const () as usize),
-        (
-            "nvnBufferGetMemoryPool",
-            ovk_nvnBufGetPool as *const () as usize,
-        ),
-        (
-            "nvnBufferGetMemoryOffset",
-            ovk_nvnBufGetOff as *const () as usize,
-        ),
-        (
-            "nvnBufferFlushMappedRange",
-            ovk_nvnBufFlush as *const () as usize,
-        ),
-        (
-            "nvnBufferInvalidateMappedRange",
-            ovk_nvnBufFlush as *const () as usize,
-        ),
-        (
-            "nvnWindowBuilderSetDefaults",
-            ovk_nvnWinBuilderSetDefaults as *const () as usize,
-        ),
-        (
-            "nvnWindowBuilderSetDevice",
-            ovk_nvnWinBuilderSetDevice as *const () as usize,
-        ),
-        (
-            "nvnWindowBuilderSetNativeWindow",
-            ovk_nvnWinBuilderSetNativeWindow as *const () as usize,
-        ),
-        (
-            "nvnWindowBuilderSetTextures",
-            ovk_nvnWinBuilderSetTextures as *const () as usize,
-        ),
-        (
-            "nvnWindowBuilderSetPresentInterval",
-            ovk_nvnWinBuilderSetInterval as *const () as usize,
-        ),
-        (
-            "nvnWindowBuilderGetDevice",
-            ovk_nvnWinBuilderGetDevice as *const () as usize,
-        ),
-        (
-            "nvnWindowBuilderGetNativeWindow",
-            ovk_nvnWinBuilderGetNativeWindow as *const () as usize,
-        ),
-        (
-            "nvnWindowBuilderGetNumTextures",
-            ovk_nvnWinBuilderGetNumTextures as *const () as usize,
-        ),
-        (
-            "nvnWindowBuilderGetNumActiveTextures",
-            ovk_nvnWinBuilderGetNumTextures as *const () as usize,
-        ),
-        (
-            "nvnWindowBuilderGetPresentInterval",
-            ovk_nvnWinBuilderGetInterval as *const () as usize,
-        ),
-        (
-            "nvnWindowInitialize",
-            ovk_nvnWinInitialize as *const () as usize,
-        ),
-        (
-            "nvnWindowFinalize",
-            ovk_nvnWinFinalize as *const () as usize,
-        ),
-        (
-            "nvnWindowAcquireTexture",
-            ovk_nvnWinAcquireTexture as *const () as usize,
-        ),
-        (
-            "nvnWindowGetNativeWindow",
-            ovk_nvnWinGetNativeWindow as *const () as usize,
-        ),
-        (
-            "nvnWindowGetNumTextures",
-            ovk_nvnWinGetNumTextures as *const () as usize,
-        ),
-        (
-            "nvnWindowGetNumActiveTextures",
-            ovk_nvnWinGetNumTextures as *const () as usize,
-        ),
-        (
-            "nvnWindowSetPresentInterval",
-            ovk_nvnWinSetInterval as *const () as usize,
-        ),
-        (
-            "nvnWindowGetPresentInterval",
-            ovk_nvnWinGetInterval as *const () as usize,
-        ),
+        ("nvnBufferGetMemoryPool", ovk_nvnBufGetPool as *const () as usize),
+        ("nvnBufferGetMemoryOffset", ovk_nvnBufGetOff as *const () as usize),
+        ("nvnBufferFlushMappedRange", ovk_nvnBufFlush as *const () as usize),
+        ("nvnBufferInvalidateMappedRange", ovk_nvnBufFlush as *const () as usize),
+        ("nvnWindowBuilderSetDefaults", ovk_nvnWinBuilderSetDefaults as *const () as usize),
+        ("nvnWindowBuilderSetDevice", ovk_nvnWinBuilderSetDevice as *const () as usize),
+        ("nvnWindowBuilderSetNativeWindow", ovk_nvnWinBuilderSetNativeWindow as *const () as usize),
+        ("nvnWindowBuilderSetTextures", ovk_nvnWinBuilderSetTextures as *const () as usize),
+        ("nvnWindowBuilderSetPresentInterval", ovk_nvnWinBuilderSetInterval as *const () as usize),
+        ("nvnWindowBuilderGetDevice", ovk_nvnWinBuilderGetDevice as *const () as usize),
+        ("nvnWindowBuilderGetNativeWindow", ovk_nvnWinBuilderGetNativeWindow as *const () as usize),
+        ("nvnWindowBuilderGetNumTextures", ovk_nvnWinBuilderGetNumTextures as *const () as usize),
+        ("nvnWindowBuilderGetNumActiveTextures", ovk_nvnWinBuilderGetNumTextures as *const () as usize),
+        ("nvnWindowBuilderGetPresentInterval", ovk_nvnWinBuilderGetInterval as *const () as usize),
+        ("nvnWindowInitialize", ovk_nvnWinInitialize as *const () as usize),
+        ("nvnWindowFinalize", ovk_nvnWinFinalize as *const () as usize),
+        ("nvnWindowAcquireTexture", ovk_nvnWinAcquireTexture as *const () as usize),
+        ("nvnWindowGetNativeWindow", ovk_nvnWinGetNativeWindow as *const () as usize),
+        ("nvnWindowGetNumTextures", ovk_nvnWinGetNumTextures as *const () as usize),
+        ("nvnWindowGetNumActiveTextures", ovk_nvnWinGetNumTextures as *const () as usize),
+        ("nvnWindowSetPresentInterval", ovk_nvnWinSetInterval as *const () as usize),
+        ("nvnWindowGetPresentInterval", ovk_nvnWinGetInterval as *const () as usize),
         ("nvnWindowSetCrop", ovk_nvnWinSetCrop as *const () as usize),
         ("nvnWindowGetCrop", ovk_nvnWinGetCrop as *const () as usize),
-        (
-            "nvnQueueBuilderSetDefaults",
-            ovk_nvnQueueBuilderSetDefaults as *const () as usize,
-        ),
-        (
-            "nvnQueueBuilderSetDevice",
-            ovk_nvnQueueBuilderSetDevice as *const () as usize,
-        ),
-        (
-            "nvnQueueBuilderSetQueueMemory",
-            ovk_nvnQueueBuilderSetQueueMemory as *const () as usize,
-        ),
-        (
-            "nvnQueueBuilderSetCommandMemorySize",
-            ovk_nvnQueueBuilderSetCmdMem as *const () as usize,
-        ),
-        (
-            "nvnQueueBuilderSetControlMemorySize",
-            ovk_nvnQueueBuilderSetCtrlMem as *const () as usize,
-        ),
-        (
-            "nvnQueueBuilderSetComputeMemorySize",
-            ovk_nvnQueueBuilderSetCompMem as *const () as usize,
-        ),
-        (
-            "nvnQueueBuilderGetDevice",
-            ovk_nvnQueueBuilderGetDevice as *const () as usize,
-        ),
-        (
-            "nvnQueueBuilderGetMemory",
-            ovk_nvnQueueBuilderGetMemory as *const () as usize,
-        ),
-        (
-            "nvnQueueBuilderGetQueueMemorySize",
-            ovk_nvnQueueBuilderGetQueueMemorySize as *const () as usize,
-        ),
-        (
-            "nvnQueueBuilderGetMemorySize",
-            ovk_nvnQueueBuilderGetQueueMemorySize as *const () as usize,
-        ),
-        (
-            "nvnQueueBuilderGetCommandMemorySize",
-            ovk_nvnQueueBuilderGetCommandMemorySize as *const () as usize,
-        ),
-        (
-            "nvnQueueBuilderGetControlMemorySize",
-            ovk_nvnQueueBuilderGetControlMemorySize as *const () as usize,
-        ),
-        (
-            "nvnQueueBuilderGetComputeMemorySize",
-            ovk_nvnQueueBuilderGetComputeMemorySize as *const () as usize,
-        ),
+        ("nvnQueueBuilderSetDefaults", ovk_nvnQueueBuilderSetDefaults as *const () as usize),
+        ("nvnQueueBuilderSetDevice", ovk_nvnQueueBuilderSetDevice as *const () as usize),
+        ("nvnQueueBuilderSetQueueMemory", ovk_nvnQueueBuilderSetQueueMemory as *const () as usize),
+        ("nvnQueueBuilderSetCommandMemorySize", ovk_nvnQueueBuilderSetCmdMem as *const () as usize),
+        ("nvnQueueBuilderSetControlMemorySize", ovk_nvnQueueBuilderSetCtrlMem as *const () as usize),
+        ("nvnQueueBuilderSetComputeMemorySize", ovk_nvnQueueBuilderSetCompMem as *const () as usize),
+        ("nvnQueueBuilderGetDevice", ovk_nvnQueueBuilderGetDevice as *const () as usize),
+        ("nvnQueueBuilderGetMemory", ovk_nvnQueueBuilderGetMemory as *const () as usize),
+        ("nvnQueueBuilderGetQueueMemorySize", ovk_nvnQueueBuilderGetQueueMemorySize as *const () as usize),
+        ("nvnQueueBuilderGetMemorySize", ovk_nvnQueueBuilderGetQueueMemorySize as *const () as usize),
+        ("nvnQueueBuilderGetCommandMemorySize", ovk_nvnQueueBuilderGetCommandMemorySize as *const () as usize),
+        ("nvnQueueBuilderGetControlMemorySize", ovk_nvnQueueBuilderGetControlMemorySize as *const () as usize),
+        ("nvnQueueBuilderGetComputeMemorySize", ovk_nvnQueueBuilderGetComputeMemorySize as *const () as usize),
         ("nvnQueueInitialize", ovk_nvnQueueInit as *const () as usize),
-        (
-            "nvnQueueBuilderSetFlags",
-            ovk_nvnQueueBuilderNoopI as *const () as usize,
-        ),
-        (
-            "nvnQueueBuilderSetCommandFlushThreshold",
-            ovk_nvnQueueBuilderNoopZ as *const () as usize,
-        ),
-        (
-            "nvnQueueAcquireTexture",
-            ovk_nvnQueueAcquireTexture as *const () as usize,
-        ),
-        (
-            "nvnQueueGetTotalCommandMemoryUsed",
-            ovk_nvnQueueGetMemUsed as *const () as usize,
-        ),
-        (
-            "nvnQueueGetTotalControlMemoryUsed",
-            ovk_nvnQueueGetMemUsed as *const () as usize,
-        ),
-        (
-            "nvnQueueGetTotalComputeMemoryUsed",
-            ovk_nvnQueueGetMemUsed as *const () as usize,
-        ),
-        (
-            "nvnQueueResetMemoryUsageCounts",
-            ovk_nvnQueueNoop as *const () as usize,
-        ),
+        ("nvnQueueBuilderSetFlags", ovk_nvnQueueBuilderNoopI as *const () as usize),
+        ("nvnQueueBuilderSetCommandFlushThreshold", ovk_nvnQueueBuilderNoopZ as *const () as usize),
+        ("nvnQueueAcquireTexture", ovk_nvnQueueAcquireTexture as *const () as usize),
+        ("nvnQueueGetTotalCommandMemoryUsed", ovk_nvnQueueGetMemUsed as *const () as usize),
+        ("nvnQueueGetTotalControlMemoryUsed", ovk_nvnQueueGetMemUsed as *const () as usize),
+        ("nvnQueueGetTotalComputeMemoryUsed", ovk_nvnQueueGetMemUsed as *const () as usize),
+        ("nvnQueueResetMemoryUsageCounts", ovk_nvnQueueNoop as *const () as usize),
         ("nvnQueueFinalize", ovk_nvnQueueNoop as *const () as usize),
-        (
-            "nvnQueueSubmitCommands",
-            ovk_nvnQueueSubmitCommands as *const () as usize,
-        ),
+        ("nvnQueueSubmitCommands", ovk_nvnQueueSubmitCommands as *const () as usize),
         ("nvnQueueFlush", ovk_nvnQueueFlush as *const () as usize),
         ("nvnQueueFinish", ovk_nvnQueueFinish as *const () as usize),
-        (
-            "nvnQueuePresentTexture",
-            ovk_nvnQueuePresentTexture as *const () as usize,
-        ),
-        (
-            "nvnQueueFenceSync",
-            ovk_nvnQueueFenceSync as *const () as usize,
-        ),
-        (
-            "nvnQueueWaitSync",
-            ovk_nvnQueueWaitSync as *const () as usize,
-        ),
-        (
-            "nvnQueueGetError",
-            ovk_nvnQueueGetError as *const () as usize,
-        ),
+        ("nvnQueuePresentTexture", ovk_nvnQueuePresentTexture as *const () as usize),
+        ("nvnQueueFenceSync", ovk_nvnQueueFenceSync as *const () as usize),
+        ("nvnQueueWaitSync", ovk_nvnQueueWaitSync as *const () as usize),
+        ("nvnQueueGetError", ovk_nvnQueueGetError as *const () as usize),
         ("nvnSyncInitialize", ovk_nvnSyncInit as *const () as usize),
         ("nvnSyncFinalize", ovk_nvnSyncFinalize as *const () as usize),
         ("nvnSyncWait", ovk_nvnSyncWait as *const () as usize),
-        (
-            "nvnEventBuilderSetDefaults",
-            ovk_nvnEventBuilderSetDefaults as *const () as usize,
-        ),
-        (
-            "nvnEventBuilderSetStorage",
-            ovk_nvnEventBuilderSetStorage as *const () as usize,
-        ),
+        ("nvnEventBuilderSetDefaults", ovk_nvnEventBuilderSetDefaults as *const () as usize),
+        ("nvnEventBuilderSetStorage", ovk_nvnEventBuilderSetStorage as *const () as usize),
         ("nvnEventInitialize", ovk_nvnEventInit as *const () as usize),
-        (
-            "nvnEventFinalize",
-            ovk_nvnEventFinalize as *const () as usize,
-        ),
-        (
-            "nvnEventGetValue",
-            ovk_nvnEventGetValue as *const () as usize,
-        ),
+        ("nvnEventFinalize", ovk_nvnEventFinalize as *const () as usize),
+        ("nvnEventGetValue", ovk_nvnEventGetValue as *const () as usize),
         ("nvnEventSignal", ovk_nvnEventSignal as *const () as usize),
     ];
     for &(name, addr) in entries {
@@ -1774,15 +1357,8 @@ pub fn register_device_procs(table: &mut alloc::collections::BTreeMap<&'static s
         ovk_find_tex_pool as *const () as usize,
         ovk_find_samp_pool as *const () as usize,
         register_table as *const () as usize,
-        OvkCmd::DispatchCompute {
-            gx: 0,
-            gy: 0,
-            gz: 0,
-        },
-        OvkProcEntry {
-            name: core::ptr::null(),
-            fn_ptr: null_mut(),
-        },
+        OvkCmd::DispatchCompute { gx: 0, gy: 0, gz: 0 },
+        OvkProcEntry { name: core::ptr::null(), fn_ptr: null_mut() },
     );
 }
 
@@ -1796,18 +1372,9 @@ mod tests {
         let irgba = [0i32; 4];
         let urgba = [0u32; 4];
         unsafe {
-            assert_eq!(
-                ovk_nvnDeviceRegisterFastClearColor(null_mut(), rgba.as_ptr(), 0x25),
-                1
-            );
-            assert_eq!(
-                ovk_nvnDeviceRegisterFastClearColori(null_mut(), irgba.as_ptr(), 0x25),
-                1
-            );
-            assert_eq!(
-                ovk_nvnDeviceRegisterFastClearColorui(null_mut(), urgba.as_ptr(), 0x25),
-                1
-            );
+            assert_eq!(ovk_nvnDeviceRegisterFastClearColor(null_mut(), rgba.as_ptr(), 0x25), 1);
+            assert_eq!(ovk_nvnDeviceRegisterFastClearColori(null_mut(), irgba.as_ptr(), 0x25), 1);
+            assert_eq!(ovk_nvnDeviceRegisterFastClearColorui(null_mut(), urgba.as_ptr(), 0x25), 1);
             assert_eq!(ovk_nvnDeviceRegisterFastClearDepth(null_mut(), 1.0), 1);
         }
     }
@@ -1823,10 +1390,7 @@ mod tests {
             ovk_nvnPoolBuilderSetDefaults(&mut pb);
             ovk_nvnPoolBuilderSetDevice(&mut pb, 0x1122);
             ovk_nvnPoolBuilderSetStorage(&mut pb, pool_mem.as_mut_ptr(), pool_mem.len());
-            assert_eq!(
-                ovk_nvnPoolInitialize(pool_obj.as_mut_ptr() as *mut c_void, &pb),
-                1
-            );
+            assert_eq!(ovk_nvnPoolInitialize(pool_obj.as_mut_ptr() as *mut c_void, &pb), 1);
             let pool_gpu = ovk_nvnPoolGetBufferAddr(pool_obj.as_ptr() as *const c_void);
             assert_ne!(pool_gpu, 0);
 
@@ -1862,17 +1426,11 @@ mod tests {
         unsafe {
             ovk_nvnPoolBuilderSetDefaults(&mut pb);
             ovk_nvnPoolBuilderSetStorage(&mut pb, mem1.as_mut_ptr(), mem1.len());
-            assert_eq!(
-                ovk_nvnPoolInitialize(p1_obj.as_mut_ptr() as *mut c_void, &pb),
-                1
-            );
+            assert_eq!(ovk_nvnPoolInitialize(p1_obj.as_mut_ptr() as *mut c_void, &pb), 1);
             let a1 = ovk_nvnPoolGetBufferAddr(p1_obj.as_ptr() as *const c_void);
 
             ovk_nvnPoolBuilderSetStorage(&mut pb, mem2.as_mut_ptr(), mem2.len());
-            assert_eq!(
-                ovk_nvnPoolInitialize(p2_obj.as_mut_ptr() as *mut c_void, &pb),
-                1
-            );
+            assert_eq!(ovk_nvnPoolInitialize(p2_obj.as_mut_ptr() as *mut c_void, &pb), 1);
             let a2 = ovk_nvnPoolGetBufferAddr(p2_obj.as_ptr() as *const c_void);
             assert!(a2 >= a1 + 0x1000);
 
@@ -1880,10 +1438,7 @@ mod tests {
             ovk_nvnPoolFinalize(p2_obj.as_mut_ptr() as *mut c_void);
 
             assert_eq!(ovk_nvnDeviceGetSepSampHandle(null_mut(), 3), 3u64 << 20);
-            assert_eq!(
-                ovk_nvnDeviceGetSepSampHandle(null_mut(), 0xFFF),
-                0xFFFu64 << 20
-            );
+            assert_eq!(ovk_nvnDeviceGetSepSampHandle(null_mut(), 0xFFF), 0xFFFu64 << 20);
         }
     }
 
@@ -1906,22 +1461,12 @@ mod tests {
 
     #[test]
     fn sync_wait_abi_and_queue_flush_finish_registration() {
-        let mut sync = NvnSyncInline {
-            magic: 0,
-            _pad: 0,
-            seq: 0,
-        };
+        let mut sync = NvnSyncInline { magic: 0, _pad: 0, seq: 0 };
         unsafe {
-            assert_eq!(
-                ovk_nvnSyncWait(null_mut(), 0),
-                NVN_SYNC_WAIT_ALREADY_SIGNALED
-            );
+            assert_eq!(ovk_nvnSyncWait(null_mut(), 0), NVN_SYNC_WAIT_ALREADY_SIGNALED);
             assert_eq!(ovk_nvnSyncInit(&mut sync, null_mut()), 1);
             assert_eq!(ovk_nvnSyncWait(&sync, 0), NVN_SYNC_WAIT_ALREADY_SIGNALED);
-            assert_eq!(
-                ovk_nvnSyncWait(&sync, 1_000_000),
-                NVN_SYNC_WAIT_CONDITION_SATISFIED
-            );
+            assert_eq!(ovk_nvnSyncWait(&sync, 1_000_000), NVN_SYNC_WAIT_CONDITION_SATISFIED);
         }
 
         let mut table = alloc::collections::BTreeMap::new();
@@ -1942,18 +1487,12 @@ mod tests {
         unsafe {
             ovk_nvnPoolBuilderSetDefaults(&mut pb);
             ovk_nvnPoolBuilderSetStorage(&mut pb, phys_mem.as_mut_ptr(), phys_mem.len());
-            assert_eq!(
-                ovk_nvnPoolInitialize(phys_obj.as_mut_ptr() as *mut c_void, &pb),
-                1
-            );
+            assert_eq!(ovk_nvnPoolInitialize(phys_obj.as_mut_ptr() as *mut c_void, &pb), 1);
 
             ovk_nvnPoolBuilderSetDefaults(&mut pb);
             ovk_nvnPoolBuilderSetFlags(&mut pb, NVN_MEMORY_POOL_FLAGS_VIRTUAL);
             ovk_nvnPoolBuilderSetStorage(&mut pb, null_mut(), 0x1_0000);
-            assert_eq!(
-                ovk_nvnPoolInitialize(virt_obj.as_mut_ptr() as *mut c_void, &pb),
-                1
-            );
+            assert_eq!(ovk_nvnPoolInitialize(virt_obj.as_mut_ptr() as *mut c_void, &pb), 1);
 
             let vp = ovk_find_pool(virt_obj.as_ptr() as *const c_void);
             assert!(!vp.is_null());
@@ -1985,19 +1524,12 @@ mod tests {
                 storage_class: 0,
                 _pad: 0,
             };
-            assert_eq!(
-                ovk_nvnPoolMapVirtual(virt_obj.as_mut_ptr() as *mut c_void, 1, &req),
-                1
-            );
+            assert_eq!(ovk_nvnPoolMapVirtual(virt_obj.as_mut_ptr() as *mut c_void, 1, &req), 1);
 
             // Simulate host initial upload (zeros) clearing content_dirty.
             {
                 let mut tbl = NVN_TABLES.lock();
-                tbl.textures
-                    .iter_mut()
-                    .find(|t| t.key_obj == tex_key)
-                    .unwrap()
-                    .content_dirty = false;
+                tbl.textures.iter_mut().find(|t| t.key_obj == tex_key).unwrap().content_dirty = false;
             }
 
             // CPU fills newly mapped sparse page without calling FlushMappedRange.
@@ -2005,23 +1537,13 @@ mod tests {
             assert!(vwatch_step_now() >= 1);
             {
                 let tbl = NVN_TABLES.lock();
-                assert!(
-                    tbl.textures
-                        .iter()
-                        .find(|t| t.key_obj == tex_key)
-                        .unwrap()
-                        .content_dirty
-                );
+                assert!(tbl.textures.iter().find(|t| t.key_obj == tex_key).unwrap().content_dirty);
             }
 
             // Second step with unchanged memory does not re-dirty.
             {
                 let mut tbl = NVN_TABLES.lock();
-                tbl.textures
-                    .iter_mut()
-                    .find(|t| t.key_obj == tex_key)
-                    .unwrap()
-                    .content_dirty = false;
+                tbl.textures.iter_mut().find(|t| t.key_obj == tex_key).unwrap().content_dirty = false;
             }
             let _ = vwatch_step_now();
             {
@@ -2038,9 +1560,7 @@ mod tests {
 
     #[test]
     fn window_finalize_clears_swapchain_target_zeros_win_obj_and_resets_window() {
-        let _vk_guard = crate::ovk_nvn::TEST_OVK_VK_MUTEX
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+        let _vk_guard = crate::ovk_nvn::TEST_OVK_VK_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
         let mut win_obj = [0xAAu8; 64];
         let win = win_obj.as_mut_ptr() as *mut c_void;
         let tex0_key = 0x5555_0001u64;
@@ -2084,10 +1604,7 @@ mod tests {
             assert!(ovk_find_window(win).is_null());
             assert_eq!(ovk_nvnWinGetNumTextures(win), 0);
 
-            NVN_TABLES
-                .lock()
-                .textures
-                .retain(|t| t.key_obj != tex0_key && t.key_obj != tex1_key);
+            NVN_TABLES.lock().textures.retain(|t| t.key_obj != tex0_key && t.key_obj != tex1_key);
         }
     }
 }

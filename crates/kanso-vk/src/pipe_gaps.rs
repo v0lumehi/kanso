@@ -110,11 +110,7 @@ impl Default for GapTable {
 impl GapTable {
     /// Empty table, usable as a `static`.
     pub const fn new() -> Self {
-        Self {
-            slots: [EMPTY_SLOT; GAP_SLOTS],
-            overflow: AtomicU32::new(0),
-            generation: AtomicU32::new(0),
-        }
+        Self { slots: [EMPTY_SLOT; GAP_SLOTS], overflow: AtomicU32::new(0), generation: AtomicU32::new(0) }
     }
 
     /// Records one event for `key`. Does not allocate and does not block.
@@ -162,12 +158,7 @@ impl GapTable {
                 SLOT_EMPTY => {
                     if slot
                         .state
-                        .compare_exchange(
-                            SLOT_EMPTY,
-                            SLOT_CLAIMING,
-                            Ordering::Acquire,
-                            Ordering::Relaxed,
-                        )
+                        .compare_exchange(SLOT_EMPTY, SLOT_CLAIMING, Ordering::Acquire, Ordering::Relaxed)
                         .is_ok()
                     {
                         slot.key.store(k, Ordering::Relaxed);
@@ -307,12 +298,8 @@ pub struct PipeTotalsSnapshot {
 }
 
 fn stage_letters(mask: u32, out: &mut String) {
-    const NAMES: [(u8, char); 4] = [
-        (STAGE_VERTEX, 'v'),
-        (STAGE_FRAGMENT, 'f'),
-        (STAGE_GEOMETRY, 'g'),
-        (STAGE_COMPUTE, 'c'),
-    ];
+    const NAMES: [(u8, char); 4] =
+        [(STAGE_VERTEX, 'v'), (STAGE_FRAGMENT, 'f'), (STAGE_GEOMETRY, 'g'), (STAGE_COMPUTE, 'c')];
     let mut any = false;
     for (s, c) in NAMES {
         if mask & (1u32 << s) != 0 {
@@ -359,11 +346,7 @@ pub fn format_gaps(entries: &[GapEntry], t: &PipeTotalsSnapshot, overflow: u32) 
         }
         s.push_str(" stages=");
         stage_letters(e.stage_mask, &mut s);
-        let _ = writeln!(
-            s,
-            " lookups={} drops={} degraded={}",
-            e.lookups, e.drops, e.degraded
-        );
+        let _ = writeln!(s, " lookups={} drops={} degraded={}", e.lookups, e.drops, e.degraded);
     }
     s
 }
@@ -481,24 +464,12 @@ pub struct SaveGate {
 impl SaveGate {
     /// Gate for a tick frequency in Hz: quiet 2 s, max wait 10 s, burst 64 new, min gap 2 s.
     pub const fn for_freq(freq: u64) -> Self {
-        Self {
-            quiet: freq * 2,
-            max_wait: freq * 10,
-            burst: 64,
-            min_gap: freq * 2,
-        }
+        Self { quiet: freq * 2, max_wait: freq * 10, burst: 64, min_gap: freq * 2 }
     }
 
     /// True when the blob should be written now. `last_save == 0` means never saved (then the time
     /// since tick 0 counts as the time since the last save).
-    pub fn should_save(
-        &self,
-        created: u32,
-        saved: u32,
-        now: u64,
-        last_create: u64,
-        last_save: u64,
-    ) -> bool {
+    pub fn should_save(&self, created: u32, saved: u32, now: u64, last_create: u64, last_save: u64) -> bool {
         let new = created.wrapping_sub(saved);
         if new == 0 || new > (u32::MAX / 2) {
             return false;
@@ -507,9 +478,7 @@ impl SaveGate {
         if last_save != 0 && since_save < self.min_gap {
             return false;
         }
-        now.saturating_sub(last_create) >= self.quiet
-            || since_save >= self.max_wait
-            || new >= self.burst
+        now.saturating_sub(last_create) >= self.quiet || since_save >= self.max_wait || new >= self.burst
     }
 
     /// After `fails` failed saves in a row (SD card full or gone): true when the next try is due.

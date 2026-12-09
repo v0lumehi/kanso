@@ -1,13 +1,12 @@
 #![allow(dead_code)]
 
 use std::collections::{BTreeMap, VecDeque};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 
 use kanso_mtp::{
-    CommandRequest, ContainerHeader, ContainerType, DataContainer, DirEntry, FsError, MtpConfig,
-    MtpFs, MtpResponder, MtpStatus, MtpTransport, OpenFlags, ResponseContainer, StatInfo,
-    StatVfsInfo, StepOutcome, TransportError,
+    CommandRequest, ContainerHeader, ContainerType, DataContainer, DirEntry, FsError, MtpConfig, MtpFs, MtpResponder,
+    MtpStatus, MtpTransport, OpenFlags, ResponseContainer, StatInfo, StatVfsInfo, StepOutcome, TransportError,
 };
 
 #[derive(Clone, Debug)]
@@ -70,7 +69,11 @@ impl Default for MockFs {
 impl MockFs {
     fn norm(path: &str) -> String {
         let p = path.trim_end_matches('/');
-        if p.is_empty() { String::from("/") } else { String::from(p) }
+        if p.is_empty() {
+            String::from("/")
+        } else {
+            String::from(p)
+        }
     }
 
     pub fn add_dir(&mut self, path: &str) {
@@ -78,17 +81,11 @@ impl MockFs {
     }
 
     pub fn add_file(&mut self, path: &str, data: &[u8]) {
-        self.nodes.insert(
-            Self::norm(path),
-            MockNode::File { data: data.to_vec(), mtime: 1_700_000_200 },
-        );
+        self.nodes.insert(Self::norm(path), MockNode::File { data: data.to_vec(), mtime: 1_700_000_200 });
     }
 
     pub fn add_symlink(&mut self, path: &str, target: &str) {
-        self.nodes.insert(
-            Self::norm(path),
-            MockNode::Symlink { target: String::from(target) },
-        );
+        self.nodes.insert(Self::norm(path), MockNode::Symlink { target: String::from(target) });
     }
 
     pub fn get_file(&self, path: &str) -> Option<&[u8]> {
@@ -114,33 +111,20 @@ impl MtpFs for MockFs {
         if self.statvfs_fail {
             return Err(FsError::Io(5));
         }
-        Ok(StatVfsInfo {
-            total_bytes: self.total_bytes,
-            free_bytes: self.free_bytes,
-        })
+        Ok(StatVfsInfo { total_bytes: self.total_bytes, free_bytes: self.free_bytes })
     }
 
     fn lstat(&self, path: &str) -> Result<StatInfo, FsError> {
         let key = Self::norm(path);
         match self.nodes.get(&key) {
-            Some(MockNode::Dir { mtime }) => Ok(StatInfo {
-                is_dir: true,
-                is_file: false,
-                size: 0,
-                mtime_secs: *mtime,
-            }),
+            Some(MockNode::Dir { mtime }) => Ok(StatInfo { is_dir: true, is_file: false, size: 0, mtime_secs: *mtime }),
             Some(MockNode::File { data, mtime }) => Ok(StatInfo {
                 is_dir: false,
                 is_file: true,
                 size: self.stat_override_size.get(&key).copied().unwrap_or(data.len() as u64),
                 mtime_secs: *mtime,
             }),
-            Some(MockNode::Symlink { .. }) => Ok(StatInfo {
-                is_dir: false,
-                is_file: false,
-                size: 0,
-                mtime_secs: 0,
-            }),
+            Some(MockNode::Symlink { .. }) => Ok(StatInfo { is_dir: false, is_file: false, size: 0, mtime_secs: 0 }),
             None => Err(FsError::NotFound),
         }
     }
@@ -167,11 +151,7 @@ impl MtpFs for MockFs {
                             MockNode::Symlink { .. } => (false, false),
                         }
                     };
-                    out.push(DirEntry {
-                        name: String::from(rest),
-                        is_dir,
-                        is_file,
-                    });
+                    out.push(DirEntry { name: String::from(rest), is_dir, is_file });
                 }
             }
         }
@@ -265,18 +245,23 @@ impl MtpFs for MockFs {
     }
 
     fn fsync(&mut self, _file: &mut Self::File) -> Result<(), FsError> {
-        if self.fsync_fail { Err(FsError::Io(5)) } else { Ok(()) }
+        if self.fsync_fail {
+            Err(FsError::Io(5))
+        } else {
+            Ok(())
+        }
     }
 
     fn close(&mut self, file: Self::File) -> Result<(), FsError> {
         self.open_count = self.open_count.saturating_sub(1);
         if file.writable {
-            self.nodes.insert(
-                file.path,
-                MockNode::File { data: file.data, mtime: 1_700_000_300 },
-            );
+            self.nodes.insert(file.path, MockNode::File { data: file.data, mtime: 1_700_000_300 });
         }
-        if self.close_fail { Err(FsError::Io(5)) } else { Ok(()) }
+        if self.close_fail {
+            Err(FsError::Io(5))
+        } else {
+            Ok(())
+        }
     }
 
     fn mkdir(&mut self, path: &str) -> Result<(), FsError> {
@@ -327,12 +312,7 @@ impl MtpFs for MockFs {
             return Err(FsError::AlreadyExists);
         }
         let prefix = format!("{fkey}/");
-        let keys: Vec<String> = self
-            .nodes
-            .keys()
-            .filter(|k| *k == &fkey || k.starts_with(&prefix))
-            .cloned()
-            .collect();
+        let keys: Vec<String> = self.nodes.keys().filter(|k| *k == &fkey || k.starts_with(&prefix)).cloned().collect();
         for k in keys {
             let suffix = &k[fkey.len()..];
             let new_k = format!("{tkey}{suffix}");
@@ -421,7 +401,11 @@ impl MtpTransport for MockTransport {
         if let Some(e) = self.wait_err {
             return Err(e);
         }
-        if self.configured { Ok(()) } else { Err(TransportError::Timeout) }
+        if self.configured {
+            Ok(())
+        } else {
+            Err(TransportError::Timeout)
+        }
     }
 
     fn is_configured(&self) -> bool {
@@ -446,7 +430,9 @@ impl MtpTransport for MockTransport {
         match self.rx_queue.pop_front() {
             Some(Ok(bytes)) => {
                 let n = bytes.len().min(cap);
-                unsafe { core::ptr::copy_nonoverlapping(bytes.as_ptr(), ptr, n); }
+                unsafe {
+                    core::ptr::copy_nonoverlapping(bytes.as_ptr(), ptr, n);
+                }
                 Ok(n)
             }
             Some(Err(e)) => Err(e),
@@ -485,17 +471,10 @@ impl MtpTransport for MockTransport {
 }
 
 pub fn test_config() -> MtpConfig {
-    MtpConfig {
-        buf_size: 8192,
-        ..MtpConfig::default()
-    }
+    MtpConfig { buf_size: 8192, ..MtpConfig::default() }
 }
 
-pub fn open_test_session<'a>(
-    status: &'a MtpStatus,
-    fs: &mut MockFs,
-    tp: &mut MockTransport,
-) -> MtpResponder<'a> {
+pub fn open_test_session<'a>(status: &'a MtpStatus, fs: &mut MockFs, tp: &mut MockTransport) -> MtpResponder<'a> {
     let mut r = MtpResponder::try_new(test_config(), status).expect("responder");
     tp.push_cmd(kanso_mtp::Opcode::OpenSession as u16, 1, &[1]);
     assert_eq!(r.step(fs, tp), StepOutcome::Continue);

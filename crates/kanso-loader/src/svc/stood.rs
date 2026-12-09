@@ -3,8 +3,8 @@
 use core::ffi::c_char;
 
 use kanso_svc::{
-    family_candidates_into, find_magic, first_answer_handle, is_core_service, PreselResult,
-    PreselectedState, StoodOutcome, StoodTable, SM_FAMILY_SUFFIXES, TLS_MSG_SIZE,
+    family_candidates_into, find_magic, first_answer_handle, is_core_service, PreselResult, PreselectedState,
+    StoodOutcome, StoodTable, SM_FAMILY_SUFFIXES, TLS_MSG_SIZE,
 };
 
 use crate::ffi_switch::{r_succeeded, svcSendSyncRequest, svcSleepThread};
@@ -13,8 +13,7 @@ use crate::shims::core::kanso_shims_log;
 
 use super::ipc::session_set;
 
-static PRESEL: SpinLock<PreselectedState> =
-    SpinLock::new_ranked(PreselectedState::new(1, 0, true), "SVC_PRESEL", 38);
+static PRESEL: SpinLock<PreselectedState> = SpinLock::new_ranked(PreselectedState::new(1, 0, true), "SVC_PRESEL", 38);
 static STOOD: SpinLock<StoodTable> = SpinLock::new_ranked(StoodTable::new(), "SVC_STOOD", 38);
 static REFUSED_CORE: SpinLock<[u8; 12]> = SpinLock::new_ranked([0u8; 12], "SVC_REFUSED_CORE", 38);
 
@@ -98,12 +97,7 @@ pub(crate) unsafe fn stood_answer(r: *mut u64, m: &mut [u8; TLS_MSG_SIZE], who: 
     *r = u64::from(outcome.rc);
 }
 
-unsafe fn family_given(
-    m: &mut [u8; TLS_MSG_SIZE],
-    asked: &[u8; TLS_MSG_SIZE],
-    sm: u32,
-    name: &str,
-) -> bool {
+unsafe fn family_given(m: &mut [u8; TLS_MSG_SIZE], asked: &[u8; TLS_MSG_SIZE], sm: u32, name: &str) -> bool {
     let sfci_off = find_magic(asked, *b"SFCI");
     let at = sfci_off.map_or(8usize, |q| q + 16);
     if at + 8 > TLS_MSG_SIZE {
@@ -196,11 +190,8 @@ mod tests {
     #[test]
     fn a_sibling_service_handle_given_to_the_game_stays_open() {
         let src = include_str!("stood.rs");
-        let body = src
-            .split("unsafe fn family_given(")
-            .nth(1)
-            .and_then(|rest| rest.split("\n}\n").next())
-            .unwrap_or("");
+        let body =
+            src.split("unsafe fn family_given(").nth(1).and_then(|rest| rest.split("\n}\n").next()).unwrap_or("");
         assert!(body.contains("first_answer_handle(m)"), "family_given not found");
         assert!(
             !body.contains(concat!("svcClose", "Handle(got)")),

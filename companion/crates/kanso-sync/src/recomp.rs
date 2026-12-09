@@ -7,7 +7,7 @@ use std::process::{Command, Stdio};
 use serde_json::Value;
 
 use crate::classifier::classify_path;
-use crate::installer::{transfer_items, ProgressEvent};
+use crate::installer::{ProgressEvent, transfer_items};
 use crate::storage::StorageBackend;
 
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
@@ -193,22 +193,10 @@ pub fn detect_prod_keys() -> Option<PathBuf> {
 }
 
 fn sanitize_stem(name: &str) -> String {
-    let out: String = name
-        .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
-                c
-            } else {
-                '_'
-            }
-        })
-        .collect();
+    let out: String =
+        name.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' }).collect();
     let trimmed = out.trim_matches('_');
-    if trimmed.is_empty() {
-        String::from("game")
-    } else {
-        trimmed.to_string()
-    }
+    if trimmed.is_empty() { String::from("game") } else { trimmed.to_string() }
 }
 
 pub fn default_output_dir(input_path: &Path) -> PathBuf {
@@ -225,27 +213,17 @@ pub fn default_output_dir(input_path: &Path) -> PathBuf {
 }
 
 fn is_nup_input(path: &Path) -> bool {
-    path.extension()
-        .and_then(|e| e.to_str())
-        .is_some_and(|e| e.eq_ignore_ascii_case("nup"))
+    path.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("nup"))
 }
 
 fn is_package_file(path: &Path) -> bool {
-    let is_apple_double = path
-        .file_name()
-        .and_then(|n| n.to_str())
-        .is_some_and(|n| n.starts_with("._"));
+    let is_apple_double = path.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with("._"));
     if is_apple_double {
         return false;
     }
     path.extension()
         .and_then(|e| e.to_str())
-        .is_some_and(|e| {
-            matches!(
-                e.to_ascii_lowercase().as_str(),
-                "nsp" | "nsz" | "xci" | "xcz" | "nup"
-            )
-        })
+        .is_some_and(|e| matches!(e.to_ascii_lowercase().as_str(), "nsp" | "nsz" | "xci" | "xcz" | "nup"))
 }
 
 pub fn collect_game_packages(path: &Path) -> Vec<PathBuf> {
@@ -315,30 +293,13 @@ pub fn parse_pack_meta_json(
     out_dir: &Path,
     log_tail: Vec<String>,
 ) -> Result<Switch2BuildReport, String> {
-    let raw = fs::read_to_string(meta_path)
-        .map_err(|e| format!("Failed reading {}: {e}", meta_path.display()))?;
-    let val: Value = serde_json::from_str(&raw)
-        .map_err(|e| format!("Failed parsing {}: {e}", meta_path.display()))?;
+    let raw = fs::read_to_string(meta_path).map_err(|e| format!("Failed reading {}: {e}", meta_path.display()))?;
+    let val: Value = serde_json::from_str(&raw).map_err(|e| format!("Failed parsing {}: {e}", meta_path.display()))?;
 
-    let title_id = val
-        .get("title_id")
-        .and_then(Value::as_str)
-        .unwrap_or("0000000000000000")
-        .to_string();
-    let shader_count = val
-        .get("shader_count")
-        .and_then(Value::as_u64)
-        .unwrap_or(0)
-        .min(u64::from(u32::MAX)) as u32;
-    let resolution_scale = val
-        .get("resolution_scale")
-        .and_then(Value::as_f64)
-        .unwrap_or(1.0) as f32;
-    let target_fps = val
-        .get("target_fps")
-        .and_then(Value::as_u64)
-        .unwrap_or(0)
-        .min(u64::from(u32::MAX)) as u32;
+    let title_id = val.get("title_id").and_then(Value::as_str).unwrap_or("0000000000000000").to_string();
+    let shader_count = val.get("shader_count").and_then(Value::as_u64).unwrap_or(0).min(u64::from(u32::MAX)) as u32;
+    let resolution_scale = val.get("resolution_scale").and_then(Value::as_f64).unwrap_or(1.0) as f32;
+    let target_fps = val.get("target_fps").and_then(Value::as_u64).unwrap_or(0).min(u64::from(u32::MAX)) as u32;
     let pack_bytes = fs::metadata(pack_path).map(|m| m.len()).unwrap_or(0);
 
     Ok(Switch2BuildReport {
@@ -356,20 +317,14 @@ pub fn parse_pack_meta_json(
 
 fn parse_json_progress_line(line: &str) -> (String, u64, u64, Option<String>) {
     if let Ok(val) = serde_json::from_str::<Value>(line) {
-        let ev = val
-            .get("ev")
-            .or_else(|| val.get("event"))
-            .and_then(Value::as_str);
+        let ev = val.get("ev").or_else(|| val.get("event")).and_then(Value::as_str);
         let stage = val
             .get("name")
             .or_else(|| val.get("stage"))
             .or_else(|| val.get("phase"))
             .and_then(Value::as_str)
             .filter(|s| !s.is_empty());
-        let step = val
-            .get("step")
-            .and_then(Value::as_str)
-            .filter(|s| !s.is_empty());
+        let step = val.get("step").and_then(Value::as_str).filter(|s| !s.is_empty());
         let msg = val
             .get("msg")
             .or_else(|| val.get("message"))
@@ -394,11 +349,7 @@ fn parse_json_progress_line(line: &str) -> (String, u64, u64, Option<String>) {
             (None, Some(m)) => String::from(m),
             (None, None) => String::from(ev.unwrap_or("Building")),
         };
-        let log_line = if msg.is_some() || step.is_some() || stage.is_some() {
-            Some(label.clone())
-        } else {
-            None
-        };
+        let log_line = if msg.is_some() || step.is_some() || stage.is_some() { Some(label.clone()) } else { None };
         (label, done, total, log_line)
     } else {
         (line.to_string(), 0, 0, Some(line.to_string()))
@@ -441,34 +392,20 @@ fn run_nxb_once(
                 push_tail(&mut tail, log.clone(), 20);
             }
             on_progress(
-                ProgressEvent {
-                    label,
-                    bytes_done: done,
-                    bytes_total: total,
-                    item_index: 0,
-                    item_count: 1,
-                },
+                ProgressEvent { label, bytes_done: done, bytes_total: total, item_index: 0, item_count: 1 },
                 log_line,
             );
         }
     }
 
-    let status = child
-        .wait()
-        .map_err(|e| (-1, vec![format!("Failed waiting for nxb: {e}")]))?;
-    let stderr_lines = stderr_handle
-        .and_then(|h| h.join().ok())
-        .unwrap_or_default();
+    let status = child.wait().map_err(|e| (-1, vec![format!("Failed waiting for nxb: {e}")]))?;
+    let stderr_lines = stderr_handle.and_then(|h| h.join().ok()).unwrap_or_default();
     for line in &stderr_lines {
         push_tail(&mut tail, line.clone(), 20);
     }
 
     let tail_vec: Vec<String> = tail.into_iter().collect();
-    if status.success() {
-        Ok(tail_vec)
-    } else {
-        Err((status.code().unwrap_or(-1), tail_vec))
-    }
+    if status.success() { Ok(tail_vec) } else { Err((status.code().unwrap_or(-1), tail_vec)) }
 }
 
 fn format_nxb_failure(code: i32, tail: Vec<String>) -> String {
@@ -551,20 +488,14 @@ pub fn run_switch2_build(
         .nxb_path
         .clone()
         .or_else(detect_nxb_binary)
-        .ok_or_else(|| {
-            String::from("nxb binary not found. Build nxkit or pick the nxb binary in Toolchain.")
-        })?;
+        .ok_or_else(|| String::from("nxb binary not found. Build nxkit or pick the nxb binary in Toolchain."))?;
     if !nxb.is_file() {
         return Err(format!("nxb binary does not exist: {}", nxb.display()));
     }
 
-    let out_dir = opts
-        .output_dir
-        .clone()
-        .unwrap_or_else(|| default_output_dir(&opts.input_path));
+    let out_dir = opts.output_dir.clone().unwrap_or_else(|| default_output_dir(&opts.input_path));
     if let Some(parent) = out_dir.parent() {
-        fs::create_dir_all(parent)
-            .map_err(|e| format!("Failed creating {}: {e}", parent.display()))?;
+        fs::create_dir_all(parent).map_err(|e| format!("Failed creating {}: {e}", parent.display()))?;
     }
 
     let args = build_nxb_args(opts, &out_dir);
@@ -585,17 +516,10 @@ pub fn run_switch2_build(
             return Err(refused(&first_tail).unwrap_or_default());
         }
         Err((code, _first_tail)) if !opts.auto_analyze && code != 6 && code != 3 => {
-            let msg = String::from(
-                "Title module unavailable for this build — retrying with generic Switch 2 analyzer…",
-            );
+            let msg =
+                String::from("Title module unavailable for this build — retrying with generic Switch 2 analyzer…");
             on_progress(
-                ProgressEvent {
-                    label: msg.clone(),
-                    bytes_done: 10,
-                    bytes_total: 100,
-                    item_index: 0,
-                    item_count: 1,
-                },
+                ProgressEvent { label: msg.clone(), bytes_done: 10, bytes_total: 100, item_index: 0, item_count: 1 },
                 Some(msg),
             );
             let mut retry_opts = opts.clone();
@@ -664,38 +588,29 @@ pub fn deploy_switch2_pack(
     let target_dir = format!("/kanso/{tid}/switch2");
     backend.mkdir_all(&target_dir)?;
 
-    let pkg_items: Vec<_> = source_game
-        .map(collect_game_packages)
-        .unwrap_or_default()
-        .into_iter()
-        .map(|p| classify_path(&p))
-        .collect();
+    let pkg_items: Vec<_> =
+        source_game.map(collect_game_packages).unwrap_or_default().into_iter().map(|p| classify_path(&p)).collect();
     let total_steps = 2 + pkg_items.len();
 
     let pack_dest = format!("{target_dir}/shaders.spvpack");
     let pack_size = fs::metadata(&report.pack_file)
         .map_err(|e| format!("Failed reading {}: {e}", report.pack_file.display()))?
         .len();
-    let mut pack_reader = File::open(&report.pack_file)
-        .map_err(|e| format!("Failed opening {}: {e}", report.pack_file.display()))?;
-    backend.write_file_from_reader(
-        &pack_dest,
-        pack_size,
-        &mut pack_reader,
-        &mut |done, total| {
-            on_progress(ProgressEvent {
-                label: String::from("Copying shaders.spvpack…"),
-                bytes_done: done,
-                bytes_total: total,
-                item_index: 0,
-                item_count: total_steps,
-            });
-        },
-    )?;
+    let mut pack_reader =
+        File::open(&report.pack_file).map_err(|e| format!("Failed opening {}: {e}", report.pack_file.display()))?;
+    backend.write_file_from_reader(&pack_dest, pack_size, &mut pack_reader, &mut |done, total| {
+        on_progress(ProgressEvent {
+            label: String::from("Copying shaders.spvpack…"),
+            bytes_done: done,
+            bytes_total: total,
+            item_index: 0,
+            item_count: total_steps,
+        });
+    })?;
 
     let meta_dest = format!("{target_dir}/switch2_pack.json");
-    let meta_bytes = fs::read(&report.meta_file)
-        .map_err(|e| format!("Failed reading {}: {e}", report.meta_file.display()))?;
+    let meta_bytes =
+        fs::read(&report.meta_file).map_err(|e| format!("Failed reading {}: {e}", report.meta_file.display()))?;
     backend.write_file_bytes(&meta_dest, &meta_bytes)?;
     on_progress(ProgressEvent {
         label: String::from("Wrote switch2_pack.json"),
@@ -849,10 +764,7 @@ mod tests {
         assert_eq!(ResolutionPreset::default(), ResolutionPreset::Ultra2x);
         assert_eq!(FpsPreset::default(), FpsPreset::Fps60);
 
-        let base = std::env::temp_dir().join(format!(
-            "kanso-recomp-folder-{}",
-            std::process::id()
-        ));
+        let base = std::env::temp_dir().join(format!("kanso-recomp-folder-{}", std::process::id()));
         let _ = fs::remove_dir_all(&base);
         let game_dir = base.join("Celeste");
         let pack_dir = base.join("pack");
@@ -874,11 +786,7 @@ mod tests {
         let pack_file = pack_dir.join("shaders.spvpack");
         let meta_file = pack_dir.join("switch2_pack.json");
         fs::write(&pack_file, b"SPVPACK\0bytes").unwrap();
-        fs::write(
-            &meta_file,
-            br#"{"title_id":"01002B30028F6000","shader_count":7}"#,
-        )
-        .unwrap();
+        fs::write(&meta_file, br#"{"title_id":"01002B30028F6000","shader_count":7}"#).unwrap();
 
         let report = Switch2BuildReport {
             output_dir: pack_dir,
@@ -893,18 +801,11 @@ mod tests {
         };
 
         let mut backend = SdCardBackend::open(&sd_dir).unwrap();
-        let dest =
-            deploy_switch2_pack(&mut backend, &report, Some(&game_dir), false, |_| {}).unwrap();
+        let dest = deploy_switch2_pack(&mut backend, &report, Some(&game_dir), false, |_| {}).unwrap();
         assert_eq!(dest, "/kanso/01002b30028f6000/switch2");
-        assert!(sd_dir
-            .join("kanso/01002b30028f6000/switch2/shaders.spvpack")
-            .is_file());
-        assert!(sd_dir
-            .join("games/switch1/Celeste/Celeste [01002B30028F6000][v0].nsp")
-            .is_file());
-        assert!(sd_dir
-            .join("games/switch1/Celeste/Celeste [01002B30028F6800][v65536].nsz")
-            .is_file());
+        assert!(sd_dir.join("kanso/01002b30028f6000/switch2/shaders.spvpack").is_file());
+        assert!(sd_dir.join("games/switch1/Celeste/Celeste [01002B30028F6000][v0].nsp").is_file());
+        assert!(sd_dir.join("games/switch1/Celeste/Celeste [01002B30028F6800][v65536].nsz").is_file());
 
         let _ = fs::remove_dir_all(&base);
     }
@@ -914,10 +815,7 @@ mod tests {
     fn run_switch2_build_retries_with_auto_analyze_after_title_module_failure() {
         use std::os::unix::fs::PermissionsExt;
 
-        let base = std::env::temp_dir().join(format!(
-            "kanso-recomp-fallback-{}",
-            std::process::id()
-        ));
+        let base = std::env::temp_dir().join(format!("kanso-recomp-fallback-{}", std::process::id()));
         let _ = fs::remove_dir_all(&base);
         let game_dir = base.join("Celeste");
         let out_dir = base.join("out");
@@ -1077,10 +975,7 @@ exit 0
     fn parse_json_progress_line_reads_nxb_say_and_stage_events() {
         let say = r#"{"ev": "say", "msg": "nxb: error: unsupported: --platform switch2 requires an NVN title (found vulkan)", "code": "NXB1007", "severity": "error", "t": 1.2}"#;
         let (label, _, _, log) = parse_json_progress_line(say);
-        assert_eq!(
-            label,
-            "nxb: error: unsupported: --platform switch2 requires an NVN title (found vulkan)"
-        );
+        assert_eq!(label, "nxb: error: unsupported: --platform switch2 requires an NVN title (found vulkan)");
         assert_eq!(log.as_deref(), Some(label.as_str()));
 
         let prog = r#"{"ev":"progress","name":"shaders","step":"translate","done":5,"total":10,"note":"5/10"}"#;

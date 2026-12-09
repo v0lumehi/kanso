@@ -47,18 +47,9 @@ pub(super) fn tail_bytes(s: &str, max: usize) -> &str {
 
 pub(super) fn issue_body(f: &BodyFacts, snippet_max: usize) -> String {
     let mut b = String::new();
-    b.push_str(&format!(
-        "- **Game:** {}\n",
-        f.game_name.as_deref().unwrap_or("unknown")
-    ));
-    b.push_str(&format!(
-        "- **Title ID:** `{}`\n",
-        f.title_id.as_deref().unwrap_or("unknown")
-    ));
-    b.push_str(&format!(
-        "- **Kanso Companion:** v{} ({})\n",
-        f.companion_version, f.host
-    ));
+    b.push_str(&format!("- **Game:** {}\n", f.game_name.as_deref().unwrap_or("unknown")));
+    b.push_str(&format!("- **Title ID:** `{}`\n", f.title_id.as_deref().unwrap_or("unknown")));
+    b.push_str(&format!("- **Kanso Companion:** v{} ({})\n", f.companion_version, f.host));
     if let Some(v) = &f.loader_version {
         b.push_str(&format!("- **Kanso loader:** {v}\n"));
     }
@@ -66,9 +57,7 @@ pub(super) fn issue_body(f: &BodyFacts, snippet_max: usize) -> String {
         b.push_str(&format!("- **Run result:** {o}\n"));
     }
     if let Some(n) = f.shader_gaps.filter(|n| *n > 0) {
-        b.push_str(&format!(
-            "- **Shaders:** {n} shader keys missing from the pack\n"
-        ));
+        b.push_str(&format!("- **Shaders:** {n} shader keys missing from the pack\n"));
     }
     if let Some(l) = &f.missing_nvn_line {
         b.push_str(&format!("- **Missing NVN functions:** {l}\n"));
@@ -77,11 +66,7 @@ pub(super) fn issue_body(f: &BodyFacts, snippet_max: usize) -> String {
     b.push_str("### What happened?\n<!-- Describe the crash, freeze, or graphical glitch -->\n\n");
     let snip = tail_bytes(&f.snippet, snippet_max).trim();
     b.push_str("### Key log lines\n```\n");
-    b.push_str(if snip.is_empty() {
-        "No loader.log found on SD"
-    } else {
-        snip
-    });
+    b.push_str(if snip.is_empty() { "No loader.log found on SD" } else { snip });
     b.push_str("\n```\n\n");
     b.push_str(&attach_line(&f.zip_name));
     b.push('\n');
@@ -95,11 +80,7 @@ pub(super) fn attach_line(zip_name: &str) -> String {
 }
 
 fn url_for(title: &str, body: &str) -> String {
-    format!(
-        "{GITHUB_NEW_ISSUE_URL}?title={}&body={}",
-        percent_encode(title),
-        percent_encode(body)
-    )
+    format!("{GITHUB_NEW_ISSUE_URL}?title={}&body={}", percent_encode(title), percent_encode(body))
 }
 
 /// Builds the URL. When it is too long the log lines are cut (half, then none) and last the
@@ -123,10 +104,7 @@ pub(super) fn issue_url(title: &str, f: &BodyFacts) -> String {
 
 /// Counts the lines of `shader_gaps.txt` that are not empty and do not start with `#`.
 pub(super) fn count_shader_gap_lines(text: &str) -> usize {
-    text.lines()
-        .map(str::trim)
-        .filter(|l| !l.is_empty() && !l.starts_with('#'))
-        .count()
+    text.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')).count()
 }
 
 /// `a, b, c (+N)`: the first three names and how many more there are.
@@ -134,12 +112,7 @@ pub(super) fn missing_nvn_line(m: &MissingNvn) -> Option<String> {
     if m.is_empty() {
         return None;
     }
-    let names: Vec<String> = m
-        .calls
-        .iter()
-        .take(NVN_NAMES_SHOWN)
-        .map(|c| one_line(&c.name, 60))
-        .collect();
+    let names: Vec<String> = m.calls.iter().take(NVN_NAMES_SHOWN).map(|c| one_line(&c.name, 60)).collect();
     let rest = (m.calls.len().saturating_sub(NVN_NAMES_SHOWN) as u64).saturating_add(m.more);
     Some(match (names.is_empty(), rest) {
         (true, n) => format!("{n} functions"),
@@ -157,15 +130,11 @@ pub(super) fn loader_version_from_log(log: &str) -> Option<String> {
         if !(low.contains("kanso-loader") || low.contains("kanso loader")) {
             continue;
         }
-        for tok in
-            line.split(|c: char| c.is_whitespace() || c == '=' || c == ',' || c == '(' || c == ')')
-        {
+        for tok in line.split(|c: char| c.is_whitespace() || c == '=' || c == ',' || c == '(' || c == ')') {
             let t = tok.trim_start_matches(['v', 'V']);
             let parts: Vec<&str> = t.split('.').collect();
             if parts.len() >= 3
-                && parts[..3]
-                    .iter()
-                    .all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
+                && parts[..3].iter().all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
                 && tok.len() <= 32
             {
                 return Some(tok.trim_start_matches(['v', 'V']).to_owned());

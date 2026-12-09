@@ -150,8 +150,13 @@ pub fn ffmpeg(args: &[&str]) -> String {
 /// frame threads, so the order is the order of the frames in the file.
 pub fn frame_md5s(file: &Path, input_format: &str) -> Vec<String> {
     let file = file.to_str().unwrap();
-    let out = ffmpeg(&["-threads", "1", "-f", input_format, "-i", file, "-fps_mode", "passthrough", "-f", "framemd5", "-"]);
-    out.lines().filter(|l| !l.starts_with('#')).filter_map(|l| l.rsplit(',').next()).map(|m| m.trim().to_string()).collect()
+    let out =
+        ffmpeg(&["-threads", "1", "-f", input_format, "-i", file, "-fps_mode", "passthrough", "-f", "framemd5", "-"]);
+    out.lines()
+        .filter(|l| !l.starts_with('#'))
+        .filter_map(|l| l.rsplit(',').next())
+        .map(|m| m.trim().to_string())
+        .collect()
 }
 
 /// The frames of an IVF file.

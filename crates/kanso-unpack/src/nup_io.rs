@@ -20,13 +20,7 @@ pub(crate) struct BufIn<F: UnpackFile> {
 
 impl<F: UnpackFile> BufIn<F> {
     pub(crate) fn new(file: F) -> Self {
-        Self {
-            file,
-            file_pos: u64::MAX,
-            buf: vec![0u8; IO_BUF],
-            buf_off: 0,
-            buf_len: 0,
-        }
+        Self { file, file_pos: u64::MAX, buf: vec![0u8; IO_BUF], buf_off: 0, buf_len: 0 }
     }
 
     pub(crate) fn slice_at<P: ProgressSink>(
@@ -47,10 +41,7 @@ impl<F: UnpackFile> BufIn<F> {
             if rel <= self.buf_len as u64 {
                 let rel_usize = rel as usize;
                 if len <= self.buf_len - rel_usize {
-                    return self
-                        .buf
-                        .get(rel_usize..rel_usize + len)
-                        .ok_or(UnpackError::Overflow("NUP read buffer"));
+                    return self.buf.get(rel_usize..rel_usize + len).ok_or(UnpackError::Overflow("NUP read buffer"));
                 }
                 let avail = self.buf_len - rel_usize;
                 if avail > 0 {
@@ -59,40 +50,24 @@ impl<F: UnpackFile> BufIn<F> {
                 self.buf_off = off;
                 self.buf_len = avail;
                 self.refill(len, progress, read_us)?;
-                return self
-                    .buf
-                    .get(..len)
-                    .ok_or(UnpackError::Overflow("NUP read buffer"));
+                return self.buf.get(..len).ok_or(UnpackError::Overflow("NUP read buffer"));
             }
         }
         self.buf_off = off;
         self.buf_len = 0;
         self.refill(len, progress, read_us)?;
-        self.buf
-            .get(..len)
-            .ok_or(UnpackError::Overflow("NUP read buffer"))
+        self.buf.get(..len).ok_or(UnpackError::Overflow("NUP read buffer"))
     }
 
-    fn refill<P: ProgressSink>(
-        &mut self,
-        need: usize,
-        progress: &P,
-        read_us: &mut u64,
-    ) -> Result<(), UnpackError> {
-        let target = self
-            .buf_off
-            .checked_add(self.buf_len as u64)
-            .ok_or(UnpackError::Overflow("NUP read offset"))?;
+    fn refill<P: ProgressSink>(&mut self, need: usize, progress: &P, read_us: &mut u64) -> Result<(), UnpackError> {
+        let target = self.buf_off.checked_add(self.buf_len as u64).ok_or(UnpackError::Overflow("NUP read offset"))?;
         let t0 = progress.now_us();
         if self.file_pos != target {
             self.file.seek(target)?;
             self.file_pos = target;
         }
         while self.buf_len < self.buf.len() {
-            let dst = self
-                .buf
-                .get_mut(self.buf_len..)
-                .ok_or(UnpackError::Overflow("NUP read buffer"))?;
+            let dst = self.buf.get_mut(self.buf_len..).ok_or(UnpackError::Overflow("NUP read buffer"))?;
             let n = self.file.read(dst)?;
             if n == 0 {
                 break;
@@ -124,11 +99,7 @@ impl<'a, W: UnpackFile> BufOut<'a, W> {
         Self { file, buf, cap }
     }
 
-    fn flush_buf<P: ProgressSink>(
-        &mut self,
-        progress: &P,
-        write_us: &mut u64,
-    ) -> Result<(), UnpackError> {
+    fn flush_buf<P: ProgressSink>(&mut self, progress: &P, write_us: &mut u64) -> Result<(), UnpackError> {
         if !self.buf.is_empty() {
             let t0 = progress.now_us();
             let res = write_all(&mut self.file, self.buf);
@@ -179,8 +150,7 @@ impl<'a, W: UnpackFile> BufOut<'a, W> {
     ) -> Result<(), UnpackError> {
         while n > 0 {
             let room = self.cap.saturating_sub(self.buf.len());
-            let take = usize::try_from(n.min(room as u64))
-                .map_err(|_| UnpackError::Overflow("padding"))?;
+            let take = usize::try_from(n.min(room as u64)).map_err(|_| UnpackError::Overflow("padding"))?;
             let new_len = self.buf.len() + take;
             self.buf.resize(new_len, 0);
             n -= take as u64;
@@ -191,11 +161,7 @@ impl<'a, W: UnpackFile> BufOut<'a, W> {
         Ok(())
     }
 
-    pub(crate) fn finish<P: ProgressSink>(
-        mut self,
-        progress: &P,
-        write_us: &mut u64,
-    ) -> Result<(), UnpackError> {
+    pub(crate) fn finish<P: ProgressSink>(mut self, progress: &P, write_us: &mut u64) -> Result<(), UnpackError> {
         self.flush_buf(progress, write_us)?;
         let t0 = progress.now_us();
         let res = self.file.flush();

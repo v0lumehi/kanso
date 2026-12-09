@@ -30,12 +30,26 @@ pub fn run(root: &Path, args: &[String]) -> Result<(), String> {
     }
     let status = Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".into()))
         .current_dir(root)
-        .args(["test", "-q", "-p", "kanso-loader", "--lib", "shim_audit::tests::audit_games", "--", "--ignored", "--nocapture"])
+        .args([
+            "test",
+            "-q",
+            "-p",
+            "kanso-loader",
+            "--lib",
+            "shim_audit::tests::audit_games",
+            "--",
+            "--ignored",
+            "--nocapture",
+        ])
         .env("KANSO_AUDIT_GAMES", &games)
         .env("KANSO_AUDIT_OUT", &out)
         .env("NXKIT_DIR", &nxkit)
         .env("NXNATIVE_DIR", &nxnative)
         .status()
         .map_err(|e| format!("cargo test: {e}"))?;
-    if status.success() { Ok(()) } else { Err(format!("audit test failed ({status})")) }
+    if status.success() {
+        Ok(())
+    } else {
+        Err(format!("audit test failed ({status})"))
+    }
 }

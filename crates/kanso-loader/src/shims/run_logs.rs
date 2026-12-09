@@ -52,10 +52,7 @@ pub struct RunPath {
 
 impl RunPath {
     const fn empty() -> Self {
-        Self {
-            buf: [0; PATH_CAP],
-            len: 0,
-        }
+        Self { buf: [0; PATH_CAP], len: 0 }
     }
 
     fn push(&mut self, s: &str) {
@@ -126,10 +123,7 @@ struct RunDir {
 // stored with Release; readers read it only after an Acquire load of `set` saw `true`.
 unsafe impl Sync for RunDir {}
 
-static RUN_DIR: RunDir = RunDir {
-    set: AtomicBool::new(false),
-    dir: UnsafeCell::new(RunPath::empty()),
-};
+static RUN_DIR: RunDir = RunDir { set: AtomicBool::new(false), dir: UnsafeCell::new(RunPath::empty()) };
 
 /// The run folder, once [`select`] chose it.
 pub fn dir() -> Option<&'static str> {
@@ -187,11 +181,7 @@ pub unsafe fn select(title_id: u64, first_start: bool) {
         &mut line,
         format_args!(
             "[logs] files of this run: {d}/ (last run: {d}/{PREV}/){}\n",
-            if moved {
-                ""
-            } else {
-                "; the first lines stay in sdmc:/kanso/loader.log"
-            }
+            if moved { "" } else { "; the first lines stay in sdmc:/kanso/loader.log" }
         ),
     );
     append_bytes(&log, line.as_bytes());
@@ -261,10 +251,7 @@ mod tests {
 
     #[test]
     fn title_dir_is_lower_case_hex_under_logs() {
-        assert_eq!(
-            title_dir(0x0100_ABCD_1234_5000).as_str(),
-            "sdmc:/kanso/logs/0100abcd12345000"
-        );
+        assert_eq!(title_dir(0x0100_ABCD_1234_5000).as_str(), "sdmc:/kanso/logs/0100abcd12345000");
         assert_eq!(title_dir(1).as_str(), "sdmc:/kanso/logs/0000000000000001");
         assert_eq!(title_dir(0x0100_ABCD_1234_5000).as_str().len(), DIR_LEN);
     }
@@ -289,17 +276,11 @@ mod tests {
     #[test]
     fn rotation_moves_each_run_file_to_prev() {
         let moves = rotation("sdmc:/kanso/logs/0100000000001000");
-        let got: Vec<(&str, &str)> = moves
-            .iter()
-            .map(|(a, b)| (a.as_str(), b.as_str()))
-            .collect();
+        let got: Vec<(&str, &str)> = moves.iter().map(|(a, b)| (a.as_str(), b.as_str())).collect();
         assert_eq!(got.len(), RUN_FILES.len());
         assert_eq!(
             got[0],
-            (
-                "sdmc:/kanso/logs/0100000000001000/loader.log",
-                "sdmc:/kanso/logs/0100000000001000/prev/loader.log"
-            )
+            ("sdmc:/kanso/logs/0100000000001000/loader.log", "sdmc:/kanso/logs/0100000000001000/prev/loader.log")
         );
         for (from, to) in got {
             let name = from.rsplit('/').next().unwrap_or("");

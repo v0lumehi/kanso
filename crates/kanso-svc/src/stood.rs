@@ -3,13 +3,11 @@
 //! Matches `kanso_svc_stood.c` and SM/offline handling in `kanso_svc_ipc.c`.
 
 pub use crate::presel::{
-    PreselResult, PreselectedState, PRESEL_ACCESSOR_BASE, PRESEL_MAGIC, PRESEL_RES_INVALID,
-    PRESEL_RES_OOB, PRESEL_RES_UNAVAIL, PRESEL_SIZE, PRESEL_SLOTS, PRESEL_STORAGE_BASE,
+    PreselResult, PreselectedState, PRESEL_ACCESSOR_BASE, PRESEL_MAGIC, PRESEL_RES_INVALID, PRESEL_RES_OOB,
+    PRESEL_RES_UNAVAIL, PRESEL_SIZE, PRESEL_SLOTS, PRESEL_STORAGE_BASE,
 };
 
-use crate::hipc::{
-    self, encode_tipc_reply_into, find_magic, read_u32_le, write_u32_le, TipcReply, TLS_MSG_SIZE,
-};
+use crate::hipc::{self, encode_tipc_reply_into, find_magic, read_u32_le, write_u32_le, TipcReply, TLS_MSG_SIZE};
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicU32, Ordering};
 
@@ -30,16 +28,12 @@ pub const RESULT_SM_NOT_ALLOWED: u32 = 21 | (8 << 9);
 pub const RESULT_BCAT_UNAVAIL: u32 = 0x147A;
 
 /// Core services that must come from Horizon and are never stood in.
-pub const CORE_SERVICE_PREFIXES: [&str; 15] = [
-    "nv", "vi:", "dispdrv", "gsv", "hid", "fsp", "applet", "aud", "ldr", "sm:", "lm", "apm", "set",
-    "time", "pl:",
-];
+pub const CORE_SERVICE_PREFIXES: [&str; 15] =
+    ["nv", "vi:", "dispdrv", "gsv", "hid", "fsp", "applet", "aud", "ldr", "sm:", "lm", "apm", "set", "time", "pl:"];
 
 /// Alternative service-name suffixes probed when `sm:GetService` returns `0x1015`.
-pub const SM_FAMILY_SUFFIXES: [&str; 17] = [
-    "", ":u", ":user", ":a", ":s", ":r", ":m", ":su", ":sc", ":c", ":e", ":app", ":u0", ":u1",
-    ":sys", ":t", ":d",
-];
+pub const SM_FAMILY_SUFFIXES: [&str; 17] =
+    ["", ":u", ":user", ":a", ":s", ":r", ":m", ":su", ":sc", ":c", ":e", ":app", ":u0", ":u1", ":sys", ":t", ":d"];
 
 /// Returns `true` if `handle` carries the stood-in handle tag (`0x4xxx_xxxx`).
 #[inline]
@@ -49,9 +43,7 @@ pub const fn is_stood_handle(handle: u32) -> bool {
 
 /// Returns `true` if `service` is a core Horizon service that must not be stood in.
 pub fn is_core_service(service: &str) -> bool {
-    CORE_SERVICE_PREFIXES
-        .iter()
-        .any(|prefix| service.starts_with(prefix))
+    CORE_SERVICE_PREFIXES.iter().any(|prefix| service.starts_with(prefix))
 }
 
 /// Zero-allocation SM family candidate generator sharing the stem before `':'`.
@@ -115,54 +107,21 @@ pub enum OfflineMode {
 
 /// Built-in offline responder table covering core/optional services.
 pub const OFFLINE_RULES: [OfflineRule; 10] = [
-    OfflineRule {
-        prefix: "sm:",
-        mode: OfflineMode::ServiceManager,
-    },
-    OfflineRule {
-        prefix: "nifm:u",
-        mode: OfflineMode::Nifm,
-    },
-    OfflineRule {
-        prefix: "lm",
-        mode: OfflineMode::LogManager,
-    },
-    OfflineRule {
-        prefix: "pctl:a",
-        mode: OfflineMode::ParentalControls,
-    },
-    OfflineRule {
-        prefix: "bcat:u",
-        mode: OfflineMode::Bcat,
-    },
-    OfflineRule {
-        prefix: "friend:u",
-        mode: OfflineMode::Friend,
-    },
-    OfflineRule {
-        prefix: "prepo:u",
-        mode: OfflineMode::Prepo,
-    },
-    OfflineRule {
-        prefix: "bsd",
-        mode: OfflineMode::Bsd,
-    },
-    OfflineRule {
-        prefix: "sfdnsres",
-        mode: OfflineMode::Sfdnsres,
-    },
-    OfflineRule {
-        prefix: "nsd",
-        mode: OfflineMode::Nsd,
-    },
+    OfflineRule { prefix: "sm:", mode: OfflineMode::ServiceManager },
+    OfflineRule { prefix: "nifm:u", mode: OfflineMode::Nifm },
+    OfflineRule { prefix: "lm", mode: OfflineMode::LogManager },
+    OfflineRule { prefix: "pctl:a", mode: OfflineMode::ParentalControls },
+    OfflineRule { prefix: "bcat:u", mode: OfflineMode::Bcat },
+    OfflineRule { prefix: "friend:u", mode: OfflineMode::Friend },
+    OfflineRule { prefix: "prepo:u", mode: OfflineMode::Prepo },
+    OfflineRule { prefix: "bsd", mode: OfflineMode::Bsd },
+    OfflineRule { prefix: "sfdnsres", mode: OfflineMode::Sfdnsres },
+    OfflineRule { prefix: "nsd", mode: OfflineMode::Nsd },
 ];
 
 /// Looks up the [`OfflineMode`] for a service name prefix, if known.
 pub fn lookup_offline_mode(service: &str) -> Option<OfflineMode> {
-    OFFLINE_RULES
-        .iter()
-        .find(|rule| service.starts_with(rule.prefix))
-        .map(|rule| rule.mode)
+    OFFLINE_RULES.iter().find(|rule| service.starts_with(rule.prefix)).map(|rule| rule.mode)
 }
 
 /// Plain command response computed by [`StoodTable::eval_offline`].
@@ -192,10 +151,7 @@ struct StoodSlot {
 
 impl StoodSlot {
     const fn new() -> Self {
-        Self {
-            name: [0u8; 9],
-            calls: [0u8; 256],
-        }
+        Self { name: [0u8; 9], calls: [0u8; 256] }
     }
 }
 
@@ -295,10 +251,7 @@ impl StoodTable {
     /// `friend:u`, `prepo:u` still receive synthesized domain objects / handles).
     pub fn eval_stood_plain(&self, service: &str, cmd: u32) -> PlainResponse {
         if service.starts_with("bsd") {
-            let mut resp = PlainResponse {
-                handled: true,
-                ..PlainResponse::default()
-            };
+            let mut resp = PlainResponse { handled: true, ..PlainResponse::default() };
             match cmd {
                 0 | 1 | 19..=23 | 26 | 28 | 32 | 33 | 36 => {}
                 31 => {
@@ -319,17 +272,10 @@ impl StoodTable {
             return resp;
         }
         if service.starts_with("sfdnsres") {
-            return PlainResponse {
-                handled: true,
-                out0: 1,
-                ..PlainResponse::default()
-            };
+            return PlainResponse { handled: true, out0: 1, ..PlainResponse::default() };
         }
         if service.starts_with("nsd") {
-            return PlainResponse {
-                handled: true,
-                ..PlainResponse::default()
-            };
+            return PlainResponse { handled: true, ..PlainResponse::default() };
         }
         PlainResponse::default()
     }
@@ -339,11 +285,7 @@ impl StoodTable {
         match lookup_offline_mode(service) {
             Some(OfflineMode::ServiceManager) => PlainResponse {
                 handled: true,
-                result: if matches!(cmd, 2 | 3) {
-                    RESULT_SM_NOT_ALLOWED
-                } else {
-                    0
-                },
+                result: if matches!(cmd, 2 | 3) { RESULT_SM_NOT_ALLOWED } else { 0 },
                 ..PlainResponse::default()
             },
             Some(
@@ -353,10 +295,7 @@ impl StoodTable {
                 | OfflineMode::Friend
                 | OfflineMode::Prepo
                 | OfflineMode::Nsd,
-            ) => PlainResponse {
-                handled: true,
-                ..PlainResponse::default()
-            },
+            ) => PlainResponse { handled: true, ..PlainResponse::default() },
             Some(OfflineMode::Bsd | OfflineMode::Sfdnsres) => self.eval_stood_plain(service, cmd),
             Some(OfflineMode::Bcat) | None => PlainResponse::default(),
         }
@@ -365,10 +304,7 @@ impl StoodTable {
     /// Answers a stood-in HIPC/CMIF/TIPC message in `msg[..0x100]` matching `kanso_svc_stood_answer`.
     pub fn answer_stood(&mut self, msg: &mut [u8], handle: u32, who: &str) -> StoodOutcome {
         if msg.len() < TLS_MSG_SIZE || !who.starts_with('~') || who.len() < 3 {
-            return StoodOutcome {
-                rc: RESULT_SESSION_CLOSED,
-                ..StoodOutcome::default()
-            };
+            return StoodOutcome { rc: RESULT_SESSION_CLOSED, ..StoodOutcome::default() };
         }
 
         let who_bytes = who.as_bytes();
@@ -376,10 +312,7 @@ impl StoodTable {
         let w1 = read_u32_le(msg, 4).unwrap_or(0);
         let msg_type = w0 & 0xFFFF;
         if msg_type == 2 || msg_type == 15 {
-            return StoodOutcome {
-                rc: RESULT_SESSION_CLOSED,
-                ..StoodOutcome::default()
-            };
+            return StoodOutcome { rc: RESULT_SESSION_CLOSED, ..StoodOutcome::default() };
         }
 
         let index = usize::from(who_bytes[2].wrapping_sub(b'A')) % MAX_STOOD;
@@ -404,11 +337,7 @@ impl StoodTable {
         let mut sleep_ns_hint = 0u64;
         let mut bind_handle_as = None;
 
-        let plain_resp = if control {
-            PlainResponse::default()
-        } else {
-            self.eval_stood_plain(service, cmd)
-        };
+        let plain_resp = if control { PlainResponse::default() } else { self.eval_stood_plain(service, cmd) };
         if plain_resp.handled {
             result = plain_resp.result;
             out0 = plain_resp.out0;
@@ -427,23 +356,16 @@ impl StoodTable {
                 _ => {}
             }
         } else {
-            let has_recv =
-                ((w0 >> 24) & 15) != 0 || ((w0 >> 28) & 15) != 0 || ((w1 >> 10) & 15) != 0;
+            let has_recv = ((w0 >> 24) & 15) != 0 || ((w0 >> 28) & 15) != 0 || ((w1 >> 10) & 15) != 0;
 
-            let dom_off = if domain {
-                sfci_off.and_then(|q| q.checked_sub(16))
-            } else {
-                None
-            };
+            let dom_off = if domain { sfci_off.and_then(|q| q.checked_sub(16)) } else { None };
             let first = match dom_off {
                 Some(d) => read_u32_le(msg, d + 4) == Some(0x100),
                 None => who_bytes[1] == b'n',
             };
             let in_bytes = match (dom_off, sfci_off) {
                 (Some(d), _) => u32::from(msg[d + 2]) | (u32::from(msg[d + 3]) << 8),
-                (None, Some(q)) => (w1 & 0x3FF)
-                    .saturating_mul(4)
-                    .saturating_sub((q - 8) as u32),
+                (None, Some(q)) => (w1 & 0x3FF).saturating_mul(4).saturating_sub((q - 8) as u32),
                 (None, None) => 0,
             };
 
@@ -463,20 +385,13 @@ impl StoodTable {
             }
         }
 
-        let new_move_handle = if mv != 0 {
-            Some((mv, if control { u8::from(domain) } else { 2 }, index))
-        } else {
-            None
-        };
+        let new_move_handle =
+            if mv != 0 { Some((mv, if control { u8::from(domain) } else { 2 }, index)) } else { None };
 
         msg[..TLS_MSG_SIZE].fill(0);
         let mut o = 8usize;
         if copy != 0 || mv != 0 {
-            write_u32_le(
-                msg,
-                8,
-                (u32::from(copy != 0) << 1) | (u32::from(mv != 0) << 5),
-            );
+            write_u32_le(msg, 8, (u32::from(copy != 0) << 1) | (u32::from(mv != 0) << 5));
             o = 12;
             if copy != 0 {
                 write_u32_le(msg, o, copy);
@@ -515,16 +430,10 @@ impl StoodTable {
             }
         }
 
-        let w1_out =
-            (if copy != 0 || mv != 0 { 0x8000_0000 } else { 0 }) | (((0xF0 - o) / 4) as u32);
+        let w1_out = (if copy != 0 || mv != 0 { 0x8000_0000 } else { 0 }) | (((0xF0 - o) / 4) as u32);
         write_u32_le(msg, 4, w1_out);
 
-        StoodOutcome {
-            rc: 0,
-            bind_handle_as,
-            new_move_handle,
-            sleep_ns_hint,
-        }
+        StoodOutcome { rc: 0, bind_handle_as, new_move_handle, sleep_ns_hint }
     }
 
     /// Encodes a refused `sm:GetService` fallback response when a stood-in handle was allocated.
@@ -541,12 +450,7 @@ impl StoodTable {
         } else {
             let _ = encode_tipc_reply_into(
                 msg,
-                &TipcReply {
-                    result: 0,
-                    data: &[],
-                    copy_handles: &[],
-                    move_handles: &[mine],
-                },
+                &TipcReply { result: 0, data: &[], copy_handles: &[], move_handles: &[mine] },
             );
         }
     }

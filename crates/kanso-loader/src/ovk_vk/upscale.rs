@@ -4,73 +4,58 @@ use core::ffi::c_void;
 use core::ptr::null;
 
 use kanso_vk::cmd_ir::OVK_FIF;
-use kanso_vk::shaders::{
-    k_ovk_fsr1_easu_spv, k_ovk_fsr1_rcas_spv, k_ovk_pixel_sharp_spv, k_ovk_upscale_vs_spv,
-};
+use kanso_vk::shaders::{k_ovk_fsr1_easu_spv, k_ovk_fsr1_rcas_spv, k_ovk_pixel_sharp_spv, k_ovk_upscale_vs_spv};
 use kanso_vk::upscale::{pass_select_upscaler, rcas_attenuation, upscale_select_mode, UpscaleMode};
 
 use crate::ovk_nvn::OVK_VK;
 use crate::ovk_types::OVK_MAX_SW_IMAGES;
 use crate::ovk_vk::mem::find_mem_type_from_props;
-use crate::ovk_vk::tensor::{
-    tensor_init_locked, tensor_ready, tensor_record_locked, tensor_shutdown_locked,
-};
+use crate::ovk_vk::tensor::{tensor_init_locked, tensor_ready, tensor_record_locked, tensor_shutdown_locked};
 use crate::prof::SpinLock;
 use crate::shims::core::log_rust_locked;
 use crate::vk_ffi::{
-    vkAllocateDescriptorSets, vkAllocateMemory, vkBindImageMemory, vkCmdBeginRenderPass,
-    vkCmdBindDescriptorSets, vkCmdBindPipeline, vkCmdDraw, vkCmdEndRenderPass, vkCmdPushConstants,
-    vkCreateDescriptorPool, vkCreateDescriptorSetLayout, vkCreateFramebuffer,
-    vkCreateGraphicsPipelines, vkCreateImage, vkCreateImageView, vkCreatePipelineLayout,
-    vkCreateRenderPass, vkCreateSampler, vkCreateShaderModule, vkDestroyDescriptorPool,
-    vkDestroyDescriptorSetLayout, vkDestroyFramebuffer, vkDestroyImage, vkDestroyImageView,
-    vkDestroyPipeline, vkDestroyPipelineLayout, vkDestroyRenderPass, vkDestroySampler,
-    vkDestroyShaderModule, vkFreeMemory, vkGetImageMemoryRequirements, vkUpdateDescriptorSets,
-    VkAllocationCallbacks, VkAttachmentDescription, VkAttachmentReference, VkCommandBuffer,
-    VkComponentMapping, VkDescriptorImageInfo, VkDescriptorPool, VkDescriptorPoolCreateInfo,
-    VkDescriptorPoolSize, VkDescriptorSet, VkDescriptorSetAllocateInfo, VkDescriptorSetLayout,
-    VkDescriptorSetLayoutBinding, VkDescriptorSetLayoutCreateInfo, VkDevice, VkDeviceMemory,
+    vkAllocateDescriptorSets, vkAllocateMemory, vkBindImageMemory, vkCmdBeginRenderPass, vkCmdBindDescriptorSets,
+    vkCmdBindPipeline, vkCmdDraw, vkCmdEndRenderPass, vkCmdPushConstants, vkCreateDescriptorPool,
+    vkCreateDescriptorSetLayout, vkCreateFramebuffer, vkCreateGraphicsPipelines, vkCreateImage, vkCreateImageView,
+    vkCreatePipelineLayout, vkCreateRenderPass, vkCreateSampler, vkCreateShaderModule, vkDestroyDescriptorPool,
+    vkDestroyDescriptorSetLayout, vkDestroyFramebuffer, vkDestroyImage, vkDestroyImageView, vkDestroyPipeline,
+    vkDestroyPipelineLayout, vkDestroyRenderPass, vkDestroySampler, vkDestroyShaderModule, vkFreeMemory,
+    vkGetImageMemoryRequirements, vkUpdateDescriptorSets, VkAllocationCallbacks, VkAttachmentDescription,
+    VkAttachmentReference, VkCommandBuffer, VkComponentMapping, VkDescriptorImageInfo, VkDescriptorPool,
+    VkDescriptorPoolCreateInfo, VkDescriptorPoolSize, VkDescriptorSet, VkDescriptorSetAllocateInfo,
+    VkDescriptorSetLayout, VkDescriptorSetLayoutBinding, VkDescriptorSetLayoutCreateInfo, VkDevice, VkDeviceMemory,
     VkDeviceSize, VkExtent2D, VkExtent3D, VkFormat, VkFramebuffer, VkFramebufferCreateInfo,
-    VkGraphicsPipelineCreateInfo, VkImage, VkImageCreateInfo, VkImageLayout,
-    VkImageSubresourceRange, VkImageView, VkImageViewCreateInfo, VkMemoryAllocateInfo,
-    VkMemoryRequirements, VkOffset2D, VkPipeline, VkPipelineCache,
-    VkPipelineColorBlendAttachmentState, VkPipelineColorBlendStateCreateInfo,
-    VkPipelineInputAssemblyStateCreateInfo, VkPipelineLayout, VkPipelineLayoutCreateInfo,
-    VkPipelineMultisampleStateCreateInfo, VkPipelineRasterizationStateCreateInfo,
-    VkPipelineShaderStageCreateInfo, VkPipelineVertexInputStateCreateInfo,
-    VkPipelineViewportStateCreateInfo, VkPushConstantRange, VkRect2D, VkRenderPass,
-    VkRenderPassBeginInfo, VkRenderPassCreateInfo, VkResult, VkSampler, VkSamplerCreateInfo,
-    VkShaderModule, VkShaderModuleCreateInfo, VkSubpassDependency, VkSubpassDescription,
-    VkViewport, VkWriteDescriptorSet, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+    VkGraphicsPipelineCreateInfo, VkImage, VkImageCreateInfo, VkImageLayout, VkImageSubresourceRange, VkImageView,
+    VkImageViewCreateInfo, VkMemoryAllocateInfo, VkMemoryRequirements, VkOffset2D, VkPipeline, VkPipelineCache,
+    VkPipelineColorBlendAttachmentState, VkPipelineColorBlendStateCreateInfo, VkPipelineInputAssemblyStateCreateInfo,
+    VkPipelineLayout, VkPipelineLayoutCreateInfo, VkPipelineMultisampleStateCreateInfo,
+    VkPipelineRasterizationStateCreateInfo, VkPipelineShaderStageCreateInfo, VkPipelineVertexInputStateCreateInfo,
+    VkPipelineViewportStateCreateInfo, VkPushConstantRange, VkRect2D, VkRenderPass, VkRenderPassBeginInfo,
+    VkRenderPassCreateInfo, VkResult, VkSampler, VkSamplerCreateInfo, VkShaderModule, VkShaderModuleCreateInfo,
+    VkSubpassDependency, VkSubpassDescription, VkViewport, VkWriteDescriptorSet, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
     VK_ACCESS_SHADER_READ_BIT, VK_ACCESS_TRANSFER_READ_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
-    VK_ATTACHMENT_LOAD_OP_DONT_CARE, VK_ATTACHMENT_STORE_OP_DONT_CARE,
-    VK_ATTACHMENT_STORE_OP_STORE, VK_CULL_MODE_NONE, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
-    VK_FALSE, VK_FILTER_LINEAR, VK_FORMAT_R8G8B8A8_UNORM, VK_FRONT_FACE_COUNTER_CLOCKWISE,
-    VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-    VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_TILING_OPTIMAL,
-    VK_IMAGE_TYPE_2D, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT, VK_IMAGE_USAGE_SAMPLED_BIT,
-    VK_IMAGE_VIEW_TYPE_2D, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, VK_NULL_HANDLE,
-    VK_PIPELINE_BIND_POINT_GRAPHICS, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
-    VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_POLYGON_MODE_FILL,
-    VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
-    VK_SAMPLER_MIPMAP_MODE_NEAREST, VK_SAMPLE_COUNT_1_BIT, VK_SHADER_STAGE_FRAGMENT_BIT,
-    VK_SHADER_STAGE_VERTEX_BIT, VK_SHARING_MODE_EXCLUSIVE,
+    VK_ATTACHMENT_LOAD_OP_DONT_CARE, VK_ATTACHMENT_STORE_OP_DONT_CARE, VK_ATTACHMENT_STORE_OP_STORE, VK_CULL_MODE_NONE,
+    VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_FALSE, VK_FILTER_LINEAR, VK_FORMAT_R8G8B8A8_UNORM,
+    VK_FRONT_FACE_COUNTER_CLOCKWISE, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+    VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_TILING_OPTIMAL, VK_IMAGE_TYPE_2D,
+    VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT, VK_IMAGE_USAGE_SAMPLED_BIT, VK_IMAGE_VIEW_TYPE_2D,
+    VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, VK_NULL_HANDLE, VK_PIPELINE_BIND_POINT_GRAPHICS,
+    VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+    VK_PIPELINE_STAGE_TRANSFER_BIT, VK_POLYGON_MODE_FILL, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST,
+    VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE, VK_SAMPLER_MIPMAP_MODE_NEAREST, VK_SAMPLE_COUNT_1_BIT,
+    VK_SHADER_STAGE_FRAGMENT_BIT, VK_SHADER_STAGE_VERTEX_BIT, VK_SHARING_MODE_EXCLUSIVE,
     VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO, VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO,
     VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO,
     VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO, VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
     VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO, VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
     VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO,
-    VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO,
-    VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,
+    VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO, VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,
     VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO,
-    VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO,
-    VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
-    VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO,
-    VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO,
+    VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO, VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
+    VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO, VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO,
     VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO, VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO,
     VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO, VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,
-    VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, VK_SUBPASS_CONTENTS_INLINE, VK_SUBPASS_EXTERNAL,
-    VK_SUCCESS,
+    VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, VK_SUBPASS_CONTENTS_INLINE, VK_SUBPASS_EXTERNAL, VK_SUCCESS,
 };
 
 struct UpscaleState {
@@ -128,12 +113,8 @@ impl UpscaleState {
 static UP: SpinLock<UpscaleState> = SpinLock::new_ranked(UpscaleState::empty(), "UP", 35);
 
 struct UpscaleVkOps {
-    create_sampler: unsafe fn(
-        VkDevice,
-        *const VkSamplerCreateInfo,
-        *const VkAllocationCallbacks,
-        *mut VkSampler,
-    ) -> VkResult,
+    create_sampler:
+        unsafe fn(VkDevice, *const VkSamplerCreateInfo, *const VkAllocationCallbacks, *mut VkSampler) -> VkResult,
     destroy_sampler: unsafe fn(VkDevice, VkSampler, *const VkAllocationCallbacks),
     create_desc_pool: unsafe fn(
         VkDevice,
@@ -156,37 +137,19 @@ struct UpscaleVkOps {
         *mut VkPipelineLayout,
     ) -> VkResult,
     destroy_pipe_layout: unsafe fn(VkDevice, VkPipelineLayout, *const VkAllocationCallbacks),
-    alloc_desc_sets:
-        unsafe fn(VkDevice, *const VkDescriptorSetAllocateInfo, *mut VkDescriptorSet) -> VkResult,
-    create_rp: unsafe fn(
-        VkDevice,
-        *const VkRenderPassCreateInfo,
-        *const VkAllocationCallbacks,
-        *mut VkRenderPass,
-    ) -> VkResult,
+    alloc_desc_sets: unsafe fn(VkDevice, *const VkDescriptorSetAllocateInfo, *mut VkDescriptorSet) -> VkResult,
+    create_rp:
+        unsafe fn(VkDevice, *const VkRenderPassCreateInfo, *const VkAllocationCallbacks, *mut VkRenderPass) -> VkResult,
     destroy_rp: unsafe fn(VkDevice, VkRenderPass, *const VkAllocationCallbacks),
-    create_image: unsafe fn(
-        VkDevice,
-        *const VkImageCreateInfo,
-        *const VkAllocationCallbacks,
-        *mut VkImage,
-    ) -> VkResult,
+    create_image: unsafe fn(VkDevice, *const VkImageCreateInfo, *const VkAllocationCallbacks, *mut VkImage) -> VkResult,
     destroy_image: unsafe fn(VkDevice, VkImage, *const VkAllocationCallbacks),
     get_image_mem_req: unsafe fn(VkDevice, VkImage, *mut VkMemoryRequirements),
-    alloc_mem: unsafe fn(
-        VkDevice,
-        *const VkMemoryAllocateInfo,
-        *const VkAllocationCallbacks,
-        *mut VkDeviceMemory,
-    ) -> VkResult,
+    alloc_mem:
+        unsafe fn(VkDevice, *const VkMemoryAllocateInfo, *const VkAllocationCallbacks, *mut VkDeviceMemory) -> VkResult,
     free_mem: unsafe fn(VkDevice, VkDeviceMemory, *const VkAllocationCallbacks),
     bind_image_mem: unsafe fn(VkDevice, VkImage, VkDeviceMemory, VkDeviceSize) -> VkResult,
-    create_image_view: unsafe fn(
-        VkDevice,
-        *const VkImageViewCreateInfo,
-        *const VkAllocationCallbacks,
-        *mut VkImageView,
-    ) -> VkResult,
+    create_image_view:
+        unsafe fn(VkDevice, *const VkImageViewCreateInfo, *const VkAllocationCallbacks, *mut VkImageView) -> VkResult,
     destroy_image_view: unsafe fn(VkDevice, VkImageView, *const VkAllocationCallbacks),
     create_fb: unsafe fn(
         VkDevice,
@@ -262,11 +225,7 @@ impl UpscaleVkOps {
         unsafe fn w_dpl(d: VkDevice, h: VkPipelineLayout, a: *const VkAllocationCallbacks) {
             vkDestroyPipelineLayout(d, h, a)
         }
-        unsafe fn w_ads(
-            d: VkDevice,
-            c: *const VkDescriptorSetAllocateInfo,
-            o: *mut VkDescriptorSet,
-        ) -> VkResult {
+        unsafe fn w_ads(d: VkDevice, c: *const VkDescriptorSetAllocateInfo, o: *mut VkDescriptorSet) -> VkResult {
             vkAllocateDescriptorSets(d, c, o)
         }
         unsafe fn w_crp(
@@ -330,13 +289,7 @@ impl UpscaleVkOps {
         unsafe fn w_dfb(d: VkDevice, h: VkFramebuffer, a: *const VkAllocationCallbacks) {
             vkDestroyFramebuffer(d, h, a)
         }
-        unsafe fn w_uds(
-            d: VkDevice,
-            wc: u32,
-            w: *const VkWriteDescriptorSet,
-            cc: u32,
-            cp: *const c_void,
-        ) {
+        unsafe fn w_uds(d: VkDevice, wc: u32, w: *const VkWriteDescriptorSet, cc: u32, cp: *const c_void) {
             vkUpdateDescriptorSets(d, wc, w, cc, cp)
         }
         unsafe fn w_csm(
@@ -436,10 +389,7 @@ unsafe fn create_up_rp(
         initialLayout: VK_IMAGE_LAYOUT_UNDEFINED,
         finalLayout: final_layout,
     };
-    let aref = VkAttachmentReference {
-        attachment: 0,
-        layout: VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-    };
+    let aref = VkAttachmentReference { attachment: 0, layout: VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL };
     let sub = VkSubpassDescription {
         flags: 0,
         pipelineBindPoint: VK_PIPELINE_BIND_POINT_GRAPHICS,
@@ -542,21 +492,8 @@ unsafe fn create_up_pipe(
         topology: VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST,
         primitiveRestartEnable: VK_FALSE,
     };
-    let vp = VkViewport {
-        x: 0.0,
-        y: 0.0,
-        width: sw_w as f32,
-        height: sw_h as f32,
-        minDepth: 0.0,
-        maxDepth: 1.0,
-    };
-    let sc = VkRect2D {
-        offset: VkOffset2D { x: 0, y: 0 },
-        extent: VkExtent2D {
-            width: sw_w,
-            height: sw_h,
-        },
-    };
+    let vp = VkViewport { x: 0.0, y: 0.0, width: sw_w as f32, height: sw_h as f32, minDepth: 0.0, maxDepth: 1.0 };
+    let sc = VkRect2D { offset: VkOffset2D { x: 0, y: 0 }, extent: VkExtent2D { width: sw_w, height: sw_h } };
     let vps = VkPipelineViewportStateCreateInfo {
         sType: VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO,
         pNext: null(),
@@ -592,10 +529,7 @@ unsafe fn create_up_pipe(
         alphaToCoverageEnable: VK_FALSE,
         alphaToOneEnable: VK_FALSE,
     };
-    let cba = VkPipelineColorBlendAttachmentState {
-        colorWriteMask: 0xF,
-        ..Default::default()
-    };
+    let cba = VkPipelineColorBlendAttachmentState { colorWriteMask: 0xF, ..Default::default() };
     let cbs = VkPipelineColorBlendStateCreateInfo {
         sType: VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO,
         pNext: null(),
@@ -707,9 +641,7 @@ unsafe fn cleanup_partial_and_shutdown(
     *pipe_sharp = VK_NULL_HANDLE;
     *swap_views = [VK_NULL_HANDLE; OVK_MAX_SW_IMAGES];
     *swap_fbs = [VK_NULL_HANDLE; OVK_MAX_SW_IMAGES];
-    destroy_upscale_inter_handles(
-        ops, dev, inter_fb, inter_view, inter_img, inter_mem, rp_inter,
-    );
+    destroy_upscale_inter_handles(ops, dev, inter_fb, inter_view, inter_img, inter_mem, rp_inter);
     upscale_shutdown_with_ops(ops);
     UP.lock().init_tried = true;
 }
@@ -780,17 +712,7 @@ unsafe fn upscale_init_with_ops(ops: &UpscaleVkOps) {
     }
     let (dev, pcache, fp16, sw_w, sw_h, sw_fmt, sw_cnt, sw_imgs, mem_props) = {
         let vk = OVK_VK.lock();
-        (
-            vk.dev,
-            vk.pipe_cache,
-            vk.fp16_enabled,
-            vk.sw_w,
-            vk.sw_h,
-            vk.sw_fmt,
-            vk.sw_img_cnt,
-            vk.sw_imgs,
-            vk.mem_props,
-        )
+        (vk.dev, vk.pipe_cache, vk.fp16_enabled, vk.sw_w, vk.sw_h, vk.sw_fmt, vk.sw_img_cnt, vk.sw_imgs, vk.mem_props)
     };
     if dev.is_null() || sw_w == 0 || sw_h == 0 || sw_cnt == 0 {
         return;
@@ -828,10 +750,7 @@ unsafe fn upscale_init_with_ops(ops: &UpscaleVkOps) {
         return;
     }
 
-    let psz = VkDescriptorPoolSize {
-        type_: VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
-        descriptorCount: 8,
-    };
+    let psz = VkDescriptorPoolSize { type_: VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, descriptorCount: 8 };
     let dpci = VkDescriptorPoolCreateInfo {
         sType: VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
         pNext: null(),
@@ -867,11 +786,7 @@ unsafe fn upscale_init_with_ops(ops: &UpscaleVkOps) {
         return;
     }
 
-    let pcr = VkPushConstantRange {
-        stageFlags: VK_SHADER_STAGE_FRAGMENT_BIT,
-        offset: 0,
-        size: 32,
-    };
+    let pcr = VkPushConstantRange { stageFlags: VK_SHADER_STAGE_FRAGMENT_BIT, offset: 0, size: 32 };
     let plci = VkPipelineLayoutCreateInfo {
         sType: VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,
         pNext: null(),
@@ -906,13 +821,7 @@ unsafe fn upscale_init_with_ops(ops: &UpscaleVkOps) {
         return;
     }
 
-    let rp_swap = create_up_rp(
-        ops,
-        dev,
-        sw_fmt,
-        VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-        false,
-    );
+    let rp_swap = create_up_rp(ops, dev, sw_fmt, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, false);
     if rp_swap == VK_NULL_HANDLE {
         (ops.destroy_pipe_layout)(dev, pipe_layout, null());
         (ops.destroy_dsl)(dev, ds_layout, null());
@@ -940,13 +849,7 @@ unsafe fn upscale_init_with_ops(ops: &UpscaleVkOps) {
     let mut inter_fb = VK_NULL_HANDLE;
 
     if fp16 {
-        rp_inter = create_up_rp(
-            ops,
-            dev,
-            VK_FORMAT_R8G8B8A8_UNORM,
-            VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-            true,
-        );
+        rp_inter = create_up_rp(ops, dev, VK_FORMAT_R8G8B8A8_UNORM, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, true);
         if rp_inter != VK_NULL_HANDLE {
             let ici = VkImageCreateInfo {
                 sType: VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
@@ -954,11 +857,7 @@ unsafe fn upscale_init_with_ops(ops: &UpscaleVkOps) {
                 flags: 0,
                 imageType: VK_IMAGE_TYPE_2D,
                 format: VK_FORMAT_R8G8B8A8_UNORM,
-                extent: VkExtent3D {
-                    width: sw_w,
-                    height: sw_h,
-                    depth: 1,
-                },
+                extent: VkExtent3D { width: sw_w, height: sw_h, depth: 1 },
                 mipLevels: 1,
                 arrayLayers: 1,
                 samples: VK_SAMPLE_COUNT_1_BIT,
@@ -972,11 +871,7 @@ unsafe fn upscale_init_with_ops(ops: &UpscaleVkOps) {
             if (ops.create_image)(dev, &ici, null(), &mut inter_img) == VK_SUCCESS {
                 let mut req = VkMemoryRequirements::default();
                 (ops.get_image_mem_req)(dev, inter_img, &mut req);
-                let mt = find_mem_type_from_props(
-                    &mem_props,
-                    req.memoryTypeBits,
-                    VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,
-                );
+                let mt = find_mem_type_from_props(&mem_props, req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
                 if mt >= 0 {
                     let mai = VkMemoryAllocateInfo {
                         sType: VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
@@ -1003,9 +898,7 @@ unsafe fn upscale_init_with_ops(ops: &UpscaleVkOps) {
                                 layerCount: 1,
                             },
                         };
-                        if (ops.create_image_view)(dev, &ivci, null(), &mut inter_view)
-                            == VK_SUCCESS
-                        {
+                        if (ops.create_image_view)(dev, &ivci, null(), &mut inter_view) == VK_SUCCESS {
                             let fbci = VkFramebufferCreateInfo {
                                 sType: VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO,
                                 pNext: null(),
@@ -1134,19 +1027,8 @@ unsafe fn upscale_init_with_ops(ops: &UpscaleVkOps) {
         let fs_e = create_spv_mod(ops, dev, k_ovk_fsr1_easu_spv);
         let fs_r = create_spv_mod(ops, dev, k_ovk_fsr1_rcas_spv);
         if fs_e != VK_NULL_HANDLE && fs_r != VK_NULL_HANDLE {
-            pipe_easu = create_up_pipe(
-                ops,
-                dev,
-                pcache,
-                pipe_layout,
-                vs,
-                fs_e,
-                rp_inter,
-                sw_w,
-                sw_h,
-            );
-            pipe_rcas =
-                create_up_pipe(ops, dev, pcache, pipe_layout, vs, fs_r, rp_swap, sw_w, sw_h);
+            pipe_easu = create_up_pipe(ops, dev, pcache, pipe_layout, vs, fs_e, rp_inter, sw_w, sw_h);
+            pipe_rcas = create_up_pipe(ops, dev, pcache, pipe_layout, vs, fs_r, rp_swap, sw_w, sw_h);
         }
         if fs_r != VK_NULL_HANDLE {
             (ops.destroy_shader_mod)(dev, fs_r, null());
@@ -1240,16 +1122,7 @@ pub fn select_mode_for_frame(crop_w: i32, crop_h: i32) -> UpscaleMode {
         (st.ready, st.fsr_ready)
     };
     let _ = pass_select_upscaler;
-    upscale_select_mode(
-        &cfg,
-        up_ready,
-        fsr_ready,
-        tensor_ready(),
-        crop_w,
-        crop_h,
-        sw_w,
-        sw_h,
-    )
+    upscale_select_mode(&cfg, up_ready, fsr_ready, tensor_ready(), crop_w, crop_h, sw_w, sw_h)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1331,11 +1204,8 @@ pub(crate) unsafe fn upscale_record_locked(
         _ => {}
     }
 
-    let dii = VkDescriptorImageInfo {
-        sampler,
-        imageView: src_view,
-        imageLayout: VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-    };
+    let dii =
+        VkDescriptorImageInfo { sampler, imageView: src_view, imageLayout: VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
     let wds = VkWriteDescriptorSet {
         sType: VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
         dstSet: ds_src,
@@ -1347,16 +1217,7 @@ pub(crate) unsafe fn upscale_record_locked(
     };
     vkUpdateDescriptorSets(dev, 1, &wds, 0, null());
 
-    let mut pc = [
-        cx as f32,
-        cy as f32,
-        cw as f32,
-        ch as f32,
-        phys_w as f32,
-        phys_h as f32,
-        0.0f32,
-        0.0f32,
-    ];
+    let mut pc = [cx as f32, cy as f32, cw as f32, ch as f32, phys_w as f32, phys_h as f32, 0.0f32, 0.0f32];
 
     if mode == UpscaleMode::Fsr1 {
         pc[6] = 1.0 / (phys_w.max(1) as f32);
@@ -1368,34 +1229,15 @@ pub(crate) unsafe fn upscale_record_locked(
             framebuffer: inter_fb,
             renderArea: VkRect2D {
                 offset: VkOffset2D { x: 0, y: 0 },
-                extent: VkExtent2D {
-                    width: sw_w,
-                    height: sw_h,
-                },
+                extent: VkExtent2D { width: sw_w, height: sw_h },
             },
             clearValueCount: 0,
             pClearValues: null(),
         };
         vkCmdBeginRenderPass(cmd, &rpbi1, VK_SUBPASS_CONTENTS_INLINE);
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe_easu);
-        vkCmdBindDescriptorSets(
-            cmd,
-            VK_PIPELINE_BIND_POINT_GRAPHICS,
-            pipe_layout,
-            0,
-            1,
-            &ds_src,
-            0,
-            null(),
-        );
-        vkCmdPushConstants(
-            cmd,
-            pipe_layout,
-            VK_SHADER_STAGE_FRAGMENT_BIT,
-            0,
-            32,
-            pc.as_ptr() as *const c_void,
-        );
+        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe_layout, 0, 1, &ds_src, 0, null());
+        vkCmdPushConstants(cmd, pipe_layout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, 32, pc.as_ptr() as *const c_void);
         vkCmdDraw(cmd, 3, 1, 0, 0);
         vkCmdEndRenderPass(cmd);
 
@@ -1408,34 +1250,15 @@ pub(crate) unsafe fn upscale_record_locked(
             framebuffer: swap_fb,
             renderArea: VkRect2D {
                 offset: VkOffset2D { x: 0, y: 0 },
-                extent: VkExtent2D {
-                    width: sw_w,
-                    height: sw_h,
-                },
+                extent: VkExtent2D { width: sw_w, height: sw_h },
             },
             clearValueCount: 0,
             pClearValues: null(),
         };
         vkCmdBeginRenderPass(cmd, &rpbi2, VK_SUBPASS_CONTENTS_INLINE);
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe_rcas);
-        vkCmdBindDescriptorSets(
-            cmd,
-            VK_PIPELINE_BIND_POINT_GRAPHICS,
-            pipe_layout,
-            0,
-            1,
-            &ds_inter,
-            0,
-            null(),
-        );
-        vkCmdPushConstants(
-            cmd,
-            pipe_layout,
-            VK_SHADER_STAGE_FRAGMENT_BIT,
-            0,
-            32,
-            rcas_pc.as_ptr() as *const c_void,
-        );
+        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe_layout, 0, 1, &ds_inter, 0, null());
+        vkCmdPushConstants(cmd, pipe_layout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, 32, rcas_pc.as_ptr() as *const c_void);
         vkCmdDraw(cmd, 3, 1, 0, 0);
         vkCmdEndRenderPass(cmd);
         return true;
@@ -1448,36 +1271,14 @@ pub(crate) unsafe fn upscale_record_locked(
         pNext: null(),
         renderPass: rp_swap,
         framebuffer: swap_fb,
-        renderArea: VkRect2D {
-            offset: VkOffset2D { x: 0, y: 0 },
-            extent: VkExtent2D {
-                width: sw_w,
-                height: sw_h,
-            },
-        },
+        renderArea: VkRect2D { offset: VkOffset2D { x: 0, y: 0 }, extent: VkExtent2D { width: sw_w, height: sw_h } },
         clearValueCount: 0,
         pClearValues: null(),
     };
     vkCmdBeginRenderPass(cmd, &rpbi, VK_SUBPASS_CONTENTS_INLINE);
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe_sharp);
-    vkCmdBindDescriptorSets(
-        cmd,
-        VK_PIPELINE_BIND_POINT_GRAPHICS,
-        pipe_layout,
-        0,
-        1,
-        &ds_src,
-        0,
-        null(),
-    );
-    vkCmdPushConstants(
-        cmd,
-        pipe_layout,
-        VK_SHADER_STAGE_FRAGMENT_BIT,
-        0,
-        32,
-        pc.as_ptr() as *const c_void,
-    );
+    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe_layout, 0, 1, &ds_src, 0, null());
+    vkCmdPushConstants(cmd, pipe_layout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, 32, pc.as_ptr() as *const c_void);
     vkCmdDraw(cmd, 3, 1, 0, 0);
     vkCmdEndRenderPass(cmd);
     true
@@ -1519,11 +1320,7 @@ mod tests {
     fn free_h(h: u64) {
         if h != VK_NULL_HANDLE {
             MOCK.with(|m| {
-                assert!(
-                    m.borrow_mut().live.remove(&h),
-                    "double free or unknown handle {:#x}",
-                    h
-                );
+                assert!(m.borrow_mut().live.remove(&h), "double free or unknown handle {:#x}", h);
             });
         }
     }
@@ -1576,11 +1373,7 @@ mod tests {
     unsafe fn m_dpl(_: VkDevice, h: VkPipelineLayout, _: *const VkAllocationCallbacks) {
         free_h(h);
     }
-    unsafe fn m_ads(
-        _: VkDevice,
-        c: *const VkDescriptorSetAllocateInfo,
-        o: *mut VkDescriptorSet,
-    ) -> VkResult {
+    unsafe fn m_ads(_: VkDevice, c: *const VkDescriptorSetAllocateInfo, o: *mut VkDescriptorSet) -> VkResult {
         for i in 0..(*c).descriptorSetCount as usize {
             *o.add(i) = 0x5000 + i as u64;
         }
@@ -1673,8 +1466,7 @@ mod tests {
     unsafe fn m_dfb(_: VkDevice, h: VkFramebuffer, _: *const VkAllocationCallbacks) {
         free_h(h);
     }
-    unsafe fn m_uds(_: VkDevice, _: u32, _: *const VkWriteDescriptorSet, _: u32, _: *const c_void) {
-    }
+    unsafe fn m_uds(_: VkDevice, _: u32, _: *const VkWriteDescriptorSet, _: u32, _: *const c_void) {}
     unsafe fn m_csm(
         _: VkDevice,
         _: *const VkShaderModuleCreateInfo,
@@ -1781,9 +1573,7 @@ mod tests {
 
     #[test]
     fn upscale_init_partial_failures_never_leak_handles_or_leave_partial_up_state() {
-        let _vk_guard = crate::ovk_nvn::TEST_OVK_VK_MUTEX
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+        let _vk_guard = crate::ovk_nvn::TEST_OVK_VK_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
         let ops = mock_ops();
         unsafe {
             setup_ovk_for_upscale_test();
@@ -1797,10 +1587,7 @@ mod tests {
                 m.fail_swap_view_idx = Some(2); // 0=inter_view, 1=swap_views[0], 2=swap_views[1]
             });
             upscale_init_with_ops(&ops);
-            assert!(
-                MOCK.with(|m| m.borrow().live.is_empty()),
-                "leaked handles on inter_fb+swap_view failure"
-            );
+            assert!(MOCK.with(|m| m.borrow().live.is_empty()), "leaked handles on inter_fb+swap_view failure");
             assert_up_clean(true);
 
             // Case 2: inter_fb + swap_views/fbs + pipe_easu + pipe_rcas succeed, pipe_sharp fails -> zero leaks!
@@ -1811,10 +1598,7 @@ mod tests {
                 m.fail_sharp_pipe = true;
             });
             upscale_init_with_ops(&ops);
-            assert!(
-                MOCK.with(|m| m.borrow().live.is_empty()),
-                "leaked handles on pipe_sharp failure"
-            );
+            assert!(MOCK.with(|m| m.borrow().live.is_empty()), "leaked handles on pipe_sharp failure");
             assert_up_clean(true);
 
             // Case 3: inter_fb fails (line 608) while PixelSharp succeeds -> inter_* destroyed immediately, UP ready!
@@ -1836,10 +1620,7 @@ mod tests {
                 assert_eq!(st.inter_fb, VK_NULL_HANDLE);
             }
             upscale_shutdown_with_ops(&ops);
-            assert!(
-                MOCK.with(|m| m.borrow().live.is_empty()),
-                "leaked handles after shutdown"
-            );
+            assert!(MOCK.with(|m| m.borrow().live.is_empty()), "leaked handles after shutdown");
             assert_up_clean(false);
 
             // Case 4: Live upscale_init_locked + shutdown with host_vk_stubs cleanly resets UP.

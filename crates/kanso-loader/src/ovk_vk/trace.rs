@@ -10,13 +10,11 @@ use kanso_vk::trace::{
 
 use crate::ffi_switch::{close, open, stat, unlink, write, CStat, O_CREAT, O_TRUNC, O_WRONLY};
 use crate::prof::SpinLock;
-use crate::shims::core::{
-    ensure_dir_tree, kanso_shims_tls_enter, kanso_shims_tls_exit, log_rust_locked,
-};
+use crate::shims::core::{ensure_dir_tree, kanso_shims_tls_enter, kanso_shims_tls_exit, log_rust_locked};
 use crate::vk_ffi::{
     VkBuffer, VkCommandBuffer, VkDescriptorBufferInfo, VkDescriptorSet, VkDeviceMemory, VkDeviceSize,
-    VkGraphicsPipelineCreateInfo, VkImageMemoryBarrier, VkMemoryBarrier, VkPipeline,
-    VkShaderModule, VkWriteDescriptorSet,
+    VkGraphicsPipelineCreateInfo, VkImageMemoryBarrier, VkMemoryBarrier, VkPipeline, VkShaderModule,
+    VkWriteDescriptorSet,
 };
 use core::sync::atomic::{AtomicBool, Ordering};
 
@@ -61,9 +59,7 @@ pub(crate) unsafe fn trace_init_locked() {
         if every == 0 {
             log_rust_locked(format_args!("[trace] ARMED for frames 900, 2100, 3600"));
         } else {
-            log_rust_locked(format_args!(
-                "[trace] ARMED for {count} frames, one each {every} frames"
-            ));
+            log_rust_locked(format_args!("[trace] ARMED for {count} frames, one each {every} frames"));
         }
     }
     TRACE_ARMED.store(armed, Ordering::Relaxed);
@@ -87,40 +83,21 @@ pub(crate) unsafe fn trace_on_present(frame_num: u32) {
     let guard = kanso_shims_tls_enter();
     let act = {
         let mut g = TRACE.lock();
-        g.as_mut()
-            .map(|tc| tc.on_present(frame_num))
-            .unwrap_or(TracePresentAction::None)
+        g.as_mut().map(|tc| tc.on_present(frame_num)).unwrap_or(TracePresentAction::None)
     };
     match act {
         TracePresentAction::Started { cap_idx, frame_num } => {
-            log_rust_locked(format_args!(
-                "[trace] START cap #{} at frame {}",
-                cap_idx, frame_num
-            ));
+            log_rust_locked(format_args!("[trace] START cap #{} at frame {}", cap_idx, frame_num));
         }
-        TracePresentAction::Finished {
-            cap_idx,
-            draws,
-            flushes,
-            text,
-            ..
-        } => {
+        TracePresentAction::Finished { cap_idx, draws, flushes, text, .. } => {
             ensure_dir_tree(b"sdmc:/kanso");
             let path = format!("sdmc:/kanso/vk_trace_{}.txt\0", cap_idx);
-            let fd = open(
-                path.as_ptr().cast::<c_char>(),
-                O_WRONLY | O_CREAT | O_TRUNC,
-                0o644u32,
-            );
+            let fd = open(path.as_ptr().cast::<c_char>(), O_WRONLY | O_CREAT | O_TRUNC, 0o644u32);
             if fd >= 0 {
                 let bytes = text.as_bytes();
                 let mut off = 0usize;
                 while off < bytes.len() {
-                    let w = write(
-                        fd,
-                        bytes[off..].as_ptr().cast::<c_void>(),
-                        bytes.len() - off,
-                    );
+                    let w = write(fd, bytes[off..].as_ptr().cast::<c_void>(), bytes.len() - off);
                     if w <= 0 {
                         break;
                     }
@@ -140,11 +117,7 @@ pub(crate) unsafe fn trace_on_present(frame_num: u32) {
             }
             for (name, words) in dumps {
                 let spath = format!("sdmc:/kanso/{}\0", name);
-                let sfd = open(
-                    spath.as_ptr().cast::<c_char>(),
-                    O_WRONLY | O_CREAT | O_TRUNC,
-                    0o644u32,
-                );
+                let sfd = open(spath.as_ptr().cast::<c_char>(), O_WRONLY | O_CREAT | O_TRUNC, 0o644u32);
                 if sfd >= 0 {
                     let _ = write(sfd, words.as_ptr().cast::<c_void>(), words.len() * 4);
                     let _ = close(sfd);
@@ -190,21 +163,14 @@ pub(crate) unsafe fn trace_create_gfx_pipe(ci: &VkGraphicsPipelineCreateInfo, pi
         if !tc.armed || pipe == 0 {
             return;
         }
-        let mut tp = TrPipe {
-            pipe,
-            ..TrPipe::default()
-        };
+        let mut tp = TrPipe { pipe, ..TrPipe::default() };
         if !ci.pInputAssemblyState.is_null() {
             let ia = &*ci.pInputAssemblyState;
             tp.topo = ia.topology as u8;
             tp.restart = if ia.primitiveRestartEnable != 0 { 1 } else { 0 };
         }
         if !ci.pRasterizationState.is_null() {
-            tp.discard = if (*ci.pRasterizationState).rasterizerDiscardEnable != 0 {
-                1
-            } else {
-                0
-            };
+            tp.discard = if (*ci.pRasterizationState).rasterizerDiscardEnable != 0 { 1 } else { 0 };
         }
         if !ci.pStages.is_null() {
             for s in 0..(ci.stageCount as usize) {
@@ -405,13 +371,7 @@ pub fn trace_cmd_bind_ds(first: u32, sets: &[VkDescriptorSet], dyn_offs: &[u32])
 pub fn trace_cmd_push_const(stages: u32, off: u32, words: &[u32]) {
     with_tr(|tc| tc.cmd_push_const(stages, off, words));
 }
-pub fn trace_cmd_barrier(
-    ss: u32,
-    ds: u32,
-    mb: &[VkMemoryBarrier],
-    _bmb_cnt: u32,
-    imb: &[VkImageMemoryBarrier],
-) {
+pub fn trace_cmd_barrier(ss: u32, ds: u32, mb: &[VkMemoryBarrier], _bmb_cnt: u32, imb: &[VkImageMemoryBarrier]) {
     with_tr(|tc| tc.cmd_barrier(ss, ds, mb.len() as u32, _bmb_cnt, imb.len() as u32));
 }
 pub fn trace_cmd_draw(vc: u32, ic: u32, fv: u32, fi: u32) {

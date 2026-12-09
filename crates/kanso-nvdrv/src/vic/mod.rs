@@ -104,9 +104,20 @@ impl Vic {
             let s0 = &cfg.slots[slots.first().copied().unwrap_or(0)];
             host.log(format_args!(
                 "vic {n}: slots {slots:?} in fmt {} {}x{} blk {}/{} -> out fmt {} {}x{} blk {}/{}: {}",
-                s0.format, s0.width + 1, s0.height + 1, s0.block_kind, s0.block_height,
-                cfg.out.format, cfg.out.width + 1, cfg.out.height + 1, cfg.out.block_kind, cfg.out.block_height,
-                match result { Ok(()) => "ok", Err(e) => e }
+                s0.format,
+                s0.width + 1,
+                s0.height + 1,
+                s0.block_kind,
+                s0.block_height,
+                cfg.out.format,
+                cfg.out.width + 1,
+                cfg.out.height + 1,
+                cfg.out.block_kind,
+                cfg.out.block_height,
+                match result {
+                    Ok(()) => "ok",
+                    Err(e) => e,
+                }
             ));
         } else if let Err(e) = result {
             host.log(format_args!("vic {n}: {e}"));
@@ -162,13 +173,19 @@ impl Vic {
                         let how = if s.matrix.enable {
                             "slot matrix"
                         } else if d.default_convert {
-                            if d.color_space == ColorSpace::Bt709 { "BT.709" } else { "BT.601" }
+                            if d.color_space == ColorSpace::Bt709 {
+                                "BT.709"
+                            } else {
+                                "BT.601"
+                            }
                         } else {
                             "none"
                         };
                         host.log(format_args!(
                             "vic: slot {idx} picture {}x{} yuv {} colour {how}, {drawn} pixels",
-                            src.width(), src.height(), src.is_yuv()
+                            src.width(),
+                            src.height(),
+                            src.is_yuv()
                         ));
                     }
                 }
@@ -211,13 +228,19 @@ impl Vic {
                 let how = if s.matrix.enable {
                     "slot matrix"
                 } else if d.default_convert {
-                    if d.color_space == ColorSpace::Bt709 { "BT.709" } else { "BT.601" }
+                    if d.color_space == ColorSpace::Bt709 {
+                        "BT.709"
+                    } else {
+                        "BT.601"
+                    }
                 } else {
                     "none"
                 };
                 host.log(format_args!(
                     "vic: slot {i} picture {}x{} yuv {} colour {how}, {drawn} pixels",
-                    src.width(), src.height(), src.is_yuv()
+                    src.width(),
+                    src.height(),
+                    src.is_yuv()
                 ));
             }
         }

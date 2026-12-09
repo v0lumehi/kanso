@@ -3,17 +3,14 @@
 use alloc::format;
 use alloc::string::String;
 
-use crate::dataset::{
-    DataType, DatasetReader, DeviceInfo, ObjectProp, ObjectPropDesc, SUPPORTED_PROPS, StorageInfo,
-};
+use crate::dataset::{DataType, DatasetReader, DeviceInfo, ObjectProp, ObjectPropDesc, StorageInfo, SUPPORTED_PROPS};
 use crate::fs_ops::{
-    list_children, put_object_info, put_prop_list_entries, put_prop_value, resolve_child_path,
-    resolve_obj_path, view_object,
+    list_children, put_object_info, put_prop_list_entries, put_prop_value, resolve_child_path, resolve_obj_path,
+    view_object,
 };
-use crate::objdb::{OBJ_ROOT, sanitize_name};
+use crate::objdb::{sanitize_name, OBJ_ROOT};
 use crate::packet::{
-    ALL_HANDLES, CommandRequest, DATASET_CAP, DEVPROP_FRIENDLY_NAME, ResponseCode,
-    ResponseContainer, STORAGE_ID,
+    CommandRequest, ResponseCode, ResponseContainer, ALL_HANDLES, DATASET_CAP, DEVPROP_FRIENDLY_NAME, STORAGE_ID,
 };
 use crate::responder::MtpState;
 use crate::status::{AppState, MtpStatus};
@@ -28,22 +25,11 @@ pub fn op_get_device_info<T: MtpTransport>(
     rs: &mut ResponseContainer,
 ) -> Result<(), TransportError> {
     state.dbuf.clear();
-    let info = DeviceInfo::with_identity(
-        &state.cfg.manufacturer,
-        &state.cfg.model,
-        &state.cfg.version,
-        &state.cfg.serial,
-    );
+    let info =
+        DeviceInfo::with_identity(&state.cfg.manufacturer, &state.cfg.model, &state.cfg.version, &state.cfg.serial);
     info.encode(&mut state.dbuf);
     rs.code = ResponseCode::Ok as u16;
-    send_dataset(
-        tp,
-        status,
-        &mut state.buf0,
-        &mut state.buf1,
-        rq,
-        state.dbuf.as_slice(),
-    )
+    send_dataset(tp, status, &mut state.buf0, &mut state.buf1, rq, state.dbuf.as_slice())
 }
 
 pub fn op_open_session(
@@ -87,14 +73,7 @@ pub fn op_get_storage_ids<T: MtpTransport>(
     state.dbuf.clear();
     state.dbuf.write_arr32(&[STORAGE_ID]);
     rs.code = ResponseCode::Ok as u16;
-    send_dataset(
-        tp,
-        status,
-        &mut state.buf0,
-        &mut state.buf1,
-        rq,
-        state.dbuf.as_slice(),
-    )
+    send_dataset(tp, status, &mut state.buf0, &mut state.buf1, rq, state.dbuf.as_slice())
 }
 
 pub fn op_get_storage_info<F: MtpFs, T: MtpTransport>(
@@ -118,14 +97,7 @@ pub fn op_get_storage_info<F: MtpFs, T: MtpTransport>(
     state.dbuf.clear();
     StorageInfo::removable_ram(total, avail, &state.cfg.storage_desc).encode(&mut state.dbuf);
     rs.code = ResponseCode::Ok as u16;
-    send_dataset(
-        tp,
-        status,
-        &mut state.buf0,
-        &mut state.buf1,
-        rq,
-        state.dbuf.as_slice(),
-    )
+    send_dataset(tp, status, &mut state.buf0, &mut state.buf1, rq, state.dbuf.as_slice())
 }
 
 pub fn op_get_object_handles<F: MtpFs, T: MtpTransport>(
@@ -151,14 +123,7 @@ pub fn op_get_object_handles<F: MtpFs, T: MtpTransport>(
     state.dbuf.clear();
     state.dbuf.write_arr32(&handles);
     rs.code = ResponseCode::Ok as u16;
-    send_dataset(
-        tp,
-        status,
-        &mut state.buf0,
-        &mut state.buf1,
-        rq,
-        state.dbuf.as_slice(),
-    )
+    send_dataset(tp, status, &mut state.buf0, &mut state.buf1, rq, state.dbuf.as_slice())
 }
 
 pub fn op_get_num_objects<F: MtpFs>(
@@ -196,14 +161,7 @@ pub fn op_get_object_info<F: MtpFs, T: MtpTransport>(
     state.dbuf.clear();
     put_object_info(fs, &mut state.dbuf, &v);
     rs.code = ResponseCode::Ok as u16;
-    send_dataset(
-        tp,
-        status,
-        &mut state.buf0,
-        &mut state.buf1,
-        rq,
-        state.dbuf.as_slice(),
-    )
+    send_dataset(tp, status, &mut state.buf0, &mut state.buf1, rq, state.dbuf.as_slice())
 }
 
 pub fn op_get_object_props_supported<T: MtpTransport>(
@@ -216,14 +174,7 @@ pub fn op_get_object_props_supported<T: MtpTransport>(
     state.dbuf.clear();
     state.dbuf.write_arr16(SUPPORTED_PROPS);
     rs.code = ResponseCode::Ok as u16;
-    send_dataset(
-        tp,
-        status,
-        &mut state.buf0,
-        &mut state.buf1,
-        rq,
-        state.dbuf.as_slice(),
-    )
+    send_dataset(tp, status, &mut state.buf0, &mut state.buf1, rq, state.dbuf.as_slice())
 }
 
 pub fn op_get_object_prop_desc<T: MtpTransport>(
@@ -240,14 +191,7 @@ pub fn op_get_object_prop_desc<T: MtpTransport>(
     state.dbuf.clear();
     ObjectPropDesc::for_prop(prop).encode(&mut state.dbuf);
     rs.code = ResponseCode::Ok as u16;
-    send_dataset(
-        tp,
-        status,
-        &mut state.buf0,
-        &mut state.buf1,
-        rq,
-        state.dbuf.as_slice(),
-    )
+    send_dataset(tp, status, &mut state.buf0, &mut state.buf1, rq, state.dbuf.as_slice())
 }
 
 pub fn op_get_object_prop_value<F: MtpFs, T: MtpTransport>(
@@ -269,14 +213,7 @@ pub fn op_get_object_prop_value<F: MtpFs, T: MtpTransport>(
     state.dbuf.clear();
     put_prop_value(fs, &mut state.dbuf, &v, prop);
     rs.code = ResponseCode::Ok as u16;
-    send_dataset(
-        tp,
-        status,
-        &mut state.buf0,
-        &mut state.buf1,
-        rq,
-        state.dbuf.as_slice(),
-    )
+    send_dataset(tp, status, &mut state.buf0, &mut state.buf1, rq, state.dbuf.as_slice())
 }
 
 pub fn op_set_object_prop_value<F: MtpFs, T: MtpTransport>(
@@ -287,13 +224,7 @@ pub fn op_set_object_prop_value<F: MtpFs, T: MtpTransport>(
     rq: &CommandRequest,
     rs: &mut ResponseContainer,
 ) -> Result<(), TransportError> {
-    let ok = recv_dataset(
-        tp,
-        status,
-        &mut state.buf0,
-        &mut state.buf1,
-        &mut state.dbuf,
-    )?;
+    let ok = recv_dataset(tp, status, &mut state.buf0, &mut state.buf1, &mut state.dbuf)?;
     let h = rq.param(0);
     let Some(o) = state.db.get(h).filter(|_| h != OBJ_ROOT) else {
         rs.code = ResponseCode::InvalidObjectHandle as u16;
@@ -325,10 +256,8 @@ pub fn op_set_object_prop_value<F: MtpFs, T: MtpTransport>(
         return Ok(());
     };
 
-    let (Some(from), Some(to)) = (
-        resolve_obj_path(fs, &state.db, h),
-        resolve_child_path(fs, &state.db, parent, &name),
-    ) else {
+    let (Some(from), Some(to)) = (resolve_obj_path(fs, &state.db, h), resolve_child_path(fs, &state.db, parent, &name))
+    else {
         rs.code = ResponseCode::GeneralError as u16;
         return Ok(());
     };
@@ -394,17 +323,10 @@ pub fn op_get_object_prop_list<F: MtpFs, T: MtpTransport>(
                 return Ok(());
             }
         }
-    } else if h != 0
-        && h != ALL_HANDLES
-        && state.db.get(h).is_some_and(|o| !o.is_dir())
-    {
+    } else if h != 0 && h != ALL_HANDLES && state.db.get(h).is_some_and(|o| !o.is_dir()) {
         // depth 1 below a file: empty list
     } else {
-        let query_parent = if h == 0 || h == ALL_HANDLES {
-            ALL_HANDLES
-        } else {
-            h
-        };
+        let query_parent = if h == 0 || h == ALL_HANDLES { ALL_HANDLES } else { h };
         let handles = match list_children(fs, &mut state.db, STORAGE_ID, format, query_parent) {
             Ok(hs) => hs,
             Err(err) => {
@@ -431,14 +353,7 @@ pub fn op_get_object_prop_list<F: MtpFs, T: MtpTransport>(
         return Ok(());
     }
     rs.code = ResponseCode::Ok as u16;
-    send_dataset(
-        tp,
-        status,
-        &mut state.buf0,
-        &mut state.buf1,
-        rq,
-        state.dbuf.as_slice(),
-    )
+    send_dataset(tp, status, &mut state.buf0, &mut state.buf1, rq, state.dbuf.as_slice())
 }
 
 pub fn op_get_object_references<T: MtpTransport>(
@@ -456,14 +371,7 @@ pub fn op_get_object_references<T: MtpTransport>(
     state.dbuf.clear();
     state.dbuf.write_arr32(&[]);
     rs.code = ResponseCode::Ok as u16;
-    send_dataset(
-        tp,
-        status,
-        &mut state.buf0,
-        &mut state.buf1,
-        rq,
-        state.dbuf.as_slice(),
-    )
+    send_dataset(tp, status, &mut state.buf0, &mut state.buf1, rq, state.dbuf.as_slice())
 }
 
 pub fn op_set_object_references<T: MtpTransport>(
@@ -496,14 +404,7 @@ pub fn op_get_device_prop_desc<T: MtpTransport>(
     state.dbuf.write_str(&state.cfg.friendly_name);
     state.dbuf.write_u8(0);
     rs.code = ResponseCode::Ok as u16;
-    send_dataset(
-        tp,
-        status,
-        &mut state.buf0,
-        &mut state.buf1,
-        rq,
-        state.dbuf.as_slice(),
-    )
+    send_dataset(tp, status, &mut state.buf0, &mut state.buf1, rq, state.dbuf.as_slice())
 }
 
 pub fn op_get_device_prop_value<T: MtpTransport>(
@@ -520,14 +421,7 @@ pub fn op_get_device_prop_value<T: MtpTransport>(
     state.dbuf.clear();
     state.dbuf.write_str(&state.cfg.friendly_name);
     rs.code = ResponseCode::Ok as u16;
-    send_dataset(
-        tp,
-        status,
-        &mut state.buf0,
-        &mut state.buf1,
-        rq,
-        state.dbuf.as_slice(),
-    )
+    send_dataset(tp, status, &mut state.buf0, &mut state.buf1, rq, state.dbuf.as_slice())
 }
 
 pub fn op_set_device_prop_value<T: MtpTransport>(

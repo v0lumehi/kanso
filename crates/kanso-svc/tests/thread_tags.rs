@@ -6,28 +6,18 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use kanso_svc::thread_tags::{
-    plan_tail, tail_handle, tail_has_magic, tail_with_handle, who_is, Swap, TagCache, TailPlan,
-    ThreadRegistry, ThreadTags, Who, ANOMALY_CLOSED_ACTIVE, ANOMALY_REGISTRY_FULL,
-    ANOMALY_TID_FAILED, ANOMALY_UNKNOWN, CACHE_SLOTS, REGISTRY_SLOTS, THREADVARS_MAGIC,
+    plan_tail, tail_handle, tail_has_magic, tail_with_handle, who_is, Swap, TagCache, TailPlan, ThreadRegistry,
+    ThreadTags, Who, ANOMALY_CLOSED_ACTIVE, ANOMALY_REGISTRY_FULL, ANOMALY_TID_FAILED, ANOMALY_UNKNOWN, CACHE_SLOTS,
+    REGISTRY_SLOTS, THREADVARS_MAGIC,
 };
 
 const MAIN_HANDLE: u32 = 0x81ff;
 /// The host main thread's words: magic and handle, `Thread*`, `_reent*`, thread pointer.
-const HOST: [u64; 4] = [
-    ((MAIN_HANDLE as u64) << 32) | THREADVARS_MAGIC as u64,
-    0x0924_0e70,
-    0x0923_f000,
-    0x0a00_0000,
-];
+const HOST: [u64; 4] = [((MAIN_HANDLE as u64) << 32) | THREADVARS_MAGIC as u64, 0x0924_0e70, 0x0923_f000, 0x0a00_0000];
 /// What a game thread has at `TLS + 0x1E0`: no magic, and the SDK's own pointer in the last word.
 const GAME_WORDS: [u64; 4] = [0, 0, 0, 0x13d8_a400];
 /// The words of a thread the host runtime created: its own handle and pointers.
-const NATIVE_WORDS: [u64; 4] = [
-    (0x5501_e4u64 << 32) | THREADVARS_MAGIC as u64,
-    0x0930_1000,
-    0x0930_2000,
-    0x0930_3000,
-];
+const NATIVE_WORDS: [u64; 4] = [(0x5501_e4u64 << 32) | THREADVARS_MAGIC as u64, 0x0930_1000, 0x0930_2000, 0x0930_3000];
 
 const MAIN_KEY: usize = 0x50_de52_7000;
 const KEY_A: usize = 0x1c_341d_ec00;
@@ -56,10 +46,7 @@ fn registry_insert_lookup_remove() {
     assert!(reg.remove_handle(0x4981ec));
     assert_eq!(reg.handle_of(7), None);
     assert_eq!(reg.handle_of(8), Some(0x4a01eb));
-    assert!(
-        !reg.remove_handle(0x4981ec),
-        "a second remove finds nothing"
-    );
+    assert!(!reg.remove_handle(0x4981ec), "a second remove finds nothing");
     assert_eq!(reg.count(), 1);
 }
 
@@ -281,9 +268,7 @@ fn cache_an_entry_of_an_old_epoch_gives_its_place_first() {
 fn cache_spreads_tls_addresses() {
     let sets = CACHE_SLOTS / 2;
     // The eight TLS areas of one page are 0x200 apart.
-    let page: Vec<usize> = (0..8)
-        .map(|i| TagCache::set_of(KEY_B - 0x800 + i * 0x200))
-        .collect();
+    let page: Vec<usize> = (0..8).map(|i| TagCache::set_of(KEY_B - 0x800 + i * 0x200)).collect();
     let mut distinct = page.clone();
     distinct.sort_unstable();
     distinct.dedup();
@@ -296,10 +281,7 @@ fn cache_spreads_tls_addresses() {
         }
         let filled = used.iter().filter(|&&n| n > 0).count();
         let worst = used.iter().copied().max().unwrap();
-        assert!(
-            filled >= 32,
-            "stride {stride:#x}: only {filled} of {sets} sets used"
-        );
+        assert!(filled >= 32, "stride {stride:#x}: only {filled} of {sets} sets used");
         assert!(worst <= 4, "stride {stride:#x}: {worst} keys in one set");
     }
     assert!(page.iter().all(|&s| s < sets));
@@ -331,10 +313,7 @@ fn tail_helpers() {
 
 #[test]
 fn plan_tail_main_gets_the_full_host_words() {
-    assert_eq!(
-        plan_tail(&GAME_WORDS, &HOST, Who::Main),
-        TailPlan::Write(HOST)
-    );
+    assert_eq!(plan_tail(&GAME_WORDS, &HOST, Who::Main), TailPlan::Write(HOST));
     // Also when the words in place look like thread variables: the game's SDK owns +0x1F8 on this thread.
     let mut on_main = HOST;
     on_main[3] = 0x13d8_a400;
@@ -351,53 +330,32 @@ fn plan_tail_game_thread_gets_its_own_handle_and_the_other_host_words() {
     assert_eq!((words[0] >> 32) as u32, 0x4981ec);
     assert_eq!(words[1..], HOST[1..]);
     // A game thread without a handle cannot have its own tag.
-    assert_eq!(
-        plan_tail(&GAME_WORDS, &HOST, Who::Game { handle: 0 }),
-        TailPlan::Write(HOST)
-    );
+    assert_eq!(plan_tail(&GAME_WORDS, &HOST, Who::Game { handle: 0 }), TailPlan::Write(HOST));
 }
 
 #[test]
 fn plan_tail_native_host_thread_keeps_its_words() {
-    assert_eq!(
-        plan_tail(&NATIVE_WORDS, &HOST, Who::NativeHost),
-        TailPlan::Keep
-    );
+    assert_eq!(plan_tail(&NATIVE_WORDS, &HOST, Who::NativeHost), TailPlan::Keep);
     // Words that are no thread variables cannot stay.
-    assert_eq!(
-        plan_tail(&GAME_WORDS, &HOST, Who::NativeHost),
-        TailPlan::Write(HOST)
-    );
+    assert_eq!(plan_tail(&GAME_WORDS, &HOST, Who::NativeHost), TailPlan::Write(HOST));
 }
 
 #[test]
 fn plan_tail_unknown_thread_gets_the_host_words() {
-    assert_eq!(
-        plan_tail(&GAME_WORDS, &HOST, Who::Unknown),
-        TailPlan::Write(HOST)
-    );
+    assert_eq!(plan_tail(&GAME_WORDS, &HOST, Who::Unknown), TailPlan::Write(HOST));
 }
 
 #[test]
 fn who_is_asks_the_registry_first_and_the_magic_second() {
-    assert_eq!(
-        who_is(Some(0x4981ec), &GAME_WORDS),
-        Who::Game { handle: 0x4981ec }
-    );
+    assert_eq!(who_is(Some(0x4981ec), &GAME_WORDS), Who::Game { handle: 0x4981ec });
     // Old thread variables in a TLS area that a game thread got: the registry says it is a game thread.
-    assert_eq!(
-        who_is(Some(0x4981ec), &NATIVE_WORDS),
-        Who::Game { handle: 0x4981ec }
-    );
+    assert_eq!(who_is(Some(0x4981ec), &NATIVE_WORDS), Who::Game { handle: 0x4981ec });
     assert_eq!(who_is(None, &NATIVE_WORDS), Who::NativeHost);
     assert_eq!(who_is(None, &GAME_WORDS), Who::Unknown);
     assert_eq!(who_is(Some(0), &GAME_WORDS), Who::Unknown);
     // The plan for old magic with a registry hit: the thread's own handle, not "keep".
     let who = who_is(Some(0x4981ec), &NATIVE_WORDS);
-    assert_eq!(
-        plan_tail(&NATIVE_WORDS, &HOST, who),
-        TailPlan::Write(tail_with_handle(&HOST, 0x4981ec))
-    );
+    assert_eq!(plan_tail(&NATIVE_WORDS, &HOST, who), TailPlan::Write(tail_with_handle(&HOST, 0x4981ec)));
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -414,13 +372,7 @@ fn tags_with_main() -> ThreadTags {
 fn tags_main_thread_is_known_by_its_key_without_the_kernel() {
     let tags = tags_with_main();
     let swap = tags.plan_swap(MAIN_KEY, &GAME_WORDS, &HOST, no_kernel);
-    assert_eq!(
-        swap,
-        Swap {
-            who: Who::Main,
-            plan: TailPlan::Write(HOST)
-        }
-    );
+    assert_eq!(swap, Swap { who: Who::Main, plan: TailPlan::Write(HOST) });
     // The magic in place does not make the main thread a "keep" thread.
     let swap = tags.plan_swap(MAIN_KEY, &HOST, &HOST, no_kernel);
     assert_eq!(swap.plan, TailPlan::Write(HOST));
@@ -441,10 +393,7 @@ fn tags_game_thread_asks_the_kernel_one_time_per_epoch() {
     for _ in 0..5 {
         let swap = tags.plan_swap(KEY_A, &GAME_WORDS, &HOST, || kernel(41));
         assert_eq!(swap.who, Who::Game { handle: 0x4981ec });
-        assert_eq!(
-            swap.plan,
-            TailPlan::Write(tail_with_handle(&HOST, 0x4981ec))
-        );
+        assert_eq!(swap.plan, TailPlan::Write(tail_with_handle(&HOST, 0x4981ec)));
         let swap = tags.plan_swap(KEY_B, &GAME_WORDS, &HOST, || kernel(42));
         assert_eq!(swap.who, Who::Game { handle: 0x4a01eb });
     }
@@ -480,10 +429,7 @@ fn tags_a_new_thread_at_an_old_tls_address_gets_its_own_handle() {
 fn tags_closed_handle_makes_the_thread_unknown_and_reports_it_one_time() {
     let tags = tags_with_main();
     tags.thread_created(0x4981ec, Some(41));
-    assert_eq!(
-        tags.plan_swap(KEY_A, &GAME_WORDS, &HOST, || Some(41)).who,
-        Who::Game { handle: 0x4981ec }
-    );
+    assert_eq!(tags.plan_swap(KEY_A, &GAME_WORDS, &HOST, || Some(41)).who, Who::Game { handle: 0x4981ec });
     tags.shim_left();
 
     assert!(!tags.handle_closed(0x7777), "not a game thread's handle");
@@ -495,27 +441,14 @@ fn tags_closed_handle_makes_the_thread_unknown_and_reports_it_one_time() {
     // The thread still runs and enters again: the closed handle is no tag any more.
     for _ in 0..3 {
         let swap = tags.plan_swap(KEY_A, &GAME_WORDS, &HOST, || Some(41));
-        assert_eq!(
-            swap,
-            Swap {
-                who: Who::Unknown,
-                plan: TailPlan::Write(HOST)
-            }
-        );
+        assert_eq!(swap, Swap { who: Who::Unknown, plan: TailPlan::Write(HOST) });
     }
     let s = tags.stats();
     assert_eq!(s.unknown_entries, 3);
     assert_eq!(s.first_unknown_key, KEY_A);
-    assert_eq!(
-        s.slow_lookups, 2,
-        "the answer `not in the registry` is cached too"
-    );
+    assert_eq!(s.slow_lookups, 2, "the answer `not in the registry` is cached too");
     assert_eq!(tags.take_anomalies(), ANOMALY_UNKNOWN);
-    assert_eq!(
-        tags.take_anomalies(),
-        0,
-        "each anomaly is reported one time"
-    );
+    assert_eq!(tags.take_anomalies(), 0, "each anomaly is reported one time");
     assert!(!tags.has_anomalies());
 }
 
@@ -536,13 +469,7 @@ fn tags_native_host_thread_keeps_its_words() {
     let tags = tags_with_main();
     for _ in 0..3 {
         let swap = tags.plan_swap(KEY_B, &NATIVE_WORDS, &HOST, || Some(900));
-        assert_eq!(
-            swap,
-            Swap {
-                who: Who::NativeHost,
-                plan: TailPlan::Keep
-            }
-        );
+        assert_eq!(swap, Swap { who: Who::NativeHost, plan: TailPlan::Keep });
     }
     let s = tags.stats();
     assert_eq!((s.slow_lookups, s.unknown_entries), (1, 0));
@@ -553,21 +480,12 @@ fn tags_native_host_thread_keeps_its_words() {
 fn tags_host_thread_at_the_tls_address_of_an_ended_game_thread_keeps_its_words() {
     let tags = tags_with_main();
     tags.thread_created(0x4981ec, Some(41));
-    assert_eq!(
-        tags.plan_swap(KEY_A, &GAME_WORDS, &HOST, || Some(41)).who,
-        Who::Game { handle: 0x4981ec }
-    );
+    assert_eq!(tags.plan_swap(KEY_A, &GAME_WORDS, &HOST, || Some(41)).who, Who::Game { handle: 0x4981ec });
     // Thread 41 ends and its handle stays open. The host runtime creates a thread (no change of the registry)
     // and the kernel gives it the same TLS area. Its thread variables are in place: the cached answer must
     // not be used for it.
     let swap = tags.plan_swap(KEY_A, &NATIVE_WORDS, &HOST, || Some(900));
-    assert_eq!(
-        swap,
-        Swap {
-            who: Who::NativeHost,
-            plan: TailPlan::Keep
-        }
-    );
+    assert_eq!(swap, Swap { who: Who::NativeHost, plan: TailPlan::Keep });
 }
 
 #[test]
@@ -577,10 +495,7 @@ fn tags_game_thread_with_old_magic_in_its_tls_area_is_a_game_thread() {
     for _ in 0..2 {
         let swap = tags.plan_swap(KEY_A, &NATIVE_WORDS, &HOST, || Some(41));
         assert_eq!(swap.who, Who::Game { handle: 0x4981ec });
-        assert_eq!(
-            swap.plan,
-            TailPlan::Write(tail_with_handle(&HOST, 0x4981ec))
-        );
+        assert_eq!(swap.plan, TailPlan::Write(tail_with_handle(&HOST, 0x4981ec)));
     }
 }
 
@@ -588,21 +503,9 @@ fn tags_game_thread_with_old_magic_in_its_tls_area_is_a_game_thread() {
 fn tags_without_a_thread_id_the_magic_decides() {
     let tags = tags_with_main();
     let swap = tags.plan_swap(KEY_A, &GAME_WORDS, &HOST, || None);
-    assert_eq!(
-        swap,
-        Swap {
-            who: Who::Unknown,
-            plan: TailPlan::Write(HOST)
-        }
-    );
+    assert_eq!(swap, Swap { who: Who::Unknown, plan: TailPlan::Write(HOST) });
     let swap = tags.plan_swap(KEY_B, &NATIVE_WORDS, &HOST, || None);
-    assert_eq!(
-        swap,
-        Swap {
-            who: Who::NativeHost,
-            plan: TailPlan::Keep
-        }
-    );
+    assert_eq!(swap, Swap { who: Who::NativeHost, plan: TailPlan::Keep });
     assert_eq!(tags.stats().tid_failures, 2);
     assert_eq!(tags.take_anomalies(), ANOMALY_TID_FAILED | ANOMALY_UNKNOWN);
 }
@@ -620,10 +523,7 @@ fn tags_registry_full_and_missing_thread_id_are_counted() {
     assert_eq!((s.registry_full, s.tid_failures), (1, 1));
     assert_eq!(s.registered as usize, REGISTRY_SLOTS);
     assert_eq!(s.created as usize, REGISTRY_SLOTS + 2);
-    assert_eq!(
-        tags.take_anomalies(),
-        ANOMALY_REGISTRY_FULL | ANOMALY_TID_FAILED
-    );
+    assert_eq!(tags.take_anomalies(), ANOMALY_REGISTRY_FULL | ANOMALY_TID_FAILED);
     // The thread that did not fit is an unknown thread.
     let swap = tags.plan_swap(KEY_A, &GAME_WORDS, &HOST, || Some(0xffff));
     assert_eq!(swap.who, Who::Unknown);
@@ -635,13 +535,7 @@ fn tags_without_a_main_key_no_thread_is_the_main_thread() {
     assert!(!tags.is_main(0));
     assert!(!tags.is_main(MAIN_KEY));
     let swap = tags.plan_swap(MAIN_KEY, &GAME_WORDS, &HOST, || None);
-    assert_eq!(
-        swap,
-        Swap {
-            who: Who::Unknown,
-            plan: TailPlan::Write(HOST)
-        }
-    );
+    assert_eq!(swap, Swap { who: Who::Unknown, plan: TailPlan::Write(HOST) });
 }
 
 #[test]
@@ -650,18 +544,11 @@ fn tags_tag_main_mode_writes_the_host_words_for_every_thread() {
     tags.thread_created(0x4981ec, Some(41));
     tags.set_tag_main_mode(true);
     assert!(tags.stats().tag_main_mode);
-    for (key, words) in [
-        (MAIN_KEY, GAME_WORDS),
-        (KEY_A, GAME_WORDS),
-        (KEY_B, NATIVE_WORDS),
-    ] {
+    for (key, words) in [(MAIN_KEY, GAME_WORDS), (KEY_A, GAME_WORDS), (KEY_B, NATIVE_WORDS)] {
         let swap = tags.plan_swap(key, &words, &HOST, no_kernel);
         assert_eq!(swap.plan, TailPlan::Write(HOST));
         assert_eq!(swap.who == Who::Main, key == MAIN_KEY);
-        assert_eq!(
-            tags.plan_forced(key, &words, &HOST, false, no_kernel),
-            TailPlan::Write(HOST)
-        );
+        assert_eq!(tags.plan_forced(key, &words, &HOST, false, no_kernel), TailPlan::Write(HOST));
     }
     let s = tags.stats();
     assert_eq!((s.slow_lookups, s.unknown_entries), (0, 0));
@@ -675,49 +562,25 @@ fn tags_plan_forced() {
 
     // The main thread: its full words, with or without the lock.
     for owns_lock in [false, true] {
-        assert_eq!(
-            tags.plan_forced(MAIN_KEY, &GAME_WORDS, &HOST, owns_lock, no_kernel),
-            TailPlan::Write(HOST)
-        );
+        assert_eq!(tags.plan_forced(MAIN_KEY, &GAME_WORDS, &HOST, owns_lock, no_kernel), TailPlan::Write(HOST));
     }
     // A game thread on its own TLS, without the lock: the host words with its own handle.
-    assert_eq!(
-        tags.plan_forced(KEY_A, &GAME_WORDS, &HOST, false, || Some(41)),
-        TailPlan::Write(own)
-    );
+    assert_eq!(tags.plan_forced(KEY_A, &GAME_WORDS, &HOST, false, || Some(41)), TailPlan::Write(own));
     // A game thread inside host code (it owns the lock, its words are in place): they stay, without a
     // kernel call.
-    assert_eq!(
-        tags.plan_forced(KEY_A, &own, &HOST, true, no_kernel),
-        TailPlan::Keep
-    );
+    assert_eq!(tags.plan_forced(KEY_A, &own, &HOST, true, no_kernel), TailPlan::Keep);
     // Its handle was closed while it was inside: the words still stay, the locks it holds carry that tag.
     assert!(tags.handle_closed(0x4981ec));
-    assert_eq!(
-        tags.plan_forced(KEY_A, &own, &HOST, true, no_kernel),
-        TailPlan::Keep
-    );
+    assert_eq!(tags.plan_forced(KEY_A, &own, &HOST, true, no_kernel), TailPlan::Keep);
     // A thread of the host runtime, without the lock: its words stay.
-    assert_eq!(
-        tags.plan_forced(KEY_B, &NATIVE_WORDS, &HOST, false, || Some(900)),
-        TailPlan::Keep
-    );
+    assert_eq!(tags.plan_forced(KEY_B, &NATIVE_WORDS, &HOST, false, || Some(900)), TailPlan::Keep);
     // An unknown thread, also when the kernel gives no thread id: the host words.
-    assert_eq!(
-        tags.plan_forced(KEY_B, &GAME_WORDS, &HOST, false, || None),
-        TailPlan::Write(HOST)
-    );
+    assert_eq!(tags.plan_forced(KEY_B, &GAME_WORDS, &HOST, false, || None), TailPlan::Write(HOST));
     // The lock without thread variables in place: the rules for a thread without the lock.
-    assert_eq!(
-        tags.plan_forced(KEY_B, &GAME_WORDS, &HOST, true, || Some(900)),
-        TailPlan::Write(HOST)
-    );
+    assert_eq!(tags.plan_forced(KEY_B, &GAME_WORDS, &HOST, true, || Some(900)), TailPlan::Write(HOST));
     // The forced path counts nothing and reports nothing.
     let s = tags.stats();
-    assert_eq!(
-        (s.slow_lookups, s.unknown_entries, s.tid_failures),
-        (0, 0, 0)
-    );
+    assert_eq!((s.slow_lookups, s.unknown_entries, s.tid_failures), (0, 0, 0));
     assert!(!tags.has_anomalies());
 }
 
@@ -726,18 +589,12 @@ fn host_ready_needs_more_than_the_magic_on_the_main_thread() {
     use kanso_svc::thread_tags::{tail_is_host_ready, tail_with_handle};
     // The main thread in host code, and a game thread that owns the shim lock.
     assert!(tail_is_host_ready(&HOST, &HOST));
-    assert!(tail_is_host_ready(
-        &tail_with_handle(&HOST, 0x5801be),
-        &HOST
-    ));
+    assert!(tail_is_host_ready(&tail_with_handle(&HOST, 0x5801be), &HOST));
     // The main thread in game code: the SDK kept the magic and the thread pointer and put its own values
     // in the last two words (measured with Hades).
     let in_game = [HOST[0], HOST[1], 0x3_3edc_6420, 0xfbc_b088];
     assert!(!tail_is_host_ready(&in_game, &HOST));
-    assert!(!tail_is_host_ready(
-        &[HOST[0], HOST[1], HOST[2], 0xfbc_b088],
-        &HOST
-    ));
+    assert!(!tail_is_host_ready(&[HOST[0], HOST[1], HOST[2], 0xfbc_b088], &HOST));
     // A game thread in game code has no magic; a thread of the host runtime has its own words.
     assert!(!tail_is_host_ready(&GAME_WORDS, &HOST));
     assert!(tail_is_host_ready(&NATIVE_WORDS, &HOST));

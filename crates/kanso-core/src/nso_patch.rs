@@ -43,10 +43,7 @@ pub fn read_nso_build_id(header: &[u8]) -> Option<[u8; 32]> {
 
 /// Formats an NSO Build ID as uppercase hex, trimming trailing zero bytes (min 16 chars).
 pub fn format_build_id_short(build_id: &[u8; 32]) -> String {
-    let mut len = build_id
-        .iter()
-        .rposition(|&b| b != 0)
-        .map_or(8, |idx| idx + 1);
+    let mut len = build_id.iter().rposition(|&b| b != 0).map_or(8, |idx| idx + 1);
     len = len.max(8);
     let mut out = String::with_capacity(len * 2);
     for &b in &build_id[..len] {
@@ -177,16 +174,10 @@ fn parse_ips_records(bytes: &[u8]) -> Option<Vec<IpsRecord>> {
         }
         let address = offset - NSO_HEADER_SIZE;
         match rle_val {
-            Some(val) => out.push(IpsRecord {
-                address,
-                data: Vec::new(),
-                repeat: Some((length, val)),
-            }),
-            None => out.push(IpsRecord {
-                address,
-                data: bytes[slice_start..slice_start + length].to_vec(),
-                repeat: None,
-            }),
+            Some(val) => out.push(IpsRecord { address, data: Vec::new(), repeat: Some((length, val)) }),
+            None => {
+                out.push(IpsRecord { address, data: bytes[slice_start..slice_start + length].to_vec(), repeat: None })
+            }
         }
     }
     None
@@ -275,18 +266,14 @@ pub fn patch_nso_bytes(nso: Vec<u8>, patch_blobs: &[&[u8]]) -> Result<Vec<u8>, S
 
     let mut records = Vec::new();
     for blob in patch_blobs {
-        let mut parsed = parse_ips_records(blob)
-            .ok_or_else(|| String::from("Malformed IPS/IPS32 patch"))?;
+        let mut parsed = parse_ips_records(blob).ok_or_else(|| String::from("Malformed IPS/IPS32 patch"))?;
         records.append(&mut parsed);
     }
 
     let name_offset = rd32(&nso, 0x1C) as usize;
     let name_size = rd32(&nso, 0x2C) as usize;
     let module_name = if name_size > 0 {
-        if name_offset < NSO_HEADER_SIZE
-            || name_offset > nso.len()
-            || name_size > nso.len() - name_offset
-        {
+        if name_offset < NSO_HEADER_SIZE || name_offset > nso.len() || name_size > nso.len() - name_offset {
             return Err(String::from("Invalid NSO module name bounds"));
         }
         nso[name_offset..name_offset + name_size].to_vec()
@@ -309,26 +296,14 @@ pub fn patch_nso_bytes(nso: Vec<u8>, patch_blobs: &[&[u8]]) -> Result<Vec<u8>, S
         let mem_off = rd32(&nso, hdr_off + 4) as usize;
         let decomp_size = rd32(&nso, hdr_off + 8) as usize;
         let compressed = (original_flags & (1u32 << i)) != 0;
-        let packed_size = if compressed {
-            rd32(&nso, 0x60 + i * 4) as usize
-        } else {
-            decomp_size
-        };
+        let packed_size = if compressed { rd32(&nso, 0x60 + i * 4) as usize } else { decomp_size };
 
-        if file_off > nso.len()
-            || packed_size > nso.len() - file_off
-            || (decomp_size > 0 && file_off < NSO_HEADER_SIZE)
+        if file_off > nso.len() || packed_size > nso.len() - file_off || (decomp_size > 0 && file_off < NSO_HEADER_SIZE)
         {
             return Err(String::from("Invalid NSO segment bounds"));
         }
 
-        meta.push(SegMeta {
-            file_off,
-            mem_off,
-            orig_size: decomp_size,
-            packed_size,
-            compressed,
-        });
+        meta.push(SegMeta { file_off, mem_off, orig_size: decomp_size, packed_size, compressed });
     }
 
     let bss_size = rd32(&nso, 0x3C) as usize;
@@ -341,19 +316,14 @@ pub fn patch_nso_bytes(nso: Vec<u8>, patch_blobs: &[&[u8]]) -> Result<Vec<u8>, S
     let mut touched = [false; 3];
     for rec in &records {
         let mut cursor = rec.address;
-        let end = cursor
-            .checked_add(rec.len())
-            .ok_or_else(|| String::from("IPS patch offset overflow"))?;
+        let end = cursor.checked_add(rec.len()).ok_or_else(|| String::from("IPS patch offset overflow"))?;
         while cursor < end {
             let mut matched = false;
             for i in 0..3 {
                 let limit = if i < 2 {
                     meta[i + 1].mem_off
                 } else {
-                    meta[2]
-                        .mem_off
-                        .saturating_add(meta[2].orig_size)
-                        .saturating_add(bss_size)
+                    meta[2].mem_off.saturating_add(meta[2].orig_size).saturating_add(bss_size)
                 };
                 if cursor < meta[i].mem_off || cursor >= limit {
                     continue;
@@ -386,12 +356,7 @@ pub fn patch_nso_bytes(nso: Vec<u8>, patch_blobs: &[&[u8]]) -> Result<Vec<u8>, S
         } else {
             raw_slice.to_vec()
         };
-        segs.push(Seg {
-            mem_off: m.mem_off,
-            orig_size: m.orig_size,
-            touched: touched[i],
-            bytes,
-        });
+        segs.push(Seg { mem_off: m.mem_off, orig_size: m.orig_size, touched: touched[i], bytes });
     }
     // Drop the raw input NSO buffer before allocating the output image to halve peak RAM.
     drop(nso);
@@ -406,10 +371,7 @@ pub fn patch_nso_bytes(nso: Vec<u8>, patch_blobs: &[&[u8]]) -> Result<Vec<u8>, S
                 let limit = if i < 2 {
                     segs[i + 1].mem_off
                 } else {
-                    segs[2]
-                        .mem_off
-                        .saturating_add(segs[2].orig_size)
-                        .saturating_add(bss_size)
+                    segs[2].mem_off.saturating_add(segs[2].orig_size).saturating_add(bss_size)
                 };
                 if cursor < segs[i].mem_off || cursor >= limit {
                     continue;
@@ -431,11 +393,7 @@ pub fn patch_nso_bytes(nso: Vec<u8>, patch_blobs: &[&[u8]]) -> Result<Vec<u8>, S
         }
     }
 
-    let data_growth = if segs[2].touched {
-        segs[2].bytes.len().saturating_sub(segs[2].orig_size)
-    } else {
-        0
-    };
+    let data_growth = if segs[2].touched { segs[2].bytes.len().saturating_sub(segs[2].orig_size) } else { 0 };
     if data_growth > bss_size {
         return Err(String::from("IPS patch exceeds NSO .bss size"));
     }
@@ -443,9 +401,8 @@ pub fn patch_nso_bytes(nso: Vec<u8>, patch_blobs: &[&[u8]]) -> Result<Vec<u8>, S
     let mut next_offset = NSO_HEADER_SIZE;
     if !module_name.is_empty() {
         wr32(&mut header, 0x1C, NSO_HEADER_SIZE as u32);
-        next_offset = next_offset
-            .checked_add(module_name.len())
-            .ok_or_else(|| String::from("NSO module name overflow"))?;
+        next_offset =
+            next_offset.checked_add(module_name.len()).ok_or_else(|| String::from("NSO module name overflow"))?;
     } else {
         wr32(&mut header, 0x1C, 0);
     }
@@ -467,9 +424,8 @@ pub fn patch_nso_bytes(nso: Vec<u8>, patch_blobs: &[&[u8]]) -> Result<Vec<u8>, S
         wr32(&mut header, hdr_off, aligned as u32);
         wr32(&mut header, hdr_off + 8, decomp_sz);
         wr32(&mut header, 0x60 + i * 4, packed_sz);
-        next_offset = aligned
-            .checked_add(segs[i].bytes.len())
-            .ok_or_else(|| String::from("NSO total size overflow"))?;
+        next_offset =
+            aligned.checked_add(segs[i].bytes.len()).ok_or_else(|| String::from("NSO total size overflow"))?;
     }
 
     wr32(&mut header, 0x3C, (bss_size - data_growth) as u32);
@@ -520,16 +476,8 @@ mod tests {
         compress_text_lz4: bool,
         compress_rodata_lz4: bool,
     ) -> Vec<u8> {
-        let packed_text = if compress_text_lz4 {
-            lz4_compress_literals_only(text)
-        } else {
-            text.to_vec()
-        };
-        let packed_rodata = if compress_rodata_lz4 {
-            lz4_compress_literals_only(rodata)
-        } else {
-            rodata.to_vec()
-        };
+        let packed_text = if compress_text_lz4 { lz4_compress_literals_only(text) } else { text.to_vec() };
+        let packed_rodata = if compress_rodata_lz4 { lz4_compress_literals_only(rodata) } else { rodata.to_vec() };
         let mut flags = 0x38u32; // segment hash check bits set
         if compress_text_lz4 {
             flags |= 1;

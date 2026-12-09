@@ -15,9 +15,9 @@ use core::ffi::c_void;
 use kanso_nvdrv::video::{Codec, DecodeError, DecodedFrame};
 
 use crate::ffi_switch::{
-    arm_get_system_tick, arm_get_system_tick_freq, makeresult, svcSleepThread, viddecExit,
-    viddecInitialize, videoDecoderClose, videoDecoderCreate, videoDecoderGetFrame,
-    videoDecoderReleaseFrame, videoDecoderSubmit, VideoDecoder, VideoDecoderConfig, VideoFrame,
+    arm_get_system_tick, arm_get_system_tick_freq, makeresult, svcSleepThread, viddecExit, viddecInitialize,
+    videoDecoderClose, videoDecoderCreate, videoDecoderGetFrame, videoDecoderReleaseFrame, videoDecoderSubmit,
+    VideoDecoder, VideoDecoderConfig, VideoFrame,
 };
 
 const VIDDEC_CODEC_H264: u32 = 0;
@@ -214,9 +214,7 @@ fn parse_h264_headers(data: &[u8]) -> Option<H264Headers> {
     let mut dims = None;
     let mut pos = data.windows(3).position(|w| w == [0, 0, 1]).map(|p| p + 3);
     while let Some(start) = pos {
-        let next = data
-            .get(start..)
-            .and_then(|t| t.windows(3).position(|w| w == [0, 0, 1]).map(|p| start + p + 3));
+        let next = data.get(start..).and_then(|t| t.windows(3).position(|w| w == [0, 0, 1]).map(|p| start + p + 3));
         pos = next;
         let mut end = next.map_or(data.len(), |n| n - 3);
         if next.is_some() && end > start && data[end - 1] == 0 {
@@ -324,16 +322,7 @@ unsafe fn nv12_to_decoded_frame(
     }
     uv.set_len(uv_bytes * ch);
 
-    Some(DecodedFrame {
-        width,
-        height,
-        luma,
-        luma_stride: w as u32,
-        cb,
-        cr,
-        uv,
-        chroma_stride: uv_bytes as u32,
-    })
+    Some(DecodedFrame { width, height, luma, luma_stride: w as u32, cb, cr, uv, chroma_stride: uv_bytes as u32 })
 }
 
 impl Viddec {
@@ -502,9 +491,7 @@ impl Viddec {
                 }
                 _ => (core::ptr::null(), 0),
             };
-            let max_sample_size = (u64::from(w) * u64::from(h) * 3 / 2)
-                .max(1 << 20)
-                .max(data.len() as u64);
+            let max_sample_size = (u64::from(w) * u64::from(h) * 3 / 2).max(1 << 20).max(data.len() as u64);
             let cfg = VideoDecoderConfig {
                 codec: viddec_codec_id(codec),
                 width: w,
@@ -620,11 +607,7 @@ impl Viddec {
     ///
     /// # Safety
     /// Shim lock and the lock of the service held.
-    pub(crate) unsafe fn decode(
-        &mut self,
-        codec: Codec,
-        data: &[u8],
-    ) -> Result<Option<DecodedFrame>, DecodeError> {
+    pub(crate) unsafe fn decode(&mut self, codec: Codec, data: &[u8]) -> Result<Option<DecodedFrame>, DecodeError> {
         let mut out = self.submit_decode(codec, data, 1)?.map(|(_, f)| f);
         let hidden = codec == Codec::Vp9 && vp9_is_hidden(data);
         if hidden {
@@ -682,9 +665,8 @@ mod tests {
 
         // 64x64 Baseline SPS with emulation-prevention bytes.
         let baseline = [
-            0x00, 0x00, 0x00, 0x01, 0x67, 0x42, 0xC0, 0x0A, 0xDA, 0x10, 0x9B, 0x01, 0x10, 0x00,
-            0x00, 0x03, 0x00, 0x10, 0x00, 0x00, 0x03, 0x03, 0x20, 0xF1, 0x22, 0x6A,
-            0x00, 0x00, 0x00, 0x01, 0x68, 0xCE, 0x0F, 0x2C, 0x80,
+            0x00, 0x00, 0x00, 0x01, 0x67, 0x42, 0xC0, 0x0A, 0xDA, 0x10, 0x9B, 0x01, 0x10, 0x00, 0x00, 0x03, 0x00, 0x10,
+            0x00, 0x00, 0x03, 0x03, 0x20, 0xF1, 0x22, 0x6A, 0x00, 0x00, 0x00, 0x01, 0x68, 0xCE, 0x0F, 0x2C, 0x80,
         ];
         let h2 = parse_h264_headers(&baseline).expect("parse Baseline SPS");
         assert_eq!((h2.width, h2.height), (64, 64));
@@ -715,15 +697,8 @@ mod tests {
     #[test]
     fn nv12_planes_convert_to_decoded_frame() {
         // 3x3 NV12 with y_pitch = 8, uv_pitch = 8.
-        let y = [
-            10, 11, 12, 99, 99, 99, 99, 99,
-            20, 21, 22, 99, 99, 99, 99, 99,
-            30, 31, 32, 99, 99, 99, 99, 99,
-        ];
-        let uv = [
-            100, 200, 101, 201, 99, 99, 99, 99,
-            110, 210, 111, 211, 99, 99, 99, 99,
-        ];
+        let y = [10, 11, 12, 99, 99, 99, 99, 99, 20, 21, 22, 99, 99, 99, 99, 99, 30, 31, 32, 99, 99, 99, 99, 99];
+        let uv = [100, 200, 101, 201, 99, 99, 99, 99, 110, 210, 111, 211, 99, 99, 99, 99];
         let f = unsafe { nv12_to_decoded_frame(3, 3, y.as_ptr(), uv.as_ptr(), 8, 8, None) }.unwrap();
         assert_eq!((f.width, f.height, f.luma_stride, f.chroma_stride), (3, 3, 3, 4));
         assert_eq!(f.luma, [10, 11, 12, 20, 21, 22, 30, 31, 32]);

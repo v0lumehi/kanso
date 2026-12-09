@@ -7,9 +7,7 @@ use crate::elf_link::Linker;
 use crate::ffi_switch::{r_failed, svcExitProcess, svcQueryMemory, MemoryInfo};
 use crate::printf::format_printf_args;
 use crate::prof::StackBuf;
-use crate::shims::core::{
-    force_log_rust, kanso_shims_fmt_caller_addr, kanso_shims_force_restore_tls, log_rust,
-};
+use crate::shims::core::{force_log_rust, kanso_shims_fmt_caller_addr, kanso_shims_force_restore_tls, log_rust};
 use crate::shims::fs::cstr_bytes;
 
 #[unsafe(no_mangle)]
@@ -49,12 +47,7 @@ pub(crate) unsafe fn read_abort_ctx_str<'a>() -> &'a str {
 /// # Safety
 /// Must only be called when `fp` is zero or points to a stack readable on this thread.
 #[inline(never)]
-pub(crate) unsafe fn walk_fp_backtrace(
-    mut fp: u64,
-    skip_lr: u64,
-    max_frames: usize,
-    out: &mut StackBuf<512>,
-) {
+pub(crate) unsafe fn walk_fp_backtrace(mut fp: u64, skip_lr: u64, max_frames: usize, out: &mut StackBuf<512>) {
     let mut first = true;
     for _ in 0..max_frames {
         if fp == 0 || (fp & 7) != 0 {
@@ -82,11 +75,7 @@ pub(crate) unsafe fn walk_fp_backtrace(
         }
         first = false;
         let mut fbuf = [0u8; 64];
-        kanso_shims_fmt_caller_addr(
-            ret_lr as usize,
-            fbuf.as_mut_ptr() as *mut c_char,
-            fbuf.len(),
-        );
+        kanso_shims_fmt_caller_addr(ret_lr as usize, fbuf.as_mut_ptr() as *mut c_char, fbuf.len());
         let flen = fbuf.iter().position(|&b| b == 0).unwrap_or(0);
         if let Ok(fs) = core::str::from_utf8(&fbuf[..flen]) {
             if out.len > 0 {
@@ -371,10 +360,7 @@ unsafe extern "C" fn shim_diag_Abort_generic() -> ! {
     let mut bt = StackBuf::<512>::new();
     walk_fp_backtrace(fp, lr, 12, &mut bt);
     let bt_s = core::str::from_utf8(bt.as_bytes()).unwrap_or("");
-    force_log_rust(format_args!(
-        "SOFT-EXIT generic_abort lr={} bt=[{}]",
-        lr_s, bt_s
-    ));
+    force_log_rust(format_args!("SOFT-EXIT generic_abort lr={} bt=[{}]", lr_s, bt_s));
     svcExitProcess()
 }
 
@@ -413,10 +399,7 @@ unsafe fn scan_vk_stack_addrs(sp_val: u64, lr: u64, out: &mut StackBuf<512>) {
     let vk_end = vk_base.saturating_add(0x488000);
     let mut mi = MemoryInfo::default();
     let mut pageinfo: u32 = 0;
-    if r_failed(svcQueryMemory(&mut mi, &mut pageinfo, sp_val))
-        || mi.type_ == 0
-        || (mi.perm & 1) == 0
-    {
+    if r_failed(svcQueryMemory(&mut mi, &mut pageinfo, sp_val)) || mi.type_ == 0 || (mi.perm & 1) == 0 {
         return;
     }
     let region_end = mi.addr.saturating_add(mi.size);
@@ -471,15 +454,9 @@ pub unsafe extern "C" fn abort() -> ! {
     let ctx_s = read_abort_ctx_str();
 
     if vk_s.is_empty() {
-        force_log_rust(format_args!(
-            "SOFT-EXIT abort() lr={} ctx=[{}] bt=[{}]",
-            lr_s, ctx_s, bt_s
-        ));
+        force_log_rust(format_args!("SOFT-EXIT abort() lr={} ctx=[{}] bt=[{}]", lr_s, ctx_s, bt_s));
     } else {
-        force_log_rust(format_args!(
-            "SOFT-EXIT abort() lr={} ctx=[{}] bt=[{}] vk=[{}]",
-            lr_s, ctx_s, bt_s, vk_s
-        ));
+        force_log_rust(format_args!("SOFT-EXIT abort() lr={} ctx=[{}] bt=[{}] vk=[{}]", lr_s, ctx_s, bt_s, vk_s));
     }
     svcExitProcess()
 }
@@ -507,76 +484,40 @@ pub fn register_diag(linker: &mut Linker) {
         shim_os_SetUserExceptionHandler as *const () as usize,
     );
     reg("nndiagAbort", shim_diag_nndiagAbort as *const () as usize);
-    reg(
-        "_ZN2nn4diag6detail9AbortImplEv",
-        shim_diag_AbortImpl_0 as *const () as usize,
-    );
-    reg(
-        "_ZN2nn4diag6detail5AbortEPKNS_6ResultE",
-        shim_diag_Abort_Result as *const () as usize,
-    );
-    reg(
-        "_ZN2nn4diag6detail9AbortImplEPKNS_6ResultE",
-        shim_diag_Abort_Result as *const () as usize,
-    );
+    reg("_ZN2nn4diag6detail9AbortImplEv", shim_diag_AbortImpl_0 as *const () as usize);
+    reg("_ZN2nn4diag6detail5AbortEPKNS_6ResultE", shim_diag_Abort_Result as *const () as usize);
+    reg("_ZN2nn4diag6detail9AbortImplEPKNS_6ResultE", shim_diag_Abort_Result as *const () as usize);
     reg(
         "_ZN2nn4diag6detail9AbortImplEPKNS_6ResultEPKNS_2os17UserExceptionInfoE",
         shim_diag_AbortImpl_res_exc as *const () as usize,
     );
-    reg(
-        "_ZN2nn4diag6detail9AbortImplEPKcS3_S3_i",
-        shim_diag_AbortImpl_4 as *const () as usize,
-    );
-    reg(
-        "_ZN2nn4diag6detail9AbortImplEPKcS3_S3_iPKNS_6ResultE",
-        shim_diag_AbortImpl_5_res as *const () as usize,
-    );
-    reg(
-        "_ZN2nn4diag6detail9AbortImplEPKcS3_S3_iPKNS_6ResultES3_z",
-        shim_diag_AbortImpl_6_fmt as *const () as usize,
-    );
-    reg(
-        "_ZN2nn4diag6detail9AbortImplEPKcS3_S3_iS3_z",
-        shim_diag_AbortImpl_5_fmt as *const () as usize,
-    );
+    reg("_ZN2nn4diag6detail9AbortImplEPKcS3_S3_i", shim_diag_AbortImpl_4 as *const () as usize);
+    reg("_ZN2nn4diag6detail9AbortImplEPKcS3_S3_iPKNS_6ResultE", shim_diag_AbortImpl_5_res as *const () as usize);
+    reg("_ZN2nn4diag6detail9AbortImplEPKcS3_S3_iPKNS_6ResultES3_z", shim_diag_AbortImpl_6_fmt as *const () as usize);
+    reg("_ZN2nn4diag6detail9AbortImplEPKcS3_S3_iS3_z", shim_diag_AbortImpl_5_fmt as *const () as usize);
     reg(
         "_ZN2nn4diag6detail9AbortImplEPKcS3_S3_iPKNS_6ResultEPKNS_2os17UserExceptionInfoES3_z",
         shim_diag_AbortImpl_exc as *const () as usize,
     );
-    reg("_ZN2nn4diag6detail10VAbortImplEPKcS3_S3_iPKNS_6ResultEPKNS_2os17UserExceptionInfoES3_St9__va_list", shim_diag_VAbortImpl_exc as *const () as usize);
-    reg("_ZN2nn4diag6detail10VAbortImplEPKcS3_S3_iPKNS_6ResultEPKNS_2os17UserExceptionInfoES3_RSt9__va_list", shim_diag_VAbortImpl_exc as *const () as usize);
     reg(
-        "_ZN2nn4diag6detail5AbortENS_6ResultE",
-        shim_diag_Abort_ResultVal as *const () as usize,
+        "_ZN2nn4diag6detail10VAbortImplEPKcS3_S3_iPKNS_6ResultEPKNS_2os17UserExceptionInfoES3_St9__va_list",
+        shim_diag_VAbortImpl_exc as *const () as usize,
     );
     reg(
-        "_ZN2nn4diag6detail9AbortImplENS_6ResultE",
-        shim_diag_Abort_ResultVal as *const () as usize,
+        "_ZN2nn4diag6detail10VAbortImplEPKcS3_S3_iPKNS_6ResultEPKNS_2os17UserExceptionInfoES3_RSt9__va_list",
+        shim_diag_VAbortImpl_exc as *const () as usize,
     );
-    reg(
-        "_ZN2nn4diag6detail9AbortImplEPKcS3_S3_iNS_6ResultE",
-        shim_diag_AbortImpl_5_resval as *const () as usize,
-    );
+    reg("_ZN2nn4diag6detail5AbortENS_6ResultE", shim_diag_Abort_ResultVal as *const () as usize);
+    reg("_ZN2nn4diag6detail9AbortImplENS_6ResultE", shim_diag_Abort_ResultVal as *const () as usize);
+    reg("_ZN2nn4diag6detail9AbortImplEPKcS3_S3_iNS_6ResultE", shim_diag_AbortImpl_5_resval as *const () as usize);
     reg(
         "_ZN2nn4diag6detail9AbortImplEPKcS3_S3_iNS_6ResultES3_z",
         shim_diag_AbortImpl_6_fmt_resval as *const () as usize,
     );
-    reg(
-        "nndetailDiagAbortImpl",
-        shim_diag_AbortImpl_4 as *const () as usize,
-    );
-    reg(
-        "_ZN2nn2os6detail9BreakImplE15nnosBreakReasonmm",
-        shim_diag_Abort_generic as *const () as usize,
-    );
+    reg("nndetailDiagAbortImpl", shim_diag_AbortImpl_4 as *const () as usize);
+    reg("_ZN2nn2os6detail9BreakImplE15nnosBreakReasonmm", shim_diag_Abort_generic as *const () as usize);
     reg("nnosBreak", shim_diag_Abort_generic as *const () as usize);
-    reg(
-        "_ZN2nn6detail21UnexpectedDefaultImplEv",
-        shim_diag_Abort_generic as *const () as usize,
-    );
+    reg("_ZN2nn6detail21UnexpectedDefaultImplEv", shim_diag_Abort_generic as *const () as usize);
     reg("nnosQuickExit", shim_os_QuickExit as *const () as usize);
-    reg(
-        "_ZN2nn2os9QuickExitEv",
-        shim_os_QuickExit as *const () as usize,
-    );
+    reg("_ZN2nn2os9QuickExitEv", shim_os_QuickExit as *const () as usize);
 }

@@ -60,12 +60,7 @@ fn function_of(sym: &str) -> Option<&str> {
 }
 
 /// Classifies one import. `defined` says whether a loaded module exports it.
-pub fn classify(
-    linker: &Linker,
-    shimmed: &BTreeSet<String>,
-    sym: &str,
-    defined: bool,
-) -> ImportClass {
+pub fn classify(linker: &Linker, shimmed: &BTreeSet<String>, sym: &str, defined: bool) -> ImportClass {
     if linker.resolve_symbol(sym).1 {
         return ImportClass::Shim;
     }
@@ -73,13 +68,9 @@ pub fn classify(
         return ImportClass::Unresolved;
     }
     // SDK functions proven pure (no service, SVC or global state), see each list.
-    if [
-        crate::shims::err::NATIVE_OK,
-        crate::shims::online::NATIVE_OK,
-        crate::shims::account::NATIVE_OK,
-    ]
-    .iter()
-    .any(|l| l.contains(&sym))
+    if [crate::shims::err::NATIVE_OK, crate::shims::online::NATIVE_OK, crate::shims::account::NATIVE_OK]
+        .iter()
+        .any(|l| l.contains(&sym))
     {
         return ImportClass::Native;
     }
@@ -134,33 +125,16 @@ mod tests {
         let mut l = Linker::new();
         l.register_shim("_ZN2nn3aoc10InitializeEv", 0x10);
         let libs = shimmed_libraries(&l);
+        assert_eq!(classify(&l, &libs, "_ZN2nn3aoc10InitializeEv", true), ImportClass::Shim);
         assert_eq!(
-            classify(&l, &libs, "_ZN2nn3aoc10InitializeEv", true),
-            ImportClass::Shim
-        );
-        assert_eq!(
-            classify(
-                &l,
-                &libs,
-                "_ZN2nn3aoc31GetAddOnContentListChangedEventEPNS_2os11SystemEventE",
-                true
-            ),
+            classify(&l, &libs, "_ZN2nn3aoc31GetAddOnContentListChangedEventEPNS_2os11SystemEventE", true),
             ImportClass::Suspect
         );
-        assert_eq!(
-            classify(&l, &libs, "_ZN2nn3hid10InitializeEv", true),
-            ImportClass::Native
-        );
+        assert_eq!(classify(&l, &libs, "_ZN2nn3hid10InitializeEv", true), ImportClass::Native);
         l.register_shim("_ZN2nn2os17SetMemoryHeapSizeEm", 0x20);
         let libs = shimmed_libraries(&l);
-        assert_eq!(
-            classify(&l, &libs, "_ZN2nn2os4WaitEv", true),
-            ImportClass::Native
-        );
-        assert_eq!(
-            classify(&l, &libs, "_ZN2nn3hid5NopeEv", false),
-            ImportClass::Unresolved
-        );
+        assert_eq!(classify(&l, &libs, "_ZN2nn2os4WaitEv", true), ImportClass::Native);
+        assert_eq!(classify(&l, &libs, "_ZN2nn3hid5NopeEv", false), ImportClass::Unresolved);
     }
 
     #[test]
@@ -184,12 +158,7 @@ mod tests {
         crate::shims::register_all(&mut l, true);
         let libs = shimmed_libraries(&l);
         assert_eq!(
-            classify(
-                &l,
-                &libs,
-                "_ZN2nn3aoc31GetAddOnContentListChangedEventEPNS_2os11SystemEventE",
-                true
-            ),
+            classify(&l, &libs, "_ZN2nn3aoc31GetAddOnContentListChangedEventEPNS_2os11SystemEventE", true),
             ImportClass::Shim
         );
     }
@@ -208,11 +177,8 @@ mod tests {
                     continue;
                 };
                 for part in text.split('"').skip(1).step_by(2) {
-                    if part.starts_with("_ZN")
-                        && part.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
-                    {
-                        out.entry(part.to_string())
-                            .or_insert_with(|| format!("nxkit {}", p.display()));
+                    if part.starts_with("_ZN") && part.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
+                        out.entry(part.to_string()).or_insert_with(|| format!("nxkit {}", p.display()));
                     }
                 }
             }
@@ -237,8 +203,7 @@ mod tests {
                 let mut parts = line[i..].split('"').skip(1).step_by(2);
                 if let Some(sym) = parts.next().filter(|s| s.starts_with("_Z")) {
                     let note = parts.next().unwrap_or("");
-                    out.entry(sym.to_string())
-                        .or_insert_with(|| format!("nxnative: {note}"));
+                    out.entry(sym.to_string()).or_insert_with(|| format!("nxnative: {note}"));
                 }
             }
         }
@@ -280,8 +245,7 @@ mod tests {
         let root = std::env::var("KANSO_AUDIT_GAMES").expect("KANSO_AUDIT_GAMES");
         let out = std::env::var("KANSO_AUDIT_OUT").unwrap_or_else(|_| "shim-audit.md".into());
         let nxkit = PathBuf::from(std::env::var("NXKIT_DIR").unwrap_or_else(|_| "../nxkit".into()));
-        let nxnative =
-            PathBuf::from(std::env::var("NXNATIVE_DIR").unwrap_or_else(|_| "../nxnative".into()));
+        let nxnative = PathBuf::from(std::env::var("NXNATIVE_DIR").unwrap_or_else(|_| "../nxnative".into()));
 
         let mut reference = BTreeMap::new();
         nxnative_catalog(&nxnative.join("dm/host"), &mut reference);
@@ -351,9 +315,7 @@ mod tests {
         rows.sort_by(|a, b| {
             let ra = reference.contains_key(a.0);
             let rb = reference.contains_key(b.0);
-            rb.cmp(&ra)
-                .then(b.1.len().cmp(&a.1.len()))
-                .then(a.0.cmp(b.0))
+            rb.cmp(&ra).then(b.1.len().cmp(&a.1.len())).then(a.0.cmp(b.0))
         });
         let with_ref = rows.iter().filter(|r| reference.contains_key(r.0)).count();
         let mut md = format!(
@@ -366,18 +328,9 @@ mod tests {
         );
         for (sym, gs) in rows {
             let r = reference.get(sym).map(String::as_str).unwrap_or("");
-            md.push_str(&format!(
-                "| `{sym}` | {} ({}) | {} |\n",
-                gs.len(),
-                gs.join(", "),
-                r.replace('|', "/")
-            ));
+            md.push_str(&format!("| `{sym}` | {} ({}) | {} |\n", gs.len(), gs.join(", "), r.replace('|', "/")));
         }
         std::fs::write(&out, md).expect("write report");
-        std::println!(
-            "shim audit: {} games, {} suspects -> {out}",
-            games.len(),
-            missing.len()
-        );
+        std::println!("shim audit: {} games, {} suspects -> {out}", games.len(), missing.len());
     }
 }

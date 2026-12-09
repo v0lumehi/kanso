@@ -66,9 +66,7 @@ impl FakePlat {
     }
 
     pub fn put(&mut self, addr: u64, data: &[u8]) {
-        let r = self
-            .range(addr, data.len())
-            .expect("test write out of the fake memory");
+        let r = self.range(addr, data.len()).expect("test write out of the fake memory");
         self.mem[r].copy_from_slice(data);
     }
 
@@ -78,9 +76,7 @@ impl FakePlat {
     }
 
     pub fn get(&self, addr: u64, len: usize) -> Vec<u8> {
-        let r = self
-            .range(addr, len)
-            .expect("test read out of the fake memory");
+        let r = self.range(addr, len).expect("test read out of the fake memory");
         self.mem[r].to_vec()
     }
 
@@ -133,10 +129,7 @@ impl NvPlatform for FakePlat {
         }
         let writable = self.next_handle;
         self.next_handle += 2;
-        Some(EventPair {
-            writable,
-            readable: writable + 1,
-        })
+        Some(EventPair { writable, readable: writable + 1 })
     }
 
     fn signal_event(&mut self, writable: u32) {
@@ -185,21 +178,8 @@ pub fn word_at(data: &[u8], i: usize) -> u32 {
 }
 
 /// Sends a command with raw data and no buffers.
-pub fn cmd(
-    drv: &mut NvDrv,
-    plat: &mut FakePlat,
-    cmd: u32,
-    data: &[u8],
-    copy_handles: &[u32],
-) -> Reply {
-    let req = Request {
-        cmd,
-        data,
-        in_bufs: &[],
-        out_bufs: &[],
-        copy_handles,
-        pid: None,
-    };
+pub fn cmd(drv: &mut NvDrv, plat: &mut FakePlat, cmd: u32, data: &[u8], copy_handles: &[u32]) -> Reply {
+    let req = Request { cmd, data, in_bufs: &[], out_bufs: &[], copy_handles, pid: None };
     drv.handle(&req, plat)
 }
 
@@ -208,18 +188,8 @@ pub fn open(drv: &mut NvDrv, plat: &mut FakePlat, path: &str) -> (u32, u32) {
     let mut bytes = path.as_bytes().to_vec();
     bytes.push(0);
     plat.put(PATH_AT, &bytes);
-    let in_bufs = [Buf {
-        addr: PATH_AT,
-        size: bytes.len() as u64,
-    }];
-    let req = Request {
-        cmd: 0,
-        data: &[],
-        in_bufs: &in_bufs,
-        out_bufs: &[],
-        copy_handles: &[],
-        pid: None,
-    };
+    let in_bufs = [Buf { addr: PATH_AT, size: bytes.len() as u64 }];
+    let req = Request { cmd: 0, data: &[], in_bufs: &in_bufs, out_bufs: &[], copy_handles: &[], pid: None };
     let rep = drv.handle(&req, plat);
     assert_eq!(rep.result, 0);
     assert_eq!(rep.data.len(), 8, "Open answers fd and NvResult");
@@ -234,42 +204,17 @@ pub fn open_ok(drv: &mut NvDrv, plat: &mut FakePlat, path: &str) -> u32 {
 }
 
 /// Ioctl (command `cmd_id` 1, 11 or 12) with `args` as input; the buffers have the size of the struct.
-pub fn ioctl_cmd(
-    drv: &mut NvDrv,
-    plat: &mut FakePlat,
-    cmd_id: u32,
-    fd: u32,
-    code: u32,
-    args: &[u8],
-) -> (u32, Vec<u8>) {
+pub fn ioctl_cmd(drv: &mut NvDrv, plat: &mut FakePlat, cmd_id: u32, fd: u32, code: u32, args: &[u8]) -> (u32, Vec<u8>) {
     let size = ((code >> 16) & 0x3FFF) as usize;
     let mut input = args.to_vec();
     input.resize(size.max(args.len()), 0);
     plat.put(IN_AT, &input);
     plat.put(OUT_AT, &vec![0xEE; size]);
-    let in_bufs = [
-        Buf {
-            addr: IN_AT,
-            size: size as u64,
-        },
-        Buf::default(),
-    ];
-    let out_bufs = [
-        Buf {
-            addr: OUT_AT,
-            size: size as u64,
-        },
-        Buf::default(),
-    ];
+    let in_bufs = [Buf { addr: IN_AT, size: size as u64 }, Buf::default()];
+    let out_bufs = [Buf { addr: OUT_AT, size: size as u64 }, Buf::default()];
     let data = words(&[fd, code]);
-    let req = Request {
-        cmd: cmd_id,
-        data: &data,
-        in_bufs: &in_bufs,
-        out_bufs: &out_bufs,
-        copy_handles: &[],
-        pid: None,
-    };
+    let req =
+        Request { cmd: cmd_id, data: &data, in_bufs: &in_bufs, out_bufs: &out_bufs, copy_handles: &[], pid: None };
     let rep = drv.handle(&req, plat);
     assert_eq!(rep.result, 0);
     assert_eq!(rep.data.len(), 4, "Ioctl answers one NvResult");
@@ -277,13 +222,7 @@ pub fn ioctl_cmd(
 }
 
 /// Ioctl (command 1).
-pub fn ioctl(
-    drv: &mut NvDrv,
-    plat: &mut FakePlat,
-    fd: u32,
-    code: u32,
-    args: &[u8],
-) -> (u32, Vec<u8>) {
+pub fn ioctl(drv: &mut NvDrv, plat: &mut FakePlat, fd: u32, code: u32, args: &[u8]) -> (u32, Vec<u8>) {
     ioctl_cmd(drv, plat, 1, fd, code, args)
 }
 
@@ -300,13 +239,7 @@ pub const NVMAP_PARAM: u32 = 0xC00C_0109;
 pub const NVMAP_GET_ID: u32 = 0xC008_010E;
 
 /// Creates an nvmap handle of `size` bytes on the memory at `addr` (0: memory of the platform).
-pub fn nvmap_handle(
-    drv: &mut NvDrv,
-    plat: &mut FakePlat,
-    nvmap_fd: u32,
-    size: u32,
-    addr: u64,
-) -> u32 {
+pub fn nvmap_handle(drv: &mut NvDrv, plat: &mut FakePlat, nvmap_fd: u32, size: u32, addr: u64) -> u32 {
     let (r, out) = ioctl(drv, plat, nvmap_fd, NVMAP_CREATE, &words(&[size, 0]));
     assert_eq!(r, 0);
     let handle = word_at(&out, 1);

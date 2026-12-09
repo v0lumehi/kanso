@@ -14,54 +14,45 @@ use crate::prof::SpinLock;
 use crate::shims::core::{kanso_shims_tls_enter, kanso_shims_tls_exit, log_rust_locked};
 use crate::shims::diag::{clear_ovk_abort_ctx, set_ovk_abort_ctx};
 use crate::vk_ffi::{
-    vkAllocateCommandBuffers, vkAllocateMemory, vkBeginCommandBuffer, vkBindBufferMemory,
-    vkBindImageMemory, vkCmdCopyBufferToImage, vkCmdPipelineBarrier, vkCreateBuffer,
-    vkCreateBufferView, vkCreateDescriptorPool, vkCreateDescriptorSetLayout, vkCreateFence,
-    vkCreateImage, vkCreateImageView, vkCreateSampler, vkDestroyBuffer, vkDestroyBufferView,
-    vkDestroyDescriptorPool, vkDestroyDescriptorSetLayout, vkDestroyFence, vkDestroyImage,
+    vkAllocateCommandBuffers, vkAllocateMemory, vkBeginCommandBuffer, vkBindBufferMemory, vkBindImageMemory,
+    vkCmdCopyBufferToImage, vkCmdPipelineBarrier, vkCreateBuffer, vkCreateBufferView, vkCreateDescriptorPool,
+    vkCreateDescriptorSetLayout, vkCreateFence, vkCreateImage, vkCreateImageView, vkCreateSampler, vkDestroyBuffer,
+    vkDestroyBufferView, vkDestroyDescriptorPool, vkDestroyDescriptorSetLayout, vkDestroyFence, vkDestroyImage,
     vkDestroyImageView, vkDestroySampler, vkDeviceWaitIdle, vkEndCommandBuffer, vkFreeMemory,
-    vkGetBufferMemoryRequirements, vkGetFenceStatus, vkGetImageMemoryRequirements,
-    vkGetPhysicalDeviceMemoryProperties, vkMapMemory, vkQueueSubmit, vkResetCommandBuffer,
-    vkResetDescriptorPool, vkResetFences, vkUnmapMemory, vkWaitForFences, VkBuffer,
-    VkBufferCreateInfo, VkBufferImageCopy, VkBufferView, VkBufferViewCreateInfo, VkCommandBuffer,
-    VkCommandBufferAllocateInfo, VkCommandBufferBeginInfo, VkComponentMapping,
-    VkDescriptorPoolCreateInfo, VkDescriptorPoolSize, VkDescriptorSetLayoutCreateInfo, VkDevice,
-    VkDeviceMemory, VkDeviceSize, VkExtent3D, VkFenceCreateInfo, VkImage, VkImageAspectFlags,
-    VkImageCreateInfo, VkImageLayout, VkImageMemoryBarrier, VkImageSubresourceLayers,
-    VkImageSubresourceRange, VkImageViewCreateInfo, VkMemoryAllocateInfo, VkMemoryRequirements,
-    VkOffset3D, VkPhysicalDeviceMemoryProperties, VkSamplerCreateInfo, VkSubmitInfo,
-    VK_ACCESS_COLOR_ATTACHMENT_READ_BIT, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+    vkGetBufferMemoryRequirements, vkGetFenceStatus, vkGetImageMemoryRequirements, vkGetPhysicalDeviceMemoryProperties,
+    vkMapMemory, vkQueueSubmit, vkResetCommandBuffer, vkResetDescriptorPool, vkResetFences, vkUnmapMemory,
+    vkWaitForFences, VkBuffer, VkBufferCreateInfo, VkBufferImageCopy, VkBufferView, VkBufferViewCreateInfo,
+    VkCommandBuffer, VkCommandBufferAllocateInfo, VkCommandBufferBeginInfo, VkComponentMapping,
+    VkDescriptorPoolCreateInfo, VkDescriptorPoolSize, VkDescriptorSetLayoutCreateInfo, VkDevice, VkDeviceMemory,
+    VkDeviceSize, VkExtent3D, VkFenceCreateInfo, VkImage, VkImageAspectFlags, VkImageCreateInfo, VkImageLayout,
+    VkImageMemoryBarrier, VkImageSubresourceLayers, VkImageSubresourceRange, VkImageViewCreateInfo,
+    VkMemoryAllocateInfo, VkMemoryRequirements, VkOffset3D, VkPhysicalDeviceMemoryProperties, VkSamplerCreateInfo,
+    VkSubmitInfo, VK_ACCESS_COLOR_ATTACHMENT_READ_BIT, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
     VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT, VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
-    VK_ACCESS_MEMORY_READ_BIT, VK_ACCESS_MEMORY_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,
-    VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
-    VK_BUFFER_USAGE_INDEX_BUFFER_BIT, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
-    VK_BUFFER_USAGE_STORAGE_TEXEL_BUFFER_BIT, VK_BUFFER_USAGE_TRANSFER_DST_BIT,
-    VK_BUFFER_USAGE_TRANSFER_SRC_BIT, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT,
-    VK_BUFFER_USAGE_UNIFORM_TEXEL_BUFFER_BIT, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT,
-    VK_COMMAND_BUFFER_LEVEL_PRIMARY, VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT,
-    VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE,
-    VK_DESCRIPTOR_TYPE_SAMPLER, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
-    VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER,
-    VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER,
-    VK_ERROR_DEVICE_LOST, VK_FILTER_LINEAR, VK_FORMAT_R32_UINT, VK_FORMAT_R8G8B8A8_UNORM,
-    VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_ASPECT_DEPTH_BIT, VK_IMAGE_ASPECT_STENCIL_BIT,
-    VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
-    VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
+    VK_ACCESS_MEMORY_READ_BIT, VK_ACCESS_MEMORY_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT, VK_ACCESS_SHADER_WRITE_BIT,
+    VK_ACCESS_TRANSFER_READ_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, VK_BUFFER_USAGE_INDEX_BUFFER_BIT,
+    VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, VK_BUFFER_USAGE_STORAGE_TEXEL_BUFFER_BIT, VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+    VK_BUFFER_USAGE_TRANSFER_SRC_BIT, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, VK_BUFFER_USAGE_UNIFORM_TEXEL_BUFFER_BIT,
+    VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, VK_COMMAND_BUFFER_LEVEL_PRIMARY, VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT,
+    VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, VK_DESCRIPTOR_TYPE_SAMPLER,
+    VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER,
+    VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER, VK_ERROR_DEVICE_LOST, VK_FILTER_LINEAR,
+    VK_FORMAT_R32_UINT, VK_FORMAT_R8G8B8A8_UNORM, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_ASPECT_DEPTH_BIT,
+    VK_IMAGE_ASPECT_STENCIL_BIT, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+    VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
     VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-    VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_TILING_OPTIMAL,
-    VK_IMAGE_TYPE_2D, VK_IMAGE_USAGE_SAMPLED_BIT, VK_IMAGE_USAGE_STORAGE_BIT,
-    VK_IMAGE_USAGE_TRANSFER_DST_BIT, VK_IMAGE_VIEW_TYPE_2D, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,
-    VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT, VK_NULL_HANDLE,
-    VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+    VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_TILING_OPTIMAL, VK_IMAGE_TYPE_2D,
+    VK_IMAGE_USAGE_SAMPLED_BIT, VK_IMAGE_USAGE_STORAGE_BIT, VK_IMAGE_USAGE_TRANSFER_DST_BIT, VK_IMAGE_VIEW_TYPE_2D,
+    VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT,
+    VK_NULL_HANDLE, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
     VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT,
     VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT,
     VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_QUEUE_FAMILY_IGNORED,
     VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE, VK_SAMPLER_MIPMAP_MODE_LINEAR, VK_SAMPLE_COUNT_1_BIT,
-    VK_SHARING_MODE_EXCLUSIVE, VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
-    VK_STRUCTURE_TYPE_BUFFER_VIEW_CREATE_INFO, VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO,
-    VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
-    VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, VK_STRUCTURE_TYPE_FENCE_CREATE_INFO,
-    VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
+    VK_SHARING_MODE_EXCLUSIVE, VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, VK_STRUCTURE_TYPE_BUFFER_VIEW_CREATE_INFO,
+    VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO, VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
+    VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO, VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
+    VK_STRUCTURE_TYPE_FENCE_CREATE_INFO, VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
     VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO, VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
     VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO, VK_STRUCTURE_TYPE_SUBMIT_INFO, VK_SUCCESS, VK_TRUE,
 };
@@ -85,9 +76,7 @@ pub(crate) unsafe fn gpu_sync_wait_log(dev: VkDevice, fence: crate::vk_ffi::VkFe
     let rc = vkWaitForFences(dev, 1, &fence, VK_TRUE, 2_000_000_000);
     let f = crate::ffi_switch::arm_get_system_tick_freq().max(1);
     let us = (arm_get_system_tick() - t0) * 1_000_000 / f;
-    log_rust_locked(format_args!(
-        "[gpu-sync] submit #{n} {kind} done rc={rc} ~{us}us"
-    ));
+    log_rust_locked(format_args!("[gpu-sync] submit #{n} {kind} done rc={rc} ~{us}us"));
 }
 pub static DEVICE_LOST: AtomicBool = AtomicBool::new(false);
 static RES_READY: AtomicBool = AtomicBool::new(false);
@@ -152,8 +141,7 @@ impl WorkBufState {
     }
 }
 
-static WORK_STATE: SpinLock<WorkBufState> =
-    SpinLock::new_ranked(WorkBufState::new(), "WORK_STATE", 33);
+static WORK_STATE: SpinLock<WorkBufState> = SpinLock::new_ranked(WorkBufState::new(), "WORK_STATE", 33);
 
 pub fn set_cmd_pool(pool: u64) {
     WORK_STATE.lock().cmd_pool = pool;
@@ -170,10 +158,7 @@ pub fn is_res_ready() -> bool {
 pub fn work_lock() {
     #[cfg(test)]
     crate::prof::rank_push("WORK_LOCK", 10);
-    while WORK_LOCK
-        .compare_exchange_weak(false, true, Ordering::Acquire, Ordering::Relaxed)
-        .is_err()
-    {
+    while WORK_LOCK.compare_exchange_weak(false, true, Ordering::Acquire, Ordering::Relaxed).is_err() {
         unsafe {
             svcSleepThread(10_000);
         }
@@ -237,8 +222,7 @@ pub(crate) unsafe fn create_buffer_with_device(
         memoryTypeIndex: mt as u32,
     };
     let mut mem = VK_NULL_HANDLE;
-    if vkAllocateMemory(dev, &mai, null(), &mut mem) != VK_SUCCESS
-        || vkBindBufferMemory(dev, buf, mem, 0) != VK_SUCCESS
+    if vkAllocateMemory(dev, &mai, null(), &mut mem) != VK_SUCCESS || vkBindBufferMemory(dev, buf, mem, 0) != VK_SUCCESS
     {
         if mem != VK_NULL_HANDLE {
             vkFreeMemory(dev, mem, null());
@@ -249,11 +233,7 @@ pub(crate) unsafe fn create_buffer_with_device(
     Some((buf, mem))
 }
 
-pub(crate) unsafe fn create_buffer(
-    size: VkDeviceSize,
-    usage: u32,
-    props: u32,
-) -> Option<(VkBuffer, VkDeviceMemory)> {
+pub(crate) unsafe fn create_buffer(size: VkDeviceSize, usage: u32, props: u32) -> Option<(VkBuffer, VkDeviceMemory)> {
     let (dev, mp) = {
         let vk = OVK_VK.lock();
         (vk.dev, vk.mem_props)
@@ -261,9 +241,7 @@ pub(crate) unsafe fn create_buffer(
     create_buffer_with_device(dev, &mp, size, usage, props)
 }
 
-pub(crate) unsafe fn find_pool_range_for_gpu(
-    gpu_addr: u64,
-) -> Option<(*mut OuncePool, usize, usize)> {
+pub(crate) unsafe fn find_pool_range_for_gpu(gpu_addr: u64) -> Option<(*mut OuncePool, usize, usize)> {
     if gpu_addr == 0 {
         return None;
     }
@@ -352,79 +330,52 @@ pub(crate) unsafe fn cmd_barrier_image(
         return;
     }
     let (mut src_access, mut src_stage) = match old_layout {
-        VK_IMAGE_LAYOUT_UNDEFINED | VK_IMAGE_LAYOUT_PRESENT_SRC_KHR => {
-            (0, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT)
+        VK_IMAGE_LAYOUT_UNDEFINED | VK_IMAGE_LAYOUT_PRESENT_SRC_KHR => (0, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT),
+        VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL => (VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT),
+        VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL => (VK_ACCESS_TRANSFER_READ_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT),
+        VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL => {
+            (VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT)
         }
-        VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL => {
-            (VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT)
+        VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL => {
+            (VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT, VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT)
         }
-        VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL => {
-            (VK_ACCESS_TRANSFER_READ_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT)
+        VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL => {
+            (VK_ACCESS_SHADER_READ_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT)
         }
-        VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL => (
-            VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
-            VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
-        ),
-        VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL => (
-            VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
-            VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT,
-        ),
-        VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL => (
-            VK_ACCESS_SHADER_READ_BIT,
-            VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-        ),
-        VK_IMAGE_LAYOUT_GENERAL => (
-            VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT,
-            VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
-        ),
-        _ => (
-            VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT,
-            VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
-        ),
+        VK_IMAGE_LAYOUT_GENERAL => {
+            (VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT)
+        }
+        _ => (VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT),
     };
 
     let (mut dst_access, mut dst_stage) = match new_layout {
-        VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL => {
-            (VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT)
-        }
-        VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL => {
-            (VK_ACCESS_TRANSFER_READ_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT)
-        }
+        VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL => (VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT),
+        VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL => (VK_ACCESS_TRANSFER_READ_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT),
         VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL => (
             VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
             VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
         ),
         VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL => (
-            VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT
-                | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
+            VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
             VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT,
         ),
-        VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL => (
-            VK_ACCESS_SHADER_READ_BIT,
-            VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-        ),
-        VK_IMAGE_LAYOUT_GENERAL => (
-            VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT,
-            VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
-        ),
+        VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL => {
+            (VK_ACCESS_SHADER_READ_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT)
+        }
+        VK_IMAGE_LAYOUT_GENERAL => {
+            (VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT)
+        }
         VK_IMAGE_LAYOUT_PRESENT_SRC_KHR => (0, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT),
-        _ => (
-            VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT,
-            VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
-        ),
+        _ => (VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT),
     };
     if (aspect & (VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT)) != 0 {
         if old_layout == VK_IMAGE_LAYOUT_GENERAL {
-            src_stage |= VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT
-                | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
-            src_access |= VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT
-                | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+            src_stage |= VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
+            src_access |= VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
         }
         if new_layout == VK_IMAGE_LAYOUT_GENERAL {
-            dst_stage |= VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT
-                | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
-            dst_access |= VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT
-                | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+            dst_stage |= VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
+            dst_access |= VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
         }
     }
 
@@ -526,11 +477,7 @@ pub(crate) unsafe fn finish_completed_slot_locked(slot_idx: usize) {
 pub(crate) unsafe fn wait_fence_fast_unlocked(slot_idx: usize) {
     let (dev, fence, submitted) = {
         let vk = OVK_VK.lock();
-        (
-            vk.dev,
-            vk.slots[slot_idx].fence,
-            vk.slots[slot_idx].submitted,
-        )
+        (vk.dev, vk.slots[slot_idx].fence, vk.slots[slot_idx].submitted)
     };
     if !submitted || dev.is_null() || fence == VK_NULL_HANDLE {
         return;
@@ -630,11 +577,7 @@ pub(crate) unsafe fn flush_pending_reports() {
     }
     let has_pending = {
         let vk = OVK_VK.lock();
-        vk.active
-            && vk
-                .slots
-                .iter()
-                .any(|s| s.submitted && !s.pending_reports.is_empty())
+        vk.active && vk.slots.iter().any(|s| s.submitted && !s.pending_reports.is_empty())
     };
     if !has_pending {
         return;
@@ -682,11 +625,7 @@ pub(crate) unsafe fn poll_seq_nonblocking(target_seq: u64) -> bool {
     for i in 0..OVK_FIF {
         let (need, dev, fence) = {
             let vk = OVK_VK.lock();
-            (
-                vk.slots[i].submitted && vk.slots[i].seq <= target_seq,
-                vk.dev,
-                vk.slots[i].fence,
-            )
+            (vk.slots[i].submitted && vk.slots[i].seq <= target_seq, vk.dev, vk.slots[i].fence)
         };
         if need && !dev.is_null() && fence != VK_NULL_HANDLE {
             let guard = kanso_shims_tls_enter();
@@ -705,8 +644,7 @@ pub(crate) unsafe fn poll_seq_nonblocking(target_seq: u64) -> bool {
     }
     let satisfied = {
         let vk = OVK_VK.lock();
-        vk.last_completed_seq >= target_seq
-            || !vk.slots.iter().any(|s| s.submitted && s.seq <= target_seq)
+        vk.last_completed_seq >= target_seq || !vk.slots.iter().any(|s| s.submitted && s.seq <= target_seq)
     };
     work_unlock();
     satisfied
@@ -759,10 +697,7 @@ pub(crate) unsafe fn submit_work_cmd_sync_locked(slot: usize) {
     if w_rc == VK_SUCCESS {
         vkResetFences(dev, 1, &fence);
     } else if WORK_ERR_LOGS.fetch_add(1, Ordering::Relaxed) < 16 {
-        log_rust_locked(format_args!(
-            "[ouncevk] work submit/fence ERROR sub={} wait={}",
-            sub_rc, w_rc
-        ));
+        log_rust_locked(format_args!("[ouncevk] work submit/fence ERROR sub={} wait={}", sub_rc, w_rc));
     }
     finish_completed_slot_locked(slot);
     let mut ws = WORK_STATE.lock();
@@ -811,10 +746,7 @@ pub(crate) unsafe fn submit_work_slot_async_locked(sc: &mut OvkSubmitCtx) -> i32
         vk.cur_slot = (sc.slot + 1) % OVK_FIF;
     } else {
         if WORK_ERR_LOGS.fetch_add(1, Ordering::Relaxed) < 16 {
-            log_rust_locked(format_args!(
-                "[ouncevk] work async submit ERROR sub={}",
-                sub_rc
-            ));
+            log_rust_locked(format_args!("[ouncevk] work async submit ERROR sub={}", sub_rc));
         }
         finish_completed_slot_locked(sc.slot);
     }
@@ -865,17 +797,11 @@ pub fn current_upload_remaining() -> usize {
     ws.upload_limit.saturating_sub(ws.upload_off)
 }
 
-pub(crate) unsafe fn alloc_upload_locked(
-    bytes: usize,
-    align: usize,
-    init_data: *const u8,
-) -> Option<usize> {
+pub(crate) unsafe fn alloc_upload_locked(bytes: usize, align: usize, init_data: *const u8) -> Option<usize> {
     let a = if align > 0 { align } else { 256 };
     let aligned = align_up_usize(if bytes > 0 { bytes } else { 256 }, a);
     let mut ws = WORK_STATE.lock();
-    if aligned > ws.upload_limit.saturating_sub(ws.upload_base)
-        || ws.upload_off + aligned > ws.upload_limit
-    {
+    if aligned > ws.upload_limit.saturating_sub(ws.upload_base) || ws.upload_off + aligned > ws.upload_limit {
         return None;
     }
     crate::ovk_vk::progress::uploaded(aligned);
@@ -938,11 +864,7 @@ pub(crate) unsafe fn upload_slice_cached_locked(
     if src.is_null() || avail == 0 {
         return None;
     }
-    let mut copy_sz = if size == 0 || size > avail {
-        avail
-    } else {
-        size
-    };
+    let mut copy_sz = if size == 0 || size > avail { avail } else { size };
     if copy_sz > (8 * 1024 * 1024) {
         copy_sz = 8 * 1024 * 1024;
     }
@@ -957,11 +879,7 @@ pub(crate) unsafe fn upload_slice_cached_locked(
     let off = alloc_upload_sc_locked(sc, copy_sz, align, src)?;
     let mut ws = WORK_STATE.lock();
     if ws.slices.len() < 128 {
-        ws.slices.push(UploadSlice {
-            addr: gpu_addr,
-            size: copy_sz,
-            offset: off,
-        });
+        ws.slices.push(UploadSlice { addr: gpu_addr, size: copy_sz, offset: off });
     }
     Some(off)
 }
@@ -1049,11 +967,7 @@ pub(crate) unsafe fn init_resources() -> bool {
         return false;
     }
 
-    let fci = VkFenceCreateInfo {
-        sType: VK_STRUCTURE_TYPE_FENCE_CREATE_INFO,
-        pNext: null(),
-        flags: 0,
-    };
+    let fci = VkFenceCreateInfo { sType: VK_STRUCTURE_TYPE_FENCE_CREATE_INFO, pNext: null(), flags: 0 };
     for i in 0..OVK_FIF {
         let mut f = VK_NULL_HANDLE;
         if vkCreateFence(dev, &fci, null(), &mut f) != VK_SUCCESS {
@@ -1083,9 +997,7 @@ pub(crate) unsafe fn init_resources() -> bool {
         return false;
     };
     let mut up_ptr = null_mut();
-    if vkMapMemory(dev, up_mem, 0, OVK_UPLOAD_CAP as u64, 0, &mut up_ptr) != VK_SUCCESS
-        || up_ptr.is_null()
-    {
+    if vkMapMemory(dev, up_mem, 0, OVK_UPLOAD_CAP as u64, 0, &mut up_ptr) != VK_SUCCESS || up_ptr.is_null() {
         vkDestroyBuffer(dev, up_buf, null());
         vkFreeMemory(dev, up_mem, null());
         kanso_shims_tls_exit(guard);
@@ -1131,20 +1043,8 @@ pub(crate) unsafe fn init_resources() -> bool {
         return false;
     };
     let mut sptr = null_mut();
-    if vkMapMemory(
-        dev,
-        support_mem,
-        0,
-        OVK_SUPPORT_BUF_SIZE as u64,
-        0,
-        &mut sptr,
-    ) == VK_SUCCESS
-        && !sptr.is_null()
-    {
-        fill_default_support_buffer(core::slice::from_raw_parts_mut(
-            sptr as *mut u8,
-            OVK_SUPPORT_BUF_SIZE,
-        ));
+    if vkMapMemory(dev, support_mem, 0, OVK_SUPPORT_BUF_SIZE as u64, 0, &mut sptr) == VK_SUCCESS && !sptr.is_null() {
+        fill_default_support_buffer(core::slice::from_raw_parts_mut(sptr as *mut u8, OVK_SUPPORT_BUF_SIZE));
         vkUnmapMemory(dev, support_mem);
     }
     let mut dummy_texel_view: VkBufferView = VK_NULL_HANDLE;
@@ -1157,46 +1057,17 @@ pub(crate) unsafe fn init_resources() -> bool {
         offset: 0,
         range: 65536,
     };
-    let _ = vkCreateBufferView(
-        dev,
-        &bvci as *const _ as *const core::ffi::c_void,
-        null(),
-        &mut dummy_texel_view,
-    );
+    let _ = vkCreateBufferView(dev, &bvci as *const _ as *const core::ffi::c_void, null(), &mut dummy_texel_view);
 
     let pool_sizes = [
-        VkDescriptorPoolSize {
-            type_: VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
-            descriptorCount: 16384,
-        },
-        VkDescriptorPoolSize {
-            type_: VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
-            descriptorCount: 4096,
-        },
-        VkDescriptorPoolSize {
-            type_: VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
-            descriptorCount: 16384,
-        },
-        VkDescriptorPoolSize {
-            type_: VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE,
-            descriptorCount: 8192,
-        },
-        VkDescriptorPoolSize {
-            type_: VK_DESCRIPTOR_TYPE_SAMPLER,
-            descriptorCount: 8192,
-        },
-        VkDescriptorPoolSize {
-            type_: VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,
-            descriptorCount: 1024,
-        },
-        VkDescriptorPoolSize {
-            type_: VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER,
-            descriptorCount: 4096,
-        },
-        VkDescriptorPoolSize {
-            type_: VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER,
-            descriptorCount: 2048,
-        },
+        VkDescriptorPoolSize { type_: VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, descriptorCount: 16384 },
+        VkDescriptorPoolSize { type_: VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, descriptorCount: 4096 },
+        VkDescriptorPoolSize { type_: VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, descriptorCount: 16384 },
+        VkDescriptorPoolSize { type_: VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, descriptorCount: 8192 },
+        VkDescriptorPoolSize { type_: VK_DESCRIPTOR_TYPE_SAMPLER, descriptorCount: 8192 },
+        VkDescriptorPoolSize { type_: VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, descriptorCount: 1024 },
+        VkDescriptorPoolSize { type_: VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER, descriptorCount: 4096 },
+        VkDescriptorPoolSize { type_: VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER, descriptorCount: 2048 },
     ];
     let dpci = VkDescriptorPoolCreateInfo {
         sType: VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
@@ -1234,18 +1105,12 @@ pub(crate) unsafe fn init_resources() -> bool {
         flags: 0,
         imageType: VK_IMAGE_TYPE_2D,
         format: VK_FORMAT_R8G8B8A8_UNORM,
-        extent: VkExtent3D {
-            width: 1,
-            height: 1,
-            depth: 1,
-        },
+        extent: VkExtent3D { width: 1, height: 1, depth: 1 },
         mipLevels: 1,
         arrayLayers: 1,
         samples: VK_SAMPLE_COUNT_1_BIT,
         tiling: VK_IMAGE_TILING_OPTIMAL,
-        usage: VK_IMAGE_USAGE_TRANSFER_DST_BIT
-            | VK_IMAGE_USAGE_SAMPLED_BIT
-            | VK_IMAGE_USAGE_STORAGE_BIT,
+        usage: VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_STORAGE_BIT,
         sharingMode: VK_SHARING_MODE_EXCLUSIVE,
         queueFamilyIndexCount: 0,
         pQueueFamilyIndices: null(),
@@ -1287,11 +1152,7 @@ pub(crate) unsafe fn init_resources() -> bool {
                 let _ = vkCreateImageView(dev, &ivci, null(), &mut dummy_view);
 
                 let white: u32 = 0xFFFF_FFFF;
-                core::ptr::copy_nonoverlapping(
-                    &white as *const u32 as *const u8,
-                    up_ptr as *mut u8,
-                    4,
-                );
+                core::ptr::copy_nonoverlapping(&white as *const u32 as *const u8, up_ptr as *mut u8, 4);
                 let cmd = begin_work_cmd_locked(0);
                 cmd_barrier_image(
                     cmd,
@@ -1313,20 +1174,9 @@ pub(crate) unsafe fn init_resources() -> bool {
                         layerCount: 1,
                     },
                     imageOffset: VkOffset3D { x: 0, y: 0, z: 0 },
-                    imageExtent: VkExtent3D {
-                        width: 1,
-                        height: 1,
-                        depth: 1,
-                    },
+                    imageExtent: VkExtent3D { width: 1, height: 1, depth: 1 },
                 };
-                vkCmdCopyBufferToImage(
-                    cmd,
-                    up_buf,
-                    dummy_img,
-                    VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-                    1,
-                    &bic,
-                );
+                vkCmdCopyBufferToImage(cmd, up_buf, dummy_img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &bic);
                 cmd_barrier_image(
                     cmd,
                     dummy_img,
@@ -1534,11 +1384,7 @@ mod tests {
 
         let last_off = 192 + 72 * 16;
         for lane in 0..4 {
-            let v = f32::from_le_bytes(
-                buf[last_off + lane * 4..last_off + lane * 4 + 4]
-                    .try_into()
-                    .unwrap(),
-            );
+            let v = f32::from_le_bytes(buf[last_off + lane * 4..last_off + lane * 4 + 4].try_into().unwrap());
             assert_eq!(v, 1.0);
         }
 

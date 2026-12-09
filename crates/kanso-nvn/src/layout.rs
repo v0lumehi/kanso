@@ -105,12 +105,26 @@ fn tex_shape(d: &OvkTexDesc) -> TexShape {
     let mut h = raw_h.min(MAX_TEX_DIM);
     let mut z = raw_z.min(MAX_TEX_DEPTH);
     let (dims, layered) = match d.target {
-        0 | 10 => { h = 1; z = 1; (1, false) }
-        3 => { z = raw_h.min(MAX_TEX_DEPTH); h = 1; (1, true) }
+        0 | 10 => {
+            h = 1;
+            z = 1;
+            (1, false)
+        }
+        3 => {
+            z = raw_h.min(MAX_TEX_DEPTH);
+            h = 1;
+            (1, true)
+        }
         2 => (3, false),
         4 | 6 | 9 => (2, true),
-        8 => { z = 6; (2, true) }
-        _ => { z = 1; (2, false) }
+        8 => {
+            z = 6;
+            (2, true)
+        }
+        _ => {
+            z = 1;
+            (2, false)
+        }
     };
     let (sx, sy) = match d.samples {
         2 => (2, 1),
@@ -122,11 +136,21 @@ fn tex_shape(d: &OvkTexDesc) -> TexShape {
 }
 
 fn sparse_tile_h_2d(bpb: u32) -> Option<u32> {
-    match bpb { 1 => Some(5), 2 | 4 => Some(4), 8 | 16 => Some(3), _ => None }
+    match bpb {
+        1 => Some(5),
+        2 | 4 => Some(4),
+        8 | 16 => Some(3),
+        _ => None,
+    }
 }
 
 fn sparse_tile_hd_3d(bpb: u32) -> Option<(u32, u32)> {
-    match bpb { 1 | 2 => Some((2, 5)), 4 => Some((2, 4)), 8 | 16 => Some((1, 4)), _ => None }
+    match bpb {
+        1 | 2 => Some((2, 5)),
+        4 => Some((2, 4)),
+        8 | 16 => Some((1, 4)),
+        _ => None,
+    }
 }
 
 fn sparse_tile_of(d: &OvkTexDesc, s: &TexShape, fi: OvkFormatInfo) -> Option<(u32, u32)> {
@@ -142,12 +166,9 @@ fn sparse_tile_of(d: &OvkTexDesc, s: &TexShape, fi: OvkFormatInfo) -> Option<(u3
         2 => sparse_tile_h_2d(bpb)
             .filter(|&h| wb >= (128u32 >> h).saturating_mul(64) && hb >= (8u32 << h))
             .map(|h| (h, 0)),
-        3 => sparse_tile_hd_3d(bpb)
-            .filter(|&(h, dd)| {
-                wb >= (128u32 >> (h + dd)).saturating_mul(64)
-                    && hb >= (8u32 << h)
-                    && s.z >= (1u32 << dd)
-            }),
+        3 => sparse_tile_hd_3d(bpb).filter(|&(h, dd)| {
+            wb >= (128u32 >> (h + dd)).saturating_mul(64) && hb >= (8u32 << h) && s.z >= (1u32 << dd)
+        }),
         _ => None,
     }
 }
@@ -176,11 +197,7 @@ fn tex_level_walk(
 
     for i in 0..=limit {
         let lw = div_ceil_u32(mip_dim(s.w.saturating_mul(s.sx), i), bw);
-        let lh = if s.dims >= 2 {
-            div_ceil_u32(mip_dim(s.h.saturating_mul(s.sy), i), bh)
-        } else {
-            1
-        };
+        let lh = if s.dims >= 2 { div_ceil_u32(mip_dim(s.h.saturating_mul(s.sy), i), bh) } else { 1 };
         let ld = if s.dims >= 3 { mip_dim(s.z, i) } else { 1 };
         let th = adjust_tile(tile_h, 8, lh);
         let td = adjust_tile(tile_d, 1, ld);
@@ -188,10 +205,7 @@ fn tex_level_walk(
         let mut wg = div_ceil_u32(row_bytes, 64);
         let tile_h_rows = 8u32.checked_shl(sh).unwrap_or(u32::MAX);
         let tile_d_slices = 1u32.checked_shl(tile_d).unwrap_or(u32::MAX);
-        tiled = tiled
-            && row_bytes >= pad_cols.saturating_mul(64)
-            && lh >= tile_h_rows
-            && ld >= tile_d_slices;
+        tiled = tiled && row_bytes >= pad_cols.saturating_mul(64) && lh >= tile_h_rows && ld >= tile_d_slices;
         if tiled {
             wg = div_ceil_u32(wg, pad_cols).saturating_mul(pad_cols);
         }
@@ -207,13 +221,7 @@ fn tex_level_walk(
     (off, 1)
 }
 
-fn tex_layer_bytes(
-    d: &OvkTexDesc,
-    s: &TexShape,
-    fi: OvkFormatInfo,
-    tile_h: u32,
-    tile_d: u32,
-) -> u64 {
+fn tex_layer_bytes(d: &OvkTexDesc, s: &TexShape, fi: OvkFormatInfo, tile_h: u32, tile_d: u32) -> u64 {
     let levels = clamped_levels(d);
     let mut ls = tex_level_walk(d, s, fi, tile_h, tile_d, levels).0;
     if is_sparse_block_linear(d) {
@@ -239,15 +247,7 @@ fn tex_layer_bytes(
 }
 
 fn linear_layout(size: usize, align: u32, layers: u32) -> OvkTexLayout {
-    OvkTexLayout {
-        size,
-        layer_size: size,
-        align,
-        layers,
-        tile_h: 0,
-        tile_d: 0,
-        linear: true,
-    }
+    OvkTexLayout { size, layer_size: size, align, layers, tile_h: 0, tile_d: 0, linear: true }
 }
 
 /// Computes the Tegra X1 storage layout (size, layer stride, alignment, block shape) for `d`.
@@ -270,11 +270,7 @@ pub fn tex_calc_layout(d: &OvkTexDesc) -> OvkTexLayout {
     if is_linear_flags(d.flags) {
         let align = if (d.flags & TEX_FLAG_LINEAR_RT) != 0 { 128 } else { 32 };
         let row_bytes = u64::from(bpb).saturating_mul(u64::from(div_ceil_u32(s.w, bw)));
-        let stride = if d.stride != 0 {
-            u64::from(d.stride)
-        } else {
-            align_up_u64(row_bytes, u64::from(align))
-        };
+        let stride = if d.stride != 0 { u64::from(d.stride) } else { align_up_u64(row_bytes, u64::from(align)) };
         let size = stride.saturating_mul(u64::from(s.h)).min(MAX_STORAGE_BYTES as u64) as usize;
         return linear_layout(size, align, layers);
     }
@@ -311,11 +307,7 @@ pub fn tex_calc_layout(d: &OvkTexDesc) -> OvkTexLayout {
 
     let cap = MAX_STORAGE_BYTES as u64;
     let layer_size = ls.min(cap) as usize;
-    let total = if s.layered {
-        ls.saturating_mul(u64::from(s.z))
-    } else {
-        ls
-    };
+    let total = if s.layered { ls.saturating_mul(u64::from(s.z)) } else { ls };
     let size = total.min(cap) as usize;
 
     OvkTexLayout {
@@ -378,12 +370,8 @@ pub fn tex_level_geom_layer(d: &OvkTexDesc, level: u32, layer: u32) -> Option<Ov
     let tile_h = adjust_tile(layout.tile_h, 8, rows);
     let tile_d = adjust_tile(layout.tile_d, 1, slices);
 
-    let base_u64 = u64::from(layer)
-        .checked_mul(layout.layer_size as u64)?
-        .checked_add(level_off)?;
-    let lin_u64 = u64::from(row_bytes)
-        .checked_mul(u64::from(rows))?
-        .checked_mul(u64::from(slices))?;
+    let base_u64 = u64::from(layer).checked_mul(layout.layer_size as u64)?.checked_add(level_off)?;
+    let lin_u64 = u64::from(row_bytes).checked_mul(u64::from(rows))?.checked_mul(u64::from(slices))?;
     if base_u64 > MAX_STORAGE_BYTES as u64 || lin_u64 > MAX_STORAGE_BYTES as u64 {
         return None;
     }
@@ -412,18 +400,11 @@ pub fn tex_level_geom(d: &OvkTexDesc, level: u32) -> OvkLevelGeom {
 
 /// Exact Tegra X1 block-linear byte span occupied by a single level described by `geom`.
 pub fn level_swizzled_bytes(geom: &OvkLevelGeom) -> usize {
-    let ht = div_ceil_u32(
-        div_ceil_u32(geom.rows.max(1), 8),
-        1u32 << geom.tile_h.min(MAX_TILE_SHIFT),
-    );
+    let ht = div_ceil_u32(div_ceil_u32(geom.rows.max(1), 8), 1u32 << geom.tile_h.min(MAX_TILE_SHIFT));
     let dt = div_ceil_u32(geom.slices.max(1), 1u32 << geom.tile_d.min(MAX_TILE_SHIFT));
-    let gobs = u64::from(geom.gobs_x.max(1))
-        .saturating_mul(u64::from(ht))
-        .saturating_mul(u64::from(dt));
+    let gobs = u64::from(geom.gobs_x.max(1)).saturating_mul(u64::from(ht)).saturating_mul(u64::from(dt));
     let shift = 9u32 + geom.tile_h.min(MAX_TILE_SHIFT) + geom.tile_d.min(MAX_TILE_SHIFT);
-    gobs.checked_shl(shift)
-        .and_then(|v| usize::try_from(v).ok())
-        .unwrap_or(0)
+    gobs.checked_shl(shift).and_then(|v| usize::try_from(v).ok()).unwrap_or(0)
 }
 
 #[cfg(test)]
@@ -431,15 +412,7 @@ mod tests {
     use super::*;
 
     fn desc2d(w: i32, h: i32, format: i32) -> OvkTexDesc {
-        OvkTexDesc {
-            target: 1,
-            width: w,
-            height: h,
-            depth: 1,
-            levels: 1,
-            format,
-            ..OvkTexDesc::default()
-        }
+        OvkTexDesc { target: 1, width: w, height: h, depth: 1, levels: 1, format, ..OvkTexDesc::default() }
     }
 
     #[test]
@@ -550,15 +523,7 @@ mod tests {
         });
         assert_eq!(neg.size, 512);
         let neg_g = tex_level_geom(
-            &OvkTexDesc {
-                target: 1,
-                width: -1,
-                height: 0,
-                depth: 0,
-                levels: 0,
-                format: 0x25,
-                ..OvkTexDesc::default()
-            },
+            &OvkTexDesc { target: 1, width: -1, height: 0, depth: 0, levels: 0, format: 0x25, ..OvkTexDesc::default() },
             0,
         );
         assert_eq!((neg_g.width, neg_g.height, neg_g.linear_bytes), (1, 1, 4));

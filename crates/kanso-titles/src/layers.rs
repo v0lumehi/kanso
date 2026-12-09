@@ -148,22 +148,8 @@ pub const fn explain_layers(
         };
     }
     Explained {
-        graphics_api: first_identity!(
-            graphics_api,
-            GraphicsApi::Unknown,
-            title,
-            family,
-            api,
-            core_default
-        ),
-        engine_family: first_identity!(
-            engine_family,
-            EngineFamily::Unknown,
-            title,
-            family,
-            api,
-            core_default
-        ),
+        graphics_api: first_identity!(graphics_api, GraphicsApi::Unknown, title, family, api, core_default),
+        engine_family: first_identity!(engine_family, EngineFamily::Unknown, title, family, api, core_default),
         pin_default_core0: behaviour!(pin_default_core0, false),
         vk_unaligned_stride_fix: behaviour!(vk_unaligned_stride_fix, false),
         shrink_heap_for_phys_mb: behaviour!(shrink_heap_for_phys_mb, 0),
@@ -183,10 +169,6 @@ pub const fn compose_with_default(
 }
 
 /// Compose `Title -> EngineFamily -> GraphicsApi`, falling back to `RuntimeProfile::default()`.
-pub const fn compose(
-    title: PartialProfile,
-    family: PartialProfile,
-    api: PartialProfile,
-) -> RuntimeProfile {
+pub const fn compose(title: PartialProfile, family: PartialProfile, api: PartialProfile) -> RuntimeProfile {
     compose_with_default(title, family, api, PartialProfile::EMPTY)
 }

@@ -39,11 +39,7 @@ pub fn device_get_integer(pname: i32) -> i32 {
 /// # Safety
 /// If `out` is non-null, it must be valid for a single `i32` write.
 #[no_mangle]
-pub unsafe extern "C" fn kanso_nvn_device_get_integer(
-    _dev: *const core::ffi::c_void,
-    pname: i32,
-    out: *mut i32,
-) {
+pub unsafe extern "C" fn kanso_nvn_device_get_integer(_dev: *const core::ffi::c_void, pname: i32, out: *mut i32) {
     if !out.is_null() {
         core::ptr::write_unaligned(out, device_get_integer(pname));
     }

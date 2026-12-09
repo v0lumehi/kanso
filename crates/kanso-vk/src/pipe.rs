@@ -258,14 +258,7 @@ pub fn expand_quad_indices_non_indexed(first: u32, vertex_count: u32) -> Vec<u32
     let mut out = Vec::with_capacity(quads * 6);
     for q in 0..quads {
         let b = first.wrapping_add((q as u32).wrapping_mul(4));
-        out.extend_from_slice(&[
-            b,
-            b.wrapping_add(1),
-            b.wrapping_add(2),
-            b,
-            b.wrapping_add(2),
-            b.wrapping_add(3),
-        ]);
+        out.extend_from_slice(&[b, b.wrapping_add(1), b.wrapping_add(2), b, b.wrapping_add(2), b.wrapping_add(3)]);
     }
     out
 }
@@ -276,12 +269,7 @@ pub fn expand_quad_indices_u8(src: &[u8], vertex_count: usize) -> Vec<u32> {
     let mut out = Vec::with_capacity(quads * 6);
     for q in 0..quads {
         let b = q * 4;
-        let (i0, i1, i2, i3) = (
-            u32::from(src[b]),
-            u32::from(src[b + 1]),
-            u32::from(src[b + 2]),
-            u32::from(src[b + 3]),
-        );
+        let (i0, i1, i2, i3) = (u32::from(src[b]), u32::from(src[b + 1]), u32::from(src[b + 2]), u32::from(src[b + 3]));
         out.extend_from_slice(&[i0, i1, i2, i0, i2, i3]);
     }
     out
@@ -293,12 +281,7 @@ pub fn expand_quad_indices_u16(src: &[u16], vertex_count: usize) -> Vec<u32> {
     let mut out = Vec::with_capacity(quads * 6);
     for q in 0..quads {
         let b = q * 4;
-        let (i0, i1, i2, i3) = (
-            u32::from(src[b]),
-            u32::from(src[b + 1]),
-            u32::from(src[b + 2]),
-            u32::from(src[b + 3]),
-        );
+        let (i0, i1, i2, i3) = (u32::from(src[b]), u32::from(src[b + 1]), u32::from(src[b + 2]), u32::from(src[b + 3]));
         out.extend_from_slice(&[i0, i1, i2, i0, i2, i3]);
     }
     out

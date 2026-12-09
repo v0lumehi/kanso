@@ -42,8 +42,7 @@ fn missing_call(index: usize) -> u64 {
     };
     let mut before = calls.load(Ordering::Relaxed);
     while before != u32::MAX {
-        match calls.compare_exchange_weak(before, before + 1, Ordering::Relaxed, Ordering::Relaxed)
-        {
+        match calls.compare_exchange_weak(before, before + 1, Ordering::Relaxed, Ordering::Relaxed) {
             Ok(_) => break,
             Err(now) => before = now,
         }
@@ -71,10 +70,7 @@ fn announce(index: usize) {
     #[cfg(test)]
     test_hooks::ANNOUNCED.lock().unwrap().push(index);
     let name = nvn_names::name_at(index).unwrap_or("<unknown>");
-    log_rust(format_args!(
-        "[ouncevk] NVN call to a function that is not implemented: {}",
-        name
-    ));
+    log_rust(format_args!("[ouncevk] NVN call to a function that is not implemented: {}", name));
 }
 
 /// The address of the stub for `name`, or `None` when `name` is not in the NVN list.
@@ -158,8 +154,7 @@ macro_rules! block256 {
 }
 
 /// The stub functions. `STUBS[i]` is the entry point for the name at position `i` of the NVN list.
-static STUBS: [Stub; STUB_CAPACITY] =
-    join::<256, 3, STUB_CAPACITY>([block256!(0), block256!(256), block256!(512)]);
+static STUBS: [Stub; STUB_CAPACITY] = join::<256, 3, STUB_CAPACITY>([block256!(0), block256!(256), block256!(512)]);
 
 /// What the tests can see of the stubs.
 #[cfg(test)]
@@ -192,22 +187,14 @@ mod tests {
 
     fn announced(name: &str) -> usize {
         let i = nvn_names::index_of(name).expect("name is in the list");
-        test_hooks::ANNOUNCED
-            .lock()
-            .unwrap()
-            .iter()
-            .filter(|&&x| x == i)
-            .count()
+        test_hooks::ANNOUNCED.lock().unwrap().iter().filter(|&&x| x == i).count()
     }
 
     #[test]
     fn table_is_sized_for_the_list() {
         assert_eq!(STUBS.len(), STUB_CAPACITY);
         assert!(nvn_names::COUNT <= STUB_CAPACITY);
-        assert!(
-            STUB_CAPACITY - nvn_names::COUNT < 256,
-            "the table is larger than needed"
-        );
+        assert!(STUB_CAPACITY - nvn_names::COUNT < 256, "the table is larger than needed");
     }
 
     #[test]

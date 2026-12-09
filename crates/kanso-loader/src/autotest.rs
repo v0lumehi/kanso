@@ -30,8 +30,7 @@ use core::fmt::{self, Write as _};
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, Ordering};
 
 use crate::ffi_switch::{
-    arm_get_system_tick, arm_get_system_tick_freq, svcSleepThread, threadCreate, threadStart,
-    Thread,
+    arm_get_system_tick, arm_get_system_tick_freq, svcSleepThread, threadCreate, threadStart, Thread,
 };
 use crate::prof::StackBuf;
 
@@ -75,11 +74,7 @@ pub struct Config {
 
 impl Default for Config {
     fn default() -> Self {
-        Self {
-            run_seconds: DEFAULT_RUN_SECONDS,
-            timeout_seconds: DEFAULT_TIMEOUT_SECONDS,
-            capture: false,
-        }
+        Self { run_seconds: DEFAULT_RUN_SECONDS, timeout_seconds: DEFAULT_TIMEOUT_SECONDS, capture: false }
     }
 }
 
@@ -197,9 +192,7 @@ impl Reason {
             Reason::None => "none",
             Reason::RunDone => "run_seconds passed after the first frame",
             Reason::NoFrame => "timeout_seconds passed with no frame",
-            Reason::HardTimeout => {
-                "timeout_seconds passed before run_seconds after the first frame"
-            }
+            Reason::HardTimeout => "timeout_seconds passed before run_seconds after the first frame",
             Reason::Crash => "CPU exception (see crash.log)",
             Reason::Exit => "svcExitProcess was called (abort, panic or game exit; see loader.log)",
             Reason::MainReturned => "the game's main function returned",
@@ -219,12 +212,7 @@ pub enum Action {
 /// The deadline rules as a pure function. `elapsed_ms` counts from the first loader start, `first_frame_ms`
 /// is the time of the first presented frame on the same clock, `capture_asked` says whether the capture was
 /// already asked for.
-pub fn decide(
-    cfg: &Config,
-    elapsed_ms: u64,
-    first_frame_ms: Option<u64>,
-    capture_asked: bool,
-) -> Action {
+pub fn decide(cfg: &Config, elapsed_ms: u64, first_frame_ms: Option<u64>, capture_asked: bool) -> Action {
     let timeout_ms = u64::from(cfg.timeout_seconds) * 1000;
     let Some(first) = first_frame_ms else {
         if elapsed_ms >= timeout_ms {
@@ -289,11 +277,7 @@ pub fn write_reason(w: &mut impl fmt::Write, r: &Report<'_>) -> fmt::Result {
 }
 
 /// The text of the final `run.result`. `first_frame_ms=-1` means no frame came.
-pub fn write_report(
-    w: &mut impl fmt::Write,
-    r: &Report<'_>,
-    last: &dyn fmt::Display,
-) -> fmt::Result {
+pub fn write_report(w: &mut impl fmt::Write, r: &Report<'_>, last: &dyn fmt::Display) -> fmt::Result {
     writeln!(w, "status={}", r.status.as_str())?;
     writeln!(w, "title={:016x}", r.title_id)?;
     match r.first_frame_ms {
@@ -388,8 +372,7 @@ fn first_frame_ms() -> Option<u64> {
 
 /// The frames presented so far, on both present paths (translated and passthrough).
 fn presents() -> u32 {
-    crate::ovk_vk::present::present_count()
-        .saturating_add(crate::ovk_vk::pass_present::pass_present_count())
+    crate::ovk_vk::present::present_count().saturating_add(crate::ovk_vk::pass_present::pass_present_count())
 }
 
 /// Reads the flag file once, early on the main thread. `t0_arg` is the value of the `autotest_t0=` argument
@@ -409,10 +392,8 @@ pub unsafe fn load(t0_arg: Option<&str>) {
     let now = arm_get_system_tick();
     // An old or future tick (a stale argument) is not trusted: then the limit counts from this start.
     let limit = u64::from(cfg.timeout_seconds) * arm_get_system_tick_freq().max(1);
-    let start = t0_arg
-        .and_then(|s| s.parse::<u64>().ok())
-        .filter(|&t| t != 0 && t <= now && now - t <= limit)
-        .unwrap_or(now);
+    let start =
+        t0_arg.and_then(|s| s.parse::<u64>().ok()).filter(|&t| t != 0 && t <= now && now - t <= limit).unwrap_or(now);
     START_TICK.store(start, Ordering::Relaxed);
     ACTIVE.store(true, Ordering::Release);
 }
@@ -509,24 +490,14 @@ pub unsafe fn start() {
         DEADLINE_FAILED.store(true, Ordering::Release);
     }
     // A game thread that spins on the default core at the same priority must not starve the deadline.
-    let cores_rc = if rc == 0 {
-        crate::bootwd::allow_all_cores(thr)
-    } else {
-        0
-    };
-    crate::shims::core::log_rust(format_args!(
-        "[autotest] deadline thread rc=0x{rc:x} cores_rc=0x{cores_rc:x}"
-    ));
+    let cores_rc = if rc == 0 { crate::bootwd::allow_all_cores(thr) } else { 0 };
+    crate::shims::core::log_rust(format_args!("[autotest] deadline thread rc=0x{rc:x} cores_rc=0x{cores_rc:x}"));
 }
 
 /// Ends the test with this status, when no other thread ended it first. Returns whether this call did.
 /// Only atomics: safe on any thread, with any lock held.
 pub fn finish(status: Status, reason: Reason) -> bool {
-    if !active()
-        || CLAIMED
-            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-            .is_err()
-    {
+    if !active() || CLAIMED.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire).is_err() {
         return false;
     }
     STATUS.store(status as u8, Ordering::Relaxed);
@@ -554,11 +525,7 @@ pub unsafe fn on_fatal(title: &str, detail: &str) {
     }
     let mut n = 0usize;
     let first_line = detail.split(['\n', '\r']).next().unwrap_or("");
-    for b in title
-        .bytes()
-        .chain(b": ".iter().copied())
-        .chain(first_line.bytes())
-    {
+    for b in title.bytes().chain(b": ".iter().copied()).chain(first_line.bytes()) {
         if n == FATAL_CAP {
             break;
         }
@@ -624,10 +591,7 @@ unsafe fn wait_written() {
 /// here waits for the first one and then ends the process without a restart.
 unsafe fn terminal() -> ! {
     let now = arm_get_system_tick().max(1);
-    if TERMINAL_TICK
-        .compare_exchange(0, now, Ordering::AcqRel, Ordering::Acquire)
-        .is_ok()
-    {
+    if TERMINAL_TICK.compare_exchange(0, now, Ordering::AcqRel, Ordering::Acquire).is_ok() {
         // On success the system ends this process and starts the title again; the call may return first.
         // Then this thread must not end the process itself: a process that ends on its own while the system
         // is about to end it shows the system's error screen before the title starts again. So wait for the
@@ -800,10 +764,7 @@ const MISSING_NVN_TAIL: usize = 16;
 /// The buffer has a fixed size and drops what does not fit. So a name is written whole or not at all, and
 /// from the first name that does not fit (or the 41st) the rest is counted and given as `+<count>`: the line
 /// never ends in the middle of a name or of a call count, and always has its line end.
-fn write_missing_nvn<const N: usize>(
-    sb: &mut StackBuf<N>,
-    each: &mut dyn FnMut(&mut dyn FnMut(&'static str, u32)),
-) {
+fn write_missing_nvn<const N: usize>(sb: &mut StackBuf<N>, each: &mut dyn FnMut(&mut dyn FnMut(&'static str, u32))) {
     const KEY: &str = "missing_nvn=";
     let room = |sb: &StackBuf<N>| (N - 1).saturating_sub(sb.len);
     if room(sb) < KEY.len() + MISSING_NVN_TAIL {
@@ -815,11 +776,7 @@ fn write_missing_nvn<const N: usize>(
         let lead = if written == 0 { KEY } else { "," };
         let _ = write!(item, "{lead}{name}:{calls}");
         // `item` is full only when the name was too long for it: then it is not whole, and is left out.
-        if left_out == 0
-            && written < MISSING_NVN_NAMES
-            && item.len < 127
-            && item.len + MISSING_NVN_TAIL <= room(sb)
-        {
+        if left_out == 0 && written < MISSING_NVN_NAMES && item.len < 127 && item.len + MISSING_NVN_TAIL <= room(sb) {
             sb.push_bytes(item.as_bytes());
             written += 1;
         } else {
@@ -841,11 +798,7 @@ mod tests {
     use alloc::string::String;
 
     fn cfg(run: u32, timeout: u32, capture: bool) -> Config {
-        Config {
-            run_seconds: run,
-            timeout_seconds: timeout,
-            capture,
-        }
+        Config { run_seconds: run, timeout_seconds: timeout, capture }
     }
 
     #[test]
@@ -865,10 +818,7 @@ mod tests {
         let c = parse(b"run_seconds=-3\ntimeout_seconds=abc\ncapture=maybe\n");
         assert_eq!(c, Config::default());
         assert_eq!(parse(b""), Config::default());
-        assert_eq!(
-            parse(b"timeout_seconds=0").timeout_seconds,
-            DEFAULT_TIMEOUT_SECONDS
-        );
+        assert_eq!(parse(b"timeout_seconds=0").timeout_seconds, DEFAULT_TIMEOUT_SECONDS);
         assert_eq!(parse(b"run_seconds=0").run_seconds, 0);
         assert!(parse(b"capture=true").capture);
     }
@@ -878,10 +828,7 @@ mod tests {
         let c = cfg(10, 60, true);
         assert_eq!(decide(&c, 0, None, false), Action::Wait);
         assert_eq!(decide(&c, 59_999, None, false), Action::Wait);
-        assert_eq!(
-            decide(&c, 60_000, None, false),
-            Action::Finish(Status::TimeoutNoFrame, Reason::NoFrame)
-        );
+        assert_eq!(decide(&c, 60_000, None, false), Action::Finish(Status::TimeoutNoFrame, Reason::NoFrame));
     }
 
     #[test]
@@ -889,15 +836,9 @@ mod tests {
         let c = cfg(10, 60, true);
         assert_eq!(decide(&c, 5_000, Some(5_000), false), Action::Wait);
         assert_eq!(decide(&c, 11_999, Some(5_000), false), Action::Wait);
-        assert_eq!(
-            decide(&c, 12_000, Some(5_000), false),
-            Action::RequestCapture
-        );
+        assert_eq!(decide(&c, 12_000, Some(5_000), false), Action::RequestCapture);
         assert_eq!(decide(&c, 13_000, Some(5_000), true), Action::Wait);
-        assert_eq!(
-            decide(&c, 15_000, Some(5_000), true),
-            Action::Finish(Status::Done, Reason::RunDone)
-        );
+        assert_eq!(decide(&c, 15_000, Some(5_000), true), Action::Finish(Status::Done, Reason::RunDone));
     }
 
     #[test]
@@ -911,23 +852,14 @@ mod tests {
         let c = cfg(100, 30, true);
         // The capture comes before the hard limit, not before the (later) planned end.
         assert_eq!(decide(&c, 26_000, Some(20_000), false), Action::Wait);
-        assert_eq!(
-            decide(&c, 27_000, Some(20_000), false),
-            Action::RequestCapture
-        );
-        assert_eq!(
-            decide(&c, 30_000, Some(20_000), true),
-            Action::Finish(Status::Done, Reason::HardTimeout)
-        );
+        assert_eq!(decide(&c, 27_000, Some(20_000), false), Action::RequestCapture);
+        assert_eq!(decide(&c, 30_000, Some(20_000), true), Action::Finish(Status::Done, Reason::HardTimeout));
     }
 
     #[test]
     fn zero_run_seconds_ends_at_first_frame() {
         let c = cfg(0, 60, false);
-        assert_eq!(
-            decide(&c, 3_000, Some(3_000), false),
-            Action::Finish(Status::Done, Reason::RunDone)
-        );
+        assert_eq!(decide(&c, 3_000, Some(3_000), false), Action::Finish(Status::Done, Reason::RunDone));
     }
 
     fn report(status: Status, reason: Reason, detail: &str) -> Report<'_> {
@@ -958,11 +890,7 @@ mod tests {
     #[test]
     fn report_text_for_fatal_and_frozen_and_no_frame() {
         let mut s = String::new();
-        let r = report(
-            Status::Fatal,
-            Reason::Fatal,
-            "Module load failed: bad\r\nheader",
-        );
+        let r = report(Status::Fatal, Reason::Fatal, "Module load failed: bad\r\nheader");
         write_report(&mut s, &r, &"").unwrap();
         assert!(s.starts_with("status=fatal\n"));
         assert!(s.contains("\nreason=loader error: Module load failed: bad  header\n"));
@@ -971,9 +899,7 @@ mod tests {
         let mut r = report(Status::Done, Reason::RunDone, "");
         r.stalled_ms = 12_000;
         write_report(&mut s, &r, &"").unwrap();
-        assert!(s.contains(
-            "reason=run_seconds passed after the first frame; no new frame for the last 12000 ms\n"
-        ));
+        assert!(s.contains("reason=run_seconds passed after the first frame; no new frame for the last 12000 ms\n"));
 
         let mut s = String::new();
         let mut r = report(Status::TimeoutNoFrame, Reason::NoFrame, "");
@@ -988,10 +914,7 @@ mod tests {
     fn running_text() {
         let mut s = String::new();
         write_running(&mut s, 0x0100_0000_0000_1000, &cfg(5, 50, true)).unwrap();
-        assert_eq!(
-            s,
-            "status=running\ntitle=0100000000001000\nrun_seconds=5\ntimeout_seconds=50\ncapture=1\n"
-        );
+        assert_eq!(s, "status=running\ntitle=0100000000001000\nrun_seconds=5\ntimeout_seconds=50\ncapture=1\n");
     }
 
     /// Feeds `n` missing functions with this name and call count to `write_missing_nvn`.
@@ -1052,10 +975,7 @@ mod tests {
                 match item.strip_prefix('+') {
                     Some(n) => rest += n.parse::<usize>().unwrap(),
                     None => {
-                        assert_eq!(
-                            item,
-                            "nvnCommandBufferAVeryLongFunctionNameOfFiftySevenLetters_:123456"
-                        );
+                        assert_eq!(item, "nvnCommandBufferAVeryLongFunctionNameOfFiftySevenLetters_:123456");
                         names += 1;
                     }
                 }

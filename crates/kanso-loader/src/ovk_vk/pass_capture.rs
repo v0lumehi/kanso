@@ -22,11 +22,10 @@ use crate::ovk_vk::core::{cmd_barrier_image, ensure_cap_buffer_locked};
 use crate::ovk_vk::present::write_bmp24_locked;
 use crate::shims::core::log_rust_locked;
 use crate::vk_ffi::{
-    vkCmdCopyImageToBuffer, vkWaitForFences, VkBuffer, VkBufferImageCopy, VkCommandBuffer, VkDevice,
-    VkExtent3D, VkFence, VkFormat, VkImage, VkImageSubresourceLayers, VkOffset3D,
-    VK_FORMAT_B8G8R8A8_SRGB, VK_FORMAT_B8G8R8A8_UNORM, VK_FORMAT_R8G8B8A8_SRGB,
-    VK_FORMAT_R8G8B8A8_UNORM, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
-    VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_SUCCESS, VK_TRUE,
+    vkCmdCopyImageToBuffer, vkWaitForFences, VkBuffer, VkBufferImageCopy, VkCommandBuffer, VkDevice, VkExtent3D,
+    VkFence, VkFormat, VkImage, VkImageSubresourceLayers, VkOffset3D, VK_FORMAT_B8G8R8A8_SRGB,
+    VK_FORMAT_B8G8R8A8_UNORM, VK_FORMAT_R8G8B8A8_SRGB, VK_FORMAT_R8G8B8A8_UNORM, VK_IMAGE_ASPECT_COLOR_BIT,
+    VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_SUCCESS, VK_TRUE,
 };
 
 const FLAG_FILE: &core::ffi::CStr = c"sdmc:/kanso/capture_frame";
@@ -71,16 +70,10 @@ unsafe fn wanted_locked(present: u32) -> Option<u32> {
             if every == 0 {
                 return Some(0);
             }
-            log_rust_locked(format_args!(
-                "[vk-pass] frame pictures: {count}, one each {every} presents"
-            ));
+            log_rust_locked(format_args!("[vk-pass] frame pictures: {count}, one each {every} presents"));
         }
     }
-    series_index(
-        SERIES_EVERY.load(Ordering::Relaxed),
-        SERIES_COUNT.load(Ordering::Relaxed),
-        present,
-    )
+    series_index(SERIES_EVERY.load(Ordering::Relaxed), SERIES_COUNT.load(Ordering::Relaxed), present)
 }
 
 /// Says if present number `present` gives a picture of the game's image (`w` x `h` texels of `fmt`), and
@@ -145,14 +138,7 @@ pub(crate) unsafe fn record(cmd: VkCommandBuffer, img: VkImage, w: u32, h: u32, 
 }
 
 /// Waits for the commands of the present (`fence`) and writes the picture. The shim lock is held.
-pub(crate) unsafe fn finish_locked(
-    dev: VkDevice,
-    fence: VkFence,
-    cap: &PassCapture,
-    w: u32,
-    h: u32,
-    present: u32,
-) {
+pub(crate) unsafe fn finish_locked(dev: VkDevice, fence: VkFence, cap: &PassCapture, w: u32, h: u32, present: u32) {
     if vkWaitForFences(dev, 1, &fence, VK_TRUE, 1_000_000_000) != VK_SUCCESS {
         log_rust_locked(format_args!(
             "[vk-pass] frame picture of present #{present} not written: the commands did not end in 1 s"

@@ -2,10 +2,9 @@ mod common;
 
 use common::MockTransport;
 use kanso_mtp::{
-    AlignedBuf, CommandRequest, ContainerHeader, ContainerType, DATASET_CAP, DMA_ALIGN,
-    DataContainer, DatasetBuf, LEN_UNKNOWN_32, LEN_UNKNOWN_64, MtpConfig, MtpError, MtpResponder,
-    MtpStatus, Opcode, TransportError, fmt_date_with_offset, fmt_size, recv_dataset, rx_stream,
-    tx_stream,
+    fmt_date_with_offset, fmt_size, recv_dataset, rx_stream, tx_stream, AlignedBuf, CommandRequest, ContainerHeader,
+    ContainerType, DataContainer, DatasetBuf, MtpConfig, MtpError, MtpResponder, MtpStatus, Opcode, TransportError,
+    DATASET_CAP, DMA_ALIGN, LEN_UNKNOWN_32, LEN_UNKNOWN_64,
 };
 use std::sync::atomic::Ordering;
 
@@ -122,10 +121,7 @@ fn tx_stream_ping_pong_zero_pad_and_4gb_sentinel() {
     assert!(combined[4096..].iter().all(|&b| b == 0));
 
     // >= 4 GiB payload writes 0xFFFFFFFF length sentinel and honors stop_requested mid-stream.
-    let mut tp_4g = MockTransport {
-        stop_after_writes: Some(1),
-        ..MockTransport::default()
-    };
+    let mut tp_4g = MockTransport { stop_after_writes: Some(1), ..MockTransport::default() };
     let err = tx_stream(
         &mut tp_4g,
         &status,
@@ -156,9 +152,7 @@ fn rx_stream_zlp_split_header_and_len_unknown() {
     // 1. Stray leading ZLP + split header (8 bytes on mps=8 + 4-byte header tail) with LEN_UNKNOWN terminated by short pkt.
     let mut tp = MockTransport { mps: 8, ..MockTransport::default() };
     let mut hdr = [0u8; 12];
-    DataContainer::header(Opcode::SendObject as u16, 2, None)
-        .encode(&mut hdr)
-        .expect("hdr");
+    DataContainer::header(Opcode::SendObject as u16, 2, None).encode(&mut hdr).expect("hdr");
     tp.push_rx(vec![]); // stray ZLP
     tp.push_rx(hdr[..8].to_vec()); // full mps packet -> continues
     tp.push_rx(hdr[8..12].to_vec()); // header_only == true (4 == 4), short_pkt == true -> must NOT terminate!
@@ -168,8 +162,7 @@ fn rx_stream_zlp_split_header_and_len_unknown() {
         received.extend_from_slice(chunk);
         true
     };
-    let res = rx_stream(&mut tp, &status, &mut b0, &mut b1, LEN_UNKNOWN_64, Some(&mut sink), true)
-        .expect("rx");
+    let res = rx_stream(&mut tp, &status, &mut b0, &mut b1, LEN_UNKNOWN_64, Some(&mut sink), true).expect("rx");
     assert!(res.complete);
     assert!(!res.sink_failed);
     assert_eq!(res.got, 512);
@@ -178,8 +171,7 @@ fn rx_stream_zlp_split_header_and_len_unknown() {
     // 1b. Premature short packet (< 12 bytes on mps=512) terminates with complete = false.
     let mut tp_short = MockTransport { mps: 512, ..MockTransport::default() };
     tp_short.push_rx(hdr[..5].to_vec());
-    let res_short = rx_stream(&mut tp_short, &status, &mut b0, &mut b1, LEN_UNKNOWN_64, None, false)
-        .expect("rx short");
+    let res_short = rx_stream(&mut tp_short, &status, &mut b0, &mut b1, LEN_UNKNOWN_64, None, false).expect("rx short");
     assert!(!res_short.complete);
 
     // 2. Header-only packet of exact mps=512 (wait: 12 bytes < 512) followed by ZLP -> 0-byte payload!
@@ -191,8 +183,7 @@ fn rx_stream_zlp_split_header_and_len_unknown() {
         empty.extend_from_slice(c);
         true
     };
-    let res2 = rx_stream(&mut tp2, &status, &mut b0, &mut b1, LEN_UNKNOWN_64, Some(&mut sink2), false)
-        .expect("rx2");
+    let res2 = rx_stream(&mut tp2, &status, &mut b0, &mut b1, LEN_UNKNOWN_64, Some(&mut sink2), false).expect("rx2");
     assert!(res2.complete);
     assert_eq!(res2.got, 0);
     assert!(empty.is_empty());
@@ -227,9 +218,7 @@ fn rx_stream_validation_excess_clamp_disk_full_drain_and_cap() {
     // Excess payload bytes clamped to expected, AND sink failure still drains all remaining chunks.
     let mut tp_drain = MockTransport::default();
     let mut hdr = [0u8; 12];
-    DataContainer::header(Opcode::SendObject as u16, 3, Some(5000))
-        .encode(&mut hdr)
-        .expect("hdr");
+    DataContainer::header(Opcode::SendObject as u16, 3, Some(5000)).encode(&mut hdr).expect("hdr");
     let mut first = hdr.to_vec();
     first.extend_from_slice(&vec![1u8; 4084]); // 4096 total
     tp_drain.push_rx(first);
@@ -239,8 +228,7 @@ fn rx_stream_validation_excess_clamp_disk_full_drain_and_cap() {
         calls += 1;
         false // fail immediately on first chunk
     };
-    let res = rx_stream(&mut tp_drain, &status, &mut b0, &mut b1, 5000, Some(&mut sink_fail), false)
-        .expect("drain");
+    let res = rx_stream(&mut tp_drain, &status, &mut b0, &mut b1, 5000, Some(&mut sink_fail), false).expect("drain");
     assert!(res.complete);
     assert!(res.sink_failed);
     assert_eq!(res.got, 5000);
@@ -251,9 +239,7 @@ fn rx_stream_validation_excess_clamp_disk_full_drain_and_cap() {
     let mut tp_cap = MockTransport::default();
     let mut hdr_big = [0u8; 12];
     let over = (DATASET_CAP as u64) + 16;
-    DataContainer::header(Opcode::SendObjectInfo as u16, 4, Some(over))
-        .encode(&mut hdr_big)
-        .expect("hdr");
+    DataContainer::header(Opcode::SendObjectInfo as u16, 4, Some(over)).encode(&mut hdr_big).expect("hdr");
     let mut pkt0 = hdr_big.to_vec();
     pkt0.extend(std::iter::repeat_n(0xAA, 4084));
     tp_cap.push_rx(pkt0);
@@ -277,25 +263,14 @@ fn rx_stream_validation_excess_clamp_disk_full_drain_and_cap() {
         stop_handle.store(true, Ordering::Relaxed);
         true
     };
-    let err = rx_stream(
-        &mut tp_stop,
-        &status,
-        &mut b0,
-        &mut b1,
-        8000,
-        Some(&mut set_stop),
-        false,
-    )
-    .expect_err("stop");
+    let err = rx_stream(&mut tp_stop, &status, &mut b0, &mut b1, 8000, Some(&mut set_stop), false).expect_err("stop");
     assert_eq!(err, TransportError::Stopped);
     assert_eq!(tp_stop.reset_halt_calls, 1);
 }
 
 fn first_chunk_for_stop() -> Vec<u8> {
     let mut hdr = [0u8; 12];
-    DataContainer::header(Opcode::SendObject as u16, 9, Some(8000))
-        .encode(&mut hdr)
-        .expect("hdr");
+    DataContainer::header(Opcode::SendObject as u16, 9, Some(8000)).encode(&mut hdr).expect("hdr");
     let mut v = hdr.to_vec();
     v.extend(std::iter::repeat_n(7, 4084));
     v

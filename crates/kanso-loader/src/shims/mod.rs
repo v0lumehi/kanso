@@ -7,8 +7,8 @@ pub mod err;
 pub mod fs;
 pub mod fs_dir;
 pub mod online;
-pub mod sys;
 pub mod run_logs;
+pub mod sys;
 pub mod thread_tags;
 
 use ::core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
@@ -16,18 +16,17 @@ use alloc::alloc::{alloc, dealloc, Layout};
 use alloc::vec::Vec;
 
 use crate::elf_link::Linker;
-use crate::heap_plan::game_view_free;
 use crate::ffi_switch::{
-    accountExit, accountInitialize, accountListAllUsers, appletGetAppletResourceUserId,
-    appletGetOperationMode, envGetUserIdStorage, heapGetFreeSize, heapGetTotalSize, r_succeeded,
-    setExit, setGetLanguageCode, setInitialize, svcSetHeapSize, AccountUid, KansoGameRuntimeConfig,
-    NnOsMemoryInfo, ACCOUNT_SERVICE_TYPE_APPLICATION, ACC_USER_LIST_SIZE, RES_OK,
-    RES_OS_OUT_OF_MEMORY,
+    accountExit, accountInitialize, accountListAllUsers, appletGetAppletResourceUserId, appletGetOperationMode,
+    envGetUserIdStorage, heapGetFreeSize, heapGetTotalSize, r_succeeded, setExit, setGetLanguageCode, setInitialize,
+    svcSetHeapSize, AccountUid, KansoGameRuntimeConfig, NnOsMemoryInfo, ACCOUNT_SERVICE_TYPE_APPLICATION,
+    ACC_USER_LIST_SIZE, RES_OK, RES_OS_OUT_OF_MEMORY,
 };
+use crate::heap_plan::game_view_free;
 use crate::prof::SpinLock;
 use crate::shims::core::{
-    close_log_fd_locked, init_libounce_tls_tail, kanso_shims_tls_enter, kanso_shims_tls_exit,
-    log_rust_locked, set_log_enabled,
+    close_log_fd_locked, init_libounce_tls_tail, kanso_shims_tls_enter, kanso_shims_tls_exit, log_rust_locked,
+    set_log_enabled,
 };
 use crate::shims::fs::fixed_cstr_bytes;
 
@@ -47,8 +46,7 @@ static SHIM_CFG: SpinLock<KansoGameRuntimeConfig> = SpinLock::new_ranked(
     35,
 );
 
-static CACHED_UID: SpinLock<AccountUid> =
-    SpinLock::new_ranked(AccountUid { uid: [0; 2] }, "CACHED_UID", 35);
+static CACHED_UID: SpinLock<AccountUid> = SpinLock::new_ranked(AccountUid { uid: [0; 2] }, "CACHED_UID", 35);
 static CACHED_ARUID: AtomicU64 = AtomicU64::new(0);
 static CACHED_OP_MODE: AtomicU32 = AtomicU32::new(0);
 static CACHED_LANG_CODE: AtomicU64 = AtomicU64::new(0x0000_0053_552D_6E65); // "en-US\0\0\0"
@@ -159,8 +157,7 @@ impl GameHeapState {
     }
 }
 
-static GAME_HEAP: SpinLock<GameHeapState> =
-    SpinLock::new_ranked(GameHeapState::new(), "GAME_HEAP", 35);
+static GAME_HEAP: SpinLock<GameHeapState> = SpinLock::new_ranked(GameHeapState::new(), "GAME_HEAP", 35);
 
 unsafe fn release_game_pool_locked(st: &mut GameHeapState) {
     for blk in st.blocks.drain(..) {
@@ -224,18 +221,10 @@ pub unsafe fn kanso_shims_init(cfg: &KansoGameRuntimeConfig) -> bool {
     if !storage.is_null() {
         uid = *storage;
     }
-    if uid.uid[0] == 0
-        && uid.uid[1] == 0
-        && r_succeeded(accountInitialize(ACCOUNT_SERVICE_TYPE_APPLICATION))
-    {
+    if uid.uid[0] == 0 && uid.uid[1] == 0 && r_succeeded(accountInitialize(ACCOUNT_SERVICE_TYPE_APPLICATION)) {
         let mut users = [AccountUid::default(); ACC_USER_LIST_SIZE];
         let mut cnt = 0i32;
-        if r_succeeded(accountListAllUsers(
-            users.as_mut_ptr(),
-            ACC_USER_LIST_SIZE as i32,
-            &mut cnt,
-        )) && cnt > 0
-        {
+        if r_succeeded(accountListAllUsers(users.as_mut_ptr(), ACC_USER_LIST_SIZE as i32, &mut cnt)) && cnt > 0 {
             uid = users[0];
         }
         accountExit();
@@ -316,17 +305,10 @@ pub unsafe fn kanso_shims_init_game_heap(
         let raw_base = (live_base + live_host) as usize;
         let aligned_base = (raw_base + 0x1F_FFFF) & !0x1F_FFFFusize;
         let pad = aligned_base - raw_base;
-        let avail_native = if game_heap_max > pad as u64 {
-            ((game_heap_max - pad as u64) & !0x1F_FFFFu64) as usize
-        } else {
-            0
-        };
+        let avail_native =
+            if game_heap_max > pad as u64 { ((game_heap_max - pad as u64) & !0x1F_FFFFu64) as usize } else { 0 };
         if avail_native >= (64usize << 20) {
-            let mut target = if is_sw2 {
-                avail_native
-            } else {
-                avail_native.min(2048usize << 20)
-            };
+            let mut target = if is_sw2 { avail_native } else { avail_native.min(2048usize << 20) };
             if requested_mb > 0 {
                 let req = ((requested_mb as usize) << 20) & !0x1F_FFFFusize;
                 if req > 0 {
@@ -380,11 +362,7 @@ pub unsafe fn kanso_shims_init_game_heap(
     st.pool_base = 0;
     st.pool_size = 0;
     st.pool_used = 0;
-    st.heap_limit = if requested_mb > 0 {
-        (requested_mb as usize) << 20
-    } else {
-        0
-    };
+    st.heap_limit = if requested_mb > 0 { (requested_mb as usize) << 20 } else { 0 };
     let live_free = game_view_free(heapGetFreeSize(), heapGetTotalSize()) as usize;
     if let Some(out) = out_allocated_bytes {
         *out = live_free;
@@ -415,16 +393,8 @@ unsafe extern "C" fn shim_os_SetMemoryHeapSize(size: usize) -> u32 {
         kanso_shims_tls_exit(guard);
         return RES_OK;
     }
-    st.heap_limit = if size > 0 && size <= st.pool_size {
-        size
-    } else {
-        st.pool_size
-    };
-    let res = if st.pool_size > 0 {
-        RES_OK
-    } else {
-        RES_OS_OUT_OF_MEMORY
-    };
+    st.heap_limit = if size > 0 && size <= st.pool_size { size } else { st.pool_size };
+    let res = if st.pool_size > 0 { RES_OK } else { RES_OS_OUT_OF_MEMORY };
     log_rust_locked(format_args!(
         "nn::os::SetMemoryHeapSize({} MiB) -> limit={} MiB (pool={} MiB)",
         size >> 20,
@@ -472,12 +442,7 @@ unsafe extern "C" fn shim_os_AllocateMemoryBlock(out_addr: *mut usize, size: usi
         }
         let ptr = st.pool_base + st.pool_used;
         st.pool_used += aligned;
-        st.blocks.push(GameHeapBlock {
-            in_use: true,
-            addr: ptr,
-            size: aligned,
-            dyn_alloc: false,
-        });
+        st.blocks.push(GameHeapBlock { in_use: true, addr: ptr, size: aligned, dyn_alloc: false });
         *out_addr = ptr;
         drop(st);
         kanso_shims_tls_exit(guard);
@@ -502,12 +467,7 @@ unsafe extern "C" fn shim_os_AllocateMemoryBlock(out_addr: *mut usize, size: usi
     }
     let ptr = raw as usize;
     st.pool_used += aligned;
-    st.blocks.push(GameHeapBlock {
-        in_use: true,
-        addr: ptr,
-        size: aligned,
-        dyn_alloc: true,
-    });
+    st.blocks.push(GameHeapBlock { in_use: true, addr: ptr, size: aligned, dyn_alloc: true });
     *out_addr = ptr;
     drop(st);
     kanso_shims_tls_exit(guard);
@@ -561,8 +521,7 @@ unsafe extern "C" fn shim_os_QueryMemoryInfo(out: *mut NnOsMemoryInfo) {
     info.program_size = prog_sz;
     info.total_thread_stack_size = 1u64 << 20;
     info.thread_count = 1;
-    info.total_used_memory_size =
-        info.allocated_memory_heap_size + info.program_size + info.total_thread_stack_size;
+    info.total_used_memory_size = info.allocated_memory_heap_size + info.program_size + info.total_thread_stack_size;
     info.total_available_memory_size = info.total_used_memory_size + rem;
     *out = info;
 
@@ -588,18 +547,9 @@ pub fn register_all(linker: &mut Linker, is_switch2: bool) {
     err::register_err(linker);
 
     if !is_switch2 {
-        linker.register_shim(
-            "_ZN2nn2os17SetMemoryHeapSizeEm",
-            shim_os_SetMemoryHeapSize as *const () as usize,
-        );
-        linker.register_shim(
-            "_ZN2nn2os19AllocateMemoryBlockEPmm",
-            shim_os_AllocateMemoryBlock as *const () as usize,
-        );
-        linker.register_shim(
-            "_ZN2nn2os15FreeMemoryBlockEmm",
-            shim_os_FreeMemoryBlock as *const () as usize,
-        );
+        linker.register_shim("_ZN2nn2os17SetMemoryHeapSizeEm", shim_os_SetMemoryHeapSize as *const () as usize);
+        linker.register_shim("_ZN2nn2os19AllocateMemoryBlockEPmm", shim_os_AllocateMemoryBlock as *const () as usize);
+        linker.register_shim("_ZN2nn2os15FreeMemoryBlockEmm", shim_os_FreeMemoryBlock as *const () as usize);
         linker.register_shim(
             "_ZN2nn2os15QueryMemoryInfoEPNS0_10MemoryInfoE",
             shim_os_QueryMemoryInfo as *const () as usize,

@@ -22,11 +22,7 @@ struct Digits<'a> {
 
 impl<'a> Digits<'a> {
     fn new(data: &'a [u8]) -> Self {
-        let mut d = Self {
-            data,
-            left: data.len(),
-            value: 0,
-        };
+        let mut d = Self { data, left: data.len(), value: 0 };
         d.fill();
         d
     }
@@ -68,19 +64,11 @@ fn parse_zbic_table(data: &[u8], max_sym: usize) -> Result<(Vec<i32>, u32, usize
     let mut d = Digits::new(&data[1..1 + more]);
     let last_symbol = (d.digit(52) + 1) as usize;
     if last_symbol > max_sym {
-        return Err(format!(
-            "ZBIC table has too many symbols ({last_symbol} > {max_sym})"
-        ));
+        return Err(format!("ZBIC table has too many symbols ({last_symbol} > {max_sym})"));
     }
     let log = (d.digit(8) + 5) as u32;
     let whole = 1u64 << log;
-    let total = d.digit(whole)
-        + 1
-        + if shifted != 0 {
-            (last_symbol + 1) as u64
-        } else {
-            0
-        };
+    let total = d.digit(whole) + 1 + if shifted != 0 { (last_symbol + 1) as u64 } else { 0 };
 
     let mut span = 2usize;
     while span <= last_symbol {
@@ -149,11 +137,7 @@ pub fn write_standard_fse_table(counts: &[i32], log: u32) -> Result<Vec<u8>, Str
         }
     }
 
-    let mut bw = BitWriter {
-        buf: (log - 5) as u64,
-        used: 4,
-        out: Vec::with_capacity(32),
-    };
+    let mut bw = BitWriter { buf: (log - 5) as u64, used: 4, out: Vec::with_capacity(32) };
 
     let mut remaining = (1i32 << log) + 1;
     let mut threshold = 1i32 << log;
@@ -162,9 +146,7 @@ pub fn write_standard_fse_table(counts: &[i32], log: u32) -> Result<Vec<u8>, Str
 
     while remaining > 1 {
         let Some(&count) = counts.get(k) else {
-            return Err(String::from(
-                "ZBIC FSE counts exhausted before remaining probability reached 1",
-            ));
+            return Err(String::from("ZBIC FSE counts exhausted before remaining probability reached 1"));
         };
         k += 1;
         let value = count + 1;
@@ -279,10 +261,8 @@ fn transcode_literals(data: &[u8], out: &mut Vec<u8>) -> Result<usize, String> {
         return Err(String::from("ZBIC literals exceed Zstd header capacity"));
     }
 
-    let hdr_val = (kind as u64)
-        | ((form as u64) << 2)
-        | ((unpacked as u64) << 4)
-        | ((body.len() as u64) << (4 + out_bits));
+    let hdr_val =
+        (kind as u64) | ((form as u64) << 2) | ((unpacked as u64) << 4) | ((body.len() as u64) << (4 + out_bits));
     for i in 0..out_head {
         out.push(((hdr_val >> (i * 8)) & 0xFF) as u8);
     }

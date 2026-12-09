@@ -15,9 +15,8 @@ use kanso_nvn::layout::tex_level_geom_layer;
 use kanso_vk::bitpack::ovk_unpack64;
 use kanso_vk::cmd_ir::{
     OvkCmd, OvkReplayState, NVN_STAGE_BIT_COMPUTE, NVN_STAGE_BIT_FRAGMENT, NVN_STAGE_BIT_GEOMETRY,
-    NVN_STAGE_BIT_VERTEX, OVK_MAX_COLOR_TARGETS, OVK_MAX_IMG_BINDS, OVK_MAX_SEP_SAMP,
-    OVK_MAX_SEP_TEX, OVK_MAX_SSBOS, OVK_MAX_TEX_BINDS, OVK_MAX_UBOS, OVK_MAX_VTX_STREAMS,
-    OVK_STAGE_COUNT,
+    NVN_STAGE_BIT_VERTEX, OVK_MAX_COLOR_TARGETS, OVK_MAX_IMG_BINDS, OVK_MAX_SEP_SAMP, OVK_MAX_SEP_TEX, OVK_MAX_SSBOS,
+    OVK_MAX_TEX_BINDS, OVK_MAX_UBOS, OVK_MAX_VTX_STREAMS, OVK_STAGE_COUNT,
 };
 use kanso_vk::origin::aspect_mask_for_clear;
 
@@ -26,36 +25,34 @@ use crate::ovk_nvn::cmdbuf::resolve_recorded_cmds;
 use crate::ovk_nvn::{ovk_cpu_ptr_range, ovk_find_texture, OVK_VK};
 use crate::ovk_types::{OunceTexture, OvkSubmitCtx, PendingCounterReport};
 use crate::ovk_vk::core::{
-    alloc_upload_sc_locked, begin_work_cmd_locked, ensure_cap_buffer_locked,
-    find_pool_range_for_gpu, flush_work_cmd_locked, init_resources, invalidate_slice_cache,
-    is_res_ready, submit_work_cmd_sync_locked, submit_work_slot_async_locked, upload_buf_handle,
-    upload_ptr_base, work_acquire_slot_unlocked, work_lock, work_unlock, DEVICE_LOST,
+    alloc_upload_sc_locked, begin_work_cmd_locked, ensure_cap_buffer_locked, find_pool_range_for_gpu,
+    flush_work_cmd_locked, init_resources, invalidate_slice_cache, is_res_ready, submit_work_cmd_sync_locked,
+    submit_work_slot_async_locked, upload_buf_handle, upload_ptr_base, work_acquire_slot_unlocked, work_lock,
+    work_unlock, DEVICE_LOST,
 };
 use crate::ovk_vk::draw::{
-    current_scissor_rect, dispatch_compute_locked, draw_arrays_or_elements_locked,
-    target_console_rows,
-    draw_texture_locked, end_rp_locked, ensure_rp_active_locked, ro_depth_sample_draws_seen,
-    support_buf_binds_seen, texel_buf_draws_seen,
+    current_scissor_rect, dispatch_compute_locked, draw_arrays_or_elements_locked, draw_texture_locked, end_rp_locked,
+    ensure_rp_active_locked, ro_depth_sample_draws_seen, support_buf_binds_seen, target_console_rows,
+    texel_buf_draws_seen,
 };
 use crate::ovk_vk::pipe::{comp_pipe_err_count, gfx_pipe_err_count};
 use crate::ovk_vk::progress;
 use crate::ovk_vk::shader::max_shader_binds_seen;
 use crate::ovk_vk::tex::{
-    cmd_copy_tex_to_tex_locked, cmd_transition_tex, ensure_texture_locked, image_aspect_for_tex,
-    tex_layer_count, upload_from_pool_locked, vk_tex_dims,
+    cmd_copy_tex_to_tex_locked, cmd_transition_tex, ensure_texture_locked, image_aspect_for_tex, tex_layer_count,
+    upload_from_pool_locked, vk_tex_dims,
 };
 use crate::ovk_vk::toast::toast_record_exec_us;
 use crate::shims::core::{kanso_shims_tls_enter, kanso_shims_tls_exit, log_rust, log_rust_locked};
 use crate::shims::diag::{clear_ovk_abort_ctx, set_ovk_abort_ctx};
 use crate::vk_ffi::{
-    vkCmdBlitImage, vkCmdClearAttachments, vkCmdClearColorImage, vkCmdClearDepthStencilImage,
-    vkCmdCopyBufferToImage, vkCmdCopyImageToBuffer, vkResetDescriptorPool, VkBufferImageCopy,
-    VkClearAttachment, VkClearColorValue, VkClearDepthStencilValue, VkClearRect, VkClearValue,
-    VkExtent3D, VkImageBlit, VkImageSubresourceLayers, VkImageSubresourceRange, VkOffset3D,
-    VK_FILTER_LINEAR, VK_FILTER_NEAREST, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_ASPECT_DEPTH_BIT,
-    VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-    VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-    VK_IMAGE_LAYOUT_UNDEFINED, VK_NULL_HANDLE,
+    vkCmdBlitImage, vkCmdClearAttachments, vkCmdClearColorImage, vkCmdClearDepthStencilImage, vkCmdCopyBufferToImage,
+    vkCmdCopyImageToBuffer, vkResetDescriptorPool, VkBufferImageCopy, VkClearAttachment, VkClearColorValue,
+    VkClearDepthStencilValue, VkClearRect, VkClearValue, VkExtent3D, VkImageBlit, VkImageSubresourceLayers,
+    VkImageSubresourceRange, VkOffset3D, VK_FILTER_LINEAR, VK_FILTER_NEAREST, VK_IMAGE_ASPECT_COLOR_BIT,
+    VK_IMAGE_ASPECT_DEPTH_BIT, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+    VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_UNDEFINED,
+    VK_NULL_HANDLE,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -79,11 +76,7 @@ pub(crate) fn plan_copy_tex_to_tex(
     let st_3d = st.target == 2;
     let dt_3d = dt.target == 2;
 
-    let cw = if src_reg.width > 0 {
-        src_reg.width as u32
-    } else {
-        st.width.max(1) as u32
-    };
+    let cw = if src_reg.width > 0 { src_reg.width as u32 } else { st.width.max(1) as u32 };
     let ch = if st_1d || dt_1d {
         1
     } else if src_reg.height > 0 {
@@ -231,11 +224,7 @@ unsafe fn copy_buf_to_tex_locked(
     let mip_w = (vk_w >> mip).max(1);
     let mip_h = if is_1d { 1 } else { (vk_h >> mip).max(1) };
     let mip_d = if is_3d { (vk_d >> mip).max(1) } else { 1 };
-    let raw_w = if reg.width > 0 {
-        reg.width as u32
-    } else {
-        mip_w
-    };
+    let raw_w = if reg.width > 0 { reg.width as u32 } else { mip_w };
     let raw_h = if is_1d {
         1
     } else if reg.height > 0 {
@@ -253,23 +242,14 @@ unsafe fn copy_buf_to_tex_locked(
         1
     };
     let bpp = tex.bpp.max(1) as usize;
-    let is_buf_fold =
-        target == 10 && reg.xoffset == 0 && reg.yoffset == 0 && reg.height <= 1 && raw_w > vk_w;
+    let is_buf_fold = target == 10 && reg.xoffset == 0 && reg.yoffset == 0 && reg.height <= 1 && raw_w > vk_w;
 
     let (ox, oy, oz, cw, ch, cd, total) = if is_buf_fold {
         let copy_h = raw_w.div_ceil(vk_w).min(vk_h);
         if copy_h == 0 {
             return;
         }
-        (
-            0u32,
-            0u32,
-            0u32,
-            vk_w,
-            copy_h,
-            1u32,
-            (vk_w as usize) * (copy_h as usize) * bpp,
-        )
+        (0u32, 0u32, 0u32, vk_w, copy_h, 1u32, (vk_w as usize) * (copy_h as usize) * bpp)
     } else {
         let ox = reg.xoffset.max(0) as u32;
         let oy = if is_1d { 0 } else { reg.yoffset.max(0) as u32 };
@@ -283,15 +263,7 @@ unsafe fn copy_buf_to_tex_locked(
         if cw == 0 || ch == 0 || cd == 0 {
             return;
         }
-        (
-            ox,
-            oy,
-            oz,
-            cw,
-            ch,
-            cd,
-            (cw as usize) * (ch as usize) * (cd as usize) * bpp,
-        )
+        (ox, oy, oz, cw, ch, cd, (cw as usize) * (ch as usize) * (cd as usize) * bpp)
     };
     if total == 0 {
         return;
@@ -315,16 +287,8 @@ unsafe fn copy_buf_to_tex_locked(
         }
     } else {
         let row_bytes = (cw as usize) * bpp;
-        let src_row_stride = if row_stride > 0 {
-            row_stride as usize
-        } else {
-            row_bytes
-        };
-        let src_img_stride = if img_stride > 0 {
-            img_stride as usize
-        } else {
-            src_row_stride * (ch as usize)
-        };
+        let src_row_stride = if row_stride > 0 { row_stride as usize } else { row_bytes };
+        let src_img_stride = if img_stride > 0 { img_stride as usize } else { src_row_stride * (ch as usize) };
         for z in 0..(cd as usize) {
             for y in 0..(ch as usize) {
                 let s_off = z * src_img_stride + y * src_row_stride;
@@ -350,41 +314,18 @@ unsafe fn copy_buf_to_tex_locked(
         bufferRowLength: 0,
         bufferImageHeight: 0,
         imageSubresource: VkImageSubresourceLayers {
-            aspectMask: if (*dt).is_depth {
-                VK_IMAGE_ASPECT_DEPTH_BIT
-            } else {
-                VK_IMAGE_ASPECT_COLOR_BIT
-            },
+            aspectMask: if (*dt).is_depth { VK_IMAGE_ASPECT_DEPTH_BIT } else { VK_IMAGE_ASPECT_COLOR_BIT },
             mipLevel: mip,
             baseArrayLayer: base_layer,
             layerCount: 1,
         },
-        imageOffset: VkOffset3D {
-            x: ox as i32,
-            y: oy as i32,
-            z: oz as i32,
-        },
-        imageExtent: VkExtent3D {
-            width: cw,
-            height: ch,
-            depth: cd,
-        },
+        imageOffset: VkOffset3D { x: ox as i32, y: oy as i32, z: oz as i32 },
+        imageExtent: VkExtent3D { width: cw, height: ch, depth: cd },
     };
     set_ovk_abort_ctx("vkCmdCopyBufferToImage(replay)");
-    vkCmdCopyBufferToImage(
-        sc.cmd,
-        upload_buf_handle(),
-        (*dt).vk_img,
-        VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-        1,
-        &bic,
-    );
+    vkCmdCopyBufferToImage(sc.cmd, upload_buf_handle(), (*dt).vk_img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &bic);
     clear_ovk_abort_ctx();
-    let dst_lay = if (*dt).vk_storage_ok {
-        VK_IMAGE_LAYOUT_GENERAL
-    } else {
-        VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL
-    };
+    let dst_lay = if (*dt).vk_storage_ok { VK_IMAGE_LAYOUT_GENERAL } else { VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
     cmd_transition_tex(sc.cmd, dt, dst_lay);
     (*dt).content_dirty = false;
     crate::ovk_vk::cmd_capture::watch_write(dt, "CopyBufferToTexture");
@@ -422,11 +363,7 @@ unsafe fn copy_tex_to_buf_locked(
     let mip_w = (vk_w >> mip).max(1);
     let mip_h = if is_1d { 1 } else { (vk_h >> mip).max(1) };
     let mip_d = if is_3d { (vk_d >> mip).max(1) } else { 1 };
-    let raw_w = if reg.width > 0 {
-        reg.width as u32
-    } else {
-        mip_w
-    };
+    let raw_w = if reg.width > 0 { reg.width as u32 } else { mip_w };
     let raw_h = if is_1d {
         1
     } else if reg.height > 0 {
@@ -444,23 +381,14 @@ unsafe fn copy_tex_to_buf_locked(
         1
     };
     let bpp = tex.bpp.max(1) as usize;
-    let is_buf_fold =
-        target == 10 && reg.xoffset == 0 && reg.yoffset == 0 && reg.height <= 1 && raw_w > vk_w;
+    let is_buf_fold = target == 10 && reg.xoffset == 0 && reg.yoffset == 0 && reg.height <= 1 && raw_w > vk_w;
 
     let (ox, oy, oz, cw, ch, cd, total) = if is_buf_fold {
         let copy_h = raw_w.div_ceil(vk_w).min(vk_h);
         if copy_h == 0 {
             return;
         }
-        (
-            0u32,
-            0u32,
-            0u32,
-            vk_w,
-            copy_h,
-            1u32,
-            (vk_w as usize) * (copy_h as usize) * bpp,
-        )
+        (0u32, 0u32, 0u32, vk_w, copy_h, 1u32, (vk_w as usize) * (copy_h as usize) * bpp)
     } else {
         let ox = reg.xoffset.max(0) as u32;
         let oy = if is_1d { 0 } else { reg.yoffset.max(0) as u32 };
@@ -474,15 +402,7 @@ unsafe fn copy_tex_to_buf_locked(
         if cw == 0 || ch == 0 || cd == 0 {
             return;
         }
-        (
-            ox,
-            oy,
-            oz,
-            cw,
-            ch,
-            cd,
-            (cw as usize) * (ch as usize) * (cd as usize) * bpp,
-        )
+        (ox, oy, oz, cw, ch, cd, (cw as usize) * (ch as usize) * (cd as usize) * bpp)
     };
     if total == 0 {
         return;
@@ -506,41 +426,18 @@ unsafe fn copy_tex_to_buf_locked(
         bufferRowLength: 0,
         bufferImageHeight: 0,
         imageSubresource: VkImageSubresourceLayers {
-            aspectMask: if tex.is_depth {
-                VK_IMAGE_ASPECT_DEPTH_BIT
-            } else {
-                VK_IMAGE_ASPECT_COLOR_BIT
-            },
+            aspectMask: if tex.is_depth { VK_IMAGE_ASPECT_DEPTH_BIT } else { VK_IMAGE_ASPECT_COLOR_BIT },
             mipLevel: mip,
             baseArrayLayer: base_layer,
             layerCount: 1,
         },
-        imageOffset: VkOffset3D {
-            x: ox as i32,
-            y: oy as i32,
-            z: oz as i32,
-        },
-        imageExtent: VkExtent3D {
-            width: cw,
-            height: ch,
-            depth: cd,
-        },
+        imageOffset: VkOffset3D { x: ox as i32, y: oy as i32, z: oz as i32 },
+        imageExtent: VkExtent3D { width: cw, height: ch, depth: cd },
     };
     set_ovk_abort_ctx("vkCmdCopyImageToBuffer(replay)");
-    vkCmdCopyImageToBuffer(
-        sc.cmd,
-        tex.vk_img,
-        VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-        cap_buf,
-        1,
-        &bic,
-    );
+    vkCmdCopyImageToBuffer(sc.cmd, tex.vk_img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, cap_buf, 1, &bic);
     clear_ovk_abort_ctx();
-    let back = if prev == 0 {
-        VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL
-    } else {
-        prev
-    };
+    let back = if prev == 0 { VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL } else { prev };
     cmd_transition_tex(sc.cmd, st, back);
     submit_work_cmd_sync_locked(sc.slot);
     sc.cmd = begin_work_cmd_locked(sc.slot);
@@ -552,16 +449,8 @@ unsafe fn copy_tex_to_buf_locked(
         }
     } else {
         let row_bytes = (cw as usize) * bpp;
-        let dst_row_stride = if row_stride > 0 {
-            row_stride as usize
-        } else {
-            row_bytes
-        };
-        let dst_img_stride = if img_stride > 0 {
-            img_stride as usize
-        } else {
-            dst_row_stride * (ch as usize)
-        };
+        let dst_row_stride = if row_stride > 0 { row_stride as usize } else { row_bytes };
+        let dst_img_stride = if img_stride > 0 { img_stride as usize } else { dst_row_stride * (ch as usize) };
         for z in 0..(cd as usize) {
             for y in 0..(ch as usize) {
                 let d_off = z * dst_img_stride + y * dst_row_stride;
@@ -593,9 +482,7 @@ unsafe fn read_gpu_words<const N: usize>(addr: u64) -> Option<[u32; N]> {
     let is_gpu_written = {
         let vk = OVK_VK.lock();
         let end = addr.saturating_add(need as u64);
-        vk.gpu_written_ssbos
-            .iter()
-            .any(|&(wa, ws)| addr < wa.saturating_add(ws) && end > wa)
+        vk.gpu_written_ssbos.iter().any(|&(wa, ws)| addr < wa.saturating_add(ws) && end > wa)
     };
     let mut src = core::ptr::null();
     let mut avail = 0usize;
@@ -652,27 +539,20 @@ unsafe fn downsample_locked(sc: &mut OvkSubmitCtx, src_u64: u64, dst_u64: u64) {
             baseArrayLayer: 0,
             layerCount: 1,
         },
-        srcOffsets: [
-            VkOffset3D { x: 0, y: 0, z: 0 },
-            VkOffset3D { x: sw, y: sh, z: 1 },
-        ],
+        srcOffsets: [VkOffset3D { x: 0, y: 0, z: 0 }, VkOffset3D { x: sw, y: sh, z: 1 }],
         dstSubresource: VkImageSubresourceLayers {
             aspectMask: dst_aspect,
             mipLevel: 0,
             baseArrayLayer: 0,
             layerCount: 1,
         },
-        dstOffsets: [
-            VkOffset3D { x: 0, y: 0, z: 0 },
-            VkOffset3D { x: dw, y: dh, z: 1 },
-        ],
+        dstOffsets: [VkOffset3D { x: 0, y: 0, z: 0 }, VkOffset3D { x: dw, y: dh, z: 1 }],
     };
-    let filter =
-        if (*stex).is_depth || (*stex).has_stencil || (*dtex).is_depth || (*dtex).has_stencil {
-            VK_FILTER_NEAREST
-        } else {
-            VK_FILTER_LINEAR
-        };
+    let filter = if (*stex).is_depth || (*stex).has_stencil || (*dtex).is_depth || (*dtex).has_stencil {
+        VK_FILTER_NEAREST
+    } else {
+        VK_FILTER_LINEAR
+    };
     set_ovk_abort_ctx("vkCmdBlitImage(downsample)");
     vkCmdBlitImage(
         sc.cmd,
@@ -693,16 +573,8 @@ unsafe fn downsample_locked(sc: &mut OvkSubmitCtx, src_u64: u64, dst_u64: u64) {
             VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL
         }
     };
-    let src_back = if src_prev == VK_IMAGE_LAYOUT_UNDEFINED {
-        fallback_layout(stex)
-    } else {
-        src_prev
-    };
-    let dst_back = if dst_prev == VK_IMAGE_LAYOUT_UNDEFINED {
-        fallback_layout(dtex)
-    } else {
-        dst_prev
-    };
+    let src_back = if src_prev == VK_IMAGE_LAYOUT_UNDEFINED { fallback_layout(stex) } else { src_prev };
+    let dst_back = if dst_prev == VK_IMAGE_LAYOUT_UNDEFINED { fallback_layout(dtex) } else { dst_prev };
     cmd_transition_tex(sc.cmd, stex, src_back);
     cmd_transition_tex(sc.cmd, dtex, dst_back);
     (*dtex).content_dirty = false;
@@ -711,15 +583,7 @@ unsafe fn downsample_locked(sc: &mut OvkSubmitCtx, src_u64: u64, dst_u64: u64) {
 
 unsafe fn replay_one_cmd_locked(sc: &mut OvkSubmitCtx, st: &mut OvkReplayState, cmd: &OvkCmd) {
     match cmd {
-        OvkCmd::SetRenderTargets {
-            colors,
-            color_mips,
-            color_layers,
-            depth,
-            depth_mip,
-            depth_layer,
-            num_colors,
-        } => {
+        OvkCmd::SetRenderTargets { colors, color_mips, color_layers, depth, depth_mip, depth_layer, num_colors } => {
             TOTAL_RTS.fetch_add(1, Ordering::Relaxed);
             end_rp_locked(sc);
             st.num_colors = (*num_colors).min(OVK_MAX_COLOR_TARGETS);
@@ -793,18 +657,9 @@ unsafe fn replay_one_cmd_locked(sc: &mut OvkSubmitCtx, st: &mut OvkReplayState, 
                 st.stencil_ref[1] = *stencil_ref;
             }
         }
-        OvkCmd::ClearColor {
-            idx,
-            is_int,
-            rgba,
-            u32_val,
-            ..
-        } => {
+        OvkCmd::ClearColor { idx, is_int, rgba, u32_val, .. } => {
             TOTAL_CLEARS.fetch_add(1, Ordering::Relaxed);
-            if ensure_rp_active_locked(sc, st, false)
-                && *idx >= 0
-                && (*idx as usize) < sc.cur_num_colors
-            {
+            if ensure_rp_active_locked(sc, st, false) && *idx >= 0 && (*idx as usize) < sc.cur_num_colors {
                 let mut cv = VkClearValue::default();
                 if *is_int {
                     cv.color.uint32 = *u32_val;
@@ -818,46 +673,24 @@ unsafe fn replay_one_cmd_locked(sc: &mut OvkSubmitCtx, st: &mut OvkReplayState, 
                 };
                 let rect = current_scissor_rect(st, sc.cur_rt_w, sc.cur_rt_h, target_console_rows(sc));
                 if rect.extent.width > 0 && rect.extent.height > 0 {
-                    let cr = VkClearRect {
-                        rect,
-                        baseArrayLayer: 0,
-                        layerCount: sc.cur_rt_layers.max(1),
-                    };
+                    let cr = VkClearRect { rect, baseArrayLayer: 0, layerCount: sc.cur_rt_layers.max(1) };
                     set_ovk_abort_ctx("vkCmdClearAttachments(color)");
                     vkCmdClearAttachments(sc.cmd, 1, &ca, 1, &cr);
                     clear_ovk_abort_ctx();
                 }
             }
         }
-        OvkCmd::ClearDepth {
-            depth,
-            depth_mask,
-            stencil,
-            stencil_mask,
-        } => {
+        OvkCmd::ClearDepth { depth, depth_mask, stencil, stencil_mask } => {
             if ensure_rp_active_locked(sc, st, false) && !sc.cur_rt_depth.is_null() {
-                let aspect = aspect_mask_for_clear(
-                    *depth_mask,
-                    *stencil_mask,
-                    sc.cur_has_depth,
-                    sc.cur_has_stencil,
-                );
+                let aspect = aspect_mask_for_clear(*depth_mask, *stencil_mask, sc.cur_has_depth, sc.cur_has_stencil);
                 if aspect != 0 {
                     let mut cv = VkClearValue::default();
                     cv.depthStencil.depth = *depth;
                     cv.depthStencil.stencil = *stencil as u32;
-                    let ca = VkClearAttachment {
-                        aspectMask: aspect,
-                        colorAttachment: 0,
-                        clearValue: cv,
-                    };
+                    let ca = VkClearAttachment { aspectMask: aspect, colorAttachment: 0, clearValue: cv };
                     let rect = current_scissor_rect(st, sc.cur_rt_w, sc.cur_rt_h, target_console_rows(sc));
                     if rect.extent.width > 0 && rect.extent.height > 0 {
-                        let cr = VkClearRect {
-                            rect,
-                            baseArrayLayer: 0,
-                            layerCount: sc.cur_rt_layers.max(1),
-                        };
+                        let cr = VkClearRect { rect, baseArrayLayer: 0, layerCount: sc.cur_rt_layers.max(1) };
                         set_ovk_abort_ctx("vkCmdClearAttachments(color)");
                         vkCmdClearAttachments(sc.cmd, 1, &ca, 1, &cr);
                         clear_ovk_abort_ctx();
@@ -903,23 +736,13 @@ unsafe fn replay_one_cmd_locked(sc: &mut OvkSubmitCtx, st: &mut OvkReplayState, 
                 st.vb_size[*idx] = *size;
             }
         }
-        OvkCmd::BindUbo {
-            stage,
-            slot,
-            addr,
-            size,
-        } => {
+        OvkCmd::BindUbo { stage, slot, addr, size } => {
             if *stage < OVK_STAGE_COUNT && *slot < OVK_MAX_UBOS {
                 st.ubo_addr[*stage][*slot] = *addr;
                 st.ubo_size[*stage][*slot] = *size;
             }
         }
-        OvkCmd::BindUboDeferred {
-            stage,
-            first,
-            count,
-            ranges_ptr,
-        } => {
+        OvkCmd::BindUboDeferred { stage, first, count, ranges_ptr } => {
             if *stage < OVK_STAGE_COUNT && *ranges_ptr != 0 {
                 let r = *ranges_ptr as usize as *const u64;
                 for k in 0..(*count).max(0) as usize {
@@ -931,23 +754,13 @@ unsafe fn replay_one_cmd_locked(sc: &mut OvkSubmitCtx, st: &mut OvkReplayState, 
                 }
             }
         }
-        OvkCmd::BindSsbo {
-            stage,
-            slot,
-            addr,
-            size,
-        } => {
+        OvkCmd::BindSsbo { stage, slot, addr, size } => {
             if *stage < OVK_STAGE_COUNT && *slot < OVK_MAX_SSBOS {
                 st.ssbo_addr[*stage][*slot] = *addr;
                 st.ssbo_size[*stage][*slot] = *size;
             }
         }
-        OvkCmd::BindSsboDeferred {
-            stage,
-            first,
-            count,
-            ranges_ptr,
-        } => {
+        OvkCmd::BindSsboDeferred { stage, first, count, ranges_ptr } => {
             if *stage < OVK_STAGE_COUNT && *ranges_ptr != 0 {
                 let r = *ranges_ptr as usize as *const u64;
                 for k in 0..(*count).max(0) as usize {
@@ -959,24 +772,13 @@ unsafe fn replay_one_cmd_locked(sc: &mut OvkSubmitCtx, st: &mut OvkReplayState, 
                 }
             }
         }
-        OvkCmd::BindTex {
-            stage,
-            slot,
-            handle,
-        } => {
+        OvkCmd::BindTex { stage, slot, handle } => {
             if *stage < OVK_STAGE_COUNT && *slot < OVK_MAX_TEX_BINDS {
                 st.tex_handle[*stage][*slot] = *handle;
                 st.tex_bound[*stage][*slot] = true;
             }
         }
-        OvkCmd::BindTexDeferred {
-            stage,
-            first,
-            count,
-            handles_ptr,
-            tex_base,
-            samp_base,
-        } => {
+        OvkCmd::BindTexDeferred { stage, first, count, handles_ptr, tex_base, samp_base } => {
             if *stage < OVK_STAGE_COUNT && *handles_ptr != 0 {
                 let hp = *handles_ptr as usize as *const u64;
                 for k in 0..(*count).max(0) as usize {
@@ -991,31 +793,19 @@ unsafe fn replay_one_cmd_locked(sc: &mut OvkSubmitCtx, st: &mut OvkReplayState, 
                 }
             }
         }
-        OvkCmd::BindSepTex {
-            stage,
-            slot,
-            handle,
-        } => {
+        OvkCmd::BindSepTex { stage, slot, handle } => {
             if *stage < OVK_STAGE_COUNT && *slot < OVK_MAX_SEP_TEX {
                 st.sep_tex_handle[*stage][*slot] = *handle;
                 st.sep_tex_bound[*stage][*slot] = true;
             }
         }
-        OvkCmd::BindSepSamp {
-            stage,
-            slot,
-            handle,
-        } => {
+        OvkCmd::BindSepSamp { stage, slot, handle } => {
             if *stage < OVK_STAGE_COUNT && *slot < OVK_MAX_SEP_SAMP {
                 st.sep_samp_handle[*stage][*slot] = *handle;
                 st.sep_samp_bound[*stage][*slot] = true;
             }
         }
-        OvkCmd::BindImg {
-            stage,
-            slot,
-            handle,
-        } => {
+        OvkCmd::BindImg { stage, slot, handle } => {
             if *stage < OVK_STAGE_COUNT && *slot < OVK_MAX_IMG_BINDS {
                 st.img_handle[*stage][*slot] = *handle;
                 st.img_bound[*stage][*slot] = true;
@@ -1024,82 +814,30 @@ unsafe fn replay_one_cmd_locked(sc: &mut OvkSubmitCtx, st: &mut OvkReplayState, 
         OvkCmd::DispatchCompute { gx, gy, gz } => {
             dispatch_compute_locked(sc, st, *gx, *gy, *gz);
         }
-        OvkCmd::CopyBufToTex {
-            src_addr,
-            dst_tex,
-            reg,
-            mip_level,
-            row_stride,
-            img_stride,
-            ..
-        } => {
-            copy_buf_to_tex_locked(
-                sc,
-                *src_addr,
-                *dst_tex,
-                reg,
-                *mip_level,
-                *row_stride,
-                *img_stride,
-            );
+        OvkCmd::CopyBufToTex { src_addr, dst_tex, reg, mip_level, row_stride, img_stride, .. } => {
+            copy_buf_to_tex_locked(sc, *src_addr, *dst_tex, reg, *mip_level, *row_stride, *img_stride);
         }
-        OvkCmd::CopyTexToTex {
-            src_tex,
-            dst_tex,
-            src_reg,
-            dst_reg,
-            src_mip,
-            dst_mip,
-            ..
-        } => {
+        OvkCmd::CopyTexToTex { src_tex, dst_tex, src_reg, dst_reg, src_mip, dst_mip, .. } => {
             TOTAL_COPIES.fetch_add(1, Ordering::Relaxed);
             let stex = ovk_find_texture(*src_tex as usize as *const c_void);
             let dtex = ovk_find_texture(*dst_tex as usize as *const c_void);
             if !stex.is_null() && !dtex.is_null() {
                 end_rp_locked(sc);
                 let plan = plan_copy_tex_to_tex(&*stex, &*dtex, src_reg, dst_reg);
-                cmd_copy_tex_to_tex_locked(
-                    sc,
-                    stex,
-                    dtex,
-                    (*src_mip).max(0) as u32,
-                    (*dst_mip).max(0) as u32,
-                    &plan,
-                );
+                cmd_copy_tex_to_tex_locked(sc, stex, dtex, (*src_mip).max(0) as u32, (*dst_mip).max(0) as u32, &plan);
             }
         }
-        OvkCmd::CopyTexToBuf {
-            src_tex,
-            dst_addr,
-            reg,
-            mip_level,
-            row_stride,
-            img_stride,
-            ..
-        } => {
-            copy_tex_to_buf_locked(
-                sc,
-                *src_tex,
-                *dst_addr,
-                reg,
-                *mip_level,
-                *row_stride,
-                *img_stride,
-            );
+        OvkCmd::CopyTexToBuf { src_tex, dst_addr, reg, mip_level, row_stride, img_stride, .. } => {
+            copy_tex_to_buf_locked(sc, *src_tex, *dst_addr, reg, *mip_level, *row_stride, *img_stride);
         }
-        OvkCmd::CopyBufToBuf {
-            src_addr,
-            dst_addr,
-            size,
-            ..
-        } => {
+        OvkCmd::CopyBufToBuf { src_addr, dst_addr, size, .. } => {
             let sz = *size as usize;
             if sz > 0 {
                 let src_gpu_written = {
                     let vk = OVK_VK.lock();
-                    vk.gpu_written_ssbos.iter().any(|&(wa, ws)| {
-                        *src_addr < wa.saturating_add(ws) && src_addr.saturating_add(*size) > wa
-                    })
+                    vk.gpu_written_ssbos
+                        .iter()
+                        .any(|&(wa, ws)| *src_addr < wa.saturating_add(ws) && src_addr.saturating_add(*size) > wa)
                 };
                 let mut sa = 0usize;
                 let mut sp = ovk_cpu_ptr_range(*src_addr, &mut sa);
@@ -1155,17 +893,12 @@ unsafe fn replay_one_cmd_locked(sc: &mut OvkSubmitCtx, st: &mut OvkReplayState, 
                 {
                     let mut vk = OVK_VK.lock();
                     let clear_end = addr.saturating_add(*size);
-                    vk.gpu_written_ssbos
-                        .retain(|&(wa, ws)| clear_end <= wa || *addr >= wa.saturating_add(ws));
+                    vk.gpu_written_ssbos.retain(|&(wa, ws)| clear_end <= wa || *addr >= wa.saturating_add(ws));
                 }
                 invalidate_slice_cache();
             }
         }
-        OvkCmd::UpdateUbo {
-            dst_addr,
-            size,
-            data,
-        } => {
+        OvkCmd::UpdateUbo { dst_addr, size, data } => {
             let mut avail = 0usize;
             let dp = ovk_cpu_ptr_range(*dst_addr, &mut avail) as *mut u8;
             let sz = (*size as usize).min(data.len());
@@ -1174,14 +907,7 @@ unsafe fn replay_one_cmd_locked(sc: &mut OvkSubmitCtx, st: &mut OvkReplayState, 
                 invalidate_slice_cache();
             }
         }
-        OvkCmd::ClearTex {
-            tex,
-            reg,
-            mip_level,
-            is_int,
-            rgba,
-            u32_val,
-        } => {
+        OvkCmd::ClearTex { tex, reg, mip_level, is_int, rgba, u32_val } => {
             TOTAL_CLEARS.fetch_add(1, Ordering::Relaxed);
             let ct = ovk_find_texture(*tex as usize as *const c_void);
             if !ct.is_null() && ensure_texture_locked(ct) {
@@ -1195,10 +921,7 @@ unsafe fn replay_one_cmd_locked(sc: &mut OvkSubmitCtx, st: &mut OvkReplayState, 
                     layerCount: 1,
                 };
                 if (*ct).is_depth || (*ct).has_stencil {
-                    let dsv = VkClearDepthStencilValue {
-                        depth: rgba[0],
-                        stencil: u32_val[1],
-                    };
+                    let dsv = VkClearDepthStencilValue { depth: rgba[0], stencil: u32_val[1] };
                     vkCmdClearDepthStencilImage(
                         sc.cmd,
                         (*ct).vk_img,
@@ -1214,14 +937,7 @@ unsafe fn replay_one_cmd_locked(sc: &mut OvkSubmitCtx, st: &mut OvkReplayState, 
                     } else {
                         cv.float32 = *rgba;
                     }
-                    vkCmdClearColorImage(
-                        sc.cmd,
-                        (*ct).vk_img,
-                        VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-                        &cv,
-                        1,
-                        &rng,
-                    );
+                    vkCmdClearColorImage(sc.cmd, (*ct).vk_img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &cv, 1, &rng);
                 }
                 let back = if (*ct).vk_storage_ok {
                     VK_IMAGE_LAYOUT_GENERAL
@@ -1238,40 +954,15 @@ unsafe fn replay_one_cmd_locked(sc: &mut OvkSubmitCtx, st: &mut OvkReplayState, 
                 draw_texture_locked(sc, st, cmd);
             }
         }
-        OvkCmd::DrawArrays {
-            mode,
-            first,
-            count,
-            base_inst,
-            inst_count,
-        } => {
+        OvkCmd::DrawArrays { mode, first, count, base_inst, inst_count } => {
             if st.render_enable {
                 // The depth bounds test is dynamic state: record it before the draw (here and in the
                 // other draw commands below); the pipeline that the draw binds lists it as dynamic.
                 crate::ovk_vk::depth_bounds::apply_for_draw(sc, st);
-                draw_arrays_or_elements_locked(
-                    sc,
-                    st,
-                    false,
-                    *mode,
-                    *first,
-                    *count,
-                    0,
-                    0,
-                    *base_inst,
-                    *inst_count,
-                );
+                draw_arrays_or_elements_locked(sc, st, false, *mode, *first, *count, 0, 0, *base_inst, *inst_count);
             }
         }
-        OvkCmd::DrawElements {
-            mode,
-            index_type,
-            count,
-            index_addr,
-            base_vertex,
-            base_inst,
-            inst_count,
-        } => {
+        OvkCmd::DrawElements { mode, index_type, count, index_addr, base_vertex, base_inst, inst_count } => {
             if st.render_enable {
                 crate::ovk_vk::depth_bounds::apply_for_draw(sc, st);
                 draw_arrays_or_elements_locked(
@@ -1288,14 +979,9 @@ unsafe fn replay_one_cmd_locked(sc: &mut OvkSubmitCtx, st: &mut OvkReplayState, 
                 );
             }
         }
-        OvkCmd::DrawArraysIndirect {
-            mode,
-            indirect_addr,
-        } => {
+        OvkCmd::DrawArraysIndirect { mode, indirect_addr } => {
             if st.render_enable {
-                if let Some([count, inst_count, first, base_inst]) =
-                    read_gpu_words::<4>(*indirect_addr)
-                {
+                if let Some([count, inst_count, first, base_inst]) = read_gpu_words::<4>(*indirect_addr) {
                     crate::ovk_vk::depth_bounds::apply_for_draw(sc, st);
                     draw_arrays_or_elements_locked(
                         sc,
@@ -1312,12 +998,7 @@ unsafe fn replay_one_cmd_locked(sc: &mut OvkSubmitCtx, st: &mut OvkReplayState, 
                 }
             }
         }
-        OvkCmd::DrawElementsIndirect {
-            mode,
-            index_type,
-            index_addr,
-            indirect_addr,
-        } => {
+        OvkCmd::DrawElementsIndirect { mode, index_type, index_addr, indirect_addr } => {
             if st.render_enable {
                 if let Some([count, inst_count, first_index, base_vertex, base_inst]) =
                     read_gpu_words::<5>(*indirect_addr)
@@ -1376,11 +1057,7 @@ unsafe fn replay_one_cmd_locked(sc: &mut OvkSubmitCtx, st: &mut OvkReplayState, 
         OvkCmd::SetDepthClamp { enable } => {
             st.depth_clamp = *enable;
         }
-        OvkCmd::SetPolygonOffsetClamp {
-            factor,
-            units,
-            clamp,
-        } => {
+        OvkCmd::SetPolygonOffsetClamp { factor, units, clamp } => {
             st.depth_bias_factor = *factor;
             st.depth_bias_units = *units;
             st.depth_bias_clamp = *clamp;
@@ -1398,18 +1075,10 @@ unsafe fn replay_one_cmd_locked(sc: &mut OvkSubmitCtx, st: &mut OvkReplayState, 
             downsample_locked(sc, *src, *dst);
         }
         OvkCmd::ReportValue { val, addr } => {
-            sc.pending_reports.push(PendingCounterReport {
-                kind: None,
-                val: *val,
-                addr: *addr,
-            });
+            sc.pending_reports.push(PendingCounterReport { kind: None, val: *val, addr: *addr });
         }
         OvkCmd::ReportCounter { kind, addr } => {
-            sc.pending_reports.push(PendingCounterReport {
-                kind: Some(*kind),
-                val: 0,
-                addr: *addr,
-            });
+            sc.pending_reports.push(PendingCounterReport { kind: Some(*kind), val: 0, addr: *addr });
         }
     }
 }
@@ -1429,13 +1098,9 @@ pub(crate) unsafe fn execute_cmdbufs(handles: &[u64]) {
     let slot = work_acquire_slot_unlocked();
     let guard = kanso_shims_tls_enter();
     {
-        static FIRST_EXEC: core::sync::atomic::AtomicBool =
-            core::sync::atomic::AtomicBool::new(false);
+        static FIRST_EXEC: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
         if !FIRST_EXEC.swap(true, core::sync::atomic::Ordering::Relaxed) {
-            log_rust_locked(format_args!(
-                "[ouncevk] first execute_cmdbufs n={}",
-                handles.len()
-            ));
+            log_rust_locked(format_args!("[ouncevk] first execute_cmdbufs n={}", handles.len()));
         }
     }
 
@@ -1496,32 +1161,21 @@ pub(crate) unsafe fn execute_cmdbufs(handles: &[u64]) {
             progress::snapshot()
         ));
     }
-    let draws_tot =
-        TOTAL_DRAWS.fetch_add(sc.draw_count as u64, Ordering::Relaxed) + sc.draw_count as u64;
-    let disps_tot = TOTAL_DISPATCHES.fetch_add(sc.dispatch_count as u64, Ordering::Relaxed)
-        + sc.dispatch_count as u64;
+    let draws_tot = TOTAL_DRAWS.fetch_add(sc.draw_count as u64, Ordering::Relaxed) + sc.draw_count as u64;
+    let disps_tot = TOTAL_DISPATCHES.fetch_add(sc.dispatch_count as u64, Ordering::Relaxed) + sc.dispatch_count as u64;
 
     let (subs, pres, dm, org) = {
         let mut vk = OVK_VK.lock();
         vk.replay = Some(replay_state);
         vk.submit_seq = vk.submit_seq.max(1);
-        (
-            vk.submit_seq,
-            vk.frame_count,
-            vk.depth_mode,
-            vk.window_origin_mode,
-        )
+        (vk.submit_seq, vk.frame_count, vk.depth_mode, vk.window_origin_mode)
     };
     crate::ovk_vk::cmd_capture::after_replay_locked(cap_ctl, pres);
     kanso_shims_tls_exit(guard);
     work_unlock();
 
     let freq = arm_get_system_tick_freq();
-    if let Some(us) = arm_get_system_tick()
-        .saturating_sub(t0)
-        .saturating_mul(1_000_000)
-        .checked_div(freq)
-    {
+    if let Some(us) = arm_get_system_tick().saturating_sub(t0).saturating_mul(1_000_000).checked_div(freq) {
         toast_record_exec_us(us);
     }
     if matches!(subs, 50 | 150 | 400 | 1500 | 4000) {
@@ -1554,26 +1208,13 @@ mod tests {
     use kanso_vk::nvn_shadow::NvnCopyRegion;
 
     fn zero_reg() -> NvnCopyRegion {
-        NvnCopyRegion {
-            xoffset: 0,
-            yoffset: 0,
-            zoffset: 0,
-            width: 0,
-            height: 0,
-            depth: 0,
-        }
+        NvnCopyRegion { xoffset: 0, yoffset: 0, zoffset: 0, width: 0, height: 0, depth: 0 }
     }
 
     #[test]
     fn plan_copy_tex_to_tex_handles_1d_array_cube_and_3d_targets() {
         // 1D (target 0) with 0-dim fallback
-        let t1d = OunceTexture {
-            target: 0,
-            width: 128,
-            height: 1,
-            depth: 1,
-            ..OunceTexture::default()
-        };
+        let t1d = OunceTexture { target: 0, width: 128, height: 1, depth: 1, ..OunceTexture::default() };
         let p1d = plan_copy_tex_to_tex(&t1d, &t1d, &zero_reg(), &zero_reg());
         assert_eq!(p1d.extent, [128, 1, 1]);
         assert_eq!(p1d.src_offset, [0, 0, 0]);
@@ -1581,13 +1222,7 @@ mod tests {
         assert_eq!(p1d.layer_count, 1);
 
         // 1D_ARRAY (target 3): height holds layer count, Vulkan extent.height MUST be 1
-        let t1da = OunceTexture {
-            target: 3,
-            width: 64,
-            height: 8,
-            depth: 1,
-            ..OunceTexture::default()
-        };
+        let t1da = OunceTexture { target: 3, width: 64, height: 8, depth: 1, ..OunceTexture::default() };
         let mut sreg = zero_reg();
         sreg.yoffset = 2;
         let mut dreg = zero_reg();
@@ -1601,13 +1236,7 @@ mod tests {
         assert_eq!(p1da.layer_count, 5); // clamped by dst_avail = 8 - 3
 
         // 2D_ARRAY (target 4) with 0-dim fallback copies all layers with depth=1
-        let t2da = OunceTexture {
-            target: 4,
-            width: 32,
-            height: 16,
-            depth: 6,
-            ..OunceTexture::default()
-        };
+        let t2da = OunceTexture { target: 4, width: 32, height: 16, depth: 6, ..OunceTexture::default() };
         let mut reg2da = zero_reg();
         reg2da.zoffset = 1;
         let p2da = plan_copy_tex_to_tex(&t2da, &t2da, &reg2da, &zero_reg());
@@ -1618,37 +1247,19 @@ mod tests {
         assert_eq!(p2da.layer_count, 5);
 
         // CUBE (target 8) with 0-dim fallback copies 6 faces with depth=1
-        let tcube = OunceTexture {
-            target: 8,
-            width: 64,
-            height: 64,
-            depth: 1,
-            ..OunceTexture::default()
-        };
+        let tcube = OunceTexture { target: 8, width: 64, height: 64, depth: 1, ..OunceTexture::default() };
         let pcube = plan_copy_tex_to_tex(&tcube, &tcube, &zero_reg(), &zero_reg());
         assert_eq!(pcube.extent, [64, 64, 1]);
         assert_eq!(pcube.layer_count, 6);
 
         // CUBE_ARRAY (target 9) with 0-dim fallback copies all cube-faces with depth=1
-        let tcubea = OunceTexture {
-            target: 9,
-            width: 64,
-            height: 64,
-            depth: 12,
-            ..OunceTexture::default()
-        };
+        let tcubea = OunceTexture { target: 9, width: 64, height: 64, depth: 12, ..OunceTexture::default() };
         let pcubea = plan_copy_tex_to_tex(&tcubea, &tcubea, &zero_reg(), &zero_reg());
         assert_eq!(pcubea.extent, [64, 64, 1]);
         assert_eq!(pcubea.layer_count, 12);
 
         // 3D (target 2) with 0-dim fallback copies full depth with layerCount=1 and baseArrayLayer=0
-        let t3d = OunceTexture {
-            target: 2,
-            width: 32,
-            height: 32,
-            depth: 32,
-            ..OunceTexture::default()
-        };
+        let t3d = OunceTexture { target: 2, width: 32, height: 32, depth: 32, ..OunceTexture::default() };
         let mut reg3d = zero_reg();
         reg3d.zoffset = 4;
         let p3d = plan_copy_tex_to_tex(&t3d, &t3d, &reg3d, &zero_reg());
@@ -1681,9 +1292,7 @@ mod tests {
 
     #[test]
     fn replay_render_enable_conditional_and_pipeline_state_cmds() {
-        let _vk_guard = crate::ovk_nvn::TEST_OVK_VK_MUTEX
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+        let _vk_guard = crate::ovk_nvn::TEST_OVK_VK_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
         let mut sc = OvkSubmitCtx::default();
         let mut st = OvkReplayState::new();
         assert!(st.render_enable);
@@ -1705,16 +1314,15 @@ mod tests {
         unsafe {
             {
                 let mut tbl = crate::ovk_nvn::NVN_TABLES.lock();
-                tbl.pools
-                    .push(alloc::boxed::Box::new(crate::ovk_types::OuncePool {
-                        in_use: true,
-                        key_obj: pool_key,
-                        cpu: pool_cpu.as_mut_ptr(),
-                        size: pool_cpu.len(),
-                        gpu_base,
-                        mapped: pool_mapped.as_mut_ptr() as *mut c_void,
-                        ..crate::ovk_types::OuncePool::default()
-                    }));
+                tbl.pools.push(alloc::boxed::Box::new(crate::ovk_types::OuncePool {
+                    in_use: true,
+                    key_obj: pool_key,
+                    cpu: pool_cpu.as_mut_ptr(),
+                    size: pool_cpu.len(),
+                    gpu_base,
+                    mapped: pool_mapped.as_mut_ptr() as *mut c_void,
+                    ..crate::ovk_types::OuncePool::default()
+                }));
             }
             {
                 let mut vk = OVK_VK.lock();
@@ -1727,41 +1335,21 @@ mod tests {
             replay_one_cmd_locked(
                 &mut sc,
                 &mut st,
-                &OvkCmd::DrawArrays {
-                    mode: 4,
-                    first: 0,
-                    count: 3,
-                    base_inst: 0,
-                    inst_count: 1,
-                },
+                &OvkCmd::DrawArrays { mode: 4, first: 0, count: 3, base_inst: 0, inst_count: 1 },
             );
             assert_eq!(sc.draw_count, 0);
 
             // Unmapped / zero address falls back to render_enable = true
-            replay_one_cmd_locked(
-                &mut sc,
-                &mut st,
-                &OvkCmd::SetRenderEnableConditional { mode: 0, addr: 0 },
-            );
+            replay_one_cmd_locked(&mut sc, &mut st, &OvkCmd::SetRenderEnableConditional { mode: 0, addr: 0 });
             assert!(st.render_enable);
 
             // mode == 0: render if val != 0
-            replay_one_cmd_locked(
-                &mut sc,
-                &mut st,
-                &OvkCmd::SetRenderEnableConditional {
-                    mode: 0,
-                    addr: gpu_base,
-                },
-            );
+            replay_one_cmd_locked(&mut sc, &mut st, &OvkCmd::SetRenderEnableConditional { mode: 0, addr: gpu_base });
             assert!(!st.render_enable);
             replay_one_cmd_locked(
                 &mut sc,
                 &mut st,
-                &OvkCmd::SetRenderEnableConditional {
-                    mode: 0,
-                    addr: gpu_base + 8,
-                },
+                &OvkCmd::SetRenderEnableConditional { mode: 0, addr: gpu_base + 8 },
             );
             assert!(st.render_enable);
 
@@ -1769,47 +1357,22 @@ mod tests {
             replay_one_cmd_locked(
                 &mut sc,
                 &mut st,
-                &OvkCmd::SetRenderEnableConditional {
-                    mode: 1,
-                    addr: gpu_base + 8,
-                },
+                &OvkCmd::SetRenderEnableConditional { mode: 1, addr: gpu_base + 8 },
             );
             assert!(!st.render_enable);
-            replay_one_cmd_locked(
-                &mut sc,
-                &mut st,
-                &OvkCmd::SetRenderEnableConditional {
-                    mode: 1,
-                    addr: gpu_base,
-                },
-            );
+            replay_one_cmd_locked(&mut sc, &mut st, &OvkCmd::SetRenderEnableConditional { mode: 1, addr: gpu_base });
             assert!(st.render_enable);
 
             // ResetCounter and rasterizer/IA state cmds
             replay_one_cmd_locked(&mut sc, &mut st, &OvkCmd::ResetCounter { kind: 1 });
-            replay_one_cmd_locked(
-                &mut sc,
-                &mut st,
-                &OvkCmd::SetRasterizerDiscard { discard: true },
-            );
+            replay_one_cmd_locked(&mut sc, &mut st, &OvkCmd::SetRasterizerDiscard { discard: true });
             replay_one_cmd_locked(&mut sc, &mut st, &OvkCmd::SetDepthClamp { enable: true });
             replay_one_cmd_locked(
                 &mut sc,
                 &mut st,
-                &OvkCmd::SetPolygonOffsetClamp {
-                    factor: 2.0,
-                    units: -1.0,
-                    clamp: 0.5,
-                },
+                &OvkCmd::SetPolygonOffsetClamp { factor: 2.0, units: -1.0, clamp: 0.5 },
             );
-            replay_one_cmd_locked(
-                &mut sc,
-                &mut st,
-                &OvkCmd::SetPrimitiveRestart {
-                    enable: true,
-                    index: 0xFFFF,
-                },
-            );
+            replay_one_cmd_locked(&mut sc, &mut st, &OvkCmd::SetPrimitiveRestart { enable: true, index: 0xFFFF });
             assert!(st.rasterizer_discard);
             assert!(st.depth_clamp);
             assert_eq!(st.depth_bias_factor, 2.0);
@@ -1822,14 +1385,8 @@ mod tests {
             assert_eq!(read_gpu_words::<4>(gpu_base + 32), Some([99, 3, 8, 2]));
             assert_eq!(read_gpu_words::<4>(0), None);
 
-            OVK_VK
-                .lock()
-                .gpu_written_ssbos
-                .retain(|&(a, _)| a != gpu_base + 32);
-            crate::ovk_nvn::NVN_TABLES
-                .lock()
-                .pools
-                .retain(|p| p.key_obj != pool_key);
+            OVK_VK.lock().gpu_written_ssbos.retain(|&(a, _)| a != gpu_base + 32);
+            crate::ovk_nvn::NVN_TABLES.lock().pools.retain(|p| p.key_obj != pool_key);
         }
     }
 }

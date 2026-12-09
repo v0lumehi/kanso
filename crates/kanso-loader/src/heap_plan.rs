@@ -24,9 +24,7 @@ pub const S1_OUTSIDE_HEAP: u64 = 1024 * MIB;
 /// process can still take. Never less than the rule before the host got its own part.
 pub fn s1_total_size(avail: u64, nso_res: u64) -> u64 {
     let before = avail.min(nso_res.saturating_add(S1_GAME_VIEW));
-    let grown = avail
-        .saturating_sub(S1_OUTSIDE_HEAP)
-        .min(nso_res.saturating_add(S1_HOST_HEAP_MAX));
+    let grown = avail.saturating_sub(S1_OUTSIDE_HEAP).min(nso_res.saturating_add(S1_HOST_HEAP_MAX));
     before.max(grown) & !ALIGN_2M
 }
 

@@ -81,35 +81,16 @@ pub struct GlApi {
     pub delete_buffers: unsafe extern "C" fn(GLsizei, *const GLuint),
 
     pub enable_vertex_attrib_array: unsafe extern "C" fn(GLuint),
-    pub vertex_attrib_pointer:
-        unsafe extern "C" fn(GLuint, GLint, GLenum, GLboolean, GLsizei, *const c_void),
+    pub vertex_attrib_pointer: unsafe extern "C" fn(GLuint, GLint, GLenum, GLboolean, GLsizei, *const c_void),
     pub draw_arrays: unsafe extern "C" fn(GLenum, GLint, GLsizei),
 
     pub gen_textures: unsafe extern "C" fn(GLsizei, *mut GLuint),
     pub bind_texture: unsafe extern "C" fn(GLenum, GLuint),
     pub tex_parameteri: unsafe extern "C" fn(GLenum, GLenum, GLint),
-    pub tex_image_2d: unsafe extern "C" fn(
-        GLenum,
-        GLint,
-        GLint,
-        GLsizei,
-        GLsizei,
-        GLint,
-        GLenum,
-        GLenum,
-        *const c_void,
-    ),
-    pub tex_sub_image_2d: unsafe extern "C" fn(
-        GLenum,
-        GLint,
-        GLint,
-        GLint,
-        GLsizei,
-        GLsizei,
-        GLenum,
-        GLenum,
-        *const c_void,
-    ),
+    pub tex_image_2d:
+        unsafe extern "C" fn(GLenum, GLint, GLint, GLsizei, GLsizei, GLint, GLenum, GLenum, *const c_void),
+    pub tex_sub_image_2d:
+        unsafe extern "C" fn(GLenum, GLint, GLint, GLint, GLsizei, GLsizei, GLenum, GLenum, *const c_void),
     pub delete_textures: unsafe extern "C" fn(GLsizei, *const GLuint),
 
     pub gen_framebuffers: unsafe extern "C" fn(GLsizei, *mut GLuint),

@@ -5,8 +5,8 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use crate::dataset::{DatasetBuf, ObjectProp, PERSISTENT_UID_HI};
-use crate::objdb::{OBJ_PATH_MAX, OBJ_ROOT, ObjectDb, allowed_name, parent_from_mtp, parent_to_mtp};
-use crate::packet::{ALL_HANDLES, DATASET_CAP, ObjectFormat, ResponseCode, STORAGE_ID};
+use crate::objdb::{allowed_name, parent_from_mtp, parent_to_mtp, ObjectDb, OBJ_PATH_MAX, OBJ_ROOT};
+use crate::packet::{ObjectFormat, ResponseCode, ALL_HANDLES, DATASET_CAP, STORAGE_ID};
 use crate::status::MtpStatus;
 use crate::traits::{FsError, MtpFs, MtpTransport, OpenFlags};
 
@@ -37,9 +37,7 @@ impl ObjView {
 /// Checks whether a filename is an internal `.ns2usb-*` staging file.
 #[inline]
 pub fn is_staging_name(name: &str) -> bool {
-    name.as_bytes()
-        .get(..8)
-        .is_some_and(|pfx| pfx.eq_ignore_ascii_case(b".ns2usb-"))
+    name.as_bytes().get(..8).is_some_and(|pfx| pfx.eq_ignore_ascii_case(b".ns2usb-"))
 }
 
 /// Truncates a string to at most `max_bytes` UTF-8 bytes without splitting codepoints.
@@ -85,12 +83,7 @@ pub fn resolve_obj_path<F: MtpFs>(fs: &F, db: &ObjectDb, h: u32) -> Option<Strin
 
 /// Resolves a prospective child `(parent, name)` with `lstat` verification on parent
 /// components and on the leaf (allowing `NotFound`, rejecting symlinks/special files).
-pub fn resolve_child_path<F: MtpFs>(
-    fs: &F,
-    db: &ObjectDb,
-    parent: u32,
-    name: &str,
-) -> Option<String> {
+pub fn resolve_child_path<F: MtpFs>(fs: &F, db: &ObjectDb, parent: u32, name: &str) -> Option<String> {
     if !allowed_name(parent, name) {
         return None;
     }
@@ -109,11 +102,7 @@ pub fn resolve_child_path<F: MtpFs>(
 /// Synchronizes `parent`'s indexed children against `fs.read_dir`, falling back to
 /// `lstat` when `DirEntry` does not distinguish file vs directory (`!is_dir && !is_file`)
 /// and skipping symlinks/special files.
-pub fn sync_dir_from_fs<F: MtpFs>(
-    fs: &mut F,
-    db: &mut ObjectDb,
-    parent: u32,
-) -> Result<Vec<u32>, FsError> {
+pub fn sync_dir_from_fs<F: MtpFs>(fs: &mut F, db: &mut ObjectDb, parent: u32) -> Result<Vec<u32>, FsError> {
     if !db.get(parent).is_some_and(|e| e.is_dir()) {
         return Err(FsError::InvalidInput);
     }
@@ -145,8 +134,7 @@ pub fn sync_dir_from_fs<F: MtpFs>(
         resolved.push((entry.name, is_dir));
     }
 
-    db.sync_dir(parent, resolved.iter().map(|(n, d)| (n.as_str(), *d)))
-        .ok_or(FsError::InvalidInput)
+    db.sync_dir(parent, resolved.iter().map(|(n, d)| (n.as_str(), *d))).ok_or(FsError::InvalidInput)
 }
 
 /// Lists child handles of `mtp_parent`, validating storage and filtering by `format`.
@@ -192,15 +180,7 @@ pub fn view_object<F: MtpFs>(fs: &F, db: &ObjectDb, h: u32) -> Option<ObjView> {
         Some(s) => (true, s.size, s.mtime_secs),
         None => (false, 0, 0),
     };
-    Some(ObjView {
-        h,
-        name,
-        parent,
-        is_dir,
-        st_ok,
-        size,
-        mtime_secs,
-    })
+    Some(ObjView { h, name, parent, is_dir, st_ok, size, mtime_secs })
 }
 
 /// Formats a byte count into human-readable `GiB`/`MiB`/`KiB`/`B` using integer math.
@@ -264,11 +244,9 @@ pub fn fmt_object_date<F: MtpFs>(fs: &F, v: &ObjView) -> String {
 pub fn put_prop_value<F: MtpFs>(fs: &F, dbuf: &mut DatasetBuf, v: &ObjView, prop: ObjectProp) {
     match prop {
         ObjectProp::StorageId => dbuf.write_u32(STORAGE_ID),
-        ObjectProp::ObjectFormat => dbuf.write_u16(if v.is_dir {
-            ObjectFormat::Association as u16
-        } else {
-            ObjectFormat::Undefined as u16
-        }),
+        ObjectProp::ObjectFormat => {
+            dbuf.write_u16(if v.is_dir { ObjectFormat::Association as u16 } else { ObjectFormat::Undefined as u16 })
+        }
         ObjectProp::ProtectionStatus => dbuf.write_u16(0),
         ObjectProp::ObjectSize => dbuf.write_u64(v.size()),
         ObjectProp::ObjectFileName | ObjectProp::Name => dbuf.write_str(&v.name),
@@ -288,17 +266,9 @@ pub fn put_prop_value<F: MtpFs>(fs: &F, dbuf: &mut DatasetBuf, v: &ObjView, prop
 pub fn put_object_info<F: MtpFs>(fs: &F, dbuf: &mut DatasetBuf, v: &ObjView) {
     let date = fmt_object_date(fs, v);
     let sz = v.size();
-    let csize = if sz >= 0xFFFF_FFFF {
-        0xFFFF_FFFF
-    } else {
-        sz as u32
-    };
+    let csize = if sz >= 0xFFFF_FFFF { 0xFFFF_FFFF } else { sz as u32 };
     dbuf.write_u32(STORAGE_ID);
-    dbuf.write_u16(if v.is_dir {
-        ObjectFormat::Association as u16
-    } else {
-        ObjectFormat::Undefined as u16
-    });
+    dbuf.write_u16(if v.is_dir { ObjectFormat::Association as u16 } else { ObjectFormat::Undefined as u16 });
     dbuf.write_u16(0);
     dbuf.write_u32(csize);
     dbuf.write_u16(0);

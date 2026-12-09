@@ -5,9 +5,7 @@ use std::cell::Cell;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 
-use kanso_svc::shim_lock::{
-    is_thread_handle, LockKernel, ShimLock, LOCK_BUSY, LOCK_FREE, LOCK_WAITERS,
-};
+use kanso_svc::shim_lock::{is_thread_handle, LockKernel, ShimLock, LOCK_BUSY, LOCK_FREE, LOCK_WAITERS};
 
 const INVALID_HANDLE: u32 = 0xE401;
 
@@ -42,11 +40,7 @@ impl LockKernel for FakeKernel {
         if self.closed.lock().unwrap().contains(&owner) {
             return INVALID_HANDLE;
         }
-        waiters.push(Waiter {
-            owner,
-            tag: me,
-            woken: false,
-        });
+        waiters.push(Waiter { owner, tag: me, woken: false });
         loop {
             waiters = self.wake.wait(waiters).unwrap();
             if let Some(i) = waiters.iter().position(|w| w.tag == me && w.woken) {
@@ -59,9 +53,8 @@ impl LockKernel for FakeKernel {
     fn arbitrate_unlock(&self, word: &AtomicU32) -> u32 {
         let mut waiters = self.waiters.lock().unwrap();
         let current = CURRENT.with(Cell::get);
-        let mine: Vec<usize> = (0..waiters.len())
-            .filter(|&i| waiters[i].owner == current && !waiters[i].woken)
-            .collect();
+        let mine: Vec<usize> =
+            (0..waiters.len()).filter(|&i| waiters[i].owner == current && !waiters[i].woken).collect();
         let Some(&next) = mine.first() else {
             word.store(LOCK_FREE, Ordering::SeqCst);
             return 0;

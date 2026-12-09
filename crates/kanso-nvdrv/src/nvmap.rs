@@ -62,9 +62,7 @@ pub struct NvMap {
 impl NvMap {
     /// An empty table.
     pub const fn new() -> Self {
-        Self {
-            handles: Vec::new(),
-        }
+        Self { handles: Vec::new() }
     }
 
     /// The handle `handle`, when it exists.
@@ -105,13 +103,7 @@ impl NvMap {
 
     /// Runs the nvmap ioctl number `nr` on `args` (the struct, already read; the answer is written back into
     /// it). Returns the NvResult.
-    pub fn ioctl(
-        &mut self,
-        nr: u8,
-        args: &mut [u8],
-        plat: &mut dyn NvPlatform,
-        space: &mut IovaSpace,
-    ) -> u32 {
+    pub fn ioctl(&mut self, nr: u8, args: &mut [u8], plat: &mut dyn NvPlatform, space: &mut IovaSpace) -> u32 {
         match nr {
             0x01 => self.create(args),
             0x03 => self.handle_from_id(args),
@@ -135,12 +127,7 @@ impl NvMap {
         let Some(size) = size.checked_add(PAGE - 1).map(|s| s & !(PAGE - 1)) else {
             return result::BAD_VALUE;
         };
-        let h = MapHandle {
-            size,
-            align: PAGE,
-            refs: 1,
-            ..MapHandle::default()
-        };
+        let h = MapHandle { size, align: PAGE, refs: 1, ..MapHandle::default() };
         let slot = match self.handles.iter().position(|h| h.is_none()) {
             Some(i) => i,
             None if self.handles.len() < MAX_HANDLES => {
@@ -169,8 +156,7 @@ impl NvMap {
     }
 
     fn alloc(&mut self, args: &mut [u8], plat: &mut dyn NvPlatform) -> u32 {
-        let (Some(handle), Some(align), Some(addr)) =
-            (get_u32(args, 0), get_u32(args, 0xC), get_u64(args, 0x18))
+        let (Some(handle), Some(align), Some(addr)) = (get_u32(args, 0), get_u32(args, 0xC), get_u64(args, 0x18))
         else {
             return result::INVALID_SIZE;
         };
@@ -219,10 +205,7 @@ impl NvMap {
             put_u32(args, 0x14, FLAG_NOT_FREED_YET);
             return result::SUCCESS;
         }
-        if let Some(slot) = (handle as usize)
-            .checked_sub(1)
-            .and_then(|i| self.handles.get_mut(i))
-        {
+        if let Some(slot) = (handle as usize).checked_sub(1).and_then(|i| self.handles.get_mut(i)) {
             *slot = None;
         }
         if let Some(iova) = snapshot.iova {
@@ -231,11 +214,7 @@ impl NvMap {
         // The memory of the platform goes back to the platform; the game frees its own memory with the
         // address of the answer.
         let addr = if snapshot.own {
-            plat.free(
-                snapshot.addr,
-                u64::from(snapshot.size),
-                u64::from(snapshot.align),
-            );
+            plat.free(snapshot.addr, u64::from(snapshot.size), u64::from(snapshot.align));
             0
         } else {
             snapshot.addr

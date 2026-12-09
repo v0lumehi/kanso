@@ -19,18 +19,8 @@ pub struct NxkitTitle {
 }
 
 impl NxkitTitle {
-    pub const fn new(
-        title_id: u64,
-        api: GraphicsApi,
-        engine: &'static str,
-        name: &'static str,
-    ) -> Self {
-        Self {
-            title_id,
-            api,
-            engine,
-            name,
-        }
+    pub const fn new(title_id: u64, api: GraphicsApi, engine: &'static str, name: &'static str) -> Self {
+        Self { title_id, api, engine, name }
     }
 }
 
@@ -58,21 +48,12 @@ mod tests {
     #[test]
     fn table_is_sorted_and_unique_and_every_row_is_found() {
         for w in NXKIT_TITLES.windows(2) {
-            assert!(
-                w[0].title_id < w[1].title_id,
-                "{:016x} before {:016x}",
-                w[0].title_id,
-                w[1].title_id
-            );
+            assert!(w[0].title_id < w[1].title_id, "{:016x} before {:016x}", w[0].title_id, w[1].title_id);
         }
         assert!(NXKIT_TITLES.len() > 300);
         for t in NXKIT_TITLES {
             assert_eq!(lookup(t.title_id), Some(t));
-            assert!(
-                !t.engine.is_empty() && !t.name.is_empty(),
-                "{:016x}",
-                t.title_id
-            );
+            assert!(!t.engine.is_empty() && !t.name.is_empty(), "{:016x}", t.title_id);
         }
         assert_eq!(lookup(0x0100_dead_beef_0000), None);
     }

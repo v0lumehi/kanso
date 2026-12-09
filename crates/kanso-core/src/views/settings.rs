@@ -57,17 +57,7 @@ pub fn draw_settings_page(
     let right_w = (w - right_x - gutter).min(console::CONTENT_WIDTH);
 
     // Left Context Column
-    dl.text_box(
-        "KANSO",
-        gutter,
-        84.0,
-        console::FOOTNOTE_SIZE,
-        1.2,
-        color::ACCENT,
-        art_col_w,
-        1,
-        TextAlign::Left,
-    );
+    dl.text_box("KANSO", gutter, 84.0, console::FOOTNOTE_SIZE, 1.2, color::ACCENT, art_col_w, 1, TextAlign::Left);
     dl.text_box(
         "Settings",
         gutter,
@@ -93,19 +83,12 @@ pub fn draw_settings_page(
 
     let card_rect = Rect::new(gutter, 290.0, (art_col_w - 32.0).max(320.0), 88.0);
     let count_str = alloc::format!("{games_count}");
-    let res_str = alloc::format!(
-        "{fb_width}x{fb_height} {}",
-        if is_handheld { "HH" } else { "TV" }
-    );
+    let res_str = alloc::format!("{fb_width}x{fb_height} {}", if is_handheld { "HH" } else { "TV" });
     draw_stats_card(
         dl,
         fonts,
         card_rect,
-        &[
-            ("Version", "0.1.1"),
-            ("Output", res_str.as_str()),
-            ("Library", count_str.as_str()),
-        ],
+        &[("Version", "0.1.1"), ("Output", res_str.as_str()), ("Library", count_str.as_str())],
     );
 
     // Right Column Grouped Settings Rows
@@ -272,21 +255,17 @@ pub fn draw_settings_page(
         fonts,
         h - 76.0,
         gutter,
-        &[HintItem {
-            key: "A",
-            label: "Activate",
-            primary: true,
-        }],
-        &[HintItem {
-            key: "B",
-            label: "Back",
-            primary: false,
-        }],
+        &[HintItem { key: "A", label: "Activate", primary: true }],
+        &[HintItem { key: "B", label: "Back", primary: false }],
     );
 
     SettingsHits { rows }
 }
 
 fn art_w_clamp(w: f32) -> f32 {
-    if w > 100.0 { w } else { 100.0 }
+    if w > 100.0 {
+        w
+    } else {
+        100.0
+    }
 }

@@ -5,12 +5,11 @@ use alloc::format;
 use alloc::string::String;
 
 use crate::ffi::{
-    r_description, r_module, r_succeeded, ResultCode, UsbDeviceDescriptor, UsbDeviceSpeed,
-    UsbEndpointDescriptor, UsbInterfaceDescriptor, UsbSsEndpointCompanionDescriptor,
-    USB_DEVICE_SPEED_SUPER, USB_DT_BOS, USB_DT_DEVICE, USB_DT_DEVICE_CAPABILITY,
-    USB_DT_DEVICE_SIZE, USB_DT_ENDPOINT, USB_DT_ENDPOINT_SIZE, USB_DT_INTERFACE,
-    USB_DT_INTERFACE_SIZE, USB_DT_SS_ENDPOINT_COMPANION, USB_DT_SS_ENDPOINT_COMPANION_SIZE,
-    USB_ENDPOINT_IN, USB_ENDPOINT_OUT, USB_TRANSFER_TYPE_BULK, USB_TRANSFER_TYPE_INTERRUPT,
+    r_description, r_module, r_succeeded, ResultCode, UsbDeviceDescriptor, UsbDeviceSpeed, UsbEndpointDescriptor,
+    UsbInterfaceDescriptor, UsbSsEndpointCompanionDescriptor, USB_DEVICE_SPEED_SUPER, USB_DT_BOS, USB_DT_DEVICE,
+    USB_DT_DEVICE_CAPABILITY, USB_DT_DEVICE_SIZE, USB_DT_ENDPOINT, USB_DT_ENDPOINT_SIZE, USB_DT_INTERFACE,
+    USB_DT_INTERFACE_SIZE, USB_DT_SS_ENDPOINT_COMPANION, USB_DT_SS_ENDPOINT_COMPANION_SIZE, USB_ENDPOINT_IN,
+    USB_ENDPOINT_OUT, USB_TRANSFER_TYPE_BULK, USB_TRANSFER_TYPE_INTERRUPT,
 };
 
 pub const MTP_VID: u16 = 0x057e;
@@ -46,23 +45,11 @@ pub struct UsbPlan {
     pub super_: bool,
 }
 
-pub const K_LIBNX_PLAN: UsbPlan = UsbPlan {
-    cmd: 10,
-    buf: BufKind::Map,
-    pre11: false,
-    blob: false,
-    full: true,
-    super_: true,
-};
+pub const K_LIBNX_PLAN: UsbPlan =
+    UsbPlan { cmd: 10, buf: BufKind::Map, pre11: false, blob: false, full: true, super_: true };
 
-pub const K_SWITCH2_PLAN: UsbPlan = UsbPlan {
-    cmd: 6,
-    buf: BufKind::Map,
-    pre11: false,
-    blob: false,
-    full: true,
-    super_: true,
-};
+pub const K_SWITCH2_PLAN: UsbPlan =
+    UsbPlan { cmd: 6, buf: BufKind::Map, pre11: false, blob: false, full: true, super_: true };
 
 #[repr(C)]
 #[derive(Copy, Clone)]
@@ -184,11 +171,7 @@ pub fn fill_descs(slot: u8, i_interface: u8) -> MtpDescs {
     }
 }
 
-pub fn fill_device_descriptor(
-    i_manufacturer: u8,
-    i_product: u8,
-    i_serial: u8,
-) -> UsbDeviceDescriptor {
+pub fn fill_device_descriptor(i_manufacturer: u8, i_product: u8, i_serial: u8) -> UsbDeviceDescriptor {
     UsbDeviceDescriptor {
         b_length: USB_DT_DEVICE_SIZE,
         b_descriptor_type: USB_DT_DEVICE,

@@ -61,9 +61,7 @@ pub struct CancelToken {
 impl CancelToken {
     /// Creates an uncancelled token.
     pub const fn new() -> Self {
-        Self {
-            flag: AtomicBool::new(false),
-        }
+        Self { flag: AtomicBool::new(false) }
     }
 
     /// Requests cancellation.
@@ -90,10 +88,7 @@ pub enum UnpackError {
     Io(String),
     ProdKeysNotFound,
     MissingHeaderKey,
-    MissingKey {
-        kind: &'static str,
-        detail: String,
-    },
+    MissingKey { kind: &'static str, detail: String },
     InvalidFormat(String),
     UnsupportedVersion(String),
     Zstd(String),
@@ -106,9 +101,7 @@ impl fmt::Display for UnpackError {
             Self::Cancelled => f.write_str("Cancelled"),
             Self::InvalidInput(msg) => f.write_str(msg),
             Self::Io(msg) => f.write_str(msg),
-            Self::ProdKeysNotFound => {
-                f.write_str("prod.keys not found (/switch/prod.keys or /prod.keys)")
-            }
+            Self::ProdKeysNotFound => f.write_str("prod.keys not found (/switch/prod.keys or /prod.keys)"),
             Self::MissingHeaderKey => f.write_str("prod.keys missing header_key"),
             Self::MissingKey { kind, detail } => write!(f, "Missing {kind}: {detail}"),
             Self::InvalidFormat(msg) => f.write_str(msg),

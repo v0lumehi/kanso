@@ -21,8 +21,8 @@ use core::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
 use super::{frame_chain, get_thread_context3, set_thread_activity, ThreadContext};
 use crate::ffi_switch::{
-    arm_get_system_tick, arm_get_system_tick_freq, close, fsync, open, read, svcQueryMemory,
-    svcSleepThread, write, MemoryInfo, O_CREAT, O_RDONLY, O_TRUNC, O_WRONLY,
+    arm_get_system_tick, arm_get_system_tick_freq, close, fsync, open, read, svcQueryMemory, svcSleepThread, write,
+    MemoryInfo, O_CREAT, O_RDONLY, O_TRUNC, O_WRONLY,
 };
 use crate::prof::StackBuf;
 use crate::shims::core::log_rust;
@@ -57,10 +57,7 @@ static TRIGGER_LEN: AtomicUsize = AtomicUsize::new(0);
 /// The part of the switch file that is a trigger text: the first line without the spaces around it. A file
 /// with less than three such characters (the usual `1`) has no trigger.
 fn trigger_text(file: &[u8]) -> &[u8] {
-    let line = file
-        .split(|&b| b == b'\n' || b == b'\r')
-        .next()
-        .unwrap_or(b"");
+    let line = file.split(|&b| b == b'\n' || b == b'\r').next().unwrap_or(b"");
     let line = line.trim_ascii();
     if line.len() < 3 {
         b""
@@ -163,11 +160,7 @@ fn sample_line(out: &mut StackBuf<512>, us: u64, ctx: &ThreadContext, frames: &[
 /// Call from the watchdog thread only, with the handle of the game's main thread.
 pub unsafe fn run(main: u32) {
     DONE.store(true, Ordering::Release);
-    let fd = open(
-        c"sdmc:/kanso/wd_dense.log".as_ptr(),
-        O_WRONLY | O_CREAT | O_TRUNC,
-        0o644u32,
-    );
+    let fd = open(c"sdmc:/kanso/wd_dense.log".as_ptr(), O_WRONLY | O_CREAT | O_TRUNC, 0o644u32);
     if fd < 0 {
         log_rust(format_args!("[boot-wd] dense: cannot open the sample file"));
         return;
@@ -181,19 +174,10 @@ pub unsafe fn run(main: u32) {
             p.clear();
         }
     };
-    let (lo, hi) = (
-        CODE_LO.load(Ordering::Relaxed),
-        CODE_HI.load(Ordering::Relaxed),
-    );
-    let (llo, lhi) = (
-        LOADER_LO.load(Ordering::Relaxed),
-        LOADER_HI.load(Ordering::Relaxed),
-    );
+    let (lo, hi) = (CODE_LO.load(Ordering::Relaxed), CODE_HI.load(Ordering::Relaxed));
+    let (llo, lhi) = (LOADER_LO.load(Ordering::Relaxed), LOADER_HI.load(Ordering::Relaxed));
     let (t0, freq) = (arm_get_system_tick(), arm_get_system_tick_freq().max(1));
-    let _ = writeln!(
-        pending,
-        "game code 0x{lo:x}..0x{hi:x}; loader code 0x{llo:x}..0x{lhi:x}"
-    );
+    let _ = writeln!(pending, "game code 0x{lo:x}..0x{hi:x}; loader code 0x{llo:x}..0x{lhi:x}");
     let (mut last_pc, mut last_sp, mut min_sp, mut written) = (0u64, 0u64, u64::MAX, 0u32);
     // The stack block the last sample was in: a sample outside it gets a line with its block.
     let (mut blk_lo, mut blk_hi) = (0u64, 0u64);
@@ -254,15 +238,10 @@ pub unsafe fn run(main: u32) {
         }
         svcSleepThread(SLICE_NS);
     }
-    let _ = writeln!(
-        pending,
-        "end: {written} lines in {steps} steps, lowest sp=0x{min_sp:x}"
-    );
+    let _ = writeln!(pending, "end: {written} lines in {steps} steps, lowest sp=0x{min_sp:x}");
     flush(pending);
     close(fd);
-    log_rust(format_args!(
-        "[boot-wd] dense: done, {written} lines in {steps} steps, lowest sp=0x{min_sp:x}"
-    ));
+    log_rust(format_args!("[boot-wd] dense: done, {written} lines in {steps} steps, lowest sp=0x{min_sp:x}"));
 }
 
 #[cfg(test)]
@@ -273,14 +252,8 @@ mod tests {
     fn the_switch_file_gives_a_trigger_text_or_none() {
         assert_eq!(trigger_text(b"1\n"), b"");
         assert_eq!(trigger_text(b""), b"");
-        assert_eq!(
-            trigger_text(b"  surfaceFmts raw \r\nsecond line"),
-            b"surfaceFmts raw"
-        );
-        assert!(contains(
-            b"[vk-pass] surfaceFmts raw: n=1",
-            b"surfaceFmts raw"
-        ));
+        assert_eq!(trigger_text(b"  surfaceFmts raw \r\nsecond line"), b"surfaceFmts raw");
+        assert!(contains(b"[vk-pass] surfaceFmts raw: n=1", b"surfaceFmts raw"));
         assert!(!contains(b"[vk-pass] surfaceCaps", b"surfaceFmts raw"));
         assert!(!contains(b"any line", b""));
     }

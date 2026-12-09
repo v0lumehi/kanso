@@ -125,16 +125,8 @@ pub const fn scissor_origin(origin: WindowOriginMode, console_rows: bool) -> Win
 pub fn compute_viewport(in_: &ViewportInput) -> VkViewport {
     let vx = if in_.has_vp { in_.vp_x * in_.sx } else { 0.0 };
     let vy = if in_.has_vp { in_.vp_y * in_.sy } else { 0.0 };
-    let vw = if in_.has_vp && in_.vp_w > 0.0 {
-        in_.vp_w * in_.sx
-    } else {
-        in_.active_w as f32
-    };
-    let vh = if in_.has_vp && in_.vp_h > 0.0 {
-        in_.vp_h * in_.sy
-    } else {
-        in_.active_h as f32
-    };
+    let vw = if in_.has_vp && in_.vp_w > 0.0 { in_.vp_w * in_.sx } else { in_.active_w as f32 };
+    let vh = if in_.has_vp && in_.vp_h > 0.0 { in_.vp_h * in_.sy } else { in_.active_h as f32 };
 
     // The rectangle moves to the other end of the target only when the draw is turned (lower-left origin, to
     // the window). With the console's rows it names the same rows as on the console.
@@ -176,12 +168,7 @@ pub fn compute_scissor(
     origin_mode: WindowOriginMode,
 ) -> VkRect2D {
     if !has_scissor || sc_w <= 0 || sc_h <= 0 {
-        return VkRect2D {
-            x: 0,
-            y: 0,
-            width: rt_w,
-            height: rt_h,
-        };
+        return VkRect2D { x: 0, y: 0, width: rt_w, height: rt_h };
     }
     let rtw = i64::from(rt_w);
     let rth = i64::from(rt_h);
@@ -189,11 +176,8 @@ pub fn compute_scissor(
     let mut w = scale_sc(sc_w, sx, true);
     let sy_off = scale_sc(sc_y, sy, false);
     let mut h = scale_sc(sc_h, sy, true);
-    let mut y = if origin_mode == WindowOriginMode::LowerLeft {
-        rth.saturating_sub(sy_off.saturating_add(h))
-    } else {
-        sy_off
-    };
+    let mut y =
+        if origin_mode == WindowOriginMode::LowerLeft { rth.saturating_sub(sy_off.saturating_add(h)) } else { sy_off };
     if x < 0 {
         w = w.saturating_add(x);
         x = 0;
@@ -203,12 +187,7 @@ pub fn compute_scissor(
         y = 0;
     }
     if x >= rtw || y >= rth || w <= 0 || h <= 0 {
-        return VkRect2D {
-            x: 0,
-            y: 0,
-            width: 0,
-            height: 0,
-        };
+        return VkRect2D { x: 0, y: 0, width: 0, height: 0 };
     }
     if x.saturating_add(w) > rtw {
         w = rtw - x;
@@ -242,9 +221,7 @@ pub const fn compute_neg_one_to_one(
     depth_mode: DepthMode,
     remap_ndc_z: bool,
 ) -> bool {
-    depth_clip_control_enabled
-        && matches!(depth_mode, DepthMode::MinusOneToOne)
-        && !remap_ndc_z
+    depth_clip_control_enabled && matches!(depth_mode, DepthMode::MinusOneToOne) && !remap_ndc_z
 }
 
 /// What a depth/stencil clear leaves untouched (`nxkit-nvn/src/frame.rs`, commit `f78fb15b`).
@@ -277,12 +254,7 @@ impl ClearKeeps {
 }
 
 /// Computes independent Vulkan clear `VkImageAspectFlags` (`ovk_vk_replay.c:167-168`).
-pub const fn aspect_mask_for_clear(
-    depth_mask: bool,
-    stencil_mask: u32,
-    has_depth: bool,
-    has_stencil: bool,
-) -> u32 {
+pub const fn aspect_mask_for_clear(depth_mask: bool, stencil_mask: u32, has_depth: bool, has_stencil: bool) -> u32 {
     let mut aspect = 0u32;
     if depth_mask && has_depth {
         aspect |= VK_IMAGE_ASPECT_DEPTH_BIT;

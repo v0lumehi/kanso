@@ -8,7 +8,5 @@ use crate::layers::PartialProfile;
 pub const NXKIT_ENGINES: &[&str] = &["monogame"];
 
 /// Engine-level profile truths shared by MonoGame Switch titles.
-pub const PROFILE: PartialProfile = PartialProfile {
-    engine_family: Some(EngineFamily::Monogame),
-    ..PartialProfile::EMPTY
-};
+pub const PROFILE: PartialProfile =
+    PartialProfile { engine_family: Some(EngineFamily::Monogame), ..PartialProfile::EMPTY };

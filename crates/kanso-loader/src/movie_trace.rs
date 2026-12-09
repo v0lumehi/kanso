@@ -96,7 +96,8 @@ pub fn flush() {
             // A wrapper still writes this line (or it was dropped while the ring was full): next time.
             break;
         }
-        let (w1, a, b) = (line[1].load(Ordering::Relaxed), line[2].load(Ordering::Relaxed), line[3].load(Ordering::Relaxed));
+        let (w1, a, b) =
+            (line[1].load(Ordering::Relaxed), line[2].load(Ordering::Relaxed), line[3].load(Ordering::Relaxed));
         line[0].store(0, Ordering::Relaxed);
         TAIL.store(at + 1, Ordering::Release);
         let (kind, method, n) = ((head >> 48) & 0x7FFF, ((head >> 40) & 0xFF) as usize, head as u32);
@@ -204,7 +205,12 @@ pub fn summary(sink: &mut dyn FnMut(core::fmt::Arguments<'_>)) {
     let c = |i: usize| (CALLS[i].load(Ordering::Relaxed), OK[i].load(Ordering::Relaxed));
     sink(format_args!(
         "[movie] calls (all, ok): acq-in {:?} send-in {:?} acq-out {:?} release-out {:?} format {:?} start {:?}",
-        c(ACQ_IN), c(SEND_IN), c(ACQ_OUT), c(RELEASE_OUT), c(FORMAT), c(START)
+        c(ACQ_IN),
+        c(SEND_IN),
+        c(ACQ_OUT),
+        c(RELEASE_OUT),
+        c(FORMAT),
+        c(START)
     ));
     for (k, e) in EVENTS.iter().enumerate() {
         let ev = e.load(Ordering::Relaxed);
@@ -293,7 +299,13 @@ unsafe extern "C" fn send_input(this: *mut c_void, index: i32, offset: i32, size
     rc
 }
 
-unsafe extern "C" fn acquire_output(this: *mut c_void, index: *mut i32, time: *mut i64, flags: *mut u32, a: *mut i32) -> u32 {
+unsafe extern "C" fn acquire_output(
+    this: *mut c_void,
+    index: *mut i32,
+    time: *mut i64,
+    flags: *mut u32,
+    a: *mut i32,
+) -> u32 {
     let rc = match target(ACQ_OUT, this) {
         Ok((f, inner)) => {
             let f: unsafe extern "C" fn(*mut c_void, *mut i32, *mut i64, *mut u32, *mut i32) -> u32 =
@@ -303,7 +315,12 @@ unsafe extern "C" fn acquire_output(this: *mut c_void, index: *mut i32, time: *m
         Err(rc) => rc,
     };
     if rc == 0 {
-        note(ACQ_OUT, rc, if index.is_null() { u64::MAX } else { *index as u64 }, if time.is_null() { 0 } else { *time as u64 });
+        note(
+            ACQ_OUT,
+            rc,
+            if index.is_null() { u64::MAX } else { *index as u64 },
+            if time.is_null() { 0 } else { *time as u64 },
+        );
     } else {
         // A failed look (no picture yet) is only counted, except the first ones.
         let n = CALLS[ACQ_OUT].fetch_add(1, Ordering::Relaxed);

@@ -29,11 +29,7 @@ impl<H: Copy, const N: usize> Default for RetireList<H, N> {
 
 impl<H: Copy, const N: usize> RetireList<H, N> {
     pub const fn new() -> Self {
-        Self {
-            items: [None; N],
-            held: 0,
-            free: 0,
-        }
+        Self { items: [None; N], held: 0, free: 0 }
     }
 
     /// The bit mask of `slots` frame slots.

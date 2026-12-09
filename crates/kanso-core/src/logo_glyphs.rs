@@ -83,10 +83,7 @@ static GBC_LAYERS: [ColorLayer; 6] = [
 ];
 
 /// The blue outline, then the white letters.
-static GBA_LAYERS: [ColorLayer; 2] = [
-    color_layer(GBA_LAYER, 31, 0, 204),
-    color_layer(GBA_LAYER + 1, 255, 255, 255),
-];
+static GBA_LAYERS: [ColorLayer; 2] = [color_layer(GBA_LAYER, 31, 0, 204), color_layer(GBA_LAYER + 1, 255, 255, 255)];
 
 /// The colour layers of the logo with the character `ch`, for a dark background. All layers of a logo have the
 /// same size: draw them at the same place, in this order. Empty for a logo of one colour.
@@ -123,11 +120,7 @@ pub fn rasterize(ch: char, size: f32) -> Option<LogoBitmap> {
     let height = height.clamp(1, sh);
     let width = ((sw * height) as f32 / sh as f32 + 0.5) as usize;
     let width = width.max(1);
-    Some(LogoBitmap {
-        width,
-        height,
-        coverage: scale_down(&alpha, sw, sh, width, height),
-    })
+    Some(LogoBitmap { width, height, coverage: scale_down(&alpha, sw, sh, width, height) })
 }
 
 /// `src` (`sw` x `sh`) made smaller to `dw` x `dh`: each new pixel is the mean of the pixels it covers, with the

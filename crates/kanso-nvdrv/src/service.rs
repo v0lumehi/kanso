@@ -75,11 +75,7 @@ fn reply(result: u32, words: &[u32]) -> Reply {
     for w in words {
         data.extend_from_slice(&w.to_le_bytes());
     }
-    Reply {
-        result,
-        data,
-        copy_handles: Vec::new(),
-    }
+    Reply { result, data, copy_handles: Vec::new() }
 }
 
 impl NvDrv {
@@ -154,10 +150,7 @@ impl NvDrv {
             }
             cmd => {
                 if plat.trace() || self.log.first(once::UNKNOWN_CMD, u64::from(cmd)) {
-                    plat.log(format_args!(
-                        "nvdrv: unknown command {cmd} ({} data bytes)",
-                        req.data.len()
-                    ));
+                    plat.log(format_args!("nvdrv: unknown command {cmd} ({} data bytes)", req.data.len()));
                 }
                 return reply(RESULT_UNKNOWN_COMMAND, &[]);
             }
@@ -199,36 +192,21 @@ impl NvDrv {
             None => 0,
         };
         let bytes = raw.get(..path_len).unwrap_or(&[]);
-        let bytes = bytes
-            .get(..bytes.iter().position(|c| *c == 0).unwrap_or(bytes.len()))
-            .unwrap_or(&[]);
+        let bytes = bytes.get(..bytes.iter().position(|c| *c == 0).unwrap_or(bytes.len())).unwrap_or(&[]);
         let path = core::str::from_utf8(bytes).unwrap_or("<not utf-8>");
         let known: Option<(&'static str, Device)> = match path {
             "/dev/nvmap" => Some(("/dev/nvmap", Device::Nvmap)),
             "/dev/nvhost-ctrl" => Some(("/dev/nvhost-ctrl", Device::Ctrl(Box::default()))),
-            "/dev/nvhost-nvdec" => Some((
-                "/dev/nvhost-nvdec",
-                Device::Channel(ChannelState::new(ChannelKind::Nvdec)),
-            )),
-            "/dev/nvhost-vic" => Some((
-                "/dev/nvhost-vic",
-                Device::Channel(ChannelState::new(ChannelKind::Vic)),
-            )),
-            "/dev/nvhost-nvjpg" => Some((
-                "/dev/nvhost-nvjpg",
-                Device::Channel(ChannelState::new(ChannelKind::Nvjpg)),
-            )),
+            "/dev/nvhost-nvdec" => Some(("/dev/nvhost-nvdec", Device::Channel(ChannelState::new(ChannelKind::Nvdec)))),
+            "/dev/nvhost-vic" => Some(("/dev/nvhost-vic", Device::Channel(ChannelState::new(ChannelKind::Vic)))),
+            "/dev/nvhost-nvjpg" => Some(("/dev/nvhost-nvjpg", Device::Channel(ChannelState::new(ChannelKind::Nvjpg)))),
             _ => None,
         };
         let (fd, r) = match known {
             Some((name, dev)) => match self.add_fd(OpenFile { path: name, dev }) {
                 Some(fd) => {
-                    if name == "/dev/nvhost-nvjpg"
-                        && (plat.trace() || self.log.first(once::NO_ENGINE, 0xC0))
-                    {
-                        plat.log(format_args!(
-                            "nvdrv: /dev/nvhost-nvjpg opened: a channel without an engine"
-                        ));
+                    if name == "/dev/nvhost-nvjpg" && (plat.trace() || self.log.first(once::NO_ENGINE, 0xC0)) {
+                        plat.log(format_args!("nvdrv: /dev/nvhost-nvjpg opened: a channel without an engine"));
                     }
                     (fd, result::SUCCESS)
                 }
@@ -242,10 +220,7 @@ impl NvDrv {
             }
         };
         if plat.trace() {
-            plat.log(format_args!(
-                "nvdrv: Open {path:?} -> fd {} {r:#x}",
-                fd as i32
-            ));
+            plat.log(format_args!("nvdrv: Open {path:?} -> fd {} {r:#x}", fd as i32));
         }
         reply(0, &[fd, r])
     }
@@ -276,10 +251,7 @@ impl NvDrv {
     }
 
     fn has_channel(&self, kind: ChannelKind) -> bool {
-        self.fds
-            .iter()
-            .flatten()
-            .any(|f| matches!(f.dev, Device::Channel(c) if c.kind == kind))
+        self.fds.iter().flatten().any(|f| matches!(f.dev, Device::Channel(c) if c.kind == kind))
     }
 
     fn on_channel_closed(&mut self, kind: ChannelKind, plat: &mut dyn NvPlatform) {
@@ -332,22 +304,15 @@ impl NvDrv {
         let found = match self.file_index(fd) {
             Err(r) => Err(r),
             Ok(i) => match self.fds.get(i) {
-                Some(Some(OpenFile {
-                    dev: Device::Ctrl(ev),
-                    ..
-                })) => ev.query_event(event_id).ok_or(result::BAD_VALUE),
+                Some(Some(OpenFile { dev: Device::Ctrl(ev), .. })) => ev.query_event(event_id).ok_or(result::BAD_VALUE),
                 _ => Err(result::NOT_IMPLEMENTED),
             },
         };
         let r = found.err().unwrap_or(result::SUCCESS);
-        let failed_first = r != result::SUCCESS
-            && self
-                .log
-                .first(once::FAILED_IOCTL, 0xE000_0000 | u64::from(event_id));
+        let failed_first =
+            r != result::SUCCESS && self.log.first(once::FAILED_IOCTL, 0xE000_0000 | u64::from(event_id));
         if plat.trace() || failed_first {
-            plat.log(format_args!(
-                "nvdrv: QueryEvent fd {fd} event {event_id:#x} -> {r:#x}"
-            ));
+            plat.log(format_args!("nvdrv: QueryEvent fd {fd} event {event_id:#x} -> {r:#x}"));
         }
         let mut rep = reply(0, &[r]);
         if let Ok(h) = found {
@@ -368,8 +333,7 @@ impl NvDrv {
             Err(r) => (r, "<bad fd>"),
             Ok(i) => {
                 let mut args = alloc::vec![0u8; size];
-                let r = if (code.is_input() && inb.size < size as u64)
-                    || (code.is_output() && outb.size < size as u64)
+                let r = if (code.is_input() && inb.size < size as u64) || (code.is_output() && outb.size < size as u64)
                 {
                     result::INVALID_SIZE
                 } else if code.is_input() && !plat.read(inb.addr, &mut args) {
@@ -382,13 +346,7 @@ impl NvDrv {
                         r
                     }
                 };
-                (
-                    r,
-                    self.fds
-                        .get(i)
-                        .and_then(Option::as_ref)
-                        .map_or("?", |f| f.path),
-                )
+                (r, self.fds.get(i).and_then(Option::as_ref).map_or("?", |f| f.path))
             }
         };
         let extra = match req.cmd {
@@ -405,38 +363,25 @@ impl NvDrv {
             ));
         } else if r == result::NOT_IMPLEMENTED || r == result::NOT_SUPPORTED {
             if self.log.first(once::UNKNOWN_IOCTL, u64::from(raw)) {
-                plat.log(format_args!(
-                    "nvdrv: unknown ioctl {raw:#010x} on {path} (fd {fd}) -> {r:#x}"
-                ));
+                plat.log(format_args!("nvdrv: unknown ioctl {raw:#010x} on {path} (fd {fd}) -> {r:#x}"));
             }
         } else if r != result::SUCCESS
             && r != result::TIMEOUT
-            && self
-                .log
-                .first(once::FAILED_IOCTL, u64::from(raw) << 32 | u64::from(r))
+            && self.log.first(once::FAILED_IOCTL, u64::from(raw) << 32 | u64::from(r))
         {
-            plat.log(format_args!(
-                "nvdrv: ioctl {raw:#010x} on {path} (fd {fd}) failed: {r:#x}"
-            ));
+            plat.log(format_args!("nvdrv: ioctl {raw:#010x} on {path} (fd {fd}) failed: {r:#x}"));
         }
         r
     }
 
-    fn run_ioctl(
-        &mut self,
-        i: usize,
-        code: IoctlCode,
-        args: &mut [u8],
-        plat: &mut dyn NvPlatform,
-    ) -> u32 {
+    fn run_ioctl(&mut self, i: usize, code: IoctlCode, args: &mut [u8], plat: &mut dyn NvPlatform) -> u32 {
         let Some(Some(file)) = self.fds.get_mut(i) else {
             return result::NOT_IMPLEMENTED;
         };
         let out: Outcome = match &mut file.dev {
-            Device::Nvmap if code.kind() == TYPE_NVMAP => Outcome {
-                result: self.nvmap.ioctl(code.nr(), args, plat, &mut self.space),
-                incremented: false,
-            },
+            Device::Nvmap if code.kind() == TYPE_NVMAP => {
+                Outcome { result: self.nvmap.ioctl(code.nr(), args, plat, &mut self.space), incremented: false }
+            }
             Device::Ctrl(ev) if code.kind() == TYPE_NVHOST_CUSTOM => {
                 ev.ioctl(code.nr(), args, &mut self.syncpts, plat, &mut self.log)
             }
@@ -456,10 +401,7 @@ impl NvDrv {
                 };
                 channel::ioctl(ch, code, args, &mut cx)
             }
-            _ => Outcome {
-                result: result::NOT_IMPLEMENTED,
-                incremented: false,
-            },
+            _ => Outcome { result: result::NOT_IMPLEMENTED, incremented: false },
         };
         if out.incremented {
             for f in self.fds.iter_mut().flatten() {

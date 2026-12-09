@@ -1,16 +1,15 @@
 mod common;
 
 use common::builders::{
-    build_pfs0, format_test_prod_keys, make_bktr_range_tbl, make_bktr_reloc_tbl,
-    make_bktr_update_nca_ex, make_control_nca_ex, make_program_nca, make_program_nca_ex,
-    nca_to_ncz_ex, w_u32le, w_u64le, xts_encrypt_nintendo, TEST_CTR_KEY, TEST_HK, TEST_KAK,
+    build_pfs0, format_test_prod_keys, make_bktr_range_tbl, make_bktr_reloc_tbl, make_bktr_update_nca_ex,
+    make_control_nca_ex, make_program_nca, make_program_nca_ex, nca_to_ncz_ex, w_u32le, w_u64le, xts_encrypt_nintendo,
+    TEST_CTR_KEY, TEST_HK, TEST_KAK,
 };
 use common::mem_fs::MemFs;
 use common::zstd_codec::{zstd_compress_raw_rle, TestZstdCodec};
 use kanso_unpack::bktr::{bucket_parse_ranges, bucket_parse_relocs};
 use kanso_unpack::{
-    aes128_ctr_apply, run_unpack, Aes128Ctx, CancelToken, UnpackError, UnpackFs, UnpackProgress,
-    UnpackState,
+    aes128_ctr_apply, run_unpack, Aes128Ctx, CancelToken, UnpackError, UnpackFs, UnpackProgress, UnpackState,
 };
 
 fn make_bktr_update_nsp(relocs: &[(u64, u64, u32)], rom_len: u64) -> Vec<u8> {
@@ -22,40 +21,22 @@ fn make_bktr_update_nsp(relocs: &[(u64, u64, u32)], rom_len: u64) -> Vec<u8> {
 fn test_bktr_relocs_and_ranges_reject_nonzero_start_and_unsorted() {
     // Unit-level bucket parser checks
     let nonzero_reloc = make_bktr_reloc_tbl(&[(0x1000, 0, 0)], 0x4000);
-    assert!(matches!(
-        bucket_parse_relocs(&nonzero_reloc, 1, 0x4000),
-        Err(UnpackError::InvalidFormat(_))
-    ));
+    assert!(matches!(bucket_parse_relocs(&nonzero_reloc, 1, 0x4000), Err(UnpackError::InvalidFormat(_))));
 
     let unsorted_reloc = make_bktr_reloc_tbl(&[(0, 0, 0), (0x2000, 0, 1), (0x1000, 0, 0)], 0x4000);
-    assert!(matches!(
-        bucket_parse_relocs(&unsorted_reloc, 3, 0x4000),
-        Err(UnpackError::InvalidFormat(_))
-    ));
+    assert!(matches!(bucket_parse_relocs(&unsorted_reloc, 3, 0x4000), Err(UnpackError::InvalidFormat(_))));
 
     let dup_reloc = make_bktr_reloc_tbl(&[(0, 0, 0), (0x1000, 0, 1), (0x1000, 0, 0)], 0x4000);
-    assert!(matches!(
-        bucket_parse_relocs(&dup_reloc, 3, 0x4000),
-        Err(UnpackError::InvalidFormat(_))
-    ));
+    assert!(matches!(bucket_parse_relocs(&dup_reloc, 3, 0x4000), Err(UnpackError::InvalidFormat(_))));
 
     let nonzero_range = make_bktr_range_tbl(&[(0x200, 1, 0)], 0x1000);
-    assert!(matches!(
-        bucket_parse_ranges(&nonzero_range, 1, &[0u8; 8]),
-        Err(UnpackError::InvalidFormat(_))
-    ));
+    assert!(matches!(bucket_parse_ranges(&nonzero_range, 1, &[0u8; 8]), Err(UnpackError::InvalidFormat(_))));
 
     let unsorted_range = make_bktr_range_tbl(&[(0, 1, 0), (0x800, 3, 2), (0x400, 1, 0)], 0x1000);
-    assert!(matches!(
-        bucket_parse_ranges(&unsorted_range, 3, &[0u8; 8]),
-        Err(UnpackError::InvalidFormat(_))
-    ));
+    assert!(matches!(bucket_parse_ranges(&unsorted_range, 3, &[0u8; 8]), Err(UnpackError::InvalidFormat(_))));
 
     let bad_end_range = make_bktr_range_tbl(&[(0, 1, 0), (0x1000, 3, 2)], 0x1000);
-    assert!(matches!(
-        bucket_parse_ranges(&bad_end_range, 2, &[0u8; 8]),
-        Err(UnpackError::InvalidFormat(_))
-    ));
+    assert!(matches!(bucket_parse_ranges(&bad_end_range, 2, &[0u8; 8]), Err(UnpackError::InvalidFormat(_))));
 
     // Full unpack path: relocs[0].virt = 0x1000 & unsorted relocs must return Err without panic
     let fs = MemFs::new();
@@ -65,42 +46,19 @@ fn test_bktr_relocs_and_ranges_reject_nonzero_start_and_unsorted() {
     let base_nca = make_program_nca(0x0100_9990_0000_0000, b"BASE", &rom, None);
     fs.write_file("/base.nsp", &build_pfs0(&[("base.nca", &base_nca)]));
 
-    fs.write_file(
-        "/upd_nonzero.nsp",
-        &make_bktr_update_nsp(&[(0x1000, 0, 0)], rom.len() as u64),
-    );
+    fs.write_file("/upd_nonzero.nsp", &make_bktr_update_nsp(&[(0x1000, 0, 0)], rom.len() as u64));
     let mut prog = UnpackProgress::default();
     let cancel = CancelToken::new();
-    let err1 = run_unpack(
-        "/base.nsp",
-        Some("/upd_nonzero.nsp"),
-        "/out_nz",
-        None,
-        "",
-        &fs,
-        &zstd,
-        &mut prog,
-        &cancel,
-    )
-    .unwrap_err();
+    let err1 = run_unpack("/base.nsp", Some("/upd_nonzero.nsp"), "/out_nz", None, "", &fs, &zstd, &mut prog, &cancel)
+        .unwrap_err();
     assert!(matches!(err1, UnpackError::InvalidFormat(_)));
 
     fs.write_file(
         "/upd_unsorted.nsp",
         &make_bktr_update_nsp(&[(0, 0, 0), (0x2000, 0, 1), (0x1000, 0, 0)], rom.len() as u64),
     );
-    let err2 = run_unpack(
-        "/base.nsp",
-        Some("/upd_unsorted.nsp"),
-        "/out_us",
-        None,
-        "",
-        &fs,
-        &zstd,
-        &mut prog,
-        &cancel,
-    )
-    .unwrap_err();
+    let err2 = run_unpack("/base.nsp", Some("/upd_unsorted.nsp"), "/out_us", None, "", &fs, &zstd, &mut prog, &cancel)
+        .unwrap_err();
     assert!(matches!(err2, UnpackError::InvalidFormat(_)));
 }
 
@@ -127,18 +85,7 @@ fn test_solid_ncz_direct_extract_ex_doff_overflow_returns_err() {
 
     let mut prog = UnpackProgress::default();
     let cancel = CancelToken::new();
-    let err = run_unpack(
-        "/bad_doff.nsz",
-        None,
-        "/out_doff",
-        None,
-        "",
-        &fs,
-        &zstd,
-        &mut prog,
-        &cancel,
-    )
-    .unwrap_err();
+    let err = run_unpack("/bad_doff.nsz", None, "/out_doff", None, "", &fs, &zstd, &mut prog, &cancel).unwrap_err();
     assert!(matches!(err, UnpackError::InvalidFormat(_)));
     assert_eq!(prog.state, UnpackState::Failed);
     assert!(!fs.exists("/out_doff/romfs.bin"));
@@ -161,25 +108,11 @@ fn test_solid_ncz_truncated_stream_returns_zstd_err_and_rolls_back() {
     let zstd_start = 0x4010 + 2 * 0x40;
     sncz.truncate(zstd_start + 24);
 
-    fs.write_file(
-        "/trunc.nsz",
-        &build_pfs0(&[("prog.ncz", &sncz), ("ctrl.nca", &c_nca)]),
-    );
+    fs.write_file("/trunc.nsz", &build_pfs0(&[("prog.ncz", &sncz), ("ctrl.nca", &c_nca)]));
 
     let mut prog = UnpackProgress::default();
     let cancel = CancelToken::new();
-    let err = run_unpack(
-        "/trunc.nsz",
-        None,
-        "/out_trunc",
-        None,
-        "",
-        &fs,
-        &zstd,
-        &mut prog,
-        &cancel,
-    )
-    .unwrap_err();
+    let err = run_unpack("/trunc.nsz", None, "/out_trunc", None, "", &fs, &zstd, &mut prog, &cancel).unwrap_err();
     assert!(matches!(err, UnpackError::Zstd(_)), "got {err:?}");
     assert_eq!(prog.state, UnpackState::Failed);
     assert!(!fs.exists("/out_trunc/romfs.bin"));
@@ -244,27 +177,11 @@ fn test_solid_ncz_out_of_order_nczsectn_falls_back_to_packed() {
     fs.write_file("/ooo.nsz", &build_pfs0(&[("prog.ncz", &ncz)]));
     let mut prog = UnpackProgress::default();
     let cancel = CancelToken::new();
-    run_unpack(
-        "/ooo.nsz",
-        None,
-        "/out_ooo",
-        None,
-        "",
-        &fs,
-        &zstd,
-        &mut prog,
-        &cancel,
-    )
-    .expect("Out-of-order NCZSECTN solid NSZ must fall back to packed and succeed");
+    run_unpack("/ooo.nsz", None, "/out_ooo", None, "", &fs, &zstd, &mut prog, &cancel)
+        .expect("Out-of-order NCZSECTN solid NSZ must fall back to packed and succeed");
 
-    assert_eq!(
-        fs.read_file("/out_ooo/exefs/main").as_deref(),
-        Some(main_payload.as_slice())
-    );
-    assert_eq!(
-        fs.read_file("/out_ooo/romfs.bin").as_deref(),
-        Some(rom.as_slice())
-    );
+    assert_eq!(fs.read_file("/out_ooo/exefs/main").as_deref(), Some(main_payload.as_slice()));
+    assert_eq!(fs.read_file("/out_ooo/romfs.bin").as_deref(), Some(rom.as_slice()));
 }
 
 #[test]
@@ -281,27 +198,11 @@ fn test_prod_keys_with_non_utf8_comment_parses_and_unpacks() {
 
     let mut prog = UnpackProgress::default();
     let cancel = CancelToken::new();
-    run_unpack(
-        "/game.nsp",
-        None,
-        "/out_keys",
-        None,
-        "",
-        &fs,
-        &zstd,
-        &mut prog,
-        &cancel,
-    )
-    .expect("prod.keys with non-UTF-8 comment must still parse valid keys");
+    run_unpack("/game.nsp", None, "/out_keys", None, "", &fs, &zstd, &mut prog, &cancel)
+        .expect("prod.keys with non-UTF-8 comment must still parse valid keys");
 
-    assert_eq!(
-        fs.read_file("/out_keys/exefs/main").as_deref(),
-        Some(b"UTF8_TOLERANT_MAIN".as_slice())
-    );
-    assert_eq!(
-        fs.read_file("/out_keys/romfs.bin").as_deref(),
-        Some(rom.as_slice())
-    );
+    assert_eq!(fs.read_file("/out_keys/exefs/main").as_deref(), Some(b"UTF8_TOLERANT_MAIN".as_slice()));
+    assert_eq!(fs.read_file("/out_keys/romfs.bin").as_deref(), Some(rom.as_slice()));
 }
 
 #[test]
@@ -320,27 +221,11 @@ fn test_exefs_dot_entry_is_skipped_and_siblings_unpack() {
 
     let mut prog = UnpackProgress::default();
     let cancel = CancelToken::new();
-    run_unpack(
-        "/dot.nsp",
-        None,
-        "/out_dot",
-        None,
-        "",
-        &fs,
-        &zstd,
-        &mut prog,
-        &cancel,
-    )
-    .expect("ExeFS '.' entry must be skipped safely");
+    run_unpack("/dot.nsp", None, "/out_dot", None, "", &fs, &zstd, &mut prog, &cancel)
+        .expect("ExeFS '.' entry must be skipped safely");
 
-    assert_eq!(
-        fs.read_file("/out_dot/exefs/main").as_deref(),
-        Some(b"VALID_MAIN".as_slice())
-    );
-    assert_eq!(
-        fs.read_file("/out_dot/exefs/main.npdm").as_deref(),
-        Some(b"META".as_slice())
-    );
+    assert_eq!(fs.read_file("/out_dot/exefs/main").as_deref(), Some(b"VALID_MAIN".as_slice()));
+    assert_eq!(fs.read_file("/out_dot/exefs/main.npdm").as_deref(), Some(b"META".as_slice()));
     assert!(!fs.exists("/out_dot/exefs/."));
     let entries = fs.read_dir("/out_dot/exefs").unwrap();
     let names: Vec<&str> = entries.iter().map(|e| e.name.as_str()).collect();
@@ -417,31 +302,17 @@ fn test_virtual_gap_solid_ncz_midframe_truncation_returns_zstd_err_and_rolls_bac
     full_span[0x600..0x600 + rom.len()].copy_from_slice(&rom);
     let full_zstd = zstd_raw_single_block_frame(&full_span);
 
-    let mk = |payload: &[u8]| {
-        make_gap_solid_ncz(0x0100_3330_0000_0000, pfs.len() as u64, 0x4600, 0x800, 0x400, payload)
-    };
+    let mk =
+        |payload: &[u8]| make_gap_solid_ncz(0x0100_3330_0000_0000, pfs.len() as u64, 0x4600, 0x800, 0x400, payload);
     // Check 4c-1: mid-frame truncated at written == solid_stream_sum (0xA00 < span_len 0xE00)
-    fs.write_file(
-        "/gap_4c1.nsz",
-        &build_pfs0(&[("prog.ncz", &mk(&full_zstd[..16 + 0xA00])), ("ctrl.nca", &c_nca)]),
-    );
+    fs.write_file("/gap_4c1.nsz", &build_pfs0(&[("prog.ncz", &mk(&full_zstd[..16 + 0xA00])), ("ctrl.nca", &c_nca)]));
     // Check 4c-3: mid-frame truncated at solid_stream_sum < written (0xB00) < span_len (0xE00)
-    fs.write_file(
-        "/gap_4c3.nsz",
-        &build_pfs0(&[("prog.ncz", &mk(&full_zstd[..16 + 0xB00])), ("ctrl.nca", &c_nca)]),
-    );
+    fs.write_file("/gap_4c3.nsz", &build_pfs0(&[("prog.ncz", &mk(&full_zstd[..16 + 0xB00])), ("ctrl.nca", &c_nca)]));
     // Check 4c-2: complete short Zstd frame with solid_stream_sum < written (0xB00) < span_len (0xE00)
     let short_zstd = zstd_compress_raw_rle(&full_span[..0xB00]);
-    fs.write_file(
-        "/gap_4c2.nsz",
-        &build_pfs0(&[("prog.ncz", &mk(&short_zstd)), ("ctrl.nca", &c_nca)]),
-    );
+    fs.write_file("/gap_4c2.nsz", &build_pfs0(&[("prog.ncz", &mk(&short_zstd)), ("ctrl.nca", &c_nca)]));
 
-    for (pkg, out) in [
-        ("/gap_4c1.nsz", "/out_4c1"),
-        ("/gap_4c2.nsz", "/out_4c2"),
-        ("/gap_4c3.nsz", "/out_4c3"),
-    ] {
+    for (pkg, out) in [("/gap_4c1.nsz", "/out_4c1"), ("/gap_4c2.nsz", "/out_4c2"), ("/gap_4c3.nsz", "/out_4c3")] {
         let mut prog = UnpackProgress::default();
         let cancel = CancelToken::new();
         let err = run_unpack(pkg, None, out, None, "", &fs, &zstd, &mut prog, &cancel).unwrap_err();
@@ -470,20 +341,12 @@ fn test_solid_ncz_temp_file_decompression_bomb_rejected() {
 
     let pfs = build_pfs0(&[("main", b"BOMB_MAIN")]);
     let bomb_zstd = zstd_compress_raw_rle(&vec![0xA5u8; 10 * 1024 * 1024]);
-    let ncz = make_gap_solid_ncz(
-        0x0100_2220_0000_0000,
-        pfs.len() as u64,
-        0x4400,
-        9 * 1024 * 1024,
-        0x1000,
-        &bomb_zstd,
-    );
+    let ncz = make_gap_solid_ncz(0x0100_2220_0000_0000, pfs.len() as u64, 0x4400, 9 * 1024 * 1024, 0x1000, &bomb_zstd);
     fs.write_file("/bomb.nsz", &build_pfs0(&[("prog.ncz", &ncz)]));
 
     let mut prog = UnpackProgress::default();
     let cancel = CancelToken::new();
-    let err = run_unpack("/bomb.nsz", None, "/out_bomb", None, "", &fs, &zstd, &mut prog, &cancel)
-        .unwrap_err();
+    let err = run_unpack("/bomb.nsz", None, "/out_bomb", None, "", &fs, &zstd, &mut prog, &cancel).unwrap_err();
     assert!(matches!(err, UnpackError::Zstd(_)), "got {err:?}");
     assert_eq!(prog.state, UnpackState::Failed);
     assert!(!fs.all_paths().iter().any(|p| p.contains(".kanso_ncz_tmp_")));
@@ -501,31 +364,16 @@ fn test_bktr_ctr_ex_range_beyond_section_end_rejected() {
     let base_nca = make_program_nca(0x0100_9990_0000_0000, b"BASE", &base_rom, None);
     fs.write_file("/base_h2.nsp", &build_pfs0(&[("base.nca", &base_nca)]));
 
-    let mut unca = make_bktr_update_nca_ex(
-        &[(0, 0x20000, 1)],
-        &[(0, 1, 0), (0x20000, 1, 0)],
-        0x30000,
-        b"PATCH",
-        0x1000,
-    );
+    let mut unca =
+        make_bktr_update_nca_ex(&[(0, 0x20000, 1)], &[(0, 1, 0), (0x20000, 1, 0)], 0x30000, b"PATCH", 0x1000);
     unca.extend_from_slice(&vec![0u8; 0x10000]);
     unca.extend_from_slice(b"SECRET_TRAILING_OUT_OF_SECTION_DATA");
     fs.write_file("/upd_h2.nsp", &build_pfs0(&[("upd.nca", &unca)]));
 
     let mut prog = UnpackProgress::default();
     let cancel = CancelToken::new();
-    let err = run_unpack(
-        "/base_h2.nsp",
-        Some("/upd_h2.nsp"),
-        "/out_h2",
-        None,
-        "",
-        &fs,
-        &zstd,
-        &mut prog,
-        &cancel,
-    )
-    .unwrap_err();
+    let err = run_unpack("/base_h2.nsp", Some("/upd_h2.nsp"), "/out_h2", None, "", &fs, &zstd, &mut prog, &cancel)
+        .unwrap_err();
     assert!(matches!(err, UnpackError::InvalidFormat(_)), "got {err:?}");
     assert!(!fs.exists("/out_h2/romfs.bin"));
 }
@@ -542,41 +390,21 @@ fn test_solid_ncz_100_pfs0_entries_plus_bktr_update_no_tmp_collision() {
     let base_nca = make_program_nca(0x0100_1010_0000_0000, b"BASE_MAIN", &base_rom, None);
     let base_ncz = nca_to_ncz_ex(&base_nca, false, 2, 20, None);
 
-    let mut base_entries: Vec<(String, Vec<u8>)> = (0..100)
-        .map(|i| (format!("pad_{i:03}.txt"), vec![b'P'; 16]))
-        .collect();
+    let mut base_entries: Vec<(String, Vec<u8>)> =
+        (0..100).map(|i| (format!("pad_{i:03}.txt"), vec![b'P'; 16])).collect();
     base_entries.push((String::from("prog.ncz"), base_ncz));
-    let base_refs: Vec<(&str, &[u8])> = base_entries
-        .iter()
-        .map(|(n, d)| (n.as_str(), d.as_slice()))
-        .collect();
+    let base_refs: Vec<(&str, &[u8])> = base_entries.iter().map(|(n, d)| (n.as_str(), d.as_slice())).collect();
     fs.write_file("/base_100.nsz", &build_pfs0(&base_refs));
 
     let patch_data = vec![0x22u8; rom_len];
-    let upd_nca = make_bktr_update_nca_ex(
-        &[(0, 0, 1)],
-        &[(0, 0, 0)],
-        rom_len as u64,
-        &patch_data,
-        rom_len as u64,
-    );
+    let upd_nca = make_bktr_update_nca_ex(&[(0, 0, 1)], &[(0, 0, 0)], rom_len as u64, &patch_data, rom_len as u64);
     let upd_ncz = nca_to_ncz_ex(&upd_nca, false, 2, 20, None);
     fs.write_file("/upd_solid.nsz", &build_pfs0(&[("upd.ncz", &upd_ncz)]));
 
     let mut prog = UnpackProgress::default();
     let cancel = CancelToken::new();
-    run_unpack(
-        "/base_100.nsz",
-        Some("/upd_solid.nsz"),
-        "/out_c4",
-        None,
-        "",
-        &fs,
-        &zstd,
-        &mut prog,
-        &cancel,
-    )
-    .expect("100-entry base solid NSZ + solid BKTR update must unpack cleanly");
+    run_unpack("/base_100.nsz", Some("/upd_solid.nsz"), "/out_c4", None, "", &fs, &zstd, &mut prog, &cancel)
+        .expect("100-entry base solid NSZ + solid BKTR update must unpack cleanly");
 
     let out_rom = fs.read_file("/out_c4/romfs.bin").expect("romfs.bin present");
     assert_eq!(out_rom.len(), rom_len);

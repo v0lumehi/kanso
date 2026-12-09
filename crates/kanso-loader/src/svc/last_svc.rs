@@ -21,12 +21,8 @@ pub(crate) struct Slot {
 }
 
 #[allow(clippy::declare_interior_mutable_const)]
-const EMPTY: Slot = Slot {
-    tls: AtomicU64::new(0),
-    svc: AtomicU32::new(0),
-    lr: AtomicU64::new(0),
-    seq: AtomicU64::new(0),
-};
+const EMPTY: Slot =
+    Slot { tls: AtomicU64::new(0), svc: AtomicU32::new(0), lr: AtomicU64::new(0), seq: AtomicU64::new(0) };
 
 /// The table: one slot per thread, filled on its first SVC.
 pub(crate) struct LastSvcTable {
@@ -46,10 +42,7 @@ pub(crate) struct LastSvc {
 
 impl LastSvcTable {
     pub(crate) const fn new() -> Self {
-        Self {
-            slots: [EMPTY; SLOTS],
-            seq: AtomicU64::new(0),
-        }
+        Self { slots: [EMPTY; SLOTS], seq: AtomicU64::new(0) }
     }
 
     fn slot(&self, tls: u64, insert: bool) -> Option<&Slot> {
@@ -64,10 +57,7 @@ impl LastSvcTable {
                 if !insert {
                     return None;
                 }
-                match s
-                    .tls
-                    .compare_exchange(0, tls, Ordering::AcqRel, Ordering::Acquire)
-                {
+                match s.tls.compare_exchange(0, tls, Ordering::AcqRel, Ordering::Acquire) {
                     Ok(_) => return Some(s),
                     Err(other) if other == tls => return Some(s),
                     Err(_) => continue,
@@ -111,10 +101,7 @@ impl LastSvcTable {
 
     /// The last SVC of any thread.
     pub(crate) fn last_any(&self) -> Option<LastSvc> {
-        self.slots
-            .iter()
-            .filter_map(Self::read)
-            .max_by_key(|l| l.seq)
+        self.slots.iter().filter_map(Self::read).max_by_key(|l| l.seq)
     }
 
     /// How many SVCs the hook saw.
@@ -130,22 +117,12 @@ static LAST: LastSvcTable = LastSvcTable::new();
 /// # Safety
 /// `r` points to the saved register frame of `kanso_svc_dispatch` (`x0..x15, x17, x18, x29, x30`).
 pub(crate) unsafe fn on_svc(r: *const u64, n: u32) {
-    LAST.note(
-        crate::ffi_switch::arm_get_tls() as u64,
-        n,
-        mask_addr_39(*r.add(19)),
-    );
+    LAST.note(crate::ffi_switch::arm_get_tls() as u64, n, mask_addr_39(*r.add(19)));
 }
 
 /// One `CRASH last_svc ...` line: `thread=this|any name=<Horizon name> n=0x<number> from=<module+offset>
 /// since=<SVCs of the process after it>`.
-fn line(
-    sink: &mut dyn FnMut(core::fmt::Arguments<'_>),
-    who: &str,
-    l: &LastSvc,
-    total: u64,
-    from: &str,
-) {
+fn line(sink: &mut dyn FnMut(core::fmt::Arguments<'_>), who: &str, l: &LastSvc, total: u64, from: &str) {
     sink(format_args!(
         "CRASH last_svc thread={who} name={} n=0x{:x} from={from} since={}",
         svc_table::svc_full_name(l.svc).to_str().unwrap_or("?"),
@@ -168,10 +145,7 @@ pub(crate) unsafe fn report(sink: &mut dyn FnMut(core::fmt::Arguments<'_>)) {
         let _ = match super::svc_find_module_copy(lr, &mut name) {
             Some((len, off)) => core::fmt::Write::write_fmt(
                 &mut sb,
-                format_args!(
-                    "{}+0x{off:x}",
-                    core::str::from_utf8(&name[..len]).unwrap_or("?")
-                ),
+                format_args!("{}+0x{off:x}", core::str::from_utf8(&name[..len]).unwrap_or("?")),
             ),
             None => core::fmt::Write::write_fmt(&mut sb, format_args!("0x{lr:x}")),
         };
@@ -180,27 +154,13 @@ pub(crate) unsafe fn report(sink: &mut dyn FnMut(core::fmt::Arguments<'_>)) {
     match this {
         Some(l) => {
             let f = from(l.lr);
-            line(
-                sink,
-                "this",
-                &l,
-                total,
-                core::str::from_utf8(f.as_bytes()).unwrap_or("?"),
-            );
+            line(sink, "this", &l, total, core::str::from_utf8(f.as_bytes()).unwrap_or("?"));
         }
-        None => sink(format_args!(
-            "CRASH last_svc thread=this none (no SVC through the hook)"
-        )),
+        None => sink(format_args!("CRASH last_svc thread=this none (no SVC through the hook)")),
     }
     if let Some(l) = any.filter(|a| Some(a.seq) != this.map(|t| t.seq)) {
         let f = from(l.lr);
-        line(
-            sink,
-            "any",
-            &l,
-            total,
-            core::str::from_utf8(f.as_bytes()).unwrap_or("?"),
-        );
+        line(sink, "any", &l, total, core::str::from_utf8(f.as_bytes()).unwrap_or("?"));
     }
 }
 
@@ -255,16 +215,8 @@ mod tests {
     #[test]
     fn report_line_has_the_fields_the_runner_reads() {
         let mut out = Vec::new();
-        let l = LastSvc {
-            tls: 1,
-            svc: 0x21,
-            lr: 0,
-            seq: 5,
-        };
+        let l = LastSvc { tls: 1, svc: 0x21, lr: 0, seq: 5 };
         line(&mut |a| out.push(a.to_string()), "this", &l, 9, "main+0x10");
-        assert_eq!(
-            out,
-            ["CRASH last_svc thread=this name=SendSyncRequest n=0x21 from=main+0x10 since=4"]
-        );
+        assert_eq!(out, ["CRASH last_svc thread=this name=SendSyncRequest n=0x21 from=main+0x10 since=4"]);
     }
 }

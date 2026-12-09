@@ -4,16 +4,15 @@ use core::ffi::{c_char, c_int, c_void, CStr};
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
 use kanso_svc::{
-    clamp_core_mask, clamp_create_thread_core, clamp_get_info_core_mask, is_stood_handle,
-    mask_addr_39, should_pin_default_core0, svc_id, svc_table, ModuleRegistry, SvcWatchdogCounters,
-    ThreadCorePolicy, VerboseBudget, DEFAULT_VERBOSE_BUDGET,
+    clamp_core_mask, clamp_create_thread_core, clamp_get_info_core_mask, is_stood_handle, mask_addr_39,
+    should_pin_default_core0, svc_id, svc_table, ModuleRegistry, SvcWatchdogCounters, ThreadCorePolicy, VerboseBudget,
+    DEFAULT_VERBOSE_BUDGET,
 };
 
 use crate::ffi_switch::{
-    r_succeeded, svcConnectToNamedPort, svcCreateThread, svcCreateTransferMemory,
-    svcExitProcess, svcGetInfo, svcMapMemory, svcMapPhysicalMemory, svcMapSharedMemory,
-    svcQueryMemory, svcSetHeapSize, svcSetMemoryAttribute, svcSetMemoryPermission,
-    svcSetThreadCoreMask, svcSleepThread, svcUnmapPhysicalMemory, svcWaitSynchronization,
+    r_succeeded, svcConnectToNamedPort, svcCreateThread, svcCreateTransferMemory, svcExitProcess, svcGetInfo,
+    svcMapMemory, svcMapPhysicalMemory, svcMapSharedMemory, svcQueryMemory, svcSetHeapSize, svcSetMemoryAttribute,
+    svcSetMemoryPermission, svcSetThreadCoreMask, svcSleepThread, svcUnmapPhysicalMemory, svcWaitSynchronization,
     AccountUid, MemoryInfo, CUR_PROCESS_HANDLE, INFO_TYPE_CORE_MASK, INFO_TYPE_HEAP_REGION_ADDRESS,
 };
 use crate::prof::SpinLock;
@@ -27,8 +26,7 @@ pub mod stood;
 pub(crate) mod wait_trace;
 
 pub use entry_asm::{
-    kanso_call_on_big_stack, kanso_nvk_stack, kanso_own_stacks, kanso_own_used, kanso_svc_entry,
-    kanso_svc_stubs,
+    kanso_call_on_big_stack, kanso_nvk_stack, kanso_own_stacks, kanso_own_used, kanso_svc_entry, kanso_svc_stubs,
 };
 
 pub(crate) static SVC_IS_SWITCH2: AtomicBool = AtomicBool::new(false);
@@ -48,8 +46,7 @@ static SVC_COUNTS: SvcWatchdogCounters = SvcWatchdogCounters::new();
 /// SVCs whose refusal was logged (one line per SVC, see [`refuse_unlisted`]).
 static SVC_REFUSED: svc_table::SvcOnce = svc_table::SvcOnce::new();
 pub(crate) static SVC_VERBOSE: VerboseBudget = VerboseBudget::new(DEFAULT_VERBOSE_BUDGET);
-static SVC_MODS: SpinLock<ModuleRegistry> =
-    SpinLock::new_ranked(ModuleRegistry::new(), "SVC_MODS", 38);
+static SVC_MODS: SpinLock<ModuleRegistry> = SpinLock::new_ranked(ModuleRegistry::new(), "SVC_MODS", 38);
 
 static GI_LOGS: AtomicU32 = AtomicU32::new(0);
 static MAP_LOGS: AtomicU32 = AtomicU32::new(0);
@@ -100,22 +97,7 @@ fn trace_long_wait(all: &[u32], timeout_ns: i64) {
 }
 
 fn svc_trace_skips(n: u32) -> bool {
-    matches!(
-        n,
-        0x0B | 0x10
-            | 0x11
-            | 0x12
-            | 0x17
-            | 0x18
-            | 0x1A
-            | 0x1B
-            | 0x1C
-            | 0x1D
-            | 0x1E
-            | 0x25
-            | 0x34
-            | 0x35
-    )
+    matches!(n, 0x0B | 0x10 | 0x11 | 0x12 | 0x17 | 0x18 | 0x1A | 0x1B | 0x1C | 0x1D | 0x1E | 0x25 | 0x34 | 0x35)
 }
 
 /// Horizon name of SVC `n` for log lines, from the SVC table of `kanso-svc`.
@@ -186,10 +168,7 @@ pub(crate) unsafe fn format_backtrace(seeds: &[u64], mut fp: u64, bt: &mut [u8; 
     if fp != 0 && r_succeeded(svcQueryMemory(&mut smi, &mut spi, fp)) && smi.perm >= 1 {
         let mut f = 0;
         while f < 17 && n_pcs < 18 {
-            if fp < smi.addr
-                || fp.saturating_add(16) > smi.addr.saturating_add(smi.size)
-                || (fp & 7) != 0
-            {
+            if fp < smi.addr || fp.saturating_add(16) > smi.addr.saturating_add(smi.size) || (fp & 7) != 0 {
                 break;
             }
             let fr = fp as *const u64;
@@ -257,14 +236,7 @@ pub unsafe extern "C" fn kanso_svc_init(
     LIVE_BASE.store(live_base, Ordering::Release);
     LIVE_HOST.store(live_host, Ordering::Release);
     GAME_HEAP_MAX.store(game_heap_max, Ordering::Release);
-    TOLD_HEAP_MAX.store(
-        if told_heap_max != 0 {
-            told_heap_max
-        } else {
-            game_heap_max
-        },
-        Ordering::Release,
-    );
+    TOLD_HEAP_MAX.store(if told_heap_max != 0 { told_heap_max } else { game_heap_max }, Ordering::Release);
     GAME_HEAP_NOW.store(0, Ordering::Release);
     GAME_PHYS_MAPPED.store(0, Ordering::Release);
     SVC_COUNTS.reset();
@@ -294,21 +266,10 @@ pub unsafe extern "C" fn kanso_svc_init(
 /// # Safety
 /// Safe to call from single-threaded loader setup or synchronized contexts.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn kanso_svc_set_heap_bounds(
-    live_host: u64,
-    game_heap_max: u64,
-    told_heap_max: u64,
-) {
+pub unsafe extern "C" fn kanso_svc_set_heap_bounds(live_host: u64, game_heap_max: u64, told_heap_max: u64) {
     LIVE_HOST.store(live_host, Ordering::Release);
     GAME_HEAP_MAX.store(game_heap_max, Ordering::Release);
-    TOLD_HEAP_MAX.store(
-        if told_heap_max != 0 {
-            told_heap_max
-        } else {
-            game_heap_max
-        },
-        Ordering::Release,
-    );
+    TOLD_HEAP_MAX.store(if told_heap_max != 0 { told_heap_max } else { game_heap_max }, Ordering::Release);
 }
 
 /// Registers a loaded NSO/NRO module range for 39-bit backtrace and RW-lock resolution.
@@ -316,11 +277,7 @@ pub unsafe extern "C" fn kanso_svc_set_heap_bounds(
 /// # Safety
 /// `name` must be null or a valid NUL-terminated C string.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn kanso_svc_register_module(
-    name: *const c_char,
-    game_base: u64,
-    map_span: usize,
-) {
+pub unsafe extern "C" fn kanso_svc_register_module(name: *const c_char, game_base: u64, map_span: usize) {
     if name.is_null() {
         return;
     }
@@ -482,15 +439,8 @@ unsafe fn dispatch_arms(r: *mut u64, n: u32, is_switch2: bool, verbose_on: bool)
         svc_id::SEND_SYNC_REQUEST => ipc::handle_sync_request(r, verbose_on),
 
         // A session of the emulated `nvdrv` with the message in a buffer of the client.
-        crate::nvdrv::SVC_SEND_SYNC_REQUEST_WITH_USER_BUFFER
-            if crate::nvdrv::is_session(*r.add(2) as u32) =>
-        {
-            *r = u64::from(crate::nvdrv::answer(
-                *r as *mut u8,
-                *r.add(1) as usize,
-                *r.add(2) as u32,
-                true,
-            ));
+        crate::nvdrv::SVC_SEND_SYNC_REQUEST_WITH_USER_BUFFER if crate::nvdrv::is_session(*r.add(2) as u32) => {
+            *r = u64::from(crate::nvdrv::answer(*r as *mut u8, *r.add(1) as usize, *r.add(2) as u32, true));
             1
         }
 
@@ -579,8 +529,7 @@ unsafe fn dispatch_arms(r: *mut u64, n: u32, is_switch2: bool, verbose_on: bool)
             }
             if stood_n > 0 {
                 if real_n == 0 {
-                    let (rc, out_idx, sleep_ns) =
-                        wait_stood_only_outcome(*r.add(3), first_stood_idx.unwrap_or(0));
+                    let (rc, out_idx, sleep_ns) = wait_stood_only_outcome(*r.add(3), first_stood_idx.unwrap_or(0));
                     if sleep_ns > 0 {
                         svcSleepThread(sleep_ns as i64);
                     }
@@ -588,8 +537,7 @@ unsafe fn dispatch_arms(r: *mut u64, n: u32, is_switch2: bool, verbose_on: bool)
                     *r.add(1) = out_idx;
                 } else {
                     let mut idx: i32 = -1;
-                    let rc =
-                        svcWaitSynchronization(&mut idx, real.as_ptr(), real_n as i32, *r.add(3));
+                    let rc = svcWaitSynchronization(&mut idx, real.as_ptr(), real_n as i32, *r.add(3));
                     *r = u64::from(rc);
                     *r.add(1) = if rc == 0 && idx >= 0 && (idx as usize) < real_n {
                         u64::from(orig_idx[idx as usize])
@@ -619,10 +567,7 @@ unsafe fn dispatch_arms(r: *mut u64, n: u32, is_switch2: bool, verbose_on: bool)
             let rc = if req > game_heap_max {
                 0x10801
             } else {
-                svcSetHeapSize(
-                    &mut at,
-                    crate::heap_plan::s2_kernel_heap_size(region, live_base, live_host, req),
-                )
+                svcSetHeapSize(&mut at, crate::heap_plan::s2_kernel_heap_size(region, live_base, live_host, req))
             };
             if rc == 0 {
                 GAME_HEAP_NOW.store(req, Ordering::Release);
@@ -637,7 +582,8 @@ unsafe fn dispatch_arms(r: *mut u64, n: u32, is_switch2: bool, verbose_on: bool)
                 let mut pi = 0u32;
                 let rq = svcQueryMemory(&mut mi, &mut pi, top);
                 kanso_shims_log(
-                    c"[svc] SetHeapSize: kernel base=0x%llx; process total=%llu MiB (rc 0x%x) used=%llu MiB (rc 0x%x)".as_ptr(),
+                    c"[svc] SetHeapSize: kernel base=0x%llx; process total=%llu MiB (rc 0x%x) used=%llu MiB (rc 0x%x)"
+                        .as_ptr(),
                     at as u64,
                     total >> 20,
                     u64::from(rt),
@@ -647,7 +593,8 @@ unsafe fn dispatch_arms(r: *mut u64, n: u32, is_switch2: bool, verbose_on: bool)
                     0,
                 );
                 kanso_shims_log(
-                    c"[svc] SetHeapSize: top page 0x%llx: block 0x%llx+0x%llx type=0x%x perm=0x%x attr=0x%x (rc 0x%x)".as_ptr(),
+                    c"[svc] SetHeapSize: top page 0x%llx: block 0x%llx+0x%llx type=0x%x perm=0x%x attr=0x%x (rc 0x%x)"
+                        .as_ptr(),
                     top,
                     mi.addr,
                     mi.size,
@@ -703,16 +650,11 @@ unsafe fn dispatch_arms(r: *mut u64, n: u32, is_switch2: bool, verbose_on: bool)
                 return 0;
             }
             if matches!(typ, 6 | 7 | 21 | 22) {
-                let used = (128u64 << 20)
-                    + GAME_HEAP_NOW.load(Ordering::Acquire)
-                    + GAME_PHYS_MAPPED.load(Ordering::Acquire);
+                let used =
+                    (128u64 << 20) + GAME_HEAP_NOW.load(Ordering::Acquire) + GAME_PHYS_MAPPED.load(Ordering::Acquire);
                 let told = TOLD_HEAP_MAX.load(Ordering::Acquire);
                 *r = 0;
-                *r.add(1) = if typ == 6 || typ == 21 {
-                    (128u64 << 20) + told
-                } else {
-                    used
-                };
+                *r.add(1) = if typ == 6 || typ == 21 { (128u64 << 20) + told } else { used };
                 1
             } else {
                 0
@@ -731,9 +673,7 @@ unsafe fn dispatch_arms(r: *mut u64, n: u32, is_switch2: bool, verbose_on: bool)
             if rc == 0 {
                 if is_map {
                     let before = GAME_PHYS_MAPPED.fetch_add(size, Ordering::Relaxed);
-                    if SVC_TRACE.load(Ordering::Relaxed)
-                        && (before >> 26) != ((before + size) >> 26)
-                    {
+                    if SVC_TRACE.load(Ordering::Relaxed) && (before >> 26) != ((before + size) >> 26) {
                         let (mut used, mut total) = (0u64, 0u64);
                         let _ = svcGetInfo(&mut used, 7, CUR_PROCESS_HANDLE, 0);
                         let _ = svcGetInfo(&mut total, 6, CUR_PROCESS_HANDLE, 0);
@@ -748,12 +688,7 @@ unsafe fn dispatch_arms(r: *mut u64, n: u32, is_switch2: bool, verbose_on: bool)
                     let mut cur = GAME_PHYS_MAPPED.load(Ordering::Relaxed);
                     loop {
                         let next = cur.saturating_sub(size);
-                        match GAME_PHYS_MAPPED.compare_exchange_weak(
-                            cur,
-                            next,
-                            Ordering::Relaxed,
-                            Ordering::Relaxed,
-                        ) {
+                        match GAME_PHYS_MAPPED.compare_exchange_weak(cur, next, Ordering::Relaxed, Ordering::Relaxed) {
                             Ok(_) => break,
                             Err(actual) => cur = actual,
                         }
@@ -762,11 +697,7 @@ unsafe fn dispatch_arms(r: *mut u64, n: u32, is_switch2: bool, verbose_on: bool)
             }
             let idx = MAP_LOGS.fetch_add(1, Ordering::Relaxed);
             if rc != 0 || idx < 8 {
-                let tag = if is_map {
-                    c"MapPhysicalMemory"
-                } else {
-                    c"UnmapPhysicalMemory"
-                };
+                let tag = if is_map { c"MapPhysicalMemory" } else { c"UnmapPhysicalMemory" };
                 kanso_shims_log(
                     c"[svc] %s(addr=0x%llx size=0x%llx) -> 0x%x".as_ptr(),
                     tag.as_ptr() as u64,
@@ -790,11 +721,8 @@ unsafe fn dispatch_arms(r: *mut u64, n: u32, is_switch2: bool, verbose_on: bool)
             let size = *r.add(1);
             let arg2 = *r.add(2) as u32;
             let arg3 = *r.add(3) as u32;
-            let is_lock = if n == svc_id::SET_MEMORY_PERMISSION {
-                arg2 == 1
-            } else {
-                (arg2 & 0x10) != 0 && (arg3 & 0x10) != 0
-            };
+            let is_lock =
+                if n == svc_id::SET_MEMORY_PERMISSION { arg2 == 1 } else { (arg2 & 0x10) != 0 && (arg3 & 0x10) != 0 };
             let mut mod_name = [0u8; 32];
             if is_lock {
                 if let Some((_len, mod_off)) = svc_find_module_copy(addr, &mut mod_name) {
@@ -854,19 +782,13 @@ unsafe fn dispatch_arms(r: *mut u64, n: u32, is_switch2: bool, verbose_on: bool)
         }
 
         svc_id::MAP_SHARED_MEMORY => {
-            let rc = svcMapSharedMemory(
-                *r as u32,
-                *r.add(1) as *mut c_void,
-                *r.add(2) as usize,
-                *r.add(3) as u32,
-            );
+            let rc = svcMapSharedMemory(*r as u32, *r.add(1) as *mut c_void, *r.add(2) as usize, *r.add(3) as u32);
             // The first results are logged also when the call is good: a log that ends at the call
             // then shows whether the kernel came back.
             static SHOWN: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
             if rc != 0 || SHOWN.fetch_add(1, Ordering::Relaxed) < 8 {
                 kanso_shims_log(
-                    c"[svc] MapSharedMemory(h=0x%x addr=0x%llx size=0x%llx perm=0x%x) -> rc=0x%x"
-                        .as_ptr(),
+                    c"[svc] MapSharedMemory(h=0x%x addr=0x%llx size=0x%llx perm=0x%x) -> rc=0x%x".as_ptr(),
                     *r & 0xFFFF_FFFF,
                     *r.add(1),
                     *r.add(2),
@@ -882,16 +804,10 @@ unsafe fn dispatch_arms(r: *mut u64, n: u32, is_switch2: bool, verbose_on: bool)
 
         svc_id::CREATE_TRANSFER_MEMORY => {
             let mut h = 0u32;
-            let rc = svcCreateTransferMemory(
-                &mut h,
-                *r.add(1) as *mut c_void,
-                *r.add(2) as usize,
-                *r.add(3) as u32,
-            );
+            let rc = svcCreateTransferMemory(&mut h, *r.add(1) as *mut c_void, *r.add(2) as usize, *r.add(3) as u32);
             if rc != 0 {
                 kanso_shims_log(
-                    c"[svc] CreateTransferMemory(addr=0x%llx size=0x%llx perm=0x%x) -> rc=0x%x"
-                        .as_ptr(),
+                    c"[svc] CreateTransferMemory(addr=0x%llx size=0x%llx perm=0x%x) -> rc=0x%x".as_ptr(),
                     *r.add(1),
                     *r.add(2),
                     *r.add(3) & 0xFFFF_FFFF,
@@ -973,19 +889,13 @@ unsafe fn dispatch_arms(r: *mut u64, n: u32, is_switch2: bool, verbose_on: bool)
             }
             if rc == 0 && !is_switch2 && req_core == -2 {
                 let mut allowed = 0u64;
-                if r_succeeded(svcGetInfo(
-                    &mut allowed,
-                    INFO_TYPE_CORE_MASK,
-                    CUR_PROCESS_HANDLE,
-                    0,
-                )) && should_pin_default_core0(
-                    req_core,
-                    allowed,
-                    ThreadCorePolicy {
-                        is_switch2,
-                        pin_default_core0: PIN_DEFAULT_CORE0.load(Ordering::Acquire),
-                    },
-                ) {
+                if r_succeeded(svcGetInfo(&mut allowed, INFO_TYPE_CORE_MASK, CUR_PROCESS_HANDLE, 0))
+                    && should_pin_default_core0(
+                        req_core,
+                        allowed,
+                        ThreadCorePolicy { is_switch2, pin_default_core0: PIN_DEFAULT_CORE0.load(Ordering::Acquire) },
+                    )
+                {
                     let _ = svcSetThreadCoreMask(h, 0, 1);
                 }
             }
@@ -999,16 +909,7 @@ unsafe fn dispatch_arms(r: *mut u64, n: u32, is_switch2: bool, verbose_on: bool)
         }
 
         svc_id::EXIT_PROCESS => {
-            kanso_shims_force_log(
-                c"[svc] ExitProcess invoked by game".as_ptr(),
-                0,
-                0,
-                0,
-                0,
-                0,
-                0,
-                0,
-            );
+            kanso_shims_force_log(c"[svc] ExitProcess invoked by game".as_ptr(), 0, 0, 0, 0, 0, 0, 0);
             svcExitProcess();
         }
 
@@ -1018,18 +919,13 @@ unsafe fn dispatch_arms(r: *mut u64, n: u32, is_switch2: bool, verbose_on: bool)
                 return 1;
             }
             let lr = mask_addr_39(*r.add(19));
-            let given = if *r.add(1) != 0 && *r.add(2) == 4 {
-                *(*r.add(1) as *const u32)
-            } else {
-                0
-            };
+            let given = if *r.add(1) != 0 && *r.add(2) == 4 { *(*r.add(1) as *const u32) } else { 0 };
             let mut refused = [0u8; 12];
             stood::refused_core_copy(&mut refused);
             let mut mod_name = [0u8; 32];
             if let Some((_len, mod_off)) = svc_find_module_copy(lr, &mut mod_name) {
                 kanso_shims_force_log(
-                    c"[svc] SOFT-EXIT Break reason=0x%llx lr=%s+0x%llx res=0x%x refused='%s'"
-                        .as_ptr(),
+                    c"[svc] SOFT-EXIT Break reason=0x%llx lr=%s+0x%llx res=0x%x refused='%s'".as_ptr(),
                     *r,
                     mod_name.as_ptr() as u64,
                     mod_off,
@@ -1063,16 +959,7 @@ unsafe fn dispatch_arms(r: *mut u64, n: u32, is_switch2: bool, verbose_on: bool)
                     len -= 1;
                 }
                 msg[len] = 0;
-                kanso_shims_log(
-                    c"[game-dbg] %s".as_ptr(),
-                    msg.as_ptr() as u64,
-                    0,
-                    0,
-                    0,
-                    0,
-                    0,
-                    0,
-                );
+                kanso_shims_log(c"[game-dbg] %s".as_ptr(), msg.as_ptr() as u64, 0, 0, 0, 0, 0, 0);
             }
             *r = 0;
             1
@@ -1111,15 +998,7 @@ mod tests {
     fn svc_init_module_lookup_and_dispatch_smoke() {
         unsafe {
             let uid = AccountUid { uid: [0x11, 0x22] };
-            kanso_svc_init(
-                true,
-                0x8000_0000,
-                0x1000_0000,
-                0x4000_0000,
-                0x8000_0000,
-                c"1.2.3".as_ptr(),
-                &uid,
-            );
+            kanso_svc_init(true, 0x8000_0000, 0x1000_0000, 0x4000_0000, 0x8000_0000, c"1.2.3".as_ptr(), &uid);
             kanso_svc_register_module(c"main".as_ptr(), 0x0080_0000_00, 0x0010_0000);
 
             let mut mname = [0u8; 32];
@@ -1130,18 +1009,12 @@ mod tests {
             // Stood handle close returns 1 and sets r[0] = 0
             let mut regs = [0u64; 20];
             regs[0] = 0x4000_0001;
-            assert_eq!(
-                kanso_svc_dispatch(regs.as_mut_ptr(), svc_id::CLOSE_HANDLE),
-                1
-            );
+            assert_eq!(kanso_svc_dispatch(regs.as_mut_ptr(), svc_id::CLOSE_HANDLE), 1);
             assert_eq!(regs[0], 0);
 
             // Real handle close passes through (returns 0)
             regs[0] = 0x1234;
-            assert_eq!(
-                kanso_svc_dispatch(regs.as_mut_ptr(), svc_id::CLOSE_HANDLE),
-                0
-            );
+            assert_eq!(kanso_svc_dispatch(regs.as_mut_ptr(), svc_id::CLOSE_HANDLE), 0);
 
             // Switch 2 GetInfo(6) returns 128 MiB + told_heap_max
             regs[0] = 0;
@@ -1160,40 +1033,22 @@ mod tests {
             regs[1] = handles.as_ptr() as usize as u64;
             regs[2] = handles.len() as u64;
             regs[3] = 0; // non-blocking poll
-            assert_eq!(
-                kanso_svc_dispatch(regs.as_mut_ptr(), svc_id::WAIT_SYNCHRONIZATION),
-                1
-            );
+            assert_eq!(kanso_svc_dispatch(regs.as_mut_ptr(), svc_id::WAIT_SYNCHRONIZATION), 1);
             assert_eq!(regs[0], u64::from(RESULT_TIMED_OUT));
 
             regs[1] = handles.as_ptr() as usize as u64;
             regs[2] = handles.len() as u64;
             regs[3] = u64::MAX; // infinite wait
-            assert_eq!(
-                kanso_svc_dispatch(regs.as_mut_ptr(), svc_id::WAIT_SYNCHRONIZATION),
-                1
-            );
+            assert_eq!(kanso_svc_dispatch(regs.as_mut_ptr(), svc_id::WAIT_SYNCHRONIZATION), 1);
             assert_eq!(regs[0], 0);
             assert_eq!(regs[1], 0);
 
             // Unity GC SVCs log first hit via SVC_COUNTS and pass through (return 0) to kernel
             regs = [0u64; 20];
-            assert_eq!(
-                svc_name_cstr(svc_id::SET_THREAD_ACTIVITY),
-                c"SetThreadActivity"
-            );
-            assert_eq!(
-                svc_name_cstr(svc_id::GET_THREAD_CONTEXT3),
-                c"GetThreadContext3"
-            );
-            assert_eq!(
-                kanso_svc_dispatch(regs.as_mut_ptr(), svc_id::SET_THREAD_ACTIVITY),
-                0
-            );
-            assert_eq!(
-                kanso_svc_dispatch(regs.as_mut_ptr(), svc_id::GET_THREAD_CONTEXT3),
-                0
-            );
+            assert_eq!(svc_name_cstr(svc_id::SET_THREAD_ACTIVITY), c"SetThreadActivity");
+            assert_eq!(svc_name_cstr(svc_id::GET_THREAD_CONTEXT3), c"GetThreadContext3");
+            assert_eq!(kanso_svc_dispatch(regs.as_mut_ptr(), svc_id::SET_THREAD_ACTIVITY), 0);
+            assert_eq!(kanso_svc_dispatch(regs.as_mut_ptr(), svc_id::GET_THREAD_CONTEXT3), 0);
             assert_eq!(SVC_COUNTS.count(svc_id::SET_THREAD_ACTIVITY), 1);
             assert_eq!(SVC_COUNTS.count(svc_id::GET_THREAD_CONTEXT3), 1);
 
@@ -1227,18 +1082,9 @@ mod tests {
 
     #[test]
     fn wait_synchronization_stood_only_handles_timeout_and_infinite_wait() {
-        assert_eq!(
-            wait_stood_only_outcome(0, 2),
-            (RESULT_TIMED_OUT, u64::MAX, 0)
-        );
-        assert_eq!(
-            wait_stood_only_outcome(5_000, 1),
-            (RESULT_TIMED_OUT, u64::MAX, 5_000)
-        );
-        assert_eq!(
-            wait_stood_only_outcome(50_000_000, 1),
-            (RESULT_TIMED_OUT, u64::MAX, 10_000_000)
-        );
+        assert_eq!(wait_stood_only_outcome(0, 2), (RESULT_TIMED_OUT, u64::MAX, 0));
+        assert_eq!(wait_stood_only_outcome(5_000, 1), (RESULT_TIMED_OUT, u64::MAX, 5_000));
+        assert_eq!(wait_stood_only_outcome(50_000_000, 1), (RESULT_TIMED_OUT, u64::MAX, 10_000_000));
         assert_eq!(wait_stood_only_outcome(u64::MAX, 3), (0, 3, 1_000_000));
     }
 }

@@ -70,10 +70,22 @@ pub fn show_existing_frame(slot: u8) -> [u8; 1] {
 
 /// Key / intra-only frame partition probabilities (VP9 specification section 10.4.2).
 const KF_PARTITION_PROBS: [[u8; 3]; 16] = [
-    [158, 97, 94], [93, 24, 99], [85, 119, 44], [62, 59, 67],
-    [149, 53, 53], [94, 20, 48], [83, 53, 24], [52, 18, 18],
-    [150, 40, 39], [78, 12, 26], [67, 33, 11], [24, 7, 5],
-    [174, 35, 49], [68, 11, 27], [57, 15, 9], [12, 3, 3],
+    [158, 97, 94],
+    [93, 24, 99],
+    [85, 119, 44],
+    [62, 59, 67],
+    [149, 53, 53],
+    [94, 20, 48],
+    [83, 53, 24],
+    [52, 18, 18],
+    [150, 40, 39],
+    [78, 12, 26],
+    [67, 33, 11],
+    [24, 7, 5],
+    [174, 35, 49],
+    [68, 11, 27],
+    [57, 15, 9],
+    [12, 3, 3],
 ];
 
 struct MarkerTileCtx<'a> {
@@ -365,7 +377,7 @@ pub fn write_uncompressed_header(
     w.put_bits(FRAME_MARKER_PROFILE_0, 4);
     w.put_bit(false); // show_existing_frame
     w.put_bit(!info.key_frame); // frame_type
-    // An intra-only frame cannot be shown (the flag `intra_only` is only in frames that are not shown).
+                                // An intra-only frame cannot be shown (the flag `intra_only` is only in frames that are not shown).
     let show_frame = info.key_frame || !info.intra_only;
     w.put_bit(show_frame);
     w.put_bit(choices.error_resilient);

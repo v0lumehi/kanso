@@ -261,32 +261,40 @@ fn file(name: &'static str, data: &[u8], zstd: bool) -> File {
 fn sample(update_romfs: bool, damage_update_main: bool) -> Vec<u8> {
     let big: Vec<u8> = (0..300_000u32).map(|i| (i / 1000) as u8).collect();
     let dirs = vec![
-        Dir { name: "", kids: vec![Child::D(1), Child::D(2)] },                         // 0 base root
-        Dir { name: "exefs", kids: vec![Child::F(0), Child::F(1)] },                   // 1
-        Dir { name: "romfs", kids: vec![Child::D(3), Child::F(3)] },                   // 2
-        Dir { name: "Data", kids: vec![Child::F(2)] },                                  // 3
-        Dir { name: "", kids: vec![Child::D(5), Child::D(6)] },                         // 4 update root
-        Dir { name: "exefs", kids: vec![Child::F(4), Child::F(5), Child::F(6)] },      // 5
-        Dir { name: "romfs", kids: vec![Child::D(7)] },                                 // 6
-        Dir { name: "Data", kids: vec![Child::F(7), Child::D(8)] },                     // 7
-        Dir { name: "Sub", kids: vec![Child::F(8), Child::F(9)] },                      // 8
+        Dir { name: "", kids: vec![Child::D(1), Child::D(2)] }, // 0 base root
+        Dir { name: "exefs", kids: vec![Child::F(0), Child::F(1)] }, // 1
+        Dir { name: "romfs", kids: vec![Child::D(3), Child::F(3)] }, // 2
+        Dir { name: "Data", kids: vec![Child::F(2)] },          // 3
+        Dir { name: "", kids: vec![Child::D(5), Child::D(6)] }, // 4 update root
+        Dir { name: "exefs", kids: vec![Child::F(4), Child::F(5), Child::F(6)] }, // 5
+        Dir { name: "romfs", kids: vec![Child::D(7)] },         // 6
+        Dir { name: "Data", kids: vec![Child::F(7), Child::D(8)] }, // 7
+        Dir { name: "Sub", kids: vec![Child::F(8), Child::F(9)] }, // 8
     ];
     let mut upd_main = file("main", b"update main code", true);
     upd_main.bad_sha = damage_update_main;
     let files = vec![
-        file("main", b"base main code", false),          // 0
-        file("main.npdm", &npdm(PROGRAM_ID), false),     // 1
-        file("a.bin", b"base a", false),                 // 2
-        file("top.txt", b"top", false),                  // 3
-        upd_main,                                        // 4
-        file("main.npdm", &npdm(PROGRAM_ID), true),      // 5: zstd, as in Pokopia
-        file(".hidden", b"x", false),                    // 6
-        file("a.bin", &big, true),                       // 7
-        file("new.bin", b"new", false),                  // 8
-        file("empty", b"", false),                       // 9
+        file("main", b"base main code", false),      // 0
+        file("main.npdm", &npdm(PROGRAM_ID), false), // 1
+        file("a.bin", b"base a", false),             // 2
+        file("top.txt", b"top", false),              // 3
+        upd_main,                                    // 4
+        file("main.npdm", &npdm(PROGRAM_ID), true),  // 5: zstd, as in Pokopia
+        file(".hidden", b"x", false),                // 6
+        file("a.bin", &big, true),                   // 7
+        file("new.bin", b"new", false),              // 8
+        file("empty", b"", false),                   // 9
     ];
     let pkgs = vec![
-        Pkg { tid: PROGRAM_ID, root: 0, exefs: 1, romfs: 2, version: 0, kind: 0, meta: vec![(2, b"base nacp".to_vec())] },
+        Pkg {
+            tid: PROGRAM_ID,
+            root: 0,
+            exefs: 1,
+            romfs: 2,
+            version: 0,
+            kind: 0,
+            meta: vec![(2, b"base nacp".to_vec())],
+        },
         Pkg {
             tid: PROGRAM_ID | 0x800,
             root: 4,
@@ -349,10 +357,7 @@ fn an_update_without_romfs_takes_the_base_games() {
     let img = fs.read_file("/games/switch2/Pokopia/romfs.bin").unwrap();
     assert_eq!(romfs_lookup_hashed(&img, "Data/a.bin").unwrap(), b"base a");
     assert_eq!(romfs_lookup_hashed(&img, "top.txt").unwrap(), b"top");
-    assert_eq!(
-        romfs_list_root(&img),
-        (vec![String::from("Data")], vec![String::from("top.txt")])
-    );
+    assert_eq!(romfs_list_root(&img), (vec![String::from("Data")], vec![String::from("top.txt")]));
     assert_eq!(fs.read_file("/games/switch2/Pokopia/exefs/main").unwrap(), b"update main code");
 }
 
@@ -510,11 +515,7 @@ impl kanso_unpack::UnpackFs for CountingFs {
         } else {
             FileKind::Other
         };
-        Ok(CountingFile {
-            inner: self.inner.open(path, mode)?,
-            kind,
-            counts: std::sync::Arc::clone(&self.counts),
-        })
+        Ok(CountingFile { inner: self.inner.open(path, mode)?, kind, counts: std::sync::Arc::clone(&self.counts) })
     }
     fn exists(&self, path: &str) -> bool {
         self.inner.exists(path)
@@ -552,32 +553,17 @@ impl kanso_unpack::ZstdCodec for CountingZstd {
 #[test]
 fn unpacks_many_small_and_multimeg_files_with_buffered_io_and_reused_zstd() {
     let small_count = 210usize;
-    let mut files = vec![
-        file("main", b"main code", true),
-        file("main.npdm", &npdm(PROGRAM_ID), true),
-    ];
+    let mut files = vec![file("main", b"main code", true), file("main.npdm", &npdm(PROGRAM_ID), true)];
     let mut expected_small: Vec<(String, Vec<u8>)> = Vec::new();
     for i in 0..small_count {
-        let payload: Vec<u8> = (0..(128 + (i % 7) * 64))
-            .map(|j| ((i * 13 + j) & 0xff) as u8)
-            .collect();
+        let payload: Vec<u8> = (0..(128 + (i % 7) * 64)).map(|j| ((i * 13 + j) & 0xff) as u8).collect();
         let name: &'static str = Box::leak(format!("f_{i:03}.bin").into_boxed_str());
         let folder = ["DirA", "DirB", "DirC"][i % 3];
         expected_small.push((format!("{folder}/{name}"), payload.clone()));
-        files.push(File {
-            name,
-            data: payload,
-            zstd: i % 2 == 0,
-            bad_sha: false,
-        });
+        files.push(File { name, data: payload, zstd: i % 2 == 0, bad_sha: false });
     }
     let big_payload: Vec<u8> = (0..2_621_440u32).map(|i| (i / 4096) as u8).collect();
-    files.push(File {
-        name: "huge.bin",
-        data: big_payload.clone(),
-        zstd: true,
-        bad_sha: false,
-    });
+    files.push(File { name: "huge.bin", data: big_payload.clone(), zstd: true, bad_sha: false });
 
     // Place files in folders in reversed container-offset order to exercise offset sorting.
     let mut dir_a_kids = Vec::new();
@@ -614,13 +600,8 @@ fn unpacks_many_small_and_multimeg_files_with_buffered_io_and_reused_zstd() {
     let mem = MemFs::new();
     mem.write_file("/games/switch2/Totk/game.nup", &nup);
     let counts = std::sync::Arc::new(std::sync::Mutex::new(IoCounters::default()));
-    let cfs = CountingFs {
-        inner: mem.clone(),
-        counts: std::sync::Arc::clone(&counts),
-    };
-    let czstd = CountingZstd {
-        counts: std::sync::Arc::clone(&counts),
-    };
+    let cfs = CountingFs { inner: mem.clone(), counts: std::sync::Arc::clone(&counts) };
+    let czstd = CountingZstd { counts: std::sync::Arc::clone(&counts) };
     let mut prog = UnpackProgress::default();
     let r = run_nup_unpack(
         "/games/switch2/Totk/game.nup",
@@ -648,9 +629,6 @@ fn unpacks_many_small_and_multimeg_files_with_buffered_io_and_reused_zstd() {
     }
     assert_eq!(
         romfs_list_root(&img),
-        (
-            vec![String::from("DirA"), String::from("DirB"), String::from("DirC")],
-            vec![String::from("huge.bin")]
-        )
+        (vec![String::from("DirA"), String::from("DirB"), String::from("DirC")], vec![String::from("huge.bin")])
     );
 }

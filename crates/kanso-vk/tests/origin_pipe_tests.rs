@@ -1,18 +1,16 @@
 use kanso_vk::origin::{
-    align_cmd_block_4_to_8, aspect_mask_for_clear, compute_front_face, compute_neg_one_to_one,
-    compute_scissor, compute_viewport, console_rows, is_layer_picking_geometry, is_supported_viewport_swizzle,
-    plan_3d_slice_draws, scissor_origin, select_3d_rt_view_type, ClearKeeps, DepthMode, Slice3dPass, ViewType3D,
-    ViewportInput, VkFrontFace, VkRect2D, VkViewport, WindowOriginMode, SWIZZLE_IDENTITY,
-    SWIZZLE_NEGATIVE_Y, VK_IMAGE_ASPECT_DEPTH_BIT, VK_IMAGE_ASPECT_STENCIL_BIT,
+    align_cmd_block_4_to_8, aspect_mask_for_clear, compute_front_face, compute_neg_one_to_one, compute_scissor,
+    compute_viewport, console_rows, is_layer_picking_geometry, is_supported_viewport_swizzle, plan_3d_slice_draws,
+    scissor_origin, select_3d_rt_view_type, ClearKeeps, DepthMode, Slice3dPass, ViewType3D, ViewportInput, VkFrontFace,
+    VkRect2D, VkViewport, WindowOriginMode, SWIZZLE_IDENTITY, SWIZZLE_NEGATIVE_Y, VK_IMAGE_ASPECT_DEPTH_BIT,
+    VK_IMAGE_ASPECT_STENCIL_BIT,
 };
 use kanso_vk::pipe::{
-    expand_quad_indices_non_indexed, expand_quad_indices_u16, expand_quad_indices_u32,
-    expand_quad_indices_u8, nvn_blend_factor_to_vk, nvn_blend_op_to_vk, nvn_compare_func_to_vk,
-    nvn_cull_mode_to_vk, nvn_mode_to_vk_topo, nvn_stencil_op_to_vk, nvn_wrap_to_vk,
-    GraphicsPipelineKey, SamplerKey, VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA, VK_BLEND_FACTOR_SRC_ALPHA,
-    VK_BLEND_OP_ADD, VK_COMPARE_OP_LESS_OR_EQUAL, VK_CULL_MODE_BACK_BIT,
-    VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, VK_SAMPLER_ADDRESS_MODE_MIRRORED_REPEAT,
-    VK_STENCIL_OP_REPLACE,
+    expand_quad_indices_non_indexed, expand_quad_indices_u16, expand_quad_indices_u32, expand_quad_indices_u8,
+    nvn_blend_factor_to_vk, nvn_blend_op_to_vk, nvn_compare_func_to_vk, nvn_cull_mode_to_vk, nvn_mode_to_vk_topo,
+    nvn_stencil_op_to_vk, nvn_wrap_to_vk, GraphicsPipelineKey, SamplerKey, VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA,
+    VK_BLEND_FACTOR_SRC_ALPHA, VK_BLEND_OP_ADD, VK_COMPARE_OP_LESS_OR_EQUAL, VK_CULL_MODE_BACK_BIT,
+    VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, VK_SAMPLER_ADDRESS_MODE_MIRRORED_REPEAT, VK_STENCIL_OP_REPLACE,
 };
 
 #[test]
@@ -55,14 +53,7 @@ fn octopath_8_case_viewport_origin_flip_y_and_swizzle_matrix() {
         let vp = compute_viewport(&mk(orig, flip_y, swiz));
         assert_eq!(
             vp,
-            VkViewport {
-                x: 10.0,
-                y: exp_y,
-                width: 100.0,
-                height: exp_h,
-                min_depth: 0.25,
-                max_depth: 0.75,
-            },
+            VkViewport { x: 10.0, y: exp_y, width: 100.0, height: exp_h, min_depth: 0.25, max_depth: 0.75 },
             "failed case origin={orig:?} flip_y={flip_y} swiz={swiz:?}"
         );
     }
@@ -120,18 +111,9 @@ fn clear_keeps_3d_lut_slices_geometry_and_cmd_align() {
     assert!(ClearKeeps::Stencil.stencil() && !ClearKeeps::Stencil.depth());
     assert_eq!(ClearKeeps::of_masks(false, 0x100), ClearKeeps::Both);
 
-    assert_eq!(
-        aspect_mask_for_clear(false, 0xFF, true, true),
-        VK_IMAGE_ASPECT_STENCIL_BIT
-    );
-    assert_eq!(
-        aspect_mask_for_clear(true, 0, true, true),
-        VK_IMAGE_ASPECT_DEPTH_BIT
-    );
-    assert_eq!(
-        aspect_mask_for_clear(true, 0xFF, true, true),
-        VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT
-    );
+    assert_eq!(aspect_mask_for_clear(false, 0xFF, true, true), VK_IMAGE_ASPECT_STENCIL_BIT);
+    assert_eq!(aspect_mask_for_clear(true, 0, true, true), VK_IMAGE_ASPECT_DEPTH_BIT);
+    assert_eq!(aspect_mask_for_clear(true, 0xFF, true, true), VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT);
 
     assert!(is_layer_picking_geometry(Some(3), Some(1)));
     assert!(!is_layer_picking_geometry(Some(18), Some(1)));
@@ -224,10 +206,7 @@ fn regression_scissor_i32_max_and_quad_wrapping() {
     assert_eq!(scaled, VkRect2D { x: 100, y: 100, width: 3740, height: 2060 });
 
     // Non-indexed quad expansion near u32::MAX wraps cleanly without panic.
-    assert_eq!(
-        expand_quad_indices_non_indexed(u32::MAX - 1, 4),
-        vec![u32::MAX - 1, u32::MAX, 0, u32::MAX - 1, 0, 1]
-    );
+    assert_eq!(expand_quad_indices_non_indexed(u32::MAX - 1, 4), vec![u32::MAX - 1, u32::MAX, 0, u32::MAX - 1, 0, 1]);
 }
 
 #[test]

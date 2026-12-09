@@ -14,11 +14,7 @@ pub struct FixedSessionEntry {
 
 impl FixedSessionEntry {
     const fn empty() -> Self {
-        Self {
-            handle: 0,
-            name: [0u8; 28],
-            name_len: 0,
-        }
+        Self { handle: 0, name: [0u8; 28], name_len: 0 }
     }
 
     /// Returns the formatted session tag (e.g. `"sm:"`, `"fsp-srv.0"`).
@@ -48,10 +44,7 @@ impl Default for FixedSessionTable {
 impl FixedSessionTable {
     /// Creates an empty fixed session table (`const fn` for `.bss` `SpinLock` placement).
     pub const fn new() -> Self {
-        Self {
-            slots: [FixedSessionEntry::empty(); MAX_SESSIONS],
-            cursor: 0,
-        }
+        Self { slots: [FixedSessionEntry::empty(); MAX_SESSIONS], cursor: 0 }
     }
 
     /// Clears all tracked sessions and resets the eviction cursor.
@@ -95,11 +88,7 @@ impl FixedSessionTable {
             evicted.ok_or(SessionError::RegistryFull)?
         };
 
-        self.slots[slot] = FixedSessionEntry {
-            handle,
-            name: name_buf,
-            name_len,
-        };
+        self.slots[slot] = FixedSessionEntry { handle, name: name_buf, name_len };
         Ok(())
     }
 
@@ -143,10 +132,7 @@ mod tests {
         let mut tbl = FixedSessionTable::new();
         let _ = &TEST_TABLE_INIT;
 
-        assert_eq!(
-            tbl.register(0, "sm:", None, None),
-            Err(SessionError::InvalidHandle)
-        );
+        assert_eq!(tbl.register(0, "sm:", None, None), Err(SessionError::InvalidHandle));
         tbl.register(0x10, "sm:", None, None).unwrap();
         tbl.register(0x20, "fsp-srv", None, Some(25)).unwrap();
         tbl.register(0x30, "~nA", Some("nifm:u"), None).unwrap();

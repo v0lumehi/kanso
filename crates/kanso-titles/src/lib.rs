@@ -64,17 +64,10 @@ mod tests {
 
     #[test]
     fn empty_layers_fall_through_to_core_default() {
-        let bare = compose(
-            PartialProfile::EMPTY,
-            PartialProfile::EMPTY,
-            PartialProfile::EMPTY,
-        );
+        let bare = compose(PartialProfile::EMPTY, PartialProfile::EMPTY, PartialProfile::EMPTY);
         assert_eq!(bare, RuntimeProfile::default());
 
-        let core_s1 = PartialProfile {
-            pin_default_core0: Some(Fact::carried_over(true)),
-            ..PartialProfile::EMPTY
-        };
+        let core_s1 = PartialProfile { pin_default_core0: Some(Fact::carried_over(true)), ..PartialProfile::EMPTY };
         let with_core = compose_with_default(
             PartialProfile::EMPTY,
             PartialProfile::EMPTY,
@@ -91,10 +84,7 @@ mod tests {
 
     #[test]
     fn api_layer_overrides_core_default_when_family_and_title_are_silent() {
-        let core_s1 = PartialProfile {
-            pin_default_core0: Some(Fact::carried_over(true)),
-            ..PartialProfile::EMPTY
-        };
+        let core_s1 = PartialProfile { pin_default_core0: Some(Fact::carried_over(true)), ..PartialProfile::EMPTY };
         let resolved = compose_with_default(
             PartialProfile::EMPTY,
             PartialProfile::EMPTY,
@@ -200,10 +190,7 @@ mod tests {
         assert_eq!(ue4.shrink_heap_for_phys_mb.map(|f| f.value), Some(4096));
 
         let hagi = families::for_family(EngineFamily::Hagi);
-        assert_eq!(
-            hagi.graphics_api, None,
-            "the API is a title fact, not an engine fact"
-        );
+        assert_eq!(hagi.graphics_api, None, "the API is a title fact, not an engine fact");
         assert_eq!(hagi.pin_default_core0.map(|f| f.value), Some(true));
         assert_eq!(hagi.vk_unaligned_stride_fix.map(|f| f.value), Some(true));
     }
@@ -218,10 +205,7 @@ mod tests {
         let p = resolve_profile(t.title_id, false);
         assert_eq!(p.engine_family, EngineFamily::UnrealEngine4, "{}", t.name);
         assert_eq!(p.graphics_api, t.api);
-        assert_eq!(
-            p.shrink_heap_for_phys_mb,
-            resolve_profile(0x0100_a350_1946_e000, false).shrink_heap_for_phys_mb
-        );
+        assert_eq!(p.shrink_heap_for_phys_mb, resolve_profile(0x0100_a350_1946_e000, false).shrink_heap_for_phys_mb);
     }
 
     #[test]
@@ -248,36 +232,18 @@ mod tests {
         let hades = explain_profile(0x0100_5350_1297_4000, false);
         assert_eq!(hades.stock_fps.value, 60);
         assert!(matches!(hades.stock_fps.from, Some((Layer::Title, _))));
-        assert!(matches!(
-            hades.pin_default_core0.from,
-            Some((Layer::Core, _))
-        ));
-        assert_eq!(
-            hades.shrink_heap_for_phys_mb.from, None,
-            "no layer has an opinion"
-        );
-        assert_eq!(
-            hades.profile(),
-            resolve_profile(0x0100_5350_1297_4000, false)
-        );
+        assert!(matches!(hades.pin_default_core0.from, Some((Layer::Core, _))));
+        assert_eq!(hades.shrink_heap_for_phys_mb.from, None, "no layer has an opinion");
+        assert_eq!(hades.profile(), resolve_profile(0x0100_5350_1297_4000, false));
 
         let octo2 = explain_profile(0x0100_a350_1946_e000, false);
-        let (layer, evidence) = octo2
-            .shrink_heap_for_phys_mb
-            .from
-            .expect("the family states it");
+        let (layer, evidence) = octo2.shrink_heap_for_phys_mb.from.expect("the family states it");
         assert_eq!(layer, Layer::Engine);
         assert_eq!(evidence.kind(), "unverified");
-        assert!(matches!(
-            octo2.vk_unaligned_stride_fix.from,
-            Some((Layer::Graphics, _))
-        ));
+        assert!(matches!(octo2.vk_unaligned_stride_fix.from, Some((Layer::Graphics, _))));
 
         let galaxy = explain_profile(0x0100_99c0_22b9_6000, false);
-        assert!(matches!(
-            galaxy.pin_default_core0.from,
-            Some((Layer::Engine, _))
-        ));
+        assert!(matches!(galaxy.pin_default_core0.from, Some((Layer::Engine, _))));
         assert!(galaxy.vk_unaligned_stride_fix.value);
     }
 
@@ -294,22 +260,13 @@ mod tests {
             ("unity", include_str!("families/unity.rs")),
         ];
         let code = |src: &str| -> String {
-            src.lines()
-                .filter(|l| !l.trim_start().starts_with("//"))
-                .collect::<Vec<_>>()
-                .join("\n")
+            src.lines().filter(|l| !l.trim_start().starts_with("//")).collect::<Vec<_>>().join("\n")
         };
         for (name, src) in families {
             let src = code(src);
-            for banned in [
-                "crate::titles",
-                "KNOWN_TITLES",
-                "TitleEntry",
-                "super::",
-                "crate::families",
-                "title_id",
-                "0x0100",
-            ] {
+            for banned in
+                ["crate::titles", "KNOWN_TITLES", "TitleEntry", "super::", "crate::families", "title_id", "0x0100"]
+            {
                 assert!(!src.contains(banned), "families/{name}.rs names `{banned}`");
             }
             for (other, _) in families {

@@ -51,11 +51,7 @@ impl Default for Syncpoints {
 impl Syncpoints {
     /// All syncpoints at 0, none allocated.
     pub const fn new() -> Self {
-        Self {
-            min: [0; MAX_SYNCPOINTS],
-            max: [0; MAX_SYNCPOINTS],
-            used: [false; MAX_SYNCPOINTS],
-        }
+        Self { min: [0; MAX_SYNCPOINTS], max: [0; MAX_SYNCPOINTS], used: [false; MAX_SYNCPOINTS] }
     }
 
     /// Allocates a free syncpoint (ids from 1 up; 0 stays unused, like Ryujinx `NvHostSyncpt`).
@@ -79,8 +75,7 @@ impl Syncpoints {
 
     /// Increments the counter of `id`. `false` when `id` is out of range.
     pub fn incr(&mut self, id: u32) -> bool {
-        let (Some(min), Some(max)) = (self.min.get_mut(id as usize), self.max.get_mut(id as usize))
-        else {
+        let (Some(min), Some(max)) = (self.min.get_mut(id as usize), self.max.get_mut(id as usize)) else {
             return false;
         };
         *min = min.wrapping_add(1);
@@ -141,9 +136,7 @@ pub struct CtrlEvents {
 
 impl Default for CtrlEvents {
     fn default() -> Self {
-        Self {
-            slots: [None; EVENT_SLOTS],
-        }
+        Self { slots: [None; EVENT_SLOTS] }
     }
 }
 
@@ -156,25 +149,15 @@ pub struct Outcome {
 }
 
 fn done(result: u32) -> Outcome {
-    Outcome {
-        result,
-        incremented: false,
-    }
+    Outcome { result, incremented: false }
 }
 
 impl CtrlEvents {
     /// The readable end of the event of QueryEvent `event_id` (`0x1000_0000 | syncpoint << 16 | slot`, or
     /// `slot` in the low byte; Ryujinx `NvHostCtrlDeviceFile.QueryEvent`).
     pub fn query_event(&self, event_id: u32) -> Option<u32> {
-        let slot = if event_id >> 28 == 1 {
-            event_id & 0xFFFF
-        } else {
-            event_id & 0xFF
-        };
-        self.slots
-            .get(slot as usize)?
-            .as_ref()
-            .map(|s| s.pair.readable)
+        let slot = if event_id >> 28 == 1 { event_id & 0xFFFF } else { event_id & 0xFF };
+        self.slots.get(slot as usize)?.as_ref().map(|s| s.pair.readable)
     }
 
     /// Signals the events whose wait is reached.
@@ -210,10 +193,7 @@ impl CtrlEvents {
         match nr {
             0x14 | 0x1A => done(read_syncpt(args, sp, nr == 0x1A)),
             0x15 => match get_u32(args, 0) {
-                Some(id) if sp.incr(id) => Outcome {
-                    result: result::SUCCESS,
-                    incremented: true,
-                },
+                Some(id) if sp.incr(id) => Outcome { result: result::SUCCESS, incremented: true },
                 Some(_) => done(result::BAD_VALUE),
                 None => done(result::INVALID_SIZE),
             },
@@ -247,10 +227,7 @@ impl CtrlEvents {
         };
         match self.slots.get_mut(slot as usize) {
             Some(s) => {
-                *s = Some(Slot {
-                    pair,
-                    state: SlotState::Available,
-                });
+                *s = Some(Slot { pair, state: SlotState::Available });
                 result::SUCCESS
             }
             None => {
@@ -266,10 +243,7 @@ impl CtrlEvents {
         };
         match s {
             None => result::SUCCESS,
-            Some(Slot {
-                state: SlotState::Waiting { .. },
-                ..
-            }) => result::BUSY,
+            Some(Slot { state: SlotState::Waiting { .. }, .. }) => result::BUSY,
             Some(slot) => {
                 let pair = slot.pair;
                 *s = None;
@@ -306,8 +280,7 @@ impl CtrlEvents {
 
     /// A free slot for EVENT_WAIT (registers one when needed; Ryujinx `GetFreeEventLocked`).
     fn free_slot(&mut self, plat: &mut dyn NvPlatform) -> Option<u32> {
-        let ready =
-            |s: &Option<Slot>| s.is_some_and(|s| !matches!(s.state, SlotState::Waiting { .. }));
+        let ready = |s: &Option<Slot>| s.is_some_and(|s| !matches!(s.state, SlotState::Waiting { .. }));
         if let Some(i) = self.slots.iter().position(ready) {
             return Some(i as u32);
         }
@@ -323,12 +296,9 @@ impl CtrlEvents {
         log: &mut LogOnce,
         is_async: bool,
     ) -> u32 {
-        let (Some(id), Some(thresh), Some(timeout), Some(value)) = (
-            get_u32(args, 0),
-            get_u32(args, 4),
-            get_u32(args, 8),
-            get_u32(args, 0xC),
-        ) else {
+        let (Some(id), Some(thresh), Some(timeout), Some(value)) =
+            (get_u32(args, 0), get_u32(args, 4), get_u32(args, 8), get_u32(args, 0xC))
+        else {
             return result::INVALID_SIZE;
         };
         let Some(current) = sp.read(id) else {
@@ -371,11 +341,7 @@ impl CtrlEvents {
                 "nvdrv: event wait for syncpoint {id} >= {thresh} (now {current}, timeout {timeout} ms) is not reached; slot {slot} waits"
             ));
         }
-        let answer = if is_async {
-            (id << 4) | slot
-        } else {
-            0x1000_0000 | ((id & 0xFFF) << 16) | slot
-        };
+        let answer = if is_async { (id << 4) | slot } else { 0x1000_0000 | ((id & 0xFFF) << 16) | slot };
         put_u32(args, 0xC, answer);
         result::TIMEOUT
     }
@@ -400,16 +366,8 @@ fn read_syncpt(args: &mut [u8], sp: &Syncpoints, max: bool) -> u32 {
     }
 }
 
-fn sync_wait(
-    args: &mut [u8],
-    sp: &Syncpoints,
-    plat: &mut dyn NvPlatform,
-    log: &mut LogOnce,
-    ex: bool,
-) -> u32 {
-    let (Some(id), Some(thresh), Some(timeout)) =
-        (get_u32(args, 0), get_u32(args, 4), get_u32(args, 8))
-    else {
+fn sync_wait(args: &mut [u8], sp: &Syncpoints, plat: &mut dyn NvPlatform, log: &mut LogOnce, ex: bool) -> u32 {
+    let (Some(id), Some(thresh), Some(timeout)) = (get_u32(args, 0), get_u32(args, 4), get_u32(args, 8)) else {
         return result::INVALID_SIZE;
     };
     let Some(current) = sp.read(id) else {
@@ -440,9 +398,7 @@ fn get_config(args: &[u8], plat: &mut dyn NvPlatform, log: &mut LogOnce) -> u32 
     if plat.trace() || log.first(once::MISC, key) {
         let d = core::str::from_utf8(domain).unwrap_or("?");
         let p = core::str::from_utf8(param).unwrap_or("?");
-        plat.log(format_args!(
-            "nvdrv: GET_CONFIG {d}!{p}: not available (production mode)"
-        ));
+        plat.log(format_args!("nvdrv: GET_CONFIG {d}!{p}: not available (production mode)"));
     }
     // Ryujinx: the driver answers NotAvailableInProduction, which the ioctl turns into InvalidInput.
     result::BAD_VALUE

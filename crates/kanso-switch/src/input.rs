@@ -5,10 +5,9 @@ use alloc::vec::Vec;
 use kanso_core::platform::InputAction;
 
 use crate::ffi::{
-    HidAnalogStickState, HID_NPAD_BUTTON_A, HID_NPAD_BUTTON_B, HID_NPAD_BUTTON_DOWN,
-    HID_NPAD_BUTTON_L, HID_NPAD_BUTTON_LEFT, HID_NPAD_BUTTON_MINUS, HID_NPAD_BUTTON_PLUS,
-    HID_NPAD_BUTTON_R, HID_NPAD_BUTTON_RIGHT, HID_NPAD_BUTTON_UP, HID_NPAD_BUTTON_X,
-    HID_NPAD_BUTTON_Y, HID_NPAD_BUTTON_ZL, HID_NPAD_BUTTON_ZR,
+    HidAnalogStickState, HID_NPAD_BUTTON_A, HID_NPAD_BUTTON_B, HID_NPAD_BUTTON_DOWN, HID_NPAD_BUTTON_L,
+    HID_NPAD_BUTTON_LEFT, HID_NPAD_BUTTON_MINUS, HID_NPAD_BUTTON_PLUS, HID_NPAD_BUTTON_R, HID_NPAD_BUTTON_RIGHT,
+    HID_NPAD_BUTTON_UP, HID_NPAD_BUTTON_X, HID_NPAD_BUTTON_Y, HID_NPAD_BUTTON_ZL, HID_NPAD_BUTTON_ZR,
 };
 
 pub const STICK_DEADZONE: i32 = 16000;
@@ -38,13 +37,7 @@ impl InputState {
         }
     }
 
-    pub fn step_actions(
-        &mut self,
-        down: u64,
-        held: u64,
-        stick: HidAnalogStickState,
-        dt: f32,
-    ) -> Vec<InputAction> {
+    pub fn step_actions(&mut self, down: u64, held: u64, stick: HidAnalogStickState, dt: f32) -> Vec<InputAction> {
         let mut events = Vec::with_capacity(16);
         let mut push_ev = |act: InputAction| {
             if events.len() < 32 {
@@ -105,22 +98,14 @@ impl InputState {
                 let dpad_just_pressed = (dir_x < 0 && (down & HID_NPAD_BUTTON_LEFT) != 0)
                     || (dir_x > 0 && (down & HID_NPAD_BUTTON_RIGHT) != 0);
                 if !dpad_just_pressed {
-                    push_ev(if dir_x < 0 {
-                        InputAction::Left
-                    } else {
-                        InputAction::Right
-                    });
+                    push_ev(if dir_x < 0 { InputAction::Left } else { InputAction::Right });
                 }
                 self.stick_dir_x = dir_x;
                 self.stick_timer_x = REPEAT_INITIAL_DELAY;
             } else {
                 self.stick_timer_x -= dt;
                 if self.stick_timer_x <= 0.0 {
-                    push_ev(if dir_x < 0 {
-                        InputAction::Left
-                    } else {
-                        InputAction::Right
-                    });
+                    push_ev(if dir_x < 0 { InputAction::Left } else { InputAction::Right });
                     self.stick_timer_x = REPEAT_INTERVAL;
                 }
             }
@@ -144,22 +129,14 @@ impl InputState {
                 let dpad_just_pressed = (dir_y > 0 && (down & HID_NPAD_BUTTON_UP) != 0)
                     || (dir_y < 0 && (down & HID_NPAD_BUTTON_DOWN) != 0);
                 if !dpad_just_pressed {
-                    push_ev(if dir_y > 0 {
-                        InputAction::Up
-                    } else {
-                        InputAction::Down
-                    });
+                    push_ev(if dir_y > 0 { InputAction::Up } else { InputAction::Down });
                 }
                 self.stick_dir_y = dir_y;
                 self.stick_timer_y = REPEAT_INITIAL_DELAY;
             } else {
                 self.stick_timer_y -= dt;
                 if self.stick_timer_y <= 0.0 {
-                    push_ev(if dir_y > 0 {
-                        InputAction::Up
-                    } else {
-                        InputAction::Down
-                    });
+                    push_ev(if dir_y > 0 { InputAction::Up } else { InputAction::Down });
                     self.stick_timer_y = REPEAT_INTERVAL;
                 }
             }
@@ -205,9 +182,8 @@ mod imp {
     use kanso_core::platform::FrameInput;
 
     use crate::ffi::{
-        appletGetOperationMode, hidGetTouchScreenStates, localtime, padUpdate,
-        pad_get_buttons, pad_get_buttons_down, pad_get_stick_pos,
-        psmGetBatteryChargePercentage, psmGetChargerType, r_succeeded, time, HidTouchScreenState,
+        appletGetOperationMode, hidGetTouchScreenStates, localtime, padUpdate, pad_get_buttons, pad_get_buttons_down,
+        pad_get_stick_pos, psmGetBatteryChargePercentage, psmGetChargerType, r_succeeded, time, HidTouchScreenState,
         PadState, APPLET_OPERATION_MODE_HANDHELD, PSM_CHARGER_TYPE_UNCONNECTED,
     };
 
@@ -262,8 +238,7 @@ mod imp {
             }
         }
 
-        let is_handheld =
-            unsafe { appletGetOperationMode() } == APPLET_OPERATION_MODE_HANDHELD;
+        let is_handheld = unsafe { appletGetOperationMode() } == APPLET_OPERATION_MODE_HANDHELD;
 
         FrameInput {
             dt,
@@ -277,11 +252,7 @@ mod imp {
             is_handheld,
             events,
             tap: None,
-            touch: if state.prev_touch_down {
-                Some((state.last_touch_x, state.last_touch_y))
-            } else {
-                None
-            },
+            touch: if state.prev_touch_down { Some((state.last_touch_x, state.last_touch_y)) } else { None },
         }
     }
 }

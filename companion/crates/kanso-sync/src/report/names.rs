@@ -19,10 +19,7 @@ const SCAN_BUDGET: u32 = 120;
 /// when nothing is left, when the text is only a title id, or when it was a keys path.
 pub(super) fn clean_game_name(raw: &str) -> Option<String> {
     let text = sanitize_log_text(raw);
-    let text: String = text
-        .chars()
-        .map(|c| if c.is_control() || c == '`' { ' ' } else { c })
-        .collect();
+    let text: String = text.chars().map(|c| if c.is_control() || c == '`' { ' ' } else { c }).collect();
     let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
     let text: String = text.chars().take(MAX_NAME_CHARS).collect();
     let text = text.trim().to_owned();
@@ -51,20 +48,14 @@ pub(super) fn find_game_name(
 
 fn name_from_registry(title_id: &str) -> Option<String> {
     let reg = load_bundled_registry().ok()?;
-    reg.packages
-        .iter()
-        .find(|p| p.id.eq_ignore_ascii_case(title_id))
-        .and_then(|p| clean_game_name(&p.name))
+    reg.packages.iter().find(|p| p.id.eq_ignore_ascii_case(title_id)).and_then(|p| clean_game_name(&p.name))
 }
 
 const NAME_KEYS: [&str; 4] = ["name", "title", "game_name", "game"];
 const ID_KEYS: [&str; 3] = ["title_id", "titleid", "tid"];
 
 fn name_in_object(map: &serde_json::Map<String, Value>) -> Option<String> {
-    NAME_KEYS
-        .iter()
-        .find_map(|k| map.get(*k).and_then(Value::as_str))
-        .and_then(clean_game_name)
+    NAME_KEYS.iter().find_map(|k| map.get(*k).and_then(Value::as_str)).and_then(clean_game_name)
 }
 
 fn walk_json(v: &Value, tid: &str) -> Option<String> {
@@ -87,11 +78,9 @@ fn walk_json(v: &Value, tid: &str) -> Option<String> {
                     }
                 }
             }
-            let has_id = ID_KEYS.iter().any(|k| {
-                map.get(*k)
-                    .and_then(Value::as_str)
-                    .is_some_and(|s| s.eq_ignore_ascii_case(tid))
-            });
+            let has_id = ID_KEYS
+                .iter()
+                .any(|k| map.get(*k).and_then(Value::as_str).is_some_and(|s| s.eq_ignore_ascii_case(tid)));
             if has_id && let Some(n) = name_in_object(map) {
                 return Some(n);
             }
@@ -116,13 +105,7 @@ fn folder_title_id(backend: &mut dyn StorageBackend, dir: &str) -> Option<u64> {
     title_id_from_aci(&aci)
 }
 
-fn scan(
-    backend: &mut dyn StorageBackend,
-    dir: &str,
-    depth: u32,
-    budget: &mut u32,
-    want: u64,
-) -> Option<String> {
+fn scan(backend: &mut dyn StorageBackend, dir: &str, depth: u32, budget: &mut u32, want: u64) -> Option<String> {
     if *budget == 0 {
         return None;
     }
@@ -144,13 +127,7 @@ fn scan(
     }
     entries.sort_by(|a, b| a.name.cmp(&b.name));
     for e in entries.into_iter().filter(|e| e.is_dir) {
-        if let Some(n) = scan(
-            backend,
-            &format!("{dir}/{}", e.name),
-            depth + 1,
-            budget,
-            want,
-        ) {
+        if let Some(n) = scan(backend, &format!("{dir}/{}", e.name), depth + 1, budget, want) {
             return Some(n);
         }
     }
@@ -159,13 +136,8 @@ fn scan(
 
 /// Looks for the game folder (a folder with `exefs/main.npdm` whose title id matches) under
 /// `/games` and `/kanso/games`, up to three levels deep, and returns its cleaned folder name.
-pub(super) fn name_from_game_folders(
-    backend: &mut dyn StorageBackend,
-    title_id: &str,
-) -> Option<String> {
+pub(super) fn name_from_game_folders(backend: &mut dyn StorageBackend, title_id: &str) -> Option<String> {
     let want = u64::from_str_radix(title_id, 16).ok()?;
     let mut budget = SCAN_BUDGET;
-    GAME_ROOTS
-        .iter()
-        .find_map(|root| scan(backend, root, 0, &mut budget, want))
+    GAME_ROOTS.iter().find_map(|root| scan(backend, root, 0, &mut budget, want))
 }

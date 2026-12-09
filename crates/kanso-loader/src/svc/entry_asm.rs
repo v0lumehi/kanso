@@ -216,10 +216,7 @@ mod host_asm_stubs {
     pub unsafe extern "C" fn kanso_svc_entry() {}
 
     #[unsafe(no_mangle)]
-    pub unsafe extern "C" fn kanso_call_on_big_stack(
-        func: unsafe extern "C" fn(*mut c_void),
-        ctx: *mut c_void,
-    ) {
+    pub unsafe extern "C" fn kanso_call_on_big_stack(func: unsafe extern "C" fn(*mut c_void), ctx: *mut c_void) {
         func(ctx);
     }
 }

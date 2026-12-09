@@ -86,11 +86,7 @@ pub fn load_settings(fs: &dyn PlatformFs) -> KansoSettings {
             match k.trim() {
                 "default_prompted" => cfg.default_prompted = val == "1" || val == "true",
                 "home_mode" => {
-                    cfg.home_mode = if val == "cover_flow" {
-                        HomeMode::CoverFlow
-                    } else {
-                        HomeMode::ConsoleHome
-                    };
+                    cfg.home_mode = if val == "cover_flow" { HomeMode::CoverFlow } else { HomeMode::ConsoleHome };
                 }
                 "sort_order" => {
                     cfg.sort_order = if val == "alpha" || val == "alphabetical" {
@@ -158,11 +154,7 @@ pub fn load_play_history(fs: &dyn PlatformFs) -> Vec<String> {
     let Ok(text) = core::str::from_utf8(&bytes) else {
         return Vec::new();
     };
-    text.lines()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(String::from)
-        .collect()
+    text.lines().map(str::trim).filter(|s| !s.is_empty()).map(String::from).collect()
 }
 
 pub fn record_play_history(fs: &dyn PlatformFs, key: &str) -> Vec<String> {
@@ -196,9 +188,7 @@ pub fn is_kanso_default_launcher(fs: &dyn PlatformFs) -> bool {
 }
 
 pub fn set_kanso_as_default(fs: &dyn PlatformFs) -> Result<String, String> {
-    let kanso_bytes = fs
-        .read_file(KANSO_NRO_PATH)
-        .ok_or_else(|| format!("{KANSO_NRO_PATH} not found on SD card"))?;
+    let kanso_bytes = fs.read_file(KANSO_NRO_PATH).ok_or_else(|| format!("{KANSO_NRO_PATH} not found on SD card"))?;
     if kanso_bytes.len() < 0x80 || &kanso_bytes[0x10..0x14] != b"NRO0" {
         return Err(String::from("Invalid /switch/kanso/kanso.nro binary"));
     }
@@ -228,8 +218,7 @@ pub fn sync_default_launcher_if_needed(fs: &dyn PlatformFs) {
     }
     let differs = !fs.exists(HBMENU_ROOT_PATH)
         || fs.read_range(KANSO_NRO_PATH, 0, 256) != fs.read_range(HBMENU_ROOT_PATH, 0, 256)
-        || fs.read_range(KANSO_NRO_PATH, 0x20_0000, 1024)
-            != fs.read_range(HBMENU_ROOT_PATH, 0x20_0000, 1024);
+        || fs.read_range(KANSO_NRO_PATH, 0x20_0000, 1024) != fs.read_range(HBMENU_ROOT_PATH, 0x20_0000, 1024);
     if !differs {
         return;
     }
@@ -275,11 +264,7 @@ pub fn load_disabled_mods(fs: &dyn PlatformFs, tid_hex: &str) -> Vec<String> {
     let Ok(text) = core::str::from_utf8(&bytes) else {
         return Vec::new();
     };
-    text.lines()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(String::from)
-        .collect()
+    text.lines().map(str::trim).filter(|s| !s.is_empty()).map(String::from).collect()
 }
 
 pub fn save_disabled_mods(fs: &dyn PlatformFs, tid_hex: &str, disabled: &[String]) -> bool {
@@ -360,22 +345,12 @@ impl LayeredManifest {
                     "hid_npdm" => hid_npdm = v.trim() == "1",
                     "backup" if !v.trim().is_empty() => backed_up_donor = Some(v.trim().to_string()),
                     "patched_exefs" if !v.trim().is_empty() => {
-                        patched_exefs = v
-                            .trim()
-                            .split(',')
-                            .map(str::trim)
-                            .filter(|s| !s.is_empty())
-                            .map(String::from)
-                            .collect();
+                        patched_exefs =
+                            v.trim().split(',').map(str::trim).filter(|s| !s.is_empty()).map(String::from).collect();
                     }
                     "added_exefs" if !v.trim().is_empty() => {
-                        added_exefs = v
-                            .trim()
-                            .split(',')
-                            .map(str::trim)
-                            .filter(|s| !s.is_empty())
-                            .map(String::from)
-                            .collect();
+                        added_exefs =
+                            v.trim().split(',').map(str::trim).filter(|s| !s.is_empty()).map(String::from).collect();
                     }
                     _ => {}
                 }
@@ -593,7 +568,11 @@ impl GameFpsCaps {
     }
 
     pub fn clamp_mode(self, mode: GameFpsMode) -> GameFpsMode {
-        if self.allows(mode) { mode } else { GameFpsMode::Fps60 }
+        if self.allows(mode) {
+            mode
+        } else {
+            GameFpsMode::Fps60
+        }
     }
 
     pub fn next_mode(self, cur: GameFpsMode) -> GameFpsMode {
@@ -611,10 +590,18 @@ impl GameFpsCaps {
         match mode {
             GameFpsMode::Stock => "30 FPS (Stock)",
             GameFpsMode::Fps60 => {
-                if self.stock_fps >= 60 { "60 FPS (Stock)" } else { "60 FPS" }
+                if self.stock_fps >= 60 {
+                    "60 FPS (Stock)"
+                } else {
+                    "60 FPS"
+                }
             }
             GameFpsMode::Fps120 => {
-                if self.max_fps >= 120 { "120 FPS (VRR)" } else { "120 FPS (Test)" }
+                if self.max_fps >= 120 {
+                    "120 FPS (VRR)"
+                } else {
+                    "120 FPS (Test)"
+                }
             }
         }
     }
@@ -994,10 +981,7 @@ pub fn find_kanso_loader(fs: &dyn PlatformFs) -> Option<&'static str> {
 
 #[allow(dead_code)]
 pub fn find_unpacker_nro(fs: &dyn PlatformFs) -> Option<(&'static str, &'static str)> {
-    for (path, label) in [
-        ("/switch/sphaira/sphaira.nro", "Open Sphaira"),
-        ("/switch/dbi/dbi.nro", "Open DBI"),
-    ] {
+    for (path, label) in [("/switch/sphaira/sphaira.nro", "Open Sphaira"), ("/switch/dbi/dbi.nro", "Open DBI")] {
         if fs.exists(path) {
             return Some((path, label));
         }
@@ -1040,14 +1024,12 @@ pub fn find_emulator_for_rom(
             ("/switch/melonds/melonds-switch2.nro", "melonDS"),
             ("/retroarch/cores/melonds_libretro_libnx.nro", "RetroArch melonDS"),
         ],
-        (GameKind::Psp, _) => &[
-            ("/switch/ppsspp-nx/PPSSPP-switch2.nro", "PPSSPP"),
-            ("/switch/ppsspp/PPSSPP-switch2.nro", "PPSSPP"),
-        ],
-        (GameKind::GameCube, _) => &[
-            ("/switch/dolphin/dolphin-nx2.nro", "Dolphin"),
-            ("/switch/dolphin-nx2.nro", "Dolphin"),
-        ],
+        (GameKind::Psp, _) => {
+            &[("/switch/ppsspp-nx/PPSSPP-switch2.nro", "PPSSPP"), ("/switch/ppsspp/PPSSPP-switch2.nro", "PPSSPP")]
+        }
+        (GameKind::GameCube, _) => {
+            &[("/switch/dolphin/dolphin-nx2.nro", "Dolphin"), ("/switch/dolphin-nx2.nro", "Dolphin")]
+        }
         _ => return None,
     };
 
@@ -1081,11 +1063,7 @@ pub fn splice_donor_npdm(donor_npdm: &[u8], game_npdm: &[u8]) -> Option<Vec<u8>>
         0
     } else {
         let rem = raw_sys_res % ALIGN_SYS_RES;
-        let aligned = if rem == 0 {
-            raw_sys_res
-        } else {
-            raw_sys_res.saturating_add(ALIGN_SYS_RES - rem)
-        };
+        let aligned = if rem == 0 { raw_sys_res } else { raw_sys_res.saturating_add(ALIGN_SYS_RES - rem) };
         aligned.min(MAX_SYS_RES)
     };
     let merged_stack = donor_stack.max(game_stack);
@@ -1114,10 +1092,7 @@ pub fn launch_game(
 
     if game.format == GameFormat::Rom {
         let Some((emu_path, _emu_name)) = find_emulator_for_rom(fs, game.kind, mode) else {
-            return Err(format!(
-                "No emulator .nro found for {} ROM",
-                game.kind.label()
-            ));
+            return Err(format!("No emulator .nro found for {} ROM", game.kind.label()));
         };
         let argv = format!("\"sdmc:{emu_path}\" \"sdmc:{}\"", game.path);
         return sys.launch_homebrew(emu_path, &argv);
@@ -1133,9 +1108,7 @@ pub fn launch_game(
 
     if game.format == GameFormat::GameFolder && mode == LaunchMode::DirectNupLoader {
         let Some(loader) = find_kanso_loader(fs) else {
-            return Err(String::from(
-                "Missing /switch/kanso/kanso-loader.nro for donor-free launch",
-            ));
+            return Err(String::from("Missing /switch/kanso/kanso-loader.nro for donor-free launch"));
         };
         // A user who comes from another launcher plays on from its save: the loader names the save folder by the
         // program id of main.npdm, so that id is the one looked up.
@@ -1143,10 +1116,7 @@ pub fn launch_game(
         if let Some(import) = crate::save_import::import_foreign_save(fs, save_tid)? {
             sys.log(&format!("save: took {} files from {}", import.files, import.from));
         }
-        let argv = format!(
-            "\"sdmc:{loader}\" \"sdmc:{}\" menu=sdmc:/switch/kanso/kanso.nro",
-            game.path
-        );
+        let argv = format!("\"sdmc:{loader}\" \"sdmc:{}\" menu=sdmc:/switch/kanso/kanso.nro", game.path);
         return sys.launch_homebrew(loader, &argv);
     }
 
@@ -1228,11 +1198,7 @@ pub fn launch_game(
             .items
             .iter()
             .filter(|m| {
-                m.enabled
-                    && matches!(
-                        m.kind,
-                        ModItemKind::RomFsFile | ModItemKind::RomFsDir | ModItemKind::ModPack
-                    )
+                m.enabled && matches!(m.kind, ModItemKind::RomFsFile | ModItemKind::RomFsDir | ModItemKind::ModPack)
             })
             .count();
         let mut enabled_ips: Vec<(String, Vec<u8>)> = Vec::new();
@@ -1262,12 +1228,7 @@ pub fn launch_game(
                 }
                 ModItemKind::ExeFsPatchFile => {
                     if let Some(bytes) = fs.read_file(&item.source_path) {
-                        let fname = item
-                            .source_path
-                            .rsplit('/')
-                            .next()
-                            .unwrap_or("patch.ips")
-                            .to_string();
+                        let fname = item.source_path.rsplit('/').next().unwrap_or("patch.ips").to_string();
                         enabled_ips.push((fname, bytes));
                     }
                 }
@@ -1412,15 +1373,11 @@ fn stage_exefs_module(
     patched_exefs: &mut Vec<String>,
     added_exefs: &mut Vec<String>,
 ) {
-    if src_name.is_empty()
-        || src_name.starts_with('.')
-        || src_name.eq_ignore_ascii_case("main.npdm")
-    {
+    if src_name.is_empty() || src_name.starts_with('.') || src_name.eq_ignore_ascii_case("main.npdm") {
         return;
     }
-    let is_subsdk = src_name
-        .strip_prefix("subsdk")
-        .is_some_and(|rest| rest.len() == 1 && rest.as_bytes()[0].is_ascii_digit());
+    let is_subsdk =
+        src_name.strip_prefix("subsdk").is_some_and(|rest| rest.len() == 1 && rest.as_bytes()[0].is_ascii_digit());
     let mut dst_name = String::from(src_name);
     if is_subsdk {
         let exact_dst = format!("{staged_exefs}/{src_name}");
@@ -1472,11 +1429,7 @@ fn stage_exefs_module(
     }
 }
 
-fn collect_ips_recursive(
-    fs: &dyn PlatformFs,
-    dir: &str,
-    out: &mut Vec<(String, Vec<u8>)>,
-) {
+fn collect_ips_recursive(fs: &dyn PlatformFs, dir: &str, out: &mut Vec<(String, Vec<u8>)>) {
     if !fs.is_dir(dir) {
         return;
     }
@@ -1518,8 +1471,8 @@ fn copy_dir_recursive(fs: &dyn PlatformFs, src: &str, dst: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use alloc::vec;
     use crate::library::GameStatus;
+    use alloc::vec;
 
     #[test]
     fn manifest_round_trip() {
@@ -1557,11 +1510,7 @@ mod tests {
                 Vec::new()
             }
             fn read_file(&self, path: &str) -> Option<Vec<u8>> {
-                self.files
-                    .borrow()
-                    .iter()
-                    .find(|(p, _)| p == path)
-                    .map(|(_, d)| d.clone())
+                self.files.borrow().iter().find(|(p, _)| p == path).map(|(_, d)| d.clone())
             }
             fn write_file(&self, path: &str, data: &[u8]) -> bool {
                 let mut f = self.files.borrow_mut();
@@ -1591,9 +1540,7 @@ mod tests {
             }
         }
 
-        let fs = MemFs {
-            files: RefCell::new(Vec::new()),
-        };
+        let fs = MemFs { files: RefCell::new(Vec::new()) };
         let tid = "010057d006492000";
         assert!(load_disabled_mods(&fs, tid).is_empty());
         let disabled = alloc::vec![
@@ -1707,10 +1654,7 @@ mod tests {
         assert!(save_settings(&fs, &cfg));
         assert_eq!(load_settings(&fs), cfg);
 
-        let cfg_layered = KansoSettings {
-            launch_mode: LaunchMode::LayeredFs,
-            ..cfg
-        };
+        let cfg_layered = KansoSettings { launch_mode: LaunchMode::LayeredFs, ..cfg };
         assert!(save_settings(&fs, &cfg_layered));
         assert_eq!(load_settings(&fs), cfg_layered);
     }
@@ -1726,8 +1670,12 @@ mod tests {
             fn exists(&self, path: &str) -> bool {
                 self.files.borrow().iter().any(|(p, _)| p == path)
             }
-            fn is_dir(&self, _path: &str) -> bool { true }
-            fn read_dir(&self, _path: &str) -> Vec<crate::platform::DirEntry> { Vec::new() }
+            fn is_dir(&self, _path: &str) -> bool {
+                true
+            }
+            fn read_dir(&self, _path: &str) -> Vec<crate::platform::DirEntry> {
+                Vec::new()
+            }
             fn read_file(&self, path: &str) -> Option<Vec<u8>> {
                 self.files.borrow().iter().find(|(p, _)| p == path).map(|(_, d)| d.clone())
             }
@@ -1740,15 +1688,21 @@ mod tests {
                 }
                 true
             }
-            fn create_dir_all(&self, _path: &str) -> bool { true }
-            fn remove_file(&self, _path: &str) -> bool { true }
-            fn remove_dir_all(&self, _path: &str) -> bool { true }
-            fn rename(&self, _from: &str, _to: &str) -> bool { false }
+            fn create_dir_all(&self, _path: &str) -> bool {
+                true
+            }
+            fn remove_file(&self, _path: &str) -> bool {
+                true
+            }
+            fn remove_dir_all(&self, _path: &str) -> bool {
+                true
+            }
+            fn rename(&self, _from: &str, _to: &str) -> bool {
+                false
+            }
         }
 
-        let fs = MemFs {
-            files: RefCell::new(Vec::new()),
-        };
+        let fs = MemFs { files: RefCell::new(Vec::new()) };
         assert_eq!(load_game_fps_mode(&fs, "01002B30028F6000"), GameFpsMode::Fps60);
         assert!(save_game_fps_mode(&fs, "01002B30028F6000", GameFpsMode::Fps120));
         assert_eq!(
@@ -1772,9 +1726,15 @@ mod tests {
 
         struct CapsFs(RefCell<Vec<(String, Vec<u8>)>>);
         impl PlatformFs for CapsFs {
-            fn exists(&self, path: &str) -> bool { self.0.borrow().iter().any(|(p, _)| p == path) }
-            fn is_dir(&self, _path: &str) -> bool { false }
-            fn read_dir(&self, _path: &str) -> Vec<crate::platform::DirEntry> { Vec::new() }
+            fn exists(&self, path: &str) -> bool {
+                self.0.borrow().iter().any(|(p, _)| p == path)
+            }
+            fn is_dir(&self, _path: &str) -> bool {
+                false
+            }
+            fn read_dir(&self, _path: &str) -> Vec<crate::platform::DirEntry> {
+                Vec::new()
+            }
             fn read_file(&self, path: &str) -> Option<Vec<u8>> {
                 self.0.borrow().iter().find(|(p, _)| p == path).map(|(_, d)| d.clone())
             }
@@ -1787,10 +1747,18 @@ mod tests {
                 }
                 true
             }
-            fn create_dir_all(&self, _path: &str) -> bool { true }
-            fn remove_file(&self, _path: &str) -> bool { true }
-            fn remove_dir_all(&self, _path: &str) -> bool { true }
-            fn rename(&self, _from: &str, _to: &str) -> bool { false }
+            fn create_dir_all(&self, _path: &str) -> bool {
+                true
+            }
+            fn remove_file(&self, _path: &str) -> bool {
+                true
+            }
+            fn remove_dir_all(&self, _path: &str) -> bool {
+                true
+            }
+            fn rename(&self, _from: &str, _to: &str) -> bool {
+                false
+            }
         }
 
         let fs = CapsFs(RefCell::new(alloc::vec![(
@@ -1870,8 +1838,12 @@ mod tests {
             fn exists(&self, path: &str) -> bool {
                 path == PLAY_HISTORY_PATH && self.0.borrow().is_some()
             }
-            fn is_dir(&self, _path: &str) -> bool { false }
-            fn read_dir(&self, _path: &str) -> Vec<crate::platform::DirEntry> { Vec::new() }
+            fn is_dir(&self, _path: &str) -> bool {
+                false
+            }
+            fn read_dir(&self, _path: &str) -> Vec<crate::platform::DirEntry> {
+                Vec::new()
+            }
             fn read_file(&self, path: &str) -> Option<Vec<u8>> {
                 (path == PLAY_HISTORY_PATH).then(|| self.0.borrow().clone()).flatten()
             }
@@ -1883,30 +1855,29 @@ mod tests {
                     false
                 }
             }
-            fn create_dir_all(&self, _path: &str) -> bool { true }
-            fn remove_file(&self, _path: &str) -> bool { false }
-            fn remove_dir_all(&self, _path: &str) -> bool { false }
-            fn rename(&self, _from: &str, _to: &str) -> bool { false }
+            fn create_dir_all(&self, _path: &str) -> bool {
+                true
+            }
+            fn remove_file(&self, _path: &str) -> bool {
+                false
+            }
+            fn remove_dir_all(&self, _path: &str) -> bool {
+                false
+            }
+            fn rename(&self, _from: &str, _to: &str) -> bool {
+                false
+            }
         }
 
         let fs = HistFs(RefCell::new(None));
-        assert_eq!(
-            record_play_history(&fs, "0100a3501946e000"),
-            alloc::vec![String::from("0100a3501946e000")]
-        );
+        assert_eq!(record_play_history(&fs, "0100a3501946e000"), alloc::vec![String::from("0100a3501946e000")]);
         assert_eq!(
             record_play_history(&fs, "0100000011d90000"),
-            alloc::vec![
-                String::from("0100000011d90000"),
-                String::from("0100a3501946e000")
-            ]
+            alloc::vec![String::from("0100000011d90000"), String::from("0100a3501946e000")]
         );
         assert_eq!(
             record_play_history(&fs, "0100A3501946E000"),
-            alloc::vec![
-                String::from("0100A3501946E000"),
-                String::from("0100000011d90000")
-            ]
+            alloc::vec![String::from("0100A3501946E000"), String::from("0100000011d90000")]
         );
         assert_eq!(load_play_history(&fs).len(), 2);
     }
@@ -1926,28 +1897,50 @@ mod tests {
                         | "/switch/melonds/melonds-switch2.nro"
                 )
             }
-            fn is_dir(&self, _path: &str) -> bool { false }
-            fn read_dir(&self, _path: &str) -> Vec<crate::platform::DirEntry> { Vec::new() }
-            fn read_file(&self, _path: &str) -> Option<Vec<u8>> { None }
-            fn write_file(&self, _path: &str, _data: &[u8]) -> bool { false }
-            fn create_dir_all(&self, _path: &str) -> bool { false }
-            fn remove_file(&self, _path: &str) -> bool { false }
-            fn remove_dir_all(&self, _path: &str) -> bool { false }
-            fn rename(&self, _from: &str, _to: &str) -> bool { false }
+            fn is_dir(&self, _path: &str) -> bool {
+                false
+            }
+            fn read_dir(&self, _path: &str) -> Vec<crate::platform::DirEntry> {
+                Vec::new()
+            }
+            fn read_file(&self, _path: &str) -> Option<Vec<u8>> {
+                None
+            }
+            fn write_file(&self, _path: &str, _data: &[u8]) -> bool {
+                false
+            }
+            fn create_dir_all(&self, _path: &str) -> bool {
+                false
+            }
+            fn remove_file(&self, _path: &str) -> bool {
+                false
+            }
+            fn remove_dir_all(&self, _path: &str) -> bool {
+                false
+            }
+            fn rename(&self, _from: &str, _to: &str) -> bool {
+                false
+            }
         }
         struct RecSys {
             launched: RefCell<Option<(String, String)>>,
         }
         impl PlatformSys for RecSys {
             fn log(&self, _msg: &str) {}
-            fn launch_application(&self, _title_id: u64) -> Result<(), String> { Ok(()) }
+            fn launch_application(&self, _title_id: u64) -> Result<(), String> {
+                Ok(())
+            }
             fn launch_homebrew(&self, path: &str, argv: &str) -> Result<(), String> {
                 *self.launched.borrow_mut() = Some((String::from(path), String::from(argv)));
                 Ok(())
             }
             fn request_exit(&self) {}
-            fn start_unpack(&self, _b: &str, _u: Option<&str>, _o: &str) -> Result<(), String> { Ok(()) }
-            fn poll_unpack(&self) -> Option<crate::platform::UnpackStatus> { None }
+            fn start_unpack(&self, _b: &str, _u: Option<&str>, _o: &str) -> Result<(), String> {
+                Ok(())
+            }
+            fn poll_unpack(&self) -> Option<crate::platform::UnpackStatus> {
+                None
+            }
             fn cancel_unpack(&self) {}
         }
 
@@ -1975,10 +1968,7 @@ mod tests {
         launch_game(&fs, &sys, &gba, "", LaunchMode::Auto).unwrap();
         let (p, argv) = sys.launched.borrow().clone().unwrap();
         assert_eq!(p, "/switch/mgba.nro");
-        assert_eq!(
-            argv,
-            "\"sdmc:/switch/mgba.nro\" \"sdmc:/roms/gba/Pokemon Unbound v2.1.1.1.gba\""
-        );
+        assert_eq!(argv, "\"sdmc:/switch/mgba.nro\" \"sdmc:/roms/gba/Pokemon Unbound v2.1.1.1.gba\"");
         assert_eq!(
             find_emulator_for_rom(&fs, GameKind::Nds, LaunchMode::Auto),
             Some(("/switch/melonds/melonds-switch2.nro", "melonDS"))
@@ -2023,7 +2013,9 @@ mod tests {
             fn is_dir(&self, path: &str) -> bool {
                 self.dirs.borrow().iter().any(|d| d == path)
             }
-            fn read_dir(&self, _path: &str) -> Vec<crate::platform::DirEntry> { Vec::new() }
+            fn read_dir(&self, _path: &str) -> Vec<crate::platform::DirEntry> {
+                Vec::new()
+            }
             fn read_file(&self, path: &str) -> Option<Vec<u8>> {
                 self.files.borrow().iter().find(|(p, _)| p == path).map(|(_, d)| d.clone())
             }
@@ -2093,7 +2085,9 @@ mod tests {
                 *self.launched.borrow_mut() = Some(title_id);
                 Ok(())
             }
-            fn launch_homebrew(&self, _path: &str, _argv: &str) -> Result<(), String> { Ok(()) }
+            fn launch_homebrew(&self, _path: &str, _argv: &str) -> Result<(), String> {
+                Ok(())
+            }
             fn request_exit(&self) {}
             fn pick_donor_tid(&self, _game_tid: u64, _is_switch2: bool) -> Option<Result<u64, String>> {
                 Some(Ok(0x0100000000010000))
@@ -2139,20 +2133,20 @@ mod tests {
 
     #[test]
     fn launch_patches_staged_nso_non_destructively_and_skips_disabled_mods() {
-        use core::cell::RefCell;
         use crate::library::{ModInfo, ModItem};
+        use core::cell::RefCell;
 
         // Build minimal uncompressed NSO0 with Build ID 67DACC0400...
         let mut nso = vec![0u8; 0x130];
         nso[0..4].copy_from_slice(b"NSO0");
         nso[0x10..0x14].copy_from_slice(&0x100u32.to_le_bytes()); // text file_off
-        nso[0x18..0x1C].copy_from_slice(&0x10u32.to_le_bytes());  // text size
+        nso[0x18..0x1C].copy_from_slice(&0x10u32.to_le_bytes()); // text size
         nso[0x20..0x24].copy_from_slice(&0x110u32.to_le_bytes()); // ro file_off
-        nso[0x24..0x28].copy_from_slice(&0x10u32.to_le_bytes());  // ro mem_off
-        nso[0x28..0x2C].copy_from_slice(&0x10u32.to_le_bytes());  // ro size
+        nso[0x24..0x28].copy_from_slice(&0x10u32.to_le_bytes()); // ro mem_off
+        nso[0x28..0x2C].copy_from_slice(&0x10u32.to_le_bytes()); // ro size
         nso[0x30..0x34].copy_from_slice(&0x120u32.to_le_bytes()); // data file_off
-        nso[0x34..0x38].copy_from_slice(&0x20u32.to_le_bytes());  // data mem_off
-        nso[0x38..0x3C].copy_from_slice(&0x10u32.to_le_bytes());  // data size
+        nso[0x34..0x38].copy_from_slice(&0x20u32.to_le_bytes()); // data mem_off
+        nso[0x38..0x3C].copy_from_slice(&0x10u32.to_le_bytes()); // data size
         nso[0x40..0x44].copy_from_slice(&[0x67, 0xDA, 0xCC, 0x04]);
         nso[0x60..0x64].copy_from_slice(&0x10u32.to_le_bytes());
         nso[0x64..0x68].copy_from_slice(&0x10u32.to_le_bytes());
@@ -2272,8 +2266,12 @@ mod tests {
         struct MockSys;
         impl PlatformSys for MockSys {
             fn log(&self, _msg: &str) {}
-            fn launch_application(&self, _title_id: u64) -> Result<(), String> { Ok(()) }
-            fn launch_homebrew(&self, _path: &str, _argv: &str) -> Result<(), String> { Ok(()) }
+            fn launch_application(&self, _title_id: u64) -> Result<(), String> {
+                Ok(())
+            }
+            fn launch_homebrew(&self, _path: &str, _argv: &str) -> Result<(), String> {
+                Ok(())
+            }
             fn request_exit(&self) {}
             fn pick_donor_tid(&self, _tid: u64, _s2: bool) -> Option<Result<u64, String>> {
                 Some(Ok(0x0100000000010000))
@@ -2290,10 +2288,7 @@ mod tests {
         ];
         let mut dirs = Vec::new();
         PatchFs::parent_dirs(&files, &mut dirs);
-        let fs = PatchFs {
-            files: RefCell::new(files),
-            dirs: RefCell::new(dirs),
-        };
+        let fs = PatchFs { files: RefCell::new(files), dirs: RefCell::new(dirs) };
 
         let entry = GameEntry {
             id: String::from("ot1"),
@@ -2320,7 +2315,9 @@ mod tests {
                         name: String::from("Enabled_P.pak"),
                         subtitle: String::new(),
                         kind: ModItemKind::RomFsFile,
-                        source_path: String::from("/nx2-flow/010057d006492000/mods/romfs/Kingship/Content/Paks/Enabled_P.pak"),
+                        source_path: String::from(
+                            "/nx2-flow/010057d006492000/mods/romfs/Kingship/Content/Paks/Enabled_P.pak"
+                        ),
                         rel_path: String::from("Kingship/Content/Paks/Enabled_P.pak"),
                         enabled: true,
                     },
@@ -2329,7 +2326,9 @@ mod tests {
                         name: String::from("Disabled_P.pak"),
                         subtitle: String::new(),
                         kind: ModItemKind::RomFsFile,
-                        source_path: String::from("/nx2-flow/010057d006492000/mods/romfs/Kingship/Content/Paks/Disabled_P.pak"),
+                        source_path: String::from(
+                            "/nx2-flow/010057d006492000/mods/romfs/Kingship/Content/Paks/Disabled_P.pak"
+                        ),
                         rel_path: String::from("Kingship/Content/Paks/Disabled_P.pak"),
                         enabled: false,
                     },
@@ -2366,8 +2365,8 @@ mod tests {
 
     #[test]
     fn subsdk9_auto_renumbers_to_lowest_free_slot_and_cleans_up_on_restore() {
-        use core::cell::RefCell;
         use crate::library::{ModInfo, ModItem};
+        use core::cell::RefCell;
 
         struct SubsdkFs {
             files: RefCell<Vec<(String, Vec<u8>)>>,
@@ -2388,10 +2387,7 @@ mod tests {
                         }
                     }
                 }
-                Self {
-                    files: RefCell::new(files),
-                    dirs: RefCell::new(dirs),
-                }
+                Self { files: RefCell::new(files), dirs: RefCell::new(dirs) }
             }
         }
         impl PlatformFs for SubsdkFs {
@@ -2479,8 +2475,12 @@ mod tests {
         struct MockSys;
         impl PlatformSys for MockSys {
             fn log(&self, _msg: &str) {}
-            fn launch_application(&self, _title_id: u64) -> Result<(), String> { Ok(()) }
-            fn launch_homebrew(&self, _path: &str, _argv: &str) -> Result<(), String> { Ok(()) }
+            fn launch_application(&self, _title_id: u64) -> Result<(), String> {
+                Ok(())
+            }
+            fn launch_homebrew(&self, _path: &str, _argv: &str) -> Result<(), String> {
+                Ok(())
+            }
             fn request_exit(&self) {}
             fn pick_donor_tid(&self, _tid: u64, _s2: bool) -> Option<Result<u64, String>> {
                 Some(Ok(0x0100000000010000))
@@ -2528,10 +2528,7 @@ mod tests {
 
         launch_game(&fs, &MockSys, &bd, "", LaunchMode::Auto).unwrap();
         // subsdk0 is taken -> subsdk9 lands cleanly in subsdk1
-        assert_eq!(
-            fs.read_file("/kaihen/contents/0100000000010000/exefs/subsdk1").as_deref(),
-            Some(&[9, 9, 9][..])
-        );
+        assert_eq!(fs.read_file("/kaihen/contents/0100000000010000/exefs/subsdk1").as_deref(), Some(&[9, 9, 9][..]));
         assert!(!fs.exists("/kaihen/contents/0100000000010000/exefs/subsdk9"));
 
         assert!(restore_previous(&fs).unwrap());
@@ -2541,8 +2538,8 @@ mod tests {
 
     #[test]
     fn multiple_ips_mods_for_same_build_id_both_apply() {
-        use core::cell::RefCell;
         use crate::library::{ModInfo, ModItem};
+        use core::cell::RefCell;
 
         struct MultiIpsFs {
             files: RefCell<Vec<(String, Vec<u8>)>>,
@@ -2563,10 +2560,7 @@ mod tests {
                         }
                     }
                 }
-                Self {
-                    files: RefCell::new(files),
-                    dirs: RefCell::new(dirs),
-                }
+                Self { files: RefCell::new(files), dirs: RefCell::new(dirs) }
             }
         }
         impl PlatformFs for MultiIpsFs {
@@ -2593,11 +2587,7 @@ mod tests {
                 for d in self.dirs.borrow().iter() {
                     if let Some(rest) = d.strip_prefix(&prefix) {
                         if !rest.contains('/') && !rest.is_empty() {
-                            out.push(crate::platform::DirEntry {
-                                name: String::from(rest),
-                                is_dir: true,
-                                size: 0,
-                            });
+                            out.push(crate::platform::DirEntry { name: String::from(rest), is_dir: true, size: 0 });
                         }
                     }
                 }
@@ -2665,8 +2655,12 @@ mod tests {
         struct MockSys;
         impl PlatformSys for MockSys {
             fn log(&self, _msg: &str) {}
-            fn launch_application(&self, _title_id: u64) -> Result<(), String> { Ok(()) }
-            fn launch_homebrew(&self, _path: &str, _argv: &str) -> Result<(), String> { Ok(()) }
+            fn launch_application(&self, _title_id: u64) -> Result<(), String> {
+                Ok(())
+            }
+            fn launch_homebrew(&self, _path: &str, _argv: &str) -> Result<(), String> {
+                Ok(())
+            }
             fn request_exit(&self) {}
             fn pick_donor_tid(&self, _tid: u64, _s2: bool) -> Option<Result<u64, String>> {
                 Some(Ok(0x0100000000010000))
@@ -2761,8 +2755,8 @@ mod tests {
 
     #[test]
     fn romfs_dir_moves_via_rename_and_restores_cleanly() {
-        use core::cell::RefCell;
         use crate::library::{ModInfo, ModItem};
+        use core::cell::RefCell;
 
         struct MoveFs {
             files: RefCell<Vec<(String, Vec<u8>)>>,
@@ -2783,10 +2777,7 @@ mod tests {
                         }
                     }
                 }
-                Self {
-                    files: RefCell::new(files),
-                    dirs: RefCell::new(dirs),
-                }
+                Self { files: RefCell::new(files), dirs: RefCell::new(dirs) }
             }
         }
         impl PlatformFs for MoveFs {
@@ -2874,8 +2865,12 @@ mod tests {
         struct MockSys;
         impl PlatformSys for MockSys {
             fn log(&self, _msg: &str) {}
-            fn launch_application(&self, _title_id: u64) -> Result<(), String> { Ok(()) }
-            fn launch_homebrew(&self, _path: &str, _argv: &str) -> Result<(), String> { Ok(()) }
+            fn launch_application(&self, _title_id: u64) -> Result<(), String> {
+                Ok(())
+            }
+            fn launch_homebrew(&self, _path: &str, _argv: &str) -> Result<(), String> {
+                Ok(())
+            }
             fn request_exit(&self) {}
             fn pick_donor_tid(&self, _tid: u64, _s2: bool) -> Option<Result<u64, String>> {
                 Some(Ok(0x0100000000010000))
@@ -2955,23 +2950,14 @@ mod tests {
         let spliced = splice_donor_npdm(&donor, &game).expect("should splice 80 MiB sys_res");
         assert_eq!(&spliced[0..4], b"META");
         assert_eq!(spliced[0x0C], 0x07); // donor flags preserved
-        assert_eq!(
-            u32::from_le_bytes(spliced[0x14..0x18].try_into().unwrap()),
-            0x0500_0000
-        );
-        assert_eq!(
-            u32::from_le_bytes(spliced[0x1C..0x20].try_into().unwrap()),
-            0x10_0000
-        );
+        assert_eq!(u32::from_le_bytes(spliced[0x14..0x18].try_into().unwrap()), 0x0500_0000);
+        assert_eq!(u32::from_le_bytes(spliced[0x1C..0x20].try_into().unwrap()), 0x10_0000);
         assert_eq!(&spliced[0x80..0x100], &donor[0x80..0x100]);
 
         // Unaligned game sys_res rounds up to 2 MiB boundary and smaller game values return None
         let game_unaligned = make_test_npdm(0x0010_0001, 0x4_0000, 0x37, 0x90);
         let spliced_align = splice_donor_npdm(&donor, &game_unaligned).unwrap();
-        assert_eq!(
-            u32::from_le_bytes(spliced_align[0x14..0x18].try_into().unwrap()),
-            0x0020_0000
-        );
+        assert_eq!(u32::from_le_bytes(spliced_align[0x14..0x18].try_into().unwrap()), 0x0020_0000);
 
         let smaller_game = make_test_npdm(0, 0x4_0000, 0x37, 0x90);
         assert!(splice_donor_npdm(&donor, &smaller_game).is_none());
@@ -3000,10 +2986,7 @@ mod tests {
                         }
                     }
                 }
-                Self {
-                    files: RefCell::new(files),
-                    dirs: RefCell::new(dirs),
-                }
+                Self { files: RefCell::new(files), dirs: RefCell::new(dirs) }
             }
         }
         impl PlatformFs for SpliceFs {
@@ -3019,11 +3002,7 @@ mod tests {
                 for d in self.dirs.borrow().iter() {
                     if let Some(rest) = d.strip_prefix(&prefix) {
                         if !rest.is_empty() && !rest.contains('/') {
-                            out.push(crate::platform::DirEntry {
-                                name: String::from(rest),
-                                is_dir: true,
-                                size: 0,
-                            });
+                            out.push(crate::platform::DirEntry { name: String::from(rest), is_dir: true, size: 0 });
                         }
                     }
                 }
@@ -3041,11 +3020,7 @@ mod tests {
                 out
             }
             fn read_file(&self, path: &str) -> Option<Vec<u8>> {
-                self.files
-                    .borrow()
-                    .iter()
-                    .find(|(p, _)| p == path)
-                    .map(|(_, d)| d.clone())
+                self.files.borrow().iter().find(|(p, _)| p == path).map(|(_, d)| d.clone())
             }
             fn write_file(&self, path: &str, data: &[u8]) -> bool {
                 let mut files = self.files.borrow_mut();
@@ -3076,12 +3051,8 @@ mod tests {
             }
             fn remove_dir_all(&self, path: &str) -> bool {
                 let prefix = format!("{path}/");
-                self.dirs
-                    .borrow_mut()
-                    .retain(|d| d != path && !d.starts_with(&prefix));
-                self.files
-                    .borrow_mut()
-                    .retain(|(p, _)| !p.starts_with(&prefix));
+                self.dirs.borrow_mut().retain(|d| d != path && !d.starts_with(&prefix));
+                self.files.borrow_mut().retain(|(p, _)| !p.starts_with(&prefix));
                 true
             }
             fn rename(&self, from: &str, to: &str) -> bool {
@@ -3168,27 +3139,16 @@ mod tests {
         let staged_npdm = fs
             .read_file("/kaihen/contents/0100535012974000/exefs/main.npdm")
             .expect("spliced donor main.npdm must be staged");
-        assert_eq!(
-            u32::from_le_bytes(staged_npdm[0x14..0x18].try_into().unwrap()),
-            0x0500_0000
-        );
+        assert_eq!(u32::from_le_bytes(staged_npdm[0x14..0x18].try_into().unwrap()), 0x0500_0000);
         assert_eq!(&staged_npdm[0x80..0x100], &donor_npdm[0x80..0x100]);
         assert_eq!(
-            fs.read_file("/kaihen/contents/0100535012974000/exefs/main.npdm.kanso-game")
-                .as_deref(),
+            fs.read_file("/kaihen/contents/0100535012974000/exefs/main.npdm.kanso-game").as_deref(),
             Some(game_npdm.as_slice())
         );
-        assert_eq!(
-            fs.read_file("/kanso/donor_npdm/0100535012974000.npdm")
-                .as_deref(),
-            Some(donor_npdm.as_slice())
-        );
+        assert_eq!(fs.read_file("/kanso/donor_npdm/0100535012974000.npdm").as_deref(), Some(donor_npdm.as_slice()));
 
         assert!(restore_previous(&fs).unwrap());
-        assert_eq!(
-            fs.read_file("/games/switch1/OT2/exefs/main.npdm").as_deref(),
-            Some(game_npdm.as_slice())
-        );
+        assert_eq!(fs.read_file("/games/switch1/OT2/exefs/main.npdm").as_deref(), Some(game_npdm.as_slice()));
         assert!(!fs.exists("/games/switch1/OT2/exefs/main.npdm.kanso-game"));
     }
 
@@ -3204,19 +3164,35 @@ mod tests {
             fn is_dir(&self, p: &str) -> bool {
                 p == "/games/switch2/Pokopia" || p == "/games/switch2/Pokopia/exefs"
             }
-            fn read_dir(&self, _: &str) -> Vec<crate::platform::DirEntry> { Vec::new() }
-            fn read_file(&self, _: &str) -> Option<Vec<u8>> { None }
-            fn write_file(&self, _: &str, _: &[u8]) -> bool { panic!("should not touch SD") }
-            fn create_dir_all(&self, _: &str) -> bool { panic!("should not create /kaihen/contents") }
-            fn remove_file(&self, _: &str) -> bool { false }
-            fn remove_dir_all(&self, _: &str) -> bool { false }
-            fn rename(&self, _: &str, _: &str) -> bool { panic!("should not move game files") }
+            fn read_dir(&self, _: &str) -> Vec<crate::platform::DirEntry> {
+                Vec::new()
+            }
+            fn read_file(&self, _: &str) -> Option<Vec<u8>> {
+                None
+            }
+            fn write_file(&self, _: &str, _: &[u8]) -> bool {
+                panic!("should not touch SD")
+            }
+            fn create_dir_all(&self, _: &str) -> bool {
+                panic!("should not create /kaihen/contents")
+            }
+            fn remove_file(&self, _: &str) -> bool {
+                false
+            }
+            fn remove_dir_all(&self, _: &str) -> bool {
+                false
+            }
+            fn rename(&self, _: &str, _: &str) -> bool {
+                panic!("should not move game files")
+            }
         }
 
         struct DirectSys(RefCell<Option<(String, String)>>);
         impl PlatformSys for DirectSys {
             fn log(&self, _: &str) {}
-            fn current_program_id(&self) -> u64 { 0 }
+            fn current_program_id(&self) -> u64 {
+                0
+            }
             fn launch_application(&self, _: u64) -> Result<(), String> {
                 Err(String::from("should not launch donor app"))
             }
@@ -3266,19 +3242,37 @@ mod tests {
             fn exists(&self, p: &str) -> bool {
                 p == "/switch/nx2-flow/nx2-game.nro" || p == "/switch/kanso/nx2-game.nro"
             }
-            fn is_dir(&self, _: &str) -> bool { false }
-            fn read_dir(&self, _: &str) -> Vec<crate::platform::DirEntry> { Vec::new() }
-            fn read_file(&self, _: &str) -> Option<Vec<u8>> { None }
-            fn write_file(&self, _: &str, _: &[u8]) -> bool { false }
-            fn create_dir_all(&self, _: &str) -> bool { false }
-            fn remove_file(&self, _: &str) -> bool { false }
-            fn remove_dir_all(&self, _: &str) -> bool { false }
-            fn rename(&self, _: &str, _: &str) -> bool { false }
+            fn is_dir(&self, _: &str) -> bool {
+                false
+            }
+            fn read_dir(&self, _: &str) -> Vec<crate::platform::DirEntry> {
+                Vec::new()
+            }
+            fn read_file(&self, _: &str) -> Option<Vec<u8>> {
+                None
+            }
+            fn write_file(&self, _: &str, _: &[u8]) -> bool {
+                false
+            }
+            fn create_dir_all(&self, _: &str) -> bool {
+                false
+            }
+            fn remove_file(&self, _: &str) -> bool {
+                false
+            }
+            fn remove_dir_all(&self, _: &str) -> bool {
+                false
+            }
+            fn rename(&self, _: &str, _: &str) -> bool {
+                false
+            }
         }
         struct NoLaunch(RefCell<bool>);
         impl PlatformSys for NoLaunch {
             fn log(&self, _: &str) {}
-            fn launch_application(&self, _: u64) -> Result<(), String> { Err(String::new()) }
+            fn launch_application(&self, _: u64) -> Result<(), String> {
+                Err(String::new())
+            }
             fn launch_homebrew(&self, _: &str, _: &str) -> Result<(), String> {
                 *self.0.borrow_mut() = true;
                 Ok(())

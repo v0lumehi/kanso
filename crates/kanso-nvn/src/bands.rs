@@ -57,14 +57,7 @@ impl Iterator for LevelBands {
             return None;
         }
         let rows = self.step.min(self.rows - self.y);
-        let band = LevelRegion {
-            x: 0,
-            y: self.y,
-            z: self.z,
-            bytes: self.row_bytes,
-            rows,
-            slices: 1,
-        };
+        let band = LevelRegion { x: 0, y: self.y, z: self.z, bytes: self.row_bytes, rows, slices: 1 };
         self.y += rows;
         if self.y >= self.rows {
             self.y = 0;
@@ -78,21 +71,12 @@ impl Iterator for LevelBands {
 /// `None` when not one row goes into `budget`.
 pub fn level_bands(geom: &OvkLevelGeom, pitch: usize, budget: usize) -> Option<LevelBands> {
     let step = band_rows(geom, pitch, budget)?;
-    Some(LevelBands {
-        row_bytes: geom.row_bytes,
-        rows: geom.rows,
-        slices: geom.slices.max(1),
-        step,
-        y: 0,
-        z: 0,
-    })
+    Some(LevelBands { row_bytes: geom.row_bytes, rows: geom.rows, slices: geom.slices.max(1), step, y: 0, z: 0 })
 }
 
 /// The bytes that the rows of `band` need in a buffer with rows of `pitch` bytes.
 pub fn band_len(band: &LevelRegion, pitch: usize) -> Option<usize> {
-    (band.rows as usize)
-        .checked_mul(band.slices as usize)?
-        .checked_mul(pitch)
+    (band.rows as usize).checked_mul(band.slices as usize)?.checked_mul(pitch)
 }
 
 /// The texel rows of `band` in a level with `level_height` texel rows and blocks of `block_h` texel rows:
@@ -100,10 +84,7 @@ pub fn band_len(band: &LevelRegion, pitch: usize) -> Option<usize> {
 pub fn band_texel_rows(band: &LevelRegion, block_h: u32, level_height: u32) -> (u32, u32) {
     let bh = block_h.max(1);
     let first = band.y.saturating_mul(bh);
-    let rows = band
-        .rows
-        .saturating_mul(bh)
-        .min(level_height.saturating_sub(first));
+    let rows = band.rows.saturating_mul(bh).min(level_height.saturating_sub(first));
     (first, rows)
 }
 
@@ -156,10 +137,9 @@ pub fn deswizzle_band_tegra(
                     return false;
                 };
                 let at = row + x as usize;
-                let (Some(src), Some(dst)) = (
-                    off.checked_add(n).and_then(|end| storage.get(off..end)),
-                    linear.get_mut(at..at + n),
-                ) else {
+                let (Some(src), Some(dst)) =
+                    (off.checked_add(n).and_then(|end| storage.get(off..end)), linear.get_mut(at..at + n))
+                else {
                     return false;
                 };
                 dst.copy_from_slice(src);

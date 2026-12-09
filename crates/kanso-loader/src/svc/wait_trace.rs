@@ -131,11 +131,8 @@ pub(crate) unsafe fn on_svc(r: *const u64, n: u32) {
     };
     let ptr = *r.add(1) as *const u32;
     let count = *r.add(2) as usize;
-    let all: &[u32] = if ptr.is_null() || count == 0 || count > 64 {
-        &[]
-    } else {
-        core::slice::from_raw_parts(ptr, count)
-    };
+    let all: &[u32] =
+        if ptr.is_null() || count == 0 || count > 64 { &[] } else { core::slice::from_raw_parts(ptr, count) };
     let kind = if all.is_empty() {
         KIND_NO_HANDLES
     } else if all.iter().any(|&h| super::events::is_event(h)) {
@@ -219,8 +216,8 @@ pub(crate) unsafe fn describe(h: u32, fp: u64, sink: &mut dyn FnMut(core::fmt::A
                 if to == u64::MAX { -1i64 } else { to as i64 },
             ));
         }
-        None => sink(format_args!(
-            "[dump]   thr=0x{h:x} no wait on this frame chain, cancels=+{cancels_new} ({cancels})"
-        )),
+        None => {
+            sink(format_args!("[dump]   thr=0x{h:x} no wait on this frame chain, cancels=+{cancels_new} ({cancels})"))
+        }
     }
 }

@@ -113,7 +113,8 @@ pub(crate) fn decode(state: &mut Vp9State, cx: &mut Cx<'_>) {
     let complete = is_complete_frame(&bitstream, &info);
     if state.complete != Some(complete) {
         state.complete = Some(complete);
-        let form = if complete { "complete frames, passed on unchanged" } else { "tile data, the frame headers are rebuilt" };
+        let form =
+            if complete { "complete frames, passed on unchanged" } else { "tile data, the frame headers are rebuilt" };
         cx.host.log(format_args!("NVDEC: VP9 bitstream buffer holds {form}"));
     }
     let luma = cx.regs.picture_luma(CURRENT_PICTURE);

@@ -2,9 +2,7 @@ use std::collections::HashSet;
 
 use serde::Deserialize;
 
-use super::catalog::{
-    push_unique_url, slug_match_score, slugify, url_encode_component, url_encode_form,
-};
+use super::catalog::{push_unique_url, slug_match_score, slugify, url_encode_component, url_encode_form};
 use super::nintendo::BROWSER_UA;
 
 pub const LIBRETRO_REPOS: &[(&str, &str)] = &[
@@ -25,10 +23,7 @@ pub const LIBRETRO_REPOS: &[(&str, &str)] = &[
     ("wii", "Nintendo_-_Wii"),
 ];
 
-const POKEHARBOR_SKIP_URL_PARTS: &[&str] = &[
-    "2023/07/Pokemon-Unbound-GBA",
-    "Pokemon-Radical-Red-1",
-];
+const POKEHARBOR_SKIP_URL_PARTS: &[&str] = &["2023/07/Pokemon-Unbound-GBA", "Pokemon-Radical-Red-1"];
 
 #[derive(Deserialize)]
 struct SgdbSearchResp {
@@ -91,33 +86,17 @@ struct WpMediaDetails {
 }
 
 pub fn libretro_repo_for(platform: &str) -> Option<&'static str> {
-    LIBRETRO_REPOS
-        .iter()
-        .find(|(p, _)| *p == platform)
-        .map(|(_, repo)| *repo)
+    LIBRETRO_REPOS.iter().find(|(p, _)| *p == platform).map(|(_, repo)| *repo)
 }
 
 /// Searches SteamGridDB v2 API for wide landscape Heroes or Grids (requires API key).
-pub fn search_steamgriddb(
-    agent: &ureq::Agent,
-    title: &str,
-    slug: &str,
-    api_key: &str,
-) -> Vec<String> {
+pub fn search_steamgriddb(agent: &ureq::Agent, title: &str, slug: &str, api_key: &str) -> Vec<String> {
     if api_key.is_empty() || title.is_empty() {
         return Vec::new();
     }
     let auth = format!("Bearer {api_key}");
-    let search_url = format!(
-        "https://www.steamgriddb.com/api/v2/search/autocomplete/{}",
-        url_encode_component(title)
-    );
-    let Ok(resp) = agent
-        .get(&search_url)
-        .set("Authorization", &auth)
-        .set("User-Agent", BROWSER_UA)
-        .call()
-    else {
+    let search_url = format!("https://www.steamgriddb.com/api/v2/search/autocomplete/{}", url_encode_component(title));
+    let Ok(resp) = agent.get(&search_url).set("Authorization", &auth).set("User-Agent", BROWSER_UA).call() else {
         return Vec::new();
     };
     let Ok(payload) = resp.into_json::<SgdbSearchResp>() else {
@@ -150,12 +129,7 @@ pub fn search_steamgriddb(
             "https://www.steamgriddb.com/api/v2/grids/game/{game_id}?dimensions=920x430,460x215&nsfw=false&epilepsy=false"
         ),
     ] {
-        let Ok(art_resp) = agent
-            .get(&endpoint)
-            .set("Authorization", &auth)
-            .set("User-Agent", BROWSER_UA)
-            .call()
-        else {
+        let Ok(art_resp) = agent.get(&endpoint).set("Authorization", &auth).set("User-Agent", BROWSER_UA).call() else {
             continue;
         };
         let Ok(mut art) = art_resp.into_json::<SgdbArtResp>() else {
@@ -164,8 +138,7 @@ pub fn search_steamgriddb(
         if !art.success {
             continue;
         }
-        art.data
-            .sort_by(|a, b| (b.width * b.height).cmp(&(a.width * a.height)));
+        art.data.sort_by(|a, b| (b.width * b.height).cmp(&(a.width * a.height)));
         for row in art.data.into_iter().take(4) {
             if let Some(u) = row.url {
                 push_unique_url(&mut urls, u);
@@ -186,17 +159,12 @@ fn strip_html_tags(raw: &str) -> String {
             _ => {}
         }
     }
-    out.replace("&#8217;", "'")
-        .replace("&rsquo;", "'")
-        .replace("&amp;", "&")
-        .replace("&#038;", "&")
+    out.replace("&#8217;", "'").replace("&rsquo;", "'").replace("&amp;", "&").replace("&#038;", "&")
 }
 
 /// Dynamically searches PokéHarbor WP REST API for Pokémon ROM-hack featured artwork.
 pub fn search_pokeharbor_hack(agent: &ureq::Agent, title: &str, slug: &str) -> Vec<String> {
-    const STOP: &[&str] = &[
-        "pokemon", "rom", "hack", "version", "edition", "gba", "gbc", "nds", "ds",
-    ];
+    const STOP: &[&str] = &["pokemon", "rom", "hack", "version", "edition", "gba", "gbc", "nds", "ds"];
     let q_all: HashSet<&str> = slug.split('-').filter(|t| !t.is_empty()).collect();
     let mut q_tokens: HashSet<&str> = q_all.iter().copied().filter(|t| !STOP.contains(t)).collect();
     if q_tokens.is_empty() {
@@ -209,11 +177,7 @@ pub fn search_pokeharbor_hack(agent: &ureq::Agent, title: &str, slug: &str) -> V
     );
     let search_url = format!(
         "https://www.pokeharbor.com/wp-json/wp/v2/posts?{}",
-        url_encode_form(&[
-            ("search", title),
-            ("per_page", "15"),
-            ("_embed", "wp:featuredmedia"),
-        ])
+        url_encode_form(&[("search", title), ("per_page", "15"), ("_embed", "wp:featuredmedia"),])
     );
 
     let mut posts = Vec::new();
@@ -233,18 +197,13 @@ pub fn search_pokeharbor_hack(agent: &ureq::Agent, title: &str, slug: &str) -> V
 
     let mut scored: Vec<(f32, String)> = Vec::new();
     for post in posts {
-        let raw_title = post
-            .title
-            .and_then(|t| t.rendered)
-            .map(|r| strip_html_tags(&r))
-            .unwrap_or_default();
+        let raw_title = post.title.and_then(|t| t.rendered).map(|r| strip_html_tags(&r)).unwrap_or_default();
         let post_slug = slugify(&raw_title);
         if post_slug.is_empty() {
             continue;
         }
         let p_all: HashSet<&str> = post_slug.split('-').filter(|t| !t.is_empty()).collect();
-        let mut p_tokens: HashSet<&str> =
-            p_all.iter().copied().filter(|t| !STOP.contains(t)).collect();
+        let mut p_tokens: HashSet<&str> = p_all.iter().copied().filter(|t| !STOP.contains(t)).collect();
         if p_tokens.is_empty() {
             p_tokens = p_all;
         }
@@ -267,11 +226,7 @@ pub fn search_pokeharbor_hack(agent: &ureq::Agent, title: &str, slug: &str) -> V
             let Some(src_url) = media.source_url else {
                 continue;
             };
-            if src_url.is_empty()
-                || POKEHARBOR_SKIP_URL_PARTS
-                    .iter()
-                    .any(|skip| src_url.contains(skip))
-            {
+            if src_url.is_empty() || POKEHARBOR_SKIP_URL_PARTS.iter().any(|skip| src_url.contains(skip)) {
                 continue;
             }
             let mw = media.media_details.and_then(|d| d.width).unwrap_or(0);
@@ -308,24 +263,14 @@ pub fn libretro_sanitize_title(title: &str) -> String {
     }
     let replaced: String = colon_fixed
         .chars()
-        .map(|c| {
-            if matches!(c, '&' | '*' | '/' | '?' | '<' | '>' | '\\' | '|' | '"') {
-                '_'
-            } else {
-                c
-            }
-        })
+        .map(|c| if matches!(c, '&' | '*' | '/' | '?' | '<' | '>' | '\\' | '|' | '"') { '_' } else { c })
         .collect();
     replaced.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 fn has_region_tag(clean_name: &str) -> bool {
     let low = clean_name.to_ascii_lowercase();
-    [
-        "(usa", "(europe", "(world", "(japan", "(en", "(de", "(fr",
-    ]
-    .iter()
-    .any(|tag| low.contains(tag))
+    ["(usa", "(europe", "(world", "(japan", "(en", "(de", "(fr"].iter().any(|tag| low.contains(tag))
 }
 
 /// Resolves official boxart / title screen via Libretro Thumbnails GitHub repository.
@@ -334,12 +279,7 @@ pub fn search_libretro_thumbnails(agent: &ureq::Agent, title: &str, platform: &s
 }
 
 /// Like [`search_libretro_thumbnails`] with the image folders to try, in order.
-pub fn search_libretro_folders(
-    agent: &ureq::Agent,
-    title: &str,
-    platform: &str,
-    folders: &[&str],
-) -> Vec<String> {
+pub fn search_libretro_folders(agent: &ureq::Agent, title: &str, platform: &str, folders: &[&str]) -> Vec<String> {
     let Some(repo) = libretro_repo_for(platform) else {
         return Vec::new();
     };
@@ -379,11 +319,9 @@ pub fn is_pokemon_or_hack_candidate(title: &str, slug: &str, platform: Option<&s
         return true;
     }
     let lower = format!("{title} {slug}").to_ascii_lowercase();
-    [
-        "pokemon", "hack", "unbound", "emerald", "firered", "platinum", "crystal", "redux",
-    ]
-    .iter()
-    .any(|kw| lower.contains(kw))
+    ["pokemon", "hack", "unbound", "emerald", "firered", "platinum", "crystal", "redux"]
+        .iter()
+        .any(|kw| lower.contains(kw))
 }
 
 #[cfg(test)]
@@ -398,8 +336,21 @@ mod tests {
         );
         assert_eq!(LIBRETRO_REPOS.len(), 15);
         for plat in [
-            "switch", "gba", "gbc", "gb", "nds", "3ds", "psp", "ps1", "snes", "nes", "n64",
-            "md", "dreamcast", "gamecube", "wii",
+            "switch",
+            "gba",
+            "gbc",
+            "gb",
+            "nds",
+            "3ds",
+            "psp",
+            "ps1",
+            "snes",
+            "nes",
+            "n64",
+            "md",
+            "dreamcast",
+            "gamecube",
+            "wii",
         ] {
             assert!(libretro_repo_for(plat).is_some(), "missing {plat}");
         }

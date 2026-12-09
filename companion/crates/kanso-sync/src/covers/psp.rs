@@ -37,15 +37,12 @@ pub fn parse_param_sfo(b: &[u8]) -> (Option<String>, Option<String>) {
     if !b.starts_with(b"\0PSF") {
         return (None, None);
     }
-    let (Some(key_base), Some(data_base), Some(count)) = (u32le(b, 8), u32le(b, 12), u32le(b, 16))
-    else {
+    let (Some(key_base), Some(data_base), Some(count)) = (u32le(b, 8), u32le(b, 12), u32le(b, 16)) else {
         return (None, None);
     };
     for i in 0..count.min(64) as usize {
         let e = 20 + i * 16;
-        let (Some(ent), Some(len), Some(data_off)) =
-            (b.get(e..e + 4), u32le(b, e + 4), u32le(b, e + 12))
-        else {
+        let (Some(ent), Some(len), Some(data_off)) = (b.get(e..e + 4), u32le(b, e + 4), u32le(b, e + 12)) else {
             break;
         };
         let key_off = u16::from_le_bytes([ent[0], ent[1]]) as usize;
@@ -225,11 +222,8 @@ pub fn resolve_psp_urls(
             .find(|v| !v.is_empty())
             .unwrap_or_default()
     };
-    let (snap, boxart) = if has_pic1 {
-        (Vec::new(), Vec::new())
-    } else {
-        (lr(&["Named_Snaps"]), lr(&["Named_Boxarts"]))
-    };
+    let (snap, boxart) =
+        if has_pic1 { (Vec::new(), Vec::new()) } else { (lr(&["Named_Snaps"]), lr(&["Named_Boxarts"])) };
     order_sources([
         ("SteamGridDB", sgdb),
         ("Libretro-title", lr(&["Named_Titles"])),
@@ -315,10 +309,7 @@ mod tests {
     #[test]
     fn parses_param_sfo() {
         let b = sfo(&[("DISC_ID", "ULES00151"), ("TITLE", "Patapon"), ("X", "y")]);
-        assert_eq!(
-            parse_param_sfo(&b),
-            (Some("Patapon".into()), Some("ULES00151".into()))
-        );
+        assert_eq!(parse_param_sfo(&b), (Some("Patapon".into()), Some("ULES00151".into())));
         assert_eq!(parse_param_sfo(b"nope"), (None, None));
         assert_eq!(parse_param_sfo(&b[..30]), (None, None));
     }
@@ -338,7 +329,7 @@ mod tests {
 
     #[test]
     fn reads_iso_through_cso_blocks() {
-        use flate2::{write::DeflateEncoder, Compression};
+        use flate2::{Compression, write::DeflateEncoder};
         use std::io::Write;
         let (iso, png) = synthetic_iso(true);
         let bs = 2048usize;

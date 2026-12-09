@@ -6,21 +6,18 @@ use core::ffi::{c_char, c_void};
 use core::fmt::Write as _;
 use core::sync::atomic::{AtomicBool, Ordering};
 
-use crate::ffi_switch::{
-    close, fsync, open, read, stat, unlink, write, CStat, O_CREAT, O_RDONLY, O_TRUNC, O_WRONLY,
-};
+use crate::ffi_switch::{close, fsync, open, read, stat, unlink, write, CStat, O_CREAT, O_RDONLY, O_TRUNC, O_WRONLY};
 use crate::ovk_types::{OunceTexture, OvkSubmitCtx};
 use crate::ovk_vk::core::{
-    begin_work_cmd_locked, ensure_cap_buffer_locked, flush_work_cmd_locked, is_res_ready,
-    submit_work_cmd_sync_locked, work_acquire_slot_unlocked, work_lock, work_unlock, DEVICE_LOST,
+    begin_work_cmd_locked, ensure_cap_buffer_locked, flush_work_cmd_locked, is_res_ready, submit_work_cmd_sync_locked,
+    work_acquire_slot_unlocked, work_lock, work_unlock, DEVICE_LOST,
 };
 use crate::ovk_vk::tex::cmd_transition_tex;
 use crate::prof::SpinLock;
 use crate::shims::core::{ensure_dir_tree, kanso_shims_tls_enter, kanso_shims_tls_exit, log_rust};
 use crate::vk_ffi::{
-    vkCmdCopyImageToBuffer, VkBufferImageCopy, VkCommandBuffer, VkExtent3D,
-    VkImageSubresourceLayers, VkOffset3D, VK_IMAGE_ASPECT_COLOR_BIT,
-    VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+    vkCmdCopyImageToBuffer, VkBufferImageCopy, VkCommandBuffer, VkExtent3D, VkImageSubresourceLayers, VkOffset3D,
+    VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
     VK_IMAGE_LAYOUT_UNDEFINED, VK_NULL_HANDLE,
 };
 
@@ -120,16 +117,7 @@ impl DiagFrameState {
         self.total_draws.saturating_add(self.total_dispatches)
     }
 
-    fn push_sample(
-        &mut self,
-        tag: &str,
-        vk_format: u32,
-        tex_w: u32,
-        tex_h: u32,
-        sw: u32,
-        sh: u32,
-        stats: PixelStats,
-    ) {
+    fn push_sample(&mut self, tag: &str, vk_format: u32, tex_w: u32, tex_h: u32, sw: u32, sh: u32, stats: PixelStats) {
         if self.samples.len() < MAX_SAMPLES {
             self.samples.push(DiagSample {
                 ev_idx: self.next_idx(),
@@ -196,22 +184,10 @@ impl DiagFrameState {
                         rt_w, rt_h, cols, c0_fmt, *has_depth as u8, depth_lay, dummy_buf, dummy_tex
                     );
                 }
-                DiagEvent::Dispatch {
-                    idx,
-                    cs,
-                    gx,
-                    gy,
-                    gz,
-                    dummy_buf,
-                    dummy_tex,
-                } => {
+                DiagEvent::Dispatch { idx, cs, gx, gy, gz, dummy_buf, dummy_tex } => {
                     let _ = write!(out, "#{idx} DISP cs=");
                     fmt_hash(&mut out, cs);
-                    let _ = writeln!(
-                        out,
-                        " groups={}x{}x{} dummy=(buf={},tex={})",
-                        gx, gy, gz, dummy_buf, dummy_tex
-                    );
+                    let _ = writeln!(out, " groups={}x{}x{} dummy=(buf={},tex={})", gx, gy, gz, dummy_buf, dummy_tex);
                 }
             }
         }
@@ -251,10 +227,7 @@ pub(crate) fn parse_arm_target_frame(bytes: &[u8]) -> u32 {
     }
     let mut val = 0u32;
     for &b in slice {
-        let Some(next) = val
-            .checked_mul(10)
-            .and_then(|v| v.checked_add((b - b'0') as u32))
-        else {
+        let Some(next) = val.checked_mul(10).and_then(|v| v.checked_add((b - b'0') as u32)) else {
             return DEFAULT_TARGET_FRAME;
         };
         val = next;
@@ -275,11 +248,7 @@ unsafe fn check_and_consume_arm_file() -> Option<u32> {
         let fd = open(path, O_RDONLY, 0);
         if fd >= 0 {
             while len < buf.len() {
-                let r = read(
-                    fd,
-                    buf[len..].as_mut_ptr().cast::<c_void>(),
-                    buf.len() - len,
-                );
+                let r = read(fd, buf[len..].as_mut_ptr().cast::<c_void>(), buf.len() - len);
                 if r <= 0 {
                     break;
                 }
@@ -299,20 +268,12 @@ unsafe fn check_and_consume_arm_file() -> Option<u32> {
 unsafe fn write_report_file(report: &str) {
     let guard = kanso_shims_tls_enter();
     ensure_dir_tree(b"sdmc:/kanso");
-    let fd = open(
-        c"sdmc:/kanso/diag_frame.txt".as_ptr().cast::<c_char>(),
-        O_WRONLY | O_CREAT | O_TRUNC,
-        0o644u32,
-    );
+    let fd = open(c"sdmc:/kanso/diag_frame.txt".as_ptr().cast::<c_char>(), O_WRONLY | O_CREAT | O_TRUNC, 0o644u32);
     if fd >= 0 {
         let bytes = report.as_bytes();
         let mut off = 0usize;
         while off < bytes.len() {
-            let w = write(
-                fd,
-                bytes[off..].as_ptr().cast::<c_void>(),
-                bytes.len() - off,
-            );
+            let w = write(fd, bytes[off..].as_ptr().cast::<c_void>(), bytes.len() - off);
             if w <= 0 {
                 break;
             }
@@ -343,8 +304,7 @@ unsafe fn sample_present_tex(present_tex: *mut OunceTexture) {
     let cap = record_sample_copy_locked(cmd, present_tex, bpp);
     submit_work_cmd_sync_locked(slot);
     let stats = cap.and_then(|(ptr, total, sw, sh)| {
-        compute_pixel_stats(tex.vk_format, core::slice::from_raw_parts(ptr, total))
-            .map(|st| (sw, sh, st))
+        compute_pixel_stats(tex.vk_format, core::slice::from_raw_parts(ptr, total)).map(|st| (sw, sh, st))
     });
     kanso_shims_tls_exit(guard);
     work_unlock();
@@ -352,15 +312,7 @@ unsafe fn sample_present_tex(present_tex: *mut OunceTexture) {
     if let Some((sw, sh, st)) = stats {
         let mut g = DIAG_STATE.lock();
         if let Some(ref mut ds) = *g {
-            ds.push_sample(
-                "present",
-                tex.vk_format,
-                tex.width as u32,
-                tex.height as u32,
-                sw,
-                sh,
-                st,
-            );
+            ds.push_sample("present", tex.vk_format, tex.width as u32, tex.height as u32, sw, sh, st);
         }
     }
 }
@@ -401,10 +353,7 @@ pub(crate) unsafe fn on_present(frame_num: u32, present_tex: *mut OunceTexture) 
     };
 
     if action == 1 {
-        log_rust(format_args!(
-            "[diag_frame] CAPTURE START frame={}",
-            frame_num
-        ));
+        log_rust(format_args!("[diag_frame] CAPTURE START frame={}", frame_num));
     } else if action == 2 {
         sample_present_tex(present_tex);
         DIAG_CAPTURING.store(false, Ordering::Release);
@@ -485,14 +434,7 @@ pub(crate) fn record_draw(
 }
 
 /// Records a compute dispatch into the active diagnostic frame capture (capped at 512 events).
-pub(crate) fn record_dispatch(
-    cs_hash: [u8; 8],
-    gx: u32,
-    gy: u32,
-    gz: u32,
-    dummy_buf_hits: u32,
-    dummy_tex_hits: u32,
-) {
+pub(crate) fn record_dispatch(cs_hash: [u8; 8], gx: u32, gy: u32, gz: u32, dummy_buf_hits: u32, dummy_tex_hits: u32) {
     push_event(false, |idx| DiagEvent::Dispatch {
         idx,
         cs: cs_hash,
@@ -530,25 +472,10 @@ unsafe fn record_sample_copy_locked(
             layerCount: 1,
         },
         imageOffset: VkOffset3D { x: sx, y: sy, z: 0 },
-        imageExtent: VkExtent3D {
-            width: sw,
-            height: sh,
-            depth: 1,
-        },
+        imageExtent: VkExtent3D { width: sw, height: sh, depth: 1 },
     };
-    vkCmdCopyImageToBuffer(
-        cmd,
-        t.vk_img,
-        VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-        cap_buf,
-        1,
-        &bic,
-    );
-    let dst_lay = if prev == VK_IMAGE_LAYOUT_UNDEFINED {
-        VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL
-    } else {
-        prev
-    };
+    vkCmdCopyImageToBuffer(cmd, t.vk_img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, cap_buf, 1, &bic);
+    let dst_lay = if prev == VK_IMAGE_LAYOUT_UNDEFINED { VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL } else { prev };
     cmd_transition_tex(cmd, tex, dst_lay);
     Some((cap_ptr, total, sw, sh))
 }
@@ -559,11 +486,7 @@ unsafe fn record_sample_copy_locked(
 /// # Safety
 /// Caller must hold `WORK_LOCK` and `SHIM_LOCK`, with no `DIAG_FRAME` or `OVK_VK`/`WORK_STATE` locks
 /// held. `tex` must be null or a valid `OunceTexture`.
-pub(crate) unsafe fn sample_color_target_locked(
-    sc: &mut OvkSubmitCtx,
-    tex: *mut OunceTexture,
-    tag: &str,
-) {
+pub(crate) unsafe fn sample_color_target_locked(sc: &mut OvkSubmitCtx, tex: *mut OunceTexture, tag: &str) {
     if !is_capturing() || tex.is_null() || sc.cmd.is_null() || DEVICE_LOST.load(Ordering::Acquire) {
         return;
     }
@@ -596,8 +519,7 @@ pub(crate) unsafe fn sample_color_target_locked(
     };
     flush_work_cmd_locked(sc, true);
 
-    if let Some(stats) = compute_pixel_stats(vk_format, core::slice::from_raw_parts(cap_ptr, total))
-    {
+    if let Some(stats) = compute_pixel_stats(vk_format, core::slice::from_raw_parts(cap_ptr, total)) {
         let mut g = DIAG_STATE.lock();
         if let Some(ref mut ds) = *g {
             if ds.active {
@@ -628,13 +550,7 @@ pub(crate) fn f16_to_f32(bits: u16) -> f32 {
         return if sign != 0 { -val } else { val };
     }
     if exp == 31 {
-        return f32::from_bits(
-            sign | if mant == 0 {
-                0x7F80_0000
-            } else {
-                0x7FC0_0000 | (mant << 13)
-            },
-        );
+        return f32::from_bits(sign | if mant == 0 { 0x7F80_0000 } else { 0x7FC0_0000 | (mant << 13) });
     }
     f32::from_bits(sign | ((exp + 112) << 23) | (mant << 13))
 }
@@ -643,18 +559,10 @@ fn ufloat_to_f32(raw: u32, mant_bits: u32) -> f32 {
     let exp = (raw >> mant_bits) & 0x1F;
     let mant = raw & ((1u32 << mant_bits) - 1);
     if exp == 0 {
-        return if mant == 0 {
-            0.0
-        } else {
-            (mant as f32) * f32::from_bits((127 - 14 - mant_bits) << 23)
-        };
+        return if mant == 0 { 0.0 } else { (mant as f32) * f32::from_bits((127 - 14 - mant_bits) << 23) };
     }
     if exp == 31 {
-        return if mant == 0 {
-            f32::INFINITY
-        } else {
-            f32::from_bits(0x7FC0_0000 | (mant << (23 - mant_bits)))
-        };
+        return if mant == 0 { f32::INFINITY } else { f32::from_bits(0x7FC0_0000 | (mant << (23 - mant_bits))) };
     }
     f32::from_bits(((exp + 112) << 23) | (mant << (23 - mant_bits)))
 }
@@ -681,20 +589,8 @@ pub(crate) fn compute_pixel_stats(vk_format: u32, bytes: &[u8]) -> Option<PixelS
 
     for px in bytes.chunks_exact(bpp) {
         let (r, g, b, has_nan, has_inf) = match vk_format {
-            37 | 43 => (
-                px[0] as f32 / 255.0,
-                px[1] as f32 / 255.0,
-                px[2] as f32 / 255.0,
-                false,
-                false,
-            ),
-            44 | 50 => (
-                px[2] as f32 / 255.0,
-                px[1] as f32 / 255.0,
-                px[0] as f32 / 255.0,
-                false,
-                false,
-            ),
+            37 | 43 => (px[0] as f32 / 255.0, px[1] as f32 / 255.0, px[2] as f32 / 255.0, false, false),
+            44 | 50 => (px[2] as f32 / 255.0, px[1] as f32 / 255.0, px[0] as f32 / 255.0, false, false),
             97 => {
                 let (r, g, b, a) = (
                     f16_to_f32(u16::from_le_bytes([px[0], px[1]])),
@@ -703,27 +599,12 @@ pub(crate) fn compute_pixel_stats(vk_format: u32, bytes: &[u8]) -> Option<PixelS
                     f16_to_f32(u16::from_le_bytes([px[6], px[7]])),
                 );
                 let nan = r.is_nan() || g.is_nan() || b.is_nan() || a.is_nan();
-                (
-                    r,
-                    g,
-                    b,
-                    nan,
-                    !nan && (r.is_infinite()
-                        || g.is_infinite()
-                        || b.is_infinite()
-                        || a.is_infinite()),
-                )
+                (r, g, b, nan, !nan && (r.is_infinite() || g.is_infinite() || b.is_infinite() || a.is_infinite()))
             }
             VK_FORMAT_B10G11R11_UFLOAT_PACK32 => {
                 let (r, g, b) = r11g11b10f_to_rgb(u32::from_le_bytes([px[0], px[1], px[2], px[3]]));
                 let nan = r.is_nan() || g.is_nan() || b.is_nan();
-                (
-                    r,
-                    g,
-                    b,
-                    nan,
-                    !nan && (r.is_infinite() || g.is_infinite() || b.is_infinite()),
-                )
+                (r, g, b, nan, !nan && (r.is_infinite() || g.is_infinite() || b.is_infinite()))
             }
             _ => return None,
         };
@@ -758,17 +639,7 @@ pub(crate) fn compute_pixel_stats(vk_format: u32, bytes: &[u8]) -> Option<PixelS
     } else {
         (0.0, 0.0, 0.0)
     };
-    Some(PixelStats {
-        pixels: count as u32,
-        nan_cnt,
-        inf_cnt,
-        nonzero_cnt,
-        min_lum,
-        max_lum,
-        avg_r,
-        avg_g,
-        avg_b,
-    })
+    Some(PixelStats { pixels: count as u32, nan_cnt, inf_cnt, nonzero_cnt, min_lum, max_lum, avg_r, avg_g, avg_b })
 }
 
 #[cfg(test)]
@@ -789,44 +660,25 @@ mod tests {
 
     #[test]
     fn compute_pixel_stats_rgba8_and_bgra8() {
-        let rgba = [
-            0u8, 0, 0, 255, 255, 0, 0, 255, 0, 255, 0, 255, 255, 255, 255, 255,
-        ];
+        let rgba = [0u8, 0, 0, 255, 255, 0, 0, 255, 0, 255, 0, 255, 255, 255, 255, 255];
         let st = compute_pixel_stats(37, &rgba).unwrap();
-        assert_eq!(
-            (st.pixels, st.nonzero_cnt, st.nan_cnt, st.inf_cnt),
-            (4, 3, 0, 0)
-        );
+        assert_eq!((st.pixels, st.nonzero_cnt, st.nan_cnt, st.inf_cnt), (4, 3, 0, 0));
         assert!((st.min_lum - 0.0).abs() < 1e-6 && (st.max_lum - 1.0).abs() < 1e-5);
-        assert!(
-            (st.avg_r - 0.5).abs() < 1e-5
-                && (st.avg_g - 0.5).abs() < 1e-5
-                && (st.avg_b - 0.25).abs() < 1e-5
-        );
+        assert!((st.avg_r - 0.5).abs() < 1e-5 && (st.avg_g - 0.5).abs() < 1e-5 && (st.avg_b - 0.25).abs() < 1e-5);
         assert_eq!(compute_pixel_stats(43, &rgba), Some(st));
 
         let bgra = [0u8, 0, 255, 255, 255, 0, 0, 255];
         let st_b = compute_pixel_stats(44, &bgra).unwrap();
         assert_eq!((st_b.pixels, st_b.nonzero_cnt), (2, 2));
-        assert!(
-            (st_b.avg_r - 0.5).abs() < 1e-5
-                && st_b.avg_g.abs() < 1e-5
-                && (st_b.avg_b - 0.5).abs() < 1e-5
-        );
+        assert!((st_b.avg_r - 0.5).abs() < 1e-5 && st_b.avg_g.abs() < 1e-5 && (st_b.avg_b - 0.5).abs() < 1e-5);
         assert_eq!(compute_pixel_stats(50, &bgra), Some(st_b));
     }
 
     #[test]
     fn compute_pixel_stats_rgba16f_normal_nan_and_inf() {
-        assert_eq!(
-            (f16_to_f32(0x3C00), f16_to_f32(0xBC00), f16_to_f32(0x3800)),
-            (1.0, -1.0, 0.5)
-        );
+        assert_eq!((f16_to_f32(0x3C00), f16_to_f32(0xBC00), f16_to_f32(0x3800)), (1.0, -1.0, 0.5));
         assert!(f16_to_f32(0x7E00).is_nan());
-        assert_eq!(
-            (f16_to_f32(0x7C00), f16_to_f32(0xFC00)),
-            (f32::INFINITY, f32::NEG_INFINITY)
-        );
+        assert_eq!((f16_to_f32(0x7C00), f16_to_f32(0xFC00)), (f32::INFINITY, f32::NEG_INFINITY));
 
         let mut bytes = Vec::new();
         for px in [
@@ -840,15 +692,8 @@ mod tests {
             }
         }
         let st = compute_pixel_stats(97, &bytes).unwrap();
-        assert_eq!(
-            (st.pixels, st.nan_cnt, st.inf_cnt, st.nonzero_cnt),
-            (4, 1, 1, 1)
-        );
-        assert!(
-            (st.avg_r - 0.5).abs() < 1e-5
-                && (st.avg_g - 0.25).abs() < 1e-5
-                && (st.avg_b - 0.125).abs() < 1e-5
-        );
+        assert_eq!((st.pixels, st.nan_cnt, st.inf_cnt, st.nonzero_cnt), (4, 1, 1, 1));
+        assert!((st.avg_r - 0.5).abs() < 1e-5 && (st.avg_g - 0.25).abs() < 1e-5 && (st.avg_b - 0.125).abs() < 1e-5);
         assert!(st.min_lum.abs() < 1e-6);
         assert!((st.max_lum - (0.2126 + 0.7152 * 0.5 + 0.0722 * 0.25)).abs() < 1e-5);
     }
@@ -864,15 +709,8 @@ mod tests {
         bytes.extend_from_slice(&p0.to_le_bytes());
         bytes.extend_from_slice(&0u32.to_le_bytes());
         let st = compute_pixel_stats(122, &bytes).unwrap();
-        assert_eq!(
-            (st.pixels, st.nonzero_cnt, st.nan_cnt, st.inf_cnt),
-            (2, 1, 0, 0)
-        );
-        assert!(
-            (st.avg_r - 0.5).abs() < 1e-5
-                && (st.avg_g - 0.25).abs() < 1e-5
-                && (st.avg_b - 0.125).abs() < 1e-5
-        );
+        assert_eq!((st.pixels, st.nonzero_cnt, st.nan_cnt, st.inf_cnt), (2, 1, 0, 0));
+        assert!((st.avg_r - 0.5).abs() < 1e-5 && (st.avg_g - 0.25).abs() < 1e-5 && (st.avg_b - 0.125).abs() < 1e-5);
         assert_eq!(compute_pixel_stats(126, &bytes), None);
         assert_eq!(compute_pixel_stats(37, &[]), None);
     }

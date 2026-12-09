@@ -43,11 +43,7 @@ struct VMapEntry {
 }
 
 impl VMapEntry {
-    const EMPTY: Self = Self {
-        gpu_start: 0,
-        size: 0,
-        cpu_base: 0,
-    };
+    const EMPTY: Self = Self { gpu_start: 0, size: 0, cpu_base: 0 };
 
     #[inline]
     fn gpu_end(&self) -> u64 {
@@ -143,11 +139,7 @@ impl VSpace {
             return None;
         }
         let next = base + span;
-        self.cursor = if next >= VSPACE_VA_END {
-            VSPACE_VA_START
-        } else {
-            next
-        };
+        self.cursor = if next >= VSPACE_VA_END { VSPACE_VA_START } else { next };
         Some(base)
     }
 
@@ -204,9 +196,7 @@ impl VSpace {
                 prev.size += size;
                 if idx < self.map_len {
                     let next = self.maps[idx];
-                    if self.maps[idx - 1].gpu_end() == next.gpu_start
-                        && self.maps[idx - 1].cpu_end() == next.cpu_base
-                    {
+                    if self.maps[idx - 1].gpu_end() == next.gpu_start && self.maps[idx - 1].cpu_end() == next.cpu_base {
                         self.maps[idx - 1].size += next.size;
                         self.remove_map(idx);
                     }
@@ -224,14 +214,7 @@ impl VSpace {
             }
         }
 
-        self.insert_map(
-            idx,
-            VMapEntry {
-                gpu_start,
-                size,
-                cpu_base: cpu_addr,
-            },
-        )
+        self.insert_map(idx, VMapEntry { gpu_start, size, cpu_base: cpu_addr })
     }
 
     /// Maps a 4 KiB-aligned sparse sub-range `[gpu_start, gpu_start + size)`.
@@ -263,11 +246,7 @@ impl VSpace {
             let e_end = e.gpu_end();
             if e.gpu_start < gpu_start && e_end > gpu_end {
                 let right_off = (gpu_end - e.gpu_start) as usize;
-                let right = VMapEntry {
-                    gpu_start: gpu_end,
-                    size: e_end - gpu_end,
-                    cpu_base: e.cpu_base + right_off,
-                };
+                let right = VMapEntry { gpu_start: gpu_end, size: e_end - gpu_end, cpu_base: e.cpu_base + right_off };
                 if !self.insert_map(idx + 1, right) {
                     return false;
                 }
@@ -377,10 +356,7 @@ impl Drop for VSpaceGuard {
 
 /// Acquires the process-wide [`VSpace`] spinlock and runs `f` with exclusive access.
 pub fn with_global_vspace<R>(f: impl FnOnce(&mut VSpace) -> R) -> R {
-    while VSPACE_LOCK
-        .compare_exchange_weak(false, true, Ordering::Acquire, Ordering::Relaxed)
-        .is_err()
-    {
+    while VSPACE_LOCK.compare_exchange_weak(false, true, Ordering::Acquire, Ordering::Relaxed).is_err() {
         core::hint::spin_loop();
     }
     let _guard = VSpaceGuard;

@@ -2,8 +2,8 @@
 
 use crate::dataset::DatasetBuf;
 use crate::packet::{
-    CONTAINER_HEADER_SIZE, CommandRequest, ContainerType, DATASET_CAP, DataContainer,
-    LEN_UNKNOWN_32, LEN_UNKNOWN_64, XFER_TIMEOUT_MS,
+    CommandRequest, ContainerType, DataContainer, CONTAINER_HEADER_SIZE, DATASET_CAP, LEN_UNKNOWN_32, LEN_UNKNOWN_64,
+    XFER_TIMEOUT_MS,
 };
 use crate::status::MtpStatus;
 use crate::traits::{MtpTransport, TransportError};
@@ -164,11 +164,7 @@ pub fn rx_stream<T: MtpTransport>(
 
         if hdr_have < CONTAINER_HEADER_SIZE {
             if n == 0 && hdr_have == 0 {
-                let b = if cur == 0 {
-                    &mut buf0[..post]
-                } else {
-                    &mut buf1[..post]
-                };
+                let b = if cur == 0 { &mut buf0[..post] } else { &mut buf1[..post] };
                 tp.read_begin(b)?;
                 continue;
             }
@@ -217,22 +213,14 @@ pub fn rx_stream<T: MtpTransport>(
                     next = round_up(rem as usize, mps).clamp(1, buf_sz);
                 }
             }
-            let next_buf = if cur == 0 {
-                &mut buf1[..next]
-            } else {
-                &mut buf0[..next]
-            };
+            let next_buf = if cur == 0 { &mut buf1[..next] } else { &mut buf0[..next] };
             tp.read_begin(next_buf)?;
             post = next;
         }
 
         if pay > 0 && !res.sink_failed {
             if let Some(ref mut sink_fn) = sink {
-                let b = if cur == 0 {
-                    &buf0[pos..pos + pay]
-                } else {
-                    &buf1[pos..pos + pay]
-                };
+                let b = if cur == 0 { &buf0[pos..pos + pay] } else { &buf1[pos..pos + pay] };
                 if !sink_fn(b) {
                     res.sink_failed = true;
                 }
@@ -244,8 +232,7 @@ pub fn rx_stream<T: MtpTransport>(
         }
 
         if done {
-            res.complete =
-                hdr_have == CONTAINER_HEADER_SIZE && (expected == LEN_UNKNOWN_64 || res.got == expected);
+            res.complete = hdr_have == CONTAINER_HEADER_SIZE && (expected == LEN_UNKNOWN_64 || res.got == expected);
             return Ok(res);
         }
 

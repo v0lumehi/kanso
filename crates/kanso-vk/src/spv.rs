@@ -94,15 +94,7 @@ impl ShaderBindingRecord {
         if stage == 1 && set == 0 {
             set = 1;
         }
-        Some(Self {
-            set,
-            binding,
-            kind,
-            writable,
-            nvn_slot,
-            sampler_slot,
-            size_bytes,
-        })
+        Some(Self { set, binding, kind, writable, nvn_slot, sampler_slot, size_bytes })
     }
 
     /// Where the binding reads its texture.
@@ -162,11 +154,7 @@ pub fn patch_spv_descriptor_set(words: &mut [u32], target_set: u32) -> usize {
         if wc == 0 || i + wc > words.len() {
             break;
         }
-        if op == SPV_OP_DECORATE
-            && wc == 4
-            && words[i + 2] == SPV_DECORATION_DESCRIPTOR_SET
-            && words[i + 3] == 0
-        {
+        if op == SPV_OP_DECORATE && wc == 4 && words[i + 2] == SPV_DECORATION_DESCRIPTOR_SET && words[i + 3] == 0 {
             words[i + 3] = target_set;
             patched += 1;
         }
@@ -272,10 +260,7 @@ pub fn find_texel_buffer_bindings(words: &[u32]) -> Vec<(u32, u32, bool)> {
         let Some(&(_, binding)) = dec_bindings.iter().find(|&&(id, _)| id == var_id) else {
             continue;
         };
-        let set = dec_sets
-            .iter()
-            .find(|&&(id, _)| id == var_id)
-            .map_or(0, |&(_, s)| s);
+        let set = dec_sets.iter().find(|&&(id, _)| id == var_id).map_or(0, |&(_, s)| s);
         out.push((set, binding, is_stor));
     }
     out

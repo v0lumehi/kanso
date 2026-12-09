@@ -6,10 +6,9 @@ use core::ptr::{null, null_mut};
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use kanso_vk::spv::{
-    desc_type_for_kind, detect_spv_execution_model, find_texel_buffer_bindings,
-    patch_spv_descriptor_set, vk_shader_stage_bit, ShaderBindingRecord, TexSlot,
-    SPV_EXEC_FRAGMENT, SPV_EXEC_GEOMETRY, SPV_EXEC_GL_COMPUTE, SPV_EXEC_VERTEX,
-    VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER, VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER,
+    desc_type_for_kind, detect_spv_execution_model, find_texel_buffer_bindings, patch_spv_descriptor_set,
+    vk_shader_stage_bit, ShaderBindingRecord, TexSlot, SPV_EXEC_FRAGMENT, SPV_EXEC_GEOMETRY, SPV_EXEC_GL_COMPUTE,
+    SPV_EXEC_VERTEX, VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER, VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER,
 };
 
 static MAX_SHADER_BINDS_SEEN: AtomicU32 = AtomicU32::new(0);
@@ -26,11 +25,10 @@ use crate::ovk_nvn::{NVN_TABLES, OVK_VK};
 use crate::ovk_types::CachedShader;
 use crate::shims::core::log_rust_locked;
 use crate::vk_ffi::{
-    vkCreateDescriptorSetLayout, vkCreateShaderModule, vkDestroyDescriptorSetLayout,
-    vkDestroyShaderModule, VkDescriptorSetLayoutBinding, VkDescriptorSetLayoutCreateInfo,
-    VkShaderModuleCreateInfo, VK_NULL_HANDLE, VK_SHADER_STAGE_COMPUTE_BIT,
-    VK_SHADER_STAGE_FRAGMENT_BIT, VK_SHADER_STAGE_GEOMETRY_BIT, VK_SHADER_STAGE_VERTEX_BIT,
-    VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
+    vkCreateDescriptorSetLayout, vkCreateShaderModule, vkDestroyDescriptorSetLayout, vkDestroyShaderModule,
+    VkDescriptorSetLayoutBinding, VkDescriptorSetLayoutCreateInfo, VkShaderModuleCreateInfo, VK_NULL_HANDLE,
+    VK_SHADER_STAGE_COMPUTE_BIT, VK_SHADER_STAGE_FRAGMENT_BIT, VK_SHADER_STAGE_GEOMETRY_BIT,
+    VK_SHADER_STAGE_VERTEX_BIT, VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
     VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, VK_SUCCESS,
 };
 
@@ -54,11 +52,7 @@ pub fn resolve_spv_stage_and_bit(words: &[u32], fallback_stage: u8) -> (u8, u32)
     (mapped, vk_shader_stage_bit(fallback_stage))
 }
 
-pub(crate) unsafe fn get_or_create_shader(
-    _code_cpu: &[u8],
-    hash: [u8; 8],
-    _stage_hint: u8,
-) -> *mut CachedShader {
+pub(crate) unsafe fn get_or_create_shader(_code_cpu: &[u8], hash: [u8; 8], _stage_hint: u8) -> *mut CachedShader {
     {
         let mut tbl = NVN_TABLES.lock();
         if let Some(found) = tbl.shaders.iter_mut().find(|s| s.in_use && s.hash == hash) {
@@ -77,13 +71,7 @@ pub(crate) unsafe fn get_or_create_shader(
                 for chunk in v.spv_bytes.as_chunks::<4>().0 {
                     words.push(u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]));
                 }
-                (
-                    v.stage,
-                    v.binding_count as usize,
-                    v.bindings_bytes.to_vec(),
-                    v.push_const_count,
-                    words,
-                )
+                (v.stage, v.binding_count as usize, v.bindings_bytes.to_vec(), v.push_const_count, words)
             })
         });
         if res.is_none() && !vk.missing_keys.contains(&hash) {
@@ -141,10 +129,8 @@ pub(crate) unsafe fn get_or_create_shader(
                     "[ouncevk] the shader pack names no sampler for separate textures (a pack of nxkit before 0.19.0): they get the default sampler until the pack is built again"
                 ));
             }
-            let tb_match = texel_bufs
-                .iter()
-                .find(|&&(s, b, _)| s == rec.set && b == rec.binding)
-                .map(|&(_, _, is_stor)| is_stor);
+            let tb_match =
+                texel_bufs.iter().find(|&&(s, b, _)| s == rec.set && b == rec.binding).map(|&(_, _, is_stor)| is_stor);
             let is_tb = tb_match.is_some();
             let is_tb_stor = tb_match.unwrap_or(false) || (is_tb && rec.kind == 5);
             if is_tb {
@@ -322,21 +308,9 @@ mod tests {
 
     #[test]
     fn without_an_entry_point_the_stage_byte_of_the_pack_decides() {
-        assert_eq!(
-            resolve_spv_stage_and_bit(&[], 0),
-            (0, VK_SHADER_STAGE_VERTEX_BIT)
-        );
-        assert_eq!(
-            resolve_spv_stage_and_bit(&[], 1),
-            (1, VK_SHADER_STAGE_FRAGMENT_BIT)
-        );
-        assert_eq!(
-            resolve_spv_stage_and_bit(&[], 2),
-            (5, VK_SHADER_STAGE_COMPUTE_BIT)
-        );
-        assert_eq!(
-            resolve_spv_stage_and_bit(&[], 3),
-            (2, VK_SHADER_STAGE_GEOMETRY_BIT)
-        );
+        assert_eq!(resolve_spv_stage_and_bit(&[], 0), (0, VK_SHADER_STAGE_VERTEX_BIT));
+        assert_eq!(resolve_spv_stage_and_bit(&[], 1), (1, VK_SHADER_STAGE_FRAGMENT_BIT));
+        assert_eq!(resolve_spv_stage_and_bit(&[], 2), (5, VK_SHADER_STAGE_COMPUTE_BIT));
+        assert_eq!(resolve_spv_stage_and_bit(&[], 3), (2, VK_SHADER_STAGE_GEOMETRY_BIT));
     }
 }

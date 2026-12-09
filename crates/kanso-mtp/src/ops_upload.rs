@@ -5,13 +5,12 @@ use alloc::string::String;
 
 use crate::dataset::DatasetReader;
 use crate::fs_ops::{fmt_size, resolve_child_path, resolve_obj_path, truncate_utf8};
-use crate::objdb::{OBJ_PATH_MAX, OBJ_ROOT, parent_from_mtp, sanitize_name};
+use crate::objdb::{parent_from_mtp, sanitize_name, OBJ_PATH_MAX, OBJ_ROOT};
 use crate::packet::{
-    CommandRequest, LEN_UNKNOWN_32, LEN_UNKNOWN_64, ObjectFormat, ResponseCode,
-    ResponseContainer, STORAGE_ID,
+    CommandRequest, ObjectFormat, ResponseCode, ResponseContainer, LEN_UNKNOWN_32, LEN_UNKNOWN_64, STORAGE_ID,
 };
 use crate::responder::{MtpState, PendingUpload};
-use crate::status::{MtpStatus, STATUS_LINE_LEN, XferDir};
+use crate::status::{MtpStatus, XferDir, STATUS_LINE_LEN};
 use crate::stream::{drain_data, recv_dataset, rx_stream};
 use crate::traits::{FsError, MtpFs, MtpTransport, OpenFlags, TransportError};
 
@@ -25,13 +24,7 @@ pub fn op_send_object_info<F: MtpFs, T: MtpTransport>(
     rq: &CommandRequest,
     rs: &mut ResponseContainer,
 ) -> Result<(), TransportError> {
-    let ok = recv_dataset(
-        tp,
-        status,
-        &mut state.buf0,
-        &mut state.buf1,
-        &mut state.dbuf,
-    )?;
+    let ok = recv_dataset(tp, status, &mut state.buf0, &mut state.buf1, &mut state.dbuf)?;
     if let Some(pend) = state.pending.take() {
         state.db.remove(pend.handle);
     }
@@ -114,11 +107,7 @@ pub fn op_send_object_info<F: MtpFs, T: MtpTransport>(
     if !is_dir {
         state.pending = Some(PendingUpload {
             handle: h,
-            size_hint: if csize == LEN_UNKNOWN_32 {
-                LEN_UNKNOWN_64
-            } else {
-                csize as u64
-            },
+            size_hint: if csize == LEN_UNKNOWN_32 { LEN_UNKNOWN_64 } else { csize as u64 },
         });
     }
     rs.code = ResponseCode::Ok as u16;
@@ -143,32 +132,20 @@ pub fn op_send_object<F: MtpFs, T: MtpTransport>(
     };
     let h = pend.handle;
     let hint = pend.size_hint;
-    let Some(path) = state
-        .db
-        .is_valid(h)
-        .then(|| resolve_obj_path(fs, &state.db, h))
-        .flatten()
-    else {
+    let Some(path) = state.db.is_valid(h).then(|| resolve_obj_path(fs, &state.db, h)).flatten() else {
         state.db.remove(h);
         drain_data(tp, status, &mut state.buf0, &mut state.buf1)?;
         rs.code = ResponseCode::NoValidObjectInfo as u16;
         return Ok(());
     };
-    let name = truncate_utf8(
-        state.db.get(h).and_then(|o| o.name()).unwrap_or(""),
-        STATUS_LINE_LEN - 1,
-    );
+    let name = truncate_utf8(state.db.get(h).and_then(|o| o.name()).unwrap_or(""), STATUS_LINE_LEN - 1);
 
     let (mut file, mut stage, mut f_err) = open_stage_file(fs, &path, h);
     let owned = file.is_some();
     if let Some(ref mut f) = file {
         if hint != LEN_UNKNOWN_64 && hint > 0 {
             if let Err(e) = fs.ftruncate(f, hint) {
-                f_err = Some(if e == FsError::FileTooLarge {
-                    FsError::FileTooLarge
-                } else {
-                    FsError::NoSpace
-                });
+                f_err = Some(if e == FsError::FileTooLarge { FsError::FileTooLarge } else { FsError::NoSpace });
             }
             let _ = fs.seek(f, 0);
         }
@@ -194,25 +171,9 @@ pub fn op_send_object<F: MtpFs, T: MtpTransport>(
                 }
                 true
             };
-            rx_stream(
-                tp,
-                status,
-                &mut state.buf0,
-                &mut state.buf1,
-                hint,
-                Some(&mut sink),
-                true,
-            )
+            rx_stream(tp, status, &mut state.buf0, &mut state.buf1, hint, Some(&mut sink), true)
         } else {
-            rx_stream(
-                tp,
-                status,
-                &mut state.buf0,
-                &mut state.buf1,
-                hint,
-                None,
-                true,
-            )
+            rx_stream(tp, status, &mut state.buf0, &mut state.buf1, hint, None, true)
         };
         if f_err.is_none() {
             f_err = sink_err;
@@ -220,16 +181,10 @@ pub fn op_send_object<F: MtpFs, T: MtpTransport>(
         res
     };
 
-    let mut ok = rx_res.as_ref().is_ok_and(|r| !r.sink_failed && r.complete)
-        && file.is_some()
-        && f_err.is_none();
+    let mut ok = rx_res.as_ref().is_ok_and(|r| !r.sink_failed && r.complete) && file.is_some() && f_err.is_none();
     if let Some(mut f) = file.take() {
         if let Ok(ref res) = rx_res {
-            if !res.sink_failed
-                && hint != LEN_UNKNOWN_64
-                && res.got != hint
-                && fs.ftruncate(&mut f, res.got).is_err()
-            {
+            if !res.sink_failed && hint != LEN_UNKNOWN_64 && res.got != hint && fs.ftruncate(&mut f, res.got).is_err() {
                 ok = false;
             }
         }
@@ -283,11 +238,7 @@ pub fn op_send_object<F: MtpFs, T: MtpTransport>(
     Ok(())
 }
 
-fn open_stage_file<F: MtpFs>(
-    fs: &mut F,
-    path: &str,
-    h: u32,
-) -> (Option<F::File>, String, Option<FsError>) {
+fn open_stage_file<F: MtpFs>(fs: &mut F, path: &str, h: u32) -> (Option<F::File>, String, Option<FsError>) {
     let Some((parent_dir, _)) = path.rsplit_once('/') else {
         return (None, String::new(), Some(FsError::InvalidInput));
     };

@@ -20,10 +20,7 @@ pub const fn is_switch2_title_id(title_id: u64) -> bool {
 /// Switch 1 unknown/compat titles keep `pin_default_core0 = true` as a safe
 /// single-core invariant.
 const fn core_default(is_switch2: bool) -> PartialProfile {
-    PartialProfile {
-        pin_default_core0: Some(Fact::carried_over(!is_switch2)),
-        ..PartialProfile::EMPTY
-    }
+    PartialProfile { pin_default_core0: Some(Fact::carried_over(!is_switch2)), ..PartialProfile::EMPTY }
 }
 
 /// Resolve the runtime profile for `title_id` and keep the layer and the evidence of every value.

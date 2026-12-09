@@ -10,8 +10,7 @@ use kanso_vk::retire::RetireList;
 
 use kanso_abi::OvkLevelGeom;
 use kanso_nvn::bands::{
-    band_budget, band_len, band_texel_rows, deswizzle_band_tegra, level_bands, linear_band_range,
-    needs_bands,
+    band_budget, band_len, band_texel_rows, deswizzle_band_tegra, level_bands, linear_band_range, needs_bands,
 };
 use kanso_nvn::format::{nvn_format_info, nvn_swizzle_to_vk};
 use kanso_nvn::layout::{level_swizzled_bytes, tex_level_geom_layer};
@@ -22,10 +21,9 @@ use kanso_vk::pass::{plan_tex_slot_view, texture_storage_ok};
 use crate::ovk_nvn::{ovk_cpu_ptr_range, NVN_TABLES, OVK_VK};
 use crate::ovk_types::{OunceTexture, OvkSubmitCtx};
 use crate::ovk_vk::core::{
-    alloc_upload_locked, alloc_upload_sc_locked, begin_work_cmd_locked, cmd_barrier_image,
-    ensure_cap_buffer_locked, ensure_pool_vk_buffer, submit_work_cmd_sync_locked,
-    upload_buf_handle, upload_ptr_base, upload_share, work_acquire_slot_unlocked, work_drain_unlocked, work_lock,
-    work_unlock,
+    alloc_upload_locked, alloc_upload_sc_locked, begin_work_cmd_locked, cmd_barrier_image, ensure_cap_buffer_locked,
+    ensure_pool_vk_buffer, submit_work_cmd_sync_locked, upload_buf_handle, upload_ptr_base, upload_share,
+    work_acquire_slot_unlocked, work_drain_unlocked, work_lock, work_unlock,
 };
 use crate::ovk_vk::mem::{mem_alloc_image_locked, mem_free_image_locked, refusal_is_logged};
 use crate::ovk_vk::pipe::invalidate_fbs_for_view_locked;
@@ -33,28 +31,24 @@ use crate::prof::SpinLock;
 use crate::shims::core::{kanso_shims_tls_enter, kanso_shims_tls_exit, log_rust_locked};
 use crate::shims::diag::{clear_ovk_abort_ctx, set_ovk_abort_ctx, set_ovk_abort_ctx_fmt};
 use crate::vk_ffi::{
-    vkBindImageMemory, vkCmdCopyBufferToImage, vkCmdCopyImage, vkCmdCopyImageToBuffer,
-    vkCreateBufferView, vkCreateImage, vkCreateImageView, vkDestroyBufferView, vkDestroyImage,
-    vkDestroyImageView, vkGetImageMemoryRequirements, vkGetPhysicalDeviceFormatProperties,
-    VkBufferImageCopy, VkBufferView, VkBufferViewCreateInfo, VkCommandBuffer, VkComponentMapping,
-    VkExtent3D, VkFormat, VkFormatProperties, VkImage, VkImageAspectFlags, VkImageCopy,
-    VkImageCreateInfo, VkImageLayout, VkImageSubresourceLayers, VkImageSubresourceRange,
-    VkImageUsageFlags, VkImageView, VkImageViewCreateInfo, VkImageViewUsageCreateInfo,
-    VkMemoryRequirements, VkOffset3D, VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT,
-    VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_ASPECT_DEPTH_BIT, VK_IMAGE_ASPECT_STENCIL_BIT,
-    VK_IMAGE_CREATE_2D_ARRAY_COMPATIBLE_BIT, VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT,
-    VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT, VK_IMAGE_LAYOUT_GENERAL,
+    vkBindImageMemory, vkCmdCopyBufferToImage, vkCmdCopyImage, vkCmdCopyImageToBuffer, vkCreateBufferView,
+    vkCreateImage, vkCreateImageView, vkDestroyBufferView, vkDestroyImage, vkDestroyImageView,
+    vkGetImageMemoryRequirements, vkGetPhysicalDeviceFormatProperties, VkBufferImageCopy, VkBufferView,
+    VkBufferViewCreateInfo, VkCommandBuffer, VkComponentMapping, VkExtent3D, VkFormat, VkFormatProperties, VkImage,
+    VkImageAspectFlags, VkImageCopy, VkImageCreateInfo, VkImageLayout, VkImageSubresourceLayers,
+    VkImageSubresourceRange, VkImageUsageFlags, VkImageView, VkImageViewCreateInfo, VkImageViewUsageCreateInfo,
+    VkMemoryRequirements, VkOffset3D, VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT, VK_IMAGE_ASPECT_COLOR_BIT,
+    VK_IMAGE_ASPECT_DEPTH_BIT, VK_IMAGE_ASPECT_STENCIL_BIT, VK_IMAGE_CREATE_2D_ARRAY_COMPATIBLE_BIT,
+    VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT, VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT, VK_IMAGE_LAYOUT_GENERAL,
     VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-    VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_TILING_OPTIMAL,
-    VK_IMAGE_TYPE_1D, VK_IMAGE_TYPE_2D, VK_IMAGE_TYPE_3D, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT,
-    VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT, VK_IMAGE_USAGE_SAMPLED_BIT,
-    VK_IMAGE_USAGE_STORAGE_BIT, VK_IMAGE_USAGE_TRANSFER_DST_BIT, VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
-    VK_IMAGE_VIEW_TYPE_1D, VK_IMAGE_VIEW_TYPE_1D_ARRAY, VK_IMAGE_VIEW_TYPE_2D,
-    VK_IMAGE_VIEW_TYPE_2D_ARRAY, VK_IMAGE_VIEW_TYPE_3D, VK_IMAGE_VIEW_TYPE_CUBE,
-    VK_IMAGE_VIEW_TYPE_CUBE_ARRAY, VK_NULL_HANDLE, VK_SAMPLE_COUNT_1_BIT,
-    VK_SHARING_MODE_EXCLUSIVE, VK_STRUCTURE_TYPE_BUFFER_VIEW_CREATE_INFO,
-    VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
-    VK_STRUCTURE_TYPE_IMAGE_VIEW_USAGE_CREATE_INFO, VK_SUCCESS,
+    VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_TILING_OPTIMAL, VK_IMAGE_TYPE_1D,
+    VK_IMAGE_TYPE_2D, VK_IMAGE_TYPE_3D, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT,
+    VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT, VK_IMAGE_USAGE_SAMPLED_BIT, VK_IMAGE_USAGE_STORAGE_BIT,
+    VK_IMAGE_USAGE_TRANSFER_DST_BIT, VK_IMAGE_USAGE_TRANSFER_SRC_BIT, VK_IMAGE_VIEW_TYPE_1D,
+    VK_IMAGE_VIEW_TYPE_1D_ARRAY, VK_IMAGE_VIEW_TYPE_2D, VK_IMAGE_VIEW_TYPE_2D_ARRAY, VK_IMAGE_VIEW_TYPE_3D,
+    VK_IMAGE_VIEW_TYPE_CUBE, VK_IMAGE_VIEW_TYPE_CUBE_ARRAY, VK_NULL_HANDLE, VK_SAMPLE_COUNT_1_BIT,
+    VK_SHARING_MODE_EXCLUSIVE, VK_STRUCTURE_TYPE_BUFFER_VIEW_CREATE_INFO, VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
+    VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO, VK_STRUCTURE_TYPE_IMAGE_VIEW_USAGE_CREATE_INFO, VK_SUCCESS,
 };
 
 #[inline]
@@ -104,12 +98,7 @@ pub(crate) fn vk_tex_dims(tex: &OunceTexture) -> (u32, u32, u32, u32, u32) {
     }
     let (img_type, _) = nvn_target_to_vk_image_type(tex.target);
     let (w, h, d, layers) = match img_type {
-        VK_IMAGE_TYPE_1D => (
-            (tex.width.max(1) as u32).clamp(1, MAX_VK_TEX_2D),
-            1,
-            1,
-            tex_layer_count(tex),
-        ),
+        VK_IMAGE_TYPE_1D => ((tex.width.max(1) as u32).clamp(1, MAX_VK_TEX_2D), 1, 1, tex_layer_count(tex)),
         VK_IMAGE_TYPE_3D => (
             (tex.width.max(1) as u32).clamp(1, MAX_VK_TEX_3D),
             (tex.height.max(1) as u32).clamp(1, MAX_VK_TEX_3D),
@@ -129,11 +118,7 @@ pub(crate) fn vk_tex_dims(tex: &OunceTexture) -> (u32, u32, u32, u32, u32) {
     (w, h, d, layers, mips)
 }
 
-pub(crate) unsafe fn cmd_transition_tex(
-    cmd: VkCommandBuffer,
-    t: *mut OunceTexture,
-    new_layout: VkImageLayout,
-) {
+pub(crate) unsafe fn cmd_transition_tex(cmd: VkCommandBuffer, t: *mut OunceTexture, new_layout: VkImageLayout) {
     if t.is_null() || (*t).vk_img == VK_NULL_HANDLE {
         return;
     }
@@ -142,15 +127,7 @@ pub(crate) unsafe fn cmd_transition_tex(
         return;
     }
     let (_, _, _, layers, mips) = vk_tex_dims(tex);
-    cmd_barrier_image(
-        cmd,
-        tex.vk_img,
-        tex.vk_aspect,
-        mips,
-        layers,
-        tex.vk_layout,
-        new_layout,
-    );
+    cmd_barrier_image(cmd, tex.vk_img, tex.vk_aspect, mips, layers, tex.vk_layout, new_layout);
     tex.vk_layout = new_layout;
 }
 
@@ -223,10 +200,7 @@ pub(crate) unsafe fn ensure_texture_locked(t: *mut OunceTexture) -> bool {
     let (img_type, _is_array_or_cube) = nvn_target_to_vk_image_type(tex.target);
     let (w, h, d, layers, mips) = vk_tex_dims(tex);
     static LOG_FOLD_BUF: AtomicBool = AtomicBool::new(false);
-    if tex.target == 10
-        && tex.width > MAX_VK_TEX_2D as i32
-        && !LOG_FOLD_BUF.swap(true, Ordering::Relaxed)
-    {
+    if tex.target == 10 && tex.width > MAX_VK_TEX_2D as i32 && !LOG_FOLD_BUF.swap(true, Ordering::Relaxed) {
         log_rust_locked(format_args!(
             "[ouncevk] fold buffer tex {} -> {}x{} fmt={:#x}",
             tex.width, w, h, tex.vk_format
@@ -234,17 +208,12 @@ pub(crate) unsafe fn ensure_texture_locked(t: *mut OunceTexture) -> bool {
     }
 
     let fmt_storage = format_supports_storage(tex.vk_format);
-    let storage_ok = texture_storage_ok(
-        tex.is_depth,
-        tex.has_stencil,
-        tex.is_compressed,
-        fmt_storage && tex.samples <= 1,
-    );
+    let storage_ok =
+        texture_storage_ok(tex.is_depth, tex.has_stencil, tex.is_compressed, fmt_storage && tex.samples <= 1);
     tex.vk_storage_ok = storage_ok;
 
-    let mut usage: VkImageUsageFlags = VK_IMAGE_USAGE_TRANSFER_SRC_BIT
-        | VK_IMAGE_USAGE_TRANSFER_DST_BIT
-        | VK_IMAGE_USAGE_SAMPLED_BIT;
+    let mut usage: VkImageUsageFlags =
+        VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
     if !tex.is_compressed && tex.samples <= 1 {
         if tex.is_depth || tex.has_stencil {
             usage |= VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT;
@@ -272,11 +241,7 @@ pub(crate) unsafe fn ensure_texture_locked(t: *mut OunceTexture) -> bool {
         flags,
         imageType: img_type,
         format: tex.vk_format,
-        extent: VkExtent3D {
-            width: w,
-            height: h,
-            depth: d,
-        },
+        extent: VkExtent3D { width: w, height: h, depth: d },
         mipLevels: mips,
         arrayLayers: layers,
         samples: VK_SAMPLE_COUNT_1_BIT,
@@ -314,11 +279,7 @@ pub(crate) unsafe fn ensure_texture_locked(t: *mut OunceTexture) -> bool {
     let mut slab_idx = -1i32;
     let mut mem_sz = 0u64;
     let got_mem = mem_alloc_image_locked(&req, &mut mem, &mut mem_off, &mut slab_idx, &mut mem_sz);
-    let rc_bind = if got_mem {
-        vkBindImageMemory(dev, img, mem, mem_off)
-    } else {
-        VK_SUCCESS
-    };
+    let rc_bind = if got_mem { vkBindImageMemory(dev, img, mem, mem_off) } else { VK_SUCCESS };
     if !got_mem || rc_bind != VK_SUCCESS {
         if got_mem {
             note_image_not_created(tex, "vkBindImageMemory failed", rc_bind);
@@ -350,9 +311,8 @@ pub(crate) unsafe fn ensure_texture_locked(t: *mut OunceTexture) -> bool {
 
     // Sample view with VkImageViewUsageCreateInfo (`nil_fill_su_info` fix: STORAGE_BIT only for identity swizzle)
     let sw_id = tex.swizzle == [2, 3, 4, 5];
-    let mut sample_usage = VK_IMAGE_USAGE_TRANSFER_SRC_BIT
-        | VK_IMAGE_USAGE_TRANSFER_DST_BIT
-        | VK_IMAGE_USAGE_SAMPLED_BIT;
+    let mut sample_usage =
+        VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
     if storage_ok && sw_id {
         sample_usage |= VK_IMAGE_USAGE_STORAGE_BIT;
     }
@@ -392,11 +352,7 @@ pub(crate) unsafe fn ensure_texture_locked(t: *mut OunceTexture) -> bool {
     }
 
     // Dedicated identity-swizzle storage view when `storage_ok && !sw_id`
-    let mut storage_view = if storage_ok && !sw_id {
-        VK_NULL_HANDLE
-    } else {
-        sample_view
-    };
+    let mut storage_view = if storage_ok && !sw_id { VK_NULL_HANDLE } else { sample_view };
     if storage_ok && !sw_id {
         let stor_vuci = VkImageViewUsageCreateInfo {
             sType: VK_STRUCTURE_TYPE_IMAGE_VIEW_USAGE_CREATE_INFO,
@@ -445,20 +401,14 @@ pub(crate) unsafe fn ensure_texture_locked(t: *mut OunceTexture) -> bool {
                 | VK_IMAGE_USAGE_TRANSFER_DST_BIT
                 | VK_IMAGE_USAGE_TRANSFER_SRC_BIT
         } else {
-            VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT
-                | VK_IMAGE_USAGE_TRANSFER_DST_BIT
-                | VK_IMAGE_USAGE_TRANSFER_SRC_BIT
+            VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT
         };
         let rt_vuci = VkImageViewUsageCreateInfo {
             sType: VK_STRUCTURE_TYPE_IMAGE_VIEW_USAGE_CREATE_INFO,
             pNext: null(),
             usage: rt_usage,
         };
-        let rt_vtype = if img_type == VK_IMAGE_TYPE_1D {
-            VK_IMAGE_VIEW_TYPE_1D
-        } else {
-            VK_IMAGE_VIEW_TYPE_2D
-        };
+        let rt_vtype = if img_type == VK_IMAGE_TYPE_1D { VK_IMAGE_VIEW_TYPE_1D } else { VK_IMAGE_VIEW_TYPE_2D };
         let rivci = VkImageViewCreateInfo {
             sType: VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
             pNext: &rt_vuci as *const _ as *const c_void,
@@ -475,10 +425,7 @@ pub(crate) unsafe fn ensure_texture_locked(t: *mut OunceTexture) -> bool {
                 layerCount: 1,
             },
         };
-        set_ovk_abort_ctx_fmt(format_args!(
-            "vkCreateImageView(rt) vt={} fmt={:#x}",
-            rivci.viewType, rivci.format
-        ));
+        set_ovk_abort_ctx_fmt(format_args!("vkCreateImageView(rt) vt={} fmt={:#x}", rivci.viewType, rivci.format));
         let _ = vkCreateImageView(dev, &rivci, null(), &mut rt_view);
         clear_ovk_abort_ctx();
     }
@@ -491,31 +438,19 @@ pub(crate) unsafe fn ensure_texture_locked(t: *mut OunceTexture) -> bool {
     tex.vk_aspect = image_aspect_for_tex(tex);
     tex.vk_sample_view = sample_view;
     tex.vk_view = storage_view;
-    tex.vk_rt_view = if rt_view != VK_NULL_HANDLE {
-        rt_view
-    } else {
-        sample_view
-    };
+    tex.vk_rt_view = if rt_view != VK_NULL_HANDLE { rt_view } else { sample_view };
     tex.vk_layout = VK_IMAGE_LAYOUT_UNDEFINED;
     tex.vk_created = true;
     true
 }
 
 /// Returns or creates a single-mip, single-layer 1D/2D RT view for `SetRenderTargets` view subsets.
-pub(crate) unsafe fn get_or_create_rt_view_locked(
-    t: *mut OunceTexture,
-    mip: u32,
-    layer: u32,
-) -> VkImageView {
+pub(crate) unsafe fn get_or_create_rt_view_locked(t: *mut OunceTexture, mip: u32, layer: u32) -> VkImageView {
     if t.is_null() {
         return VK_NULL_HANDLE;
     }
     let tex = &mut *t;
-    let default_rt = if tex.vk_rt_view != VK_NULL_HANDLE {
-        tex.vk_rt_view
-    } else {
-        tex.vk_sample_view
-    };
+    let default_rt = if tex.vk_rt_view != VK_NULL_HANDLE { tex.vk_rt_view } else { tex.vk_sample_view };
     if !tex.vk_created || tex.is_compressed || tex.samples > 1 {
         return default_rt;
     }
@@ -537,13 +472,9 @@ pub(crate) unsafe fn get_or_create_rt_view_locked(
     }
     let (img_type, _) = nvn_target_to_vk_image_type(tex.target);
     let rt_usage = if tex.is_depth || tex.has_stencil {
-        VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT
-            | VK_IMAGE_USAGE_TRANSFER_DST_BIT
-            | VK_IMAGE_USAGE_TRANSFER_SRC_BIT
+        VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT
     } else {
-        VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT
-            | VK_IMAGE_USAGE_TRANSFER_DST_BIT
-            | VK_IMAGE_USAGE_TRANSFER_SRC_BIT
+        VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT
     };
     let vuci = VkImageViewUsageCreateInfo {
         sType: VK_STRUCTURE_TYPE_IMAGE_VIEW_USAGE_CREATE_INFO,
@@ -555,11 +486,7 @@ pub(crate) unsafe fn get_or_create_rt_view_locked(
         pNext: &vuci as *const _ as *const c_void,
         flags: 0,
         image: tex.vk_img,
-        viewType: if img_type == VK_IMAGE_TYPE_1D {
-            VK_IMAGE_VIEW_TYPE_1D
-        } else {
-            VK_IMAGE_VIEW_TYPE_2D
-        },
+        viewType: if img_type == VK_IMAGE_TYPE_1D { VK_IMAGE_VIEW_TYPE_1D } else { VK_IMAGE_VIEW_TYPE_2D },
         format: tex.vk_format,
         components: VkComponentMapping::default(),
         subresourceRange: VkImageSubresourceRange {
@@ -585,9 +512,7 @@ pub(crate) unsafe fn ensure_texel_buffer_view_locked(t: *mut OunceTexture) -> Vk
 }
 
 /// The buffer view of a texture that a shader reads as a texture buffer, or why there is none.
-pub(crate) unsafe fn texel_buffer_view_locked(
-    t: *mut OunceTexture,
-) -> Result<VkBufferView, &'static str> {
+pub(crate) unsafe fn texel_buffer_view_locked(t: *mut OunceTexture) -> Result<VkBufferView, &'static str> {
     if t.is_null() {
         return Err("no texture");
     }
@@ -610,10 +535,7 @@ pub(crate) unsafe fn texel_buffer_view_locked(
     }
     let (dev, min_align) = {
         let vk = OVK_VK.lock();
-        (
-            vk.dev,
-            vk.phys_props.limits.minTexelBufferOffsetAlignment.max(16),
-        )
+        (vk.dev, vk.phys_props.limits.minTexelBufferOffsetAlignment.max(16))
     };
     if dev.is_null() {
         return Err("no device");
@@ -681,10 +603,7 @@ pub(crate) unsafe fn texel_buffer_view_locked(
 }
 
 /// Syncs GPU-written `Dim=Buffer` bytes in `pool.vk_buf` to any aliased 2D/other `OunceTexture`s.
-pub(crate) unsafe fn sync_buffer_tex_aliases_locked(
-    sc: &mut OvkSubmitCtx,
-    src_tex: *mut OunceTexture,
-) {
+pub(crate) unsafe fn sync_buffer_tex_aliases_locked(sc: &mut OvkSubmitCtx, src_tex: *mut OunceTexture) {
     if src_tex.is_null() || sc.cmd.is_null() {
         return;
     }
@@ -737,15 +656,9 @@ pub(crate) unsafe fn sync_buffer_tex_aliases_locked(
         let doff = dst.pool_offset.max(0) as u64;
         let (vk_w, vk_h, _, _, _) = vk_tex_dims(dst);
         let bpp = dst.bpp.max(1);
-        let row_texels = if dst.stride > 0 && dst.stride >= vk_w * bpp {
-            dst.stride / bpp
-        } else {
-            0
-        };
+        let row_texels = if dst.stride > 0 && dst.stride >= vk_w * bpp { dst.stride / bpp } else { 0 };
         let row_elems = if row_texels > 0 { row_texels } else { vk_w };
-        let need_bytes = (row_elems as u64)
-            .saturating_mul(vk_h as u64)
-            .saturating_mul(bpp as u64);
+        let need_bytes = (row_elems as u64).saturating_mul(vk_h as u64).saturating_mul(bpp as u64);
         if doff.saturating_add(need_bytes) > (*pool).vk_sz as u64 {
             continue;
         }
@@ -761,31 +674,13 @@ pub(crate) unsafe fn sync_buffer_tex_aliases_locked(
                 layerCount: 1,
             },
             imageOffset: VkOffset3D { x: 0, y: 0, z: 0 },
-            imageExtent: VkExtent3D {
-                width: vk_w,
-                height: vk_h,
-                depth: 1,
-            },
+            imageExtent: VkExtent3D { width: vk_w, height: vk_h, depth: 1 },
         };
-        vkCmdCopyBufferToImage(
-            sc.cmd,
-            (*pool).vk_buf,
-            dst.vk_img,
-            VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-            1,
-            &bic,
-        );
-        let back = if dst.vk_storage_ok {
-            VK_IMAGE_LAYOUT_GENERAL
-        } else {
-            VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL
-        };
+        vkCmdCopyBufferToImage(sc.cmd, (*pool).vk_buf, dst.vk_img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &bic);
+        let back = if dst.vk_storage_ok { VK_IMAGE_LAYOUT_GENERAL } else { VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
         cmd_transition_tex(sc.cmd, dst_ptr, back);
         dst.content_dirty = false;
-        crate::ovk_vk::cmd_capture::watch_write(
-            dst_ptr,
-            "the copy between textures that share a buffer",
-        );
+        crate::ovk_vk::cmd_capture::watch_write(dst_ptr, "the copy between textures that share a buffer");
         static FIRST_ALIAS: AtomicBool = AtomicBool::new(false);
         if !FIRST_ALIAS.swap(true, Ordering::Relaxed) {
             log_rust_locked(format_args!(
@@ -797,11 +692,7 @@ pub(crate) unsafe fn sync_buffer_tex_aliases_locked(
 }
 
 /// Returns or creates a 2D slice view `(mip, z)` on a 3D `2D_ARRAY_COMPATIBLE` texture.
-pub(crate) unsafe fn get_or_create_3d_slice_view_locked(
-    t: *mut OunceTexture,
-    mip: u32,
-    z: u32,
-) -> VkImageView {
+pub(crate) unsafe fn get_or_create_3d_slice_view_locked(t: *mut OunceTexture, mip: u32, z: u32) -> VkImageView {
     if t.is_null() {
         return VK_NULL_HANDLE;
     }
@@ -818,9 +709,8 @@ pub(crate) unsafe fn get_or_create_3d_slice_view_locked(
     if dev.is_null() {
         return VK_NULL_HANDLE;
     }
-    let rt_usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT
-        | VK_IMAGE_USAGE_TRANSFER_DST_BIT
-        | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+    let rt_usage =
+        VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
     let vuci = VkImageViewUsageCreateInfo {
         sType: VK_STRUCTURE_TYPE_IMAGE_VIEW_USAGE_CREATE_INFO,
         pNext: null(),
@@ -854,10 +744,7 @@ pub(crate) unsafe fn get_or_create_3d_slice_view_locked(
 /// The view of all layers of one level of a cube map or an array texture, for a render target that has all
 /// layers (see `kanso_vk::target_layers`). `VK_NULL_HANDLE` when the texture has one layer, is a 3D texture,
 /// or when the view cannot be made; the caller then binds one layer.
-pub(crate) unsafe fn get_or_create_layered_rt_view_locked(
-    t: *mut OunceTexture,
-    mip: u32,
-) -> VkImageView {
+pub(crate) unsafe fn get_or_create_layered_rt_view_locked(t: *mut OunceTexture, mip: u32) -> VkImageView {
     if t.is_null() {
         return VK_NULL_HANDLE;
     }
@@ -894,11 +781,7 @@ pub(crate) unsafe fn get_or_create_layered_rt_view_locked(
         pNext: &vuci as *const _ as *const c_void,
         flags: 0,
         image: tex.vk_img,
-        viewType: if img_type == VK_IMAGE_TYPE_1D {
-            VK_IMAGE_VIEW_TYPE_1D_ARRAY
-        } else {
-            VK_IMAGE_VIEW_TYPE_2D_ARRAY
-        },
+        viewType: if img_type == VK_IMAGE_TYPE_1D { VK_IMAGE_VIEW_TYPE_1D_ARRAY } else { VK_IMAGE_VIEW_TYPE_2D_ARRAY },
         format: tex.vk_format,
         components: VkComponentMapping::default(),
         subresourceRange: VkImageSubresourceRange {
@@ -919,10 +802,7 @@ pub(crate) unsafe fn get_or_create_layered_rt_view_locked(
 }
 
 /// Returns or creates a layered `2D_ARRAY` view covering all `depth` slices for GS 3D LUT rendering.
-pub(crate) unsafe fn get_or_create_3d_layered_rt_view_locked(
-    t: *mut OunceTexture,
-    mip: u32,
-) -> VkImageView {
+pub(crate) unsafe fn get_or_create_3d_layered_rt_view_locked(t: *mut OunceTexture, mip: u32) -> VkImageView {
     if t.is_null() {
         return VK_NULL_HANDLE;
     }
@@ -940,9 +820,8 @@ pub(crate) unsafe fn get_or_create_3d_layered_rt_view_locked(
     if dev.is_null() {
         return VK_NULL_HANDLE;
     }
-    let rt_usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT
-        | VK_IMAGE_USAGE_TRANSFER_DST_BIT
-        | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+    let rt_usage =
+        VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
     let vuci = VkImageViewUsageCreateInfo {
         sType: VK_STRUCTURE_TYPE_IMAGE_VIEW_USAGE_CREATE_INFO,
         pNext: null(),
@@ -1030,17 +909,12 @@ pub(crate) unsafe fn get_slot_view_locked(slot_idx: usize) -> (VkImageView, bool
         view_storage_feat,
     );
 
-    let mut usage = VK_IMAGE_USAGE_TRANSFER_SRC_BIT
-        | VK_IMAGE_USAGE_TRANSFER_DST_BIT
-        | VK_IMAGE_USAGE_SAMPLED_BIT;
+    let mut usage = VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
     if plan.storage_ok {
         usage |= VK_IMAGE_USAGE_STORAGE_BIT;
     }
-    let vuci = VkImageViewUsageCreateInfo {
-        sType: VK_STRUCTURE_TYPE_IMAGE_VIEW_USAGE_CREATE_INFO,
-        pNext: null(),
-        usage,
-    };
+    let vuci =
+        VkImageViewUsageCreateInfo { sType: VK_STRUCTURE_TYPE_IMAGE_VIEW_USAGE_CREATE_INFO, pNext: null(), usage };
     let aspect = if view_fmt_info.is_depth {
         if plan.depth_stencil_mode == 1 && view_fmt_info.is_stencil {
             VK_IMAGE_ASPECT_STENCIL_BIT
@@ -1072,10 +946,7 @@ pub(crate) unsafe fn get_slot_view_locked(slot_idx: usize) -> (VkImageView, bool
         },
     };
     let mut vk_view = VK_NULL_HANDLE;
-    set_ovk_abort_ctx_fmt(format_args!(
-        "vkCreateImageView(slot) vt={} fmt={:#x}",
-        ivci.viewType, ivci.format
-    ));
+    set_ovk_abort_ctx_fmt(format_args!("vkCreateImageView(slot) vt={} fmt={:#x}", ivci.viewType, ivci.format));
     let rc_slotv = vkCreateImageView(dev, &ivci, null(), &mut vk_view);
     clear_ovk_abort_ctx();
     if rc_slotv == VK_SUCCESS && vk_view != VK_NULL_HANDLE {
@@ -1146,12 +1017,7 @@ pub(crate) unsafe fn destroy_texture_work_locked(t: *mut OunceTexture) {
             vkDestroyBufferView(dev, tex.vk_buf_view, null());
         }
         if tex.vk_mem != VK_NULL_HANDLE {
-            mem_free_image_locked(
-                tex.vk_slab_idx,
-                tex.vk_mem,
-                tex.vk_slab_off,
-                tex.vk_slab_size,
-            );
+            mem_free_image_locked(tex.vk_slab_idx, tex.vk_mem, tex.vk_slab_off, tex.vk_slab_size);
         }
     }
     tex.vk_img = VK_NULL_HANDLE;
@@ -1283,11 +1149,8 @@ pub(crate) unsafe fn upload_from_pool_locked(sc: &mut OvkSubmitCtx, t: *mut Ounc
     let (img_type, _) = nvn_target_to_vk_image_type(tex.target);
     let (vk_w, vk_h, z_slices, layers, mips) = vk_tex_dims(tex);
 
-    let target_layout = if tex.vk_storage_ok {
-        VK_IMAGE_LAYOUT_GENERAL
-    } else {
-        VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL
-    };
+    let target_layout =
+        if tex.vk_storage_ok { VK_IMAGE_LAYOUT_GENERAL } else { VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
 
     cmd_barrier_image(
         sc.cmd,
@@ -1304,12 +1167,8 @@ pub(crate) unsafe fn upload_from_pool_locked(sc: &mut OvkSubmitCtx, t: *mut Ounc
     let mut miss: (&str, usize, usize) = ("no level", 0, 0);
     if tex.target == 10 {
         let bpp = tex.bpp.max(1) as usize;
-        let total_2d = (vk_w as usize)
-            .saturating_mul(vk_h as usize)
-            .saturating_mul(bpp);
-        let elem_bytes = (tex.width.max(1) as usize)
-            .saturating_mul(bpp)
-            .min(total_2d);
+        let total_2d = (vk_w as usize).saturating_mul(vk_h as usize).saturating_mul(bpp);
+        let elem_bytes = (tex.width.max(1) as usize).saturating_mul(bpp).min(total_2d);
         let mut avail = 0usize;
         let src_ptr = ovk_cpu_ptr_range(base_addr, &mut avail);
         if !src_ptr.is_null() && avail > 0 && total_2d > 0 {
@@ -1334,11 +1193,7 @@ pub(crate) unsafe fn upload_from_pool_locked(sc: &mut OvkSubmitCtx, t: *mut Ounc
                             layerCount: 1,
                         },
                         imageOffset: VkOffset3D { x: 0, y: 0, z: 0 },
-                        imageExtent: VkExtent3D {
-                            width: vk_w,
-                            height: vk_h,
-                            depth: 1,
-                        },
+                        imageExtent: VkExtent3D { width: vk_w, height: vk_h, depth: 1 },
                     };
                     set_ovk_abort_ctx("vkCmdCopyBufferToImage(pool_buf2d)");
                     vkCmdCopyBufferToImage(
@@ -1367,22 +1222,12 @@ pub(crate) unsafe fn upload_from_pool_locked(sc: &mut OvkSubmitCtx, t: *mut Ounc
                 let addr = base_addr.wrapping_add(geom.base_offset as u64);
                 let pitch = geom.row_bytes.max(1) as usize;
                 let level_slices = geom.slices.max(1) as usize;
-                let lin_bytes = geom.linear_bytes.max(
-                    pitch
-                        .saturating_mul(geom.rows.max(1) as usize)
-                        .saturating_mul(level_slices),
-                );
-                let geom_rel = OvkLevelGeom {
-                    base_offset: 0,
-                    ..geom
-                };
+                let lin_bytes =
+                    geom.linear_bytes.max(pitch.saturating_mul(geom.rows.max(1) as usize).saturating_mul(level_slices));
+                let geom_rel = OvkLevelGeom { base_offset: 0, ..geom };
 
                 let src_slice: &[u8] = if is_virt {
-                    let need_src = if is_linear {
-                        lin_bytes
-                    } else {
-                        level_swizzled_bytes(&geom).max(lin_bytes)
-                    };
+                    let need_src = if is_linear { lin_bytes } else { level_swizzled_bytes(&geom).max(lin_bytes) };
                     if need_src == 0 {
                         continue;
                     }
@@ -1415,11 +1260,7 @@ pub(crate) unsafe fn upload_from_pool_locked(sc: &mut OvkSubmitCtx, t: *mut Ounc
                     let mut done = true;
                     for band in bands {
                         let n = band_len(&band, pitch).unwrap_or(0);
-                        let off = if n == 0 {
-                            None
-                        } else {
-                            alloc_upload_sc_locked(Some(sc), n, n, null())
-                        };
+                        let off = if n == 0 { None } else { alloc_upload_sc_locked(Some(sc), n, n, null()) };
                         let up_base = upload_ptr_base();
                         let Some(off) = off.filter(|_| !up_base.is_null()) else {
                             miss = ("no room in the upload buffer for a band", share, n);
@@ -1428,9 +1269,7 @@ pub(crate) unsafe fn upload_from_pool_locked(sc: &mut OvkSubmitCtx, t: *mut Ounc
                         };
                         let dst_slice = core::slice::from_raw_parts_mut(up_base.add(off), n);
                         let ok = if is_linear {
-                            match linear_band_range(&geom_rel, &band, pitch)
-                                .and_then(|r| src_slice.get(r))
-                            {
+                            match linear_band_range(&geom_rel, &band, pitch).and_then(|r| src_slice.get(r)) {
                                 Some(rows) => {
                                     dst_slice.copy_from_slice(rows);
                                     true
@@ -1449,8 +1288,7 @@ pub(crate) unsafe fn upload_from_pool_locked(sc: &mut OvkSubmitCtx, t: *mut Ounc
                             done = false;
                             break;
                         }
-                        let (first_row, rows) =
-                            band_texel_rows(&band, block_h, (vk_h >> mip).max(1));
+                        let (first_row, rows) = band_texel_rows(&band, block_h, (vk_h >> mip).max(1));
                         let bic = VkBufferImageCopy {
                             bufferOffset: off as u64,
                             bufferRowLength: 0,
@@ -1465,16 +1303,8 @@ pub(crate) unsafe fn upload_from_pool_locked(sc: &mut OvkSubmitCtx, t: *mut Ounc
                                 baseArrayLayer: lay,
                                 layerCount: 1,
                             },
-                            imageOffset: VkOffset3D {
-                                x: 0,
-                                y: first_row as i32,
-                                z: band.z as i32,
-                            },
-                            imageExtent: VkExtent3D {
-                                width: (vk_w >> mip).max(1),
-                                height: rows,
-                                depth: 1,
-                            },
+                            imageOffset: VkOffset3D { x: 0, y: first_row as i32, z: band.z as i32 },
+                            imageExtent: VkExtent3D { width: (vk_w >> mip).max(1), height: rows, depth: 1 },
                         };
                         // The staging buffer can have sent the commands before this band: `sc.cmd` is read here.
                         set_ovk_abort_ctx("vkCmdCopyBufferToImage(pool_band)");
@@ -1506,8 +1336,7 @@ pub(crate) unsafe fn upload_from_pool_locked(sc: &mut OvkSubmitCtx, t: *mut Ounc
                 if let Some(off) = alloc_upload_sc_locked(Some(sc), lin_bytes, lin_bytes, null()) {
                     let up_base = upload_ptr_base();
                     if !up_base.is_null() {
-                        let dst_slice =
-                            core::slice::from_raw_parts_mut(up_base.add(off), lin_bytes);
+                        let dst_slice = core::slice::from_raw_parts_mut(up_base.add(off), lin_bytes);
                         let ok = if is_linear {
                             let n = src_slice.len().min(lin_bytes);
                             dst_slice[..n].copy_from_slice(&src_slice[..n]);
@@ -1540,11 +1369,7 @@ pub(crate) unsafe fn upload_from_pool_locked(sc: &mut OvkSubmitCtx, t: *mut Ounc
                                 imageOffset: VkOffset3D { x: 0, y: 0, z: 0 },
                                 imageExtent: VkExtent3D {
                                     width: (vk_w >> mip).max(1),
-                                    height: if img_type == VK_IMAGE_TYPE_1D {
-                                        1
-                                    } else {
-                                        (vk_h >> mip).max(1)
-                                    },
+                                    height: if img_type == VK_IMAGE_TYPE_1D { 1 } else { (vk_h >> mip).max(1) },
                                     depth: (z_slices >> mip).max(1),
                                 },
                             };
@@ -1640,16 +1465,8 @@ pub(crate) unsafe fn upload_packaged_locked(t: *mut OunceTexture) {
                         imageOffset: VkOffset3D { x: 0, y: 0, z: 0 },
                         imageExtent: VkExtent3D {
                             width: tex.width.max(1) as u32,
-                            height: if img_type == VK_IMAGE_TYPE_1D {
-                                1
-                            } else {
-                                tex.height.max(1) as u32
-                            },
-                            depth: if img_type == VK_IMAGE_TYPE_3D {
-                                tex.depth.max(1) as u32
-                            } else {
-                                1
-                            },
+                            height: if img_type == VK_IMAGE_TYPE_1D { 1 } else { tex.height.max(1) as u32 },
+                            depth: if img_type == VK_IMAGE_TYPE_3D { tex.depth.max(1) as u32 } else { 1 },
                         },
                     };
                     set_ovk_abort_ctx("vkCmdCopyBufferToImage(pkg_all)");
@@ -1714,21 +1531,13 @@ pub(crate) unsafe fn upload_immediate_locked(
         let layers = tex_layer_count(tex);
         let bpp = tex.bpp.max(1) as usize;
         let row_bytes = (w as usize) * bpp;
-        let pitch = if row_stride > 0 {
-            row_stride
-        } else {
-            row_bytes
-        };
+        let pitch = if row_stride > 0 { row_stride } else { row_bytes };
         let total_bytes = row_bytes * (h as usize) * (d.max(1) as usize);
         if let Some(off) = alloc_upload_locked(total_bytes, 16, null()) {
             let up = upload_ptr_base();
             if !up.is_null() {
                 for row in 0..(h as usize * d.max(1) as usize) {
-                    core::ptr::copy_nonoverlapping(
-                        data.add(row * pitch),
-                        up.add(off + row * row_bytes),
-                        row_bytes,
-                    );
+                    core::ptr::copy_nonoverlapping(data.add(row * pitch), up.add(off + row * row_bytes), row_bytes);
                 }
                 let cmd = begin_work_cmd_locked(slot);
                 let prev = tex.vk_layout;
@@ -1758,16 +1567,8 @@ pub(crate) unsafe fn upload_immediate_locked(
                     },
                     imageExtent: VkExtent3D {
                         width: w as u32,
-                        height: if img_type == VK_IMAGE_TYPE_1D {
-                            1
-                        } else {
-                            h as u32
-                        },
-                        depth: if img_type == VK_IMAGE_TYPE_3D {
-                            d.max(1) as u32
-                        } else {
-                            1
-                        },
+                        height: if img_type == VK_IMAGE_TYPE_1D { 1 } else { h as u32 },
+                        depth: if img_type == VK_IMAGE_TYPE_3D { d.max(1) as u32 } else { 1 },
                     },
                 };
                 set_ovk_abort_ctx("vkCmdCopyBufferToImage(pkg_sub)");
@@ -1780,11 +1581,8 @@ pub(crate) unsafe fn upload_immediate_locked(
                     &bic,
                 );
                 clear_ovk_abort_ctx();
-                let dst_lay = if tex.vk_storage_ok {
-                    VK_IMAGE_LAYOUT_GENERAL
-                } else {
-                    VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL
-                };
+                let dst_lay =
+                    if tex.vk_storage_ok { VK_IMAGE_LAYOUT_GENERAL } else { VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
                 cmd_barrier_image(
                     cmd,
                     tex.vk_img,
@@ -1860,33 +1658,14 @@ pub(crate) unsafe fn readback_immediate_locked(
             },
             imageExtent: VkExtent3D {
                 width: w as u32,
-                height: if img_type == VK_IMAGE_TYPE_1D {
-                    1
-                } else {
-                    h as u32
-                },
-                depth: if img_type == VK_IMAGE_TYPE_3D {
-                    d.max(1) as u32
-                } else {
-                    1
-                },
+                height: if img_type == VK_IMAGE_TYPE_1D { 1 } else { h as u32 },
+                depth: if img_type == VK_IMAGE_TYPE_3D { d.max(1) as u32 } else { 1 },
             },
         };
         set_ovk_abort_ctx("vkCmdCopyImageToBuffer(readback)");
-        vkCmdCopyImageToBuffer(
-            cmd,
-            tex.vk_img,
-            VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-            cap_buf,
-            1,
-            &bic,
-        );
+        vkCmdCopyImageToBuffer(cmd, tex.vk_img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, cap_buf, 1, &bic);
         clear_ovk_abort_ctx();
-        let dst_lay = if prev == VK_IMAGE_LAYOUT_UNDEFINED {
-            VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL
-        } else {
-            prev
-        };
+        let dst_lay = if prev == VK_IMAGE_LAYOUT_UNDEFINED { VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL } else { prev };
         cmd_barrier_image(
             cmd,
             tex.vk_img,
@@ -1898,17 +1677,9 @@ pub(crate) unsafe fn readback_immediate_locked(
         );
         tex.vk_layout = dst_lay;
         submit_work_cmd_sync_locked(0);
-        let pitch = if row_stride > 0 {
-            row_stride
-        } else {
-            row_bytes
-        };
+        let pitch = if row_stride > 0 { row_stride } else { row_bytes };
         for row in 0..(h as usize * d.max(1) as usize) {
-            core::ptr::copy_nonoverlapping(
-                cap_ptr.add(row * row_bytes),
-                out_data.add(row * pitch),
-                row_bytes,
-            );
+            core::ptr::copy_nonoverlapping(cap_ptr.add(row * row_bytes), out_data.add(row * pitch), row_bytes);
         }
     }
     kanso_shims_tls_exit(guard);
@@ -1923,43 +1694,15 @@ unsafe fn copy_tex_to_tex_record_ops(
     src_mip: u32,
     dst_mip: u32,
     plan: &crate::ovk_vk::replay::CopyTexToTexPlan,
-    barrier_fn: unsafe fn(
-        VkCommandBuffer,
-        VkImage,
-        VkImageAspectFlags,
-        u32,
-        u32,
-        VkImageLayout,
-        VkImageLayout,
-    ),
-    copy_fn: unsafe fn(
-        VkCommandBuffer,
-        VkImage,
-        VkImageLayout,
-        VkImage,
-        VkImageLayout,
-        u32,
-        *const VkImageCopy,
-    ),
+    barrier_fn: unsafe fn(VkCommandBuffer, VkImage, VkImageAspectFlags, u32, u32, VkImageLayout, VkImageLayout),
+    copy_fn: unsafe fn(VkCommandBuffer, VkImage, VkImageLayout, VkImage, VkImageLayout, u32, *const VkImageCopy),
 ) {
     if core::ptr::eq(src, dst) {
         let t = &mut *src;
         let layers = tex_layer_count(t);
         let prev = t.vk_layout;
-        let aspect = if t.is_depth {
-            VK_IMAGE_ASPECT_DEPTH_BIT
-        } else {
-            VK_IMAGE_ASPECT_COLOR_BIT
-        };
-        barrier_fn(
-            cmd,
-            t.vk_img,
-            t.vk_aspect,
-            t.levels.max(1) as u32,
-            layers,
-            prev,
-            VK_IMAGE_LAYOUT_GENERAL,
-        );
+        let aspect = if t.is_depth { VK_IMAGE_ASPECT_DEPTH_BIT } else { VK_IMAGE_ASPECT_COLOR_BIT };
+        barrier_fn(cmd, t.vk_img, t.vk_aspect, t.levels.max(1) as u32, layers, prev, VK_IMAGE_LAYOUT_GENERAL);
         let region = VkImageCopy {
             srcSubresource: VkImageSubresourceLayers {
                 aspectMask: aspect,
@@ -1967,37 +1710,21 @@ unsafe fn copy_tex_to_tex_record_ops(
                 baseArrayLayer: plan.src_base_layer,
                 layerCount: plan.layer_count,
             },
-            srcOffset: VkOffset3D {
-                x: plan.src_offset[0],
-                y: plan.src_offset[1],
-                z: plan.src_offset[2],
-            },
+            srcOffset: VkOffset3D { x: plan.src_offset[0], y: plan.src_offset[1], z: plan.src_offset[2] },
             dstSubresource: VkImageSubresourceLayers {
                 aspectMask: aspect,
                 mipLevel: dst_mip,
                 baseArrayLayer: plan.dst_base_layer,
                 layerCount: plan.layer_count,
             },
-            dstOffset: VkOffset3D {
-                x: plan.dst_offset[0],
-                y: plan.dst_offset[1],
-                z: plan.dst_offset[2],
-            },
+            dstOffset: VkOffset3D { x: plan.dst_offset[0], y: plan.dst_offset[1], z: plan.dst_offset[2] },
             extent: VkExtent3D {
                 width: plan.extent[0].max(1),
                 height: plan.extent[1].max(1),
                 depth: plan.extent[2].max(1),
             },
         };
-        copy_fn(
-            cmd,
-            t.vk_img,
-            VK_IMAGE_LAYOUT_GENERAL,
-            t.vk_img,
-            VK_IMAGE_LAYOUT_GENERAL,
-            1,
-            &region,
-        );
+        copy_fn(cmd, t.vk_img, VK_IMAGE_LAYOUT_GENERAL, t.vk_img, VK_IMAGE_LAYOUT_GENERAL, 1, &region);
         let back = if t.vk_storage_ok {
             VK_IMAGE_LAYOUT_GENERAL
         } else if prev == VK_IMAGE_LAYOUT_UNDEFINED {
@@ -2005,15 +1732,7 @@ unsafe fn copy_tex_to_tex_record_ops(
         } else {
             prev
         };
-        barrier_fn(
-            cmd,
-            t.vk_img,
-            t.vk_aspect,
-            t.levels.max(1) as u32,
-            layers,
-            VK_IMAGE_LAYOUT_GENERAL,
-            back,
-        );
+        barrier_fn(cmd, t.vk_img, t.vk_aspect, t.levels.max(1) as u32, layers, VK_IMAGE_LAYOUT_GENERAL, back);
         t.vk_layout = back;
         t.content_dirty = false;
         crate::ovk_vk::cmd_capture::watch_write(src, "the upload before a copy between textures");
@@ -2046,35 +1765,19 @@ unsafe fn copy_tex_to_tex_record_ops(
     );
     let region = VkImageCopy {
         srcSubresource: VkImageSubresourceLayers {
-            aspectMask: if st.is_depth {
-                VK_IMAGE_ASPECT_DEPTH_BIT
-            } else {
-                VK_IMAGE_ASPECT_COLOR_BIT
-            },
+            aspectMask: if st.is_depth { VK_IMAGE_ASPECT_DEPTH_BIT } else { VK_IMAGE_ASPECT_COLOR_BIT },
             mipLevel: src_mip,
             baseArrayLayer: plan.src_base_layer,
             layerCount: plan.layer_count,
         },
-        srcOffset: VkOffset3D {
-            x: plan.src_offset[0],
-            y: plan.src_offset[1],
-            z: plan.src_offset[2],
-        },
+        srcOffset: VkOffset3D { x: plan.src_offset[0], y: plan.src_offset[1], z: plan.src_offset[2] },
         dstSubresource: VkImageSubresourceLayers {
-            aspectMask: if dt.is_depth {
-                VK_IMAGE_ASPECT_DEPTH_BIT
-            } else {
-                VK_IMAGE_ASPECT_COLOR_BIT
-            },
+            aspectMask: if dt.is_depth { VK_IMAGE_ASPECT_DEPTH_BIT } else { VK_IMAGE_ASPECT_COLOR_BIT },
             mipLevel: dst_mip,
             baseArrayLayer: plan.dst_base_layer,
             layerCount: plan.layer_count,
         },
-        dstOffset: VkOffset3D {
-            x: plan.dst_offset[0],
-            y: plan.dst_offset[1],
-            z: plan.dst_offset[2],
-        },
+        dstOffset: VkOffset3D { x: plan.dst_offset[0], y: plan.dst_offset[1], z: plan.dst_offset[2] },
         extent: VkExtent3D {
             width: plan.extent[0].max(1),
             height: plan.extent[1].max(1),
@@ -2090,16 +1793,8 @@ unsafe fn copy_tex_to_tex_record_ops(
         1,
         &region,
     );
-    let st_back = if st_prev == VK_IMAGE_LAYOUT_UNDEFINED {
-        VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL
-    } else {
-        st_prev
-    };
-    let dt_back = if dt.vk_storage_ok {
-        VK_IMAGE_LAYOUT_GENERAL
-    } else {
-        VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL
-    };
+    let st_back = if st_prev == VK_IMAGE_LAYOUT_UNDEFINED { VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL } else { st_prev };
+    let dt_back = if dt.vk_storage_ok { VK_IMAGE_LAYOUT_GENERAL } else { VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
     barrier_fn(
         cmd,
         st.vk_img,
@@ -2151,21 +1846,10 @@ pub(crate) unsafe fn cmd_copy_tex_to_tex_locked(
         regions: *const VkImageCopy,
     ) {
         set_ovk_abort_ctx("vkCmdCopyImage");
-        vkCmdCopyImage(
-            cmd, src_img, src_layout, dst_img, dst_layout, count, regions,
-        );
+        vkCmdCopyImage(cmd, src_img, src_layout, dst_img, dst_layout, count, regions);
         clear_ovk_abort_ctx();
     }
-    copy_tex_to_tex_record_ops(
-        sc.cmd,
-        src,
-        dst,
-        src_mip,
-        dst_mip,
-        plan,
-        cmd_barrier_image,
-        live_copy,
-    );
+    copy_tex_to_tex_record_ops(sc.cmd, src, dst, src_mip, dst_mip, plan, cmd_barrier_image, live_copy);
     let _ = (vec![0u8; 0], log_rust_locked);
 }
 
@@ -2175,13 +1859,7 @@ mod tests {
 
     #[test]
     fn nvn_texture_targets_and_layer_counts_match_abi() {
-        let mut t = OunceTexture {
-            width: 64,
-            height: 12,
-            depth: 5,
-            target: 0,
-            ..OunceTexture::default()
-        };
+        let mut t = OunceTexture { width: 64, height: 12, depth: 5, target: 0, ..OunceTexture::default() };
         assert_eq!(nvn_target_to_vk_image_type(0), (VK_IMAGE_TYPE_1D, false));
         assert_eq!(nvn_target_to_vk_view_type(0), VK_IMAGE_VIEW_TYPE_1D);
         assert_eq!(tex_layer_count(&t), 1);
@@ -2239,11 +1917,7 @@ mod tests {
 
     #[test]
     fn unviewed_slot_storage_ok_requires_identity_swizzle() {
-        let mut t = OunceTexture {
-            vk_storage_ok: true,
-            swizzle: [2, 3, 4, 5],
-            ..OunceTexture::default()
-        };
+        let mut t = OunceTexture { vk_storage_ok: true, swizzle: [2, 3, 4, 5], ..OunceTexture::default() };
         assert!(unviewed_slot_storage_ok(&t));
 
         t.swizzle = [2, 3, 4, 2];
@@ -2256,14 +1930,8 @@ mod tests {
 
     #[derive(Debug, PartialEq, Eq)]
     enum CopyTraceEvent {
-        Barrier {
-            old: VkImageLayout,
-            new: VkImageLayout,
-        },
-        Copy {
-            src_layout: VkImageLayout,
-            dst_layout: VkImageLayout,
-        },
+        Barrier { old: VkImageLayout, new: VkImageLayout },
+        Copy { src_layout: VkImageLayout, dst_layout: VkImageLayout },
     }
 
     std::thread_local! {
@@ -2294,12 +1962,7 @@ mod tests {
         _count: u32,
         _regions: *const VkImageCopy,
     ) {
-        COPY_TRACE.with(|c| {
-            c.borrow_mut().push(CopyTraceEvent::Copy {
-                src_layout,
-                dst_layout,
-            })
-        });
+        COPY_TRACE.with(|c| c.borrow_mut().push(CopyTraceEvent::Copy { src_layout, dst_layout }));
     }
 
     #[test]
@@ -2346,18 +2009,9 @@ mod tests {
         assert_eq!(
             events,
             vec![
-                CopyTraceEvent::Barrier {
-                    old: VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-                    new: VK_IMAGE_LAYOUT_GENERAL,
-                },
-                CopyTraceEvent::Copy {
-                    src_layout: VK_IMAGE_LAYOUT_GENERAL,
-                    dst_layout: VK_IMAGE_LAYOUT_GENERAL,
-                },
-                CopyTraceEvent::Barrier {
-                    old: VK_IMAGE_LAYOUT_GENERAL,
-                    new: VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-                },
+                CopyTraceEvent::Barrier { old: VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, new: VK_IMAGE_LAYOUT_GENERAL },
+                CopyTraceEvent::Copy { src_layout: VK_IMAGE_LAYOUT_GENERAL, dst_layout: VK_IMAGE_LAYOUT_GENERAL },
+                CopyTraceEvent::Barrier { old: VK_IMAGE_LAYOUT_GENERAL, new: VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL },
             ]
         );
 
@@ -2372,14 +2026,8 @@ mod tests {
         assert_eq!(
             events2,
             vec![
-                CopyTraceEvent::Barrier {
-                    old: VK_IMAGE_LAYOUT_UNDEFINED,
-                    new: VK_IMAGE_LAYOUT_GENERAL,
-                },
-                CopyTraceEvent::Copy {
-                    src_layout: VK_IMAGE_LAYOUT_GENERAL,
-                    dst_layout: VK_IMAGE_LAYOUT_GENERAL,
-                },
+                CopyTraceEvent::Barrier { old: VK_IMAGE_LAYOUT_UNDEFINED, new: VK_IMAGE_LAYOUT_GENERAL },
+                CopyTraceEvent::Copy { src_layout: VK_IMAGE_LAYOUT_GENERAL, dst_layout: VK_IMAGE_LAYOUT_GENERAL },
             ]
         );
         assert_eq!(tex.vk_layout, VK_IMAGE_LAYOUT_GENERAL);
@@ -2387,42 +2035,19 @@ mod tests {
 
     #[test]
     fn vk_tex_dims_folds_buffer_and_clamps_bounds() {
-        let buf = OunceTexture {
-            target: 10,
-            width: 300_000,
-            height: 1,
-            depth: 1,
-            levels: 4,
-            ..OunceTexture::default()
-        };
+        let buf =
+            OunceTexture { target: 10, width: 300_000, height: 1, depth: 1, levels: 4, ..OunceTexture::default() };
         assert_eq!(vk_tex_dims(&buf), (16_384, 19, 1, 1, 1));
 
-        let small_buf = OunceTexture {
-            target: 10,
-            width: 1024,
-            levels: 3,
-            ..OunceTexture::default()
-        };
+        let small_buf = OunceTexture { target: 10, width: 1024, levels: 3, ..OunceTexture::default() };
         assert_eq!(vk_tex_dims(&small_buf), (1024, 1, 1, 1, 1));
 
-        let huge_3d = OunceTexture {
-            target: 2,
-            width: 4096,
-            height: 4096,
-            depth: 4096,
-            levels: 20,
-            ..OunceTexture::default()
-        };
+        let huge_3d =
+            OunceTexture { target: 2, width: 4096, height: 4096, depth: 4096, levels: 20, ..OunceTexture::default() };
         assert_eq!(vk_tex_dims(&huge_3d), (2048, 2048, 2048, 1, 12));
 
-        let huge_2d = OunceTexture {
-            target: 4,
-            width: 32768,
-            height: 128,
-            depth: 8,
-            levels: 20,
-            ..OunceTexture::default()
-        };
+        let huge_2d =
+            OunceTexture { target: 4, width: 32768, height: 128, depth: 8, levels: 20, ..OunceTexture::default() };
         assert_eq!(vk_tex_dims(&huge_2d), (16_384, 128, 1, 8, 15));
     }
 
@@ -2444,10 +2069,7 @@ mod tests {
         let swz = vec![0x5Au8; swz_len];
         let mut lin = vec![0u8; geom1.linear_bytes];
         let pitch = geom1.row_bytes as usize;
-        let geom_rel = OvkLevelGeom {
-            base_offset: 0,
-            ..geom1
-        };
+        let geom_rel = OvkLevelGeom { base_offset: 0, ..geom1 };
         assert!(deswizzle_level_tegra(&geom_rel, &swz, &mut lin, pitch));
         assert!(lin.iter().all(|&b| b == 0x5A));
         // Unzeroed geom fails or mis-indexes when sliced at base_offset.

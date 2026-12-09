@@ -1,11 +1,8 @@
-use super::catalog::{
-    expand_eu_highres, push_unique_url, rewrite_nintendo_assets_url, CatalogEntry,
-};
+use super::catalog::{CatalogEntry, expand_eu_highres, push_unique_url, rewrite_nintendo_assets_url};
 use super::community::{
-    is_pokemon_or_hack_candidate, search_libretro_thumbnails, search_pokeharbor_hack,
-    search_steamgriddb,
+    is_pokemon_or_hack_candidate, search_libretro_thumbnails, search_pokeharbor_hack, search_steamgriddb,
 };
-use super::nintendo::{search_nintendo_eu_by_title, CoverLookupCache};
+use super::nintendo::{CoverLookupCache, search_nintendo_eu_by_title};
 
 pub fn resolve_catalog_entry_urls(
     entry: &CatalogEntry,
@@ -106,11 +103,7 @@ pub fn resolve_dynamic_urls(
     }
 
     if !online_search {
-        let label = if sources.is_empty() {
-            String::from("none")
-        } else {
-            sources.join("+")
-        };
+        let label = if sources.is_empty() { String::from("none") } else { sources.join("+") };
         return (candidates, label);
     }
 
@@ -162,10 +155,6 @@ pub fn resolve_dynamic_urls(
         }
     }
 
-    let label = if sources.is_empty() {
-        String::from("none")
-    } else {
-        sources.join("+")
-    };
+    let label = if sources.is_empty() { String::from("none") } else { sources.join("+") };
     (candidates, label)
 }

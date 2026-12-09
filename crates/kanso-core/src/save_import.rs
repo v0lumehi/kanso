@@ -61,10 +61,7 @@ impl SaveSource {
                     .map(|e| e.name)
                     .collect();
                 users.sort();
-                users
-                    .into_iter()
-                    .map(|u| format!("{users_dir}/{u}"))
-                    .find(|dir| has_entries(fs, dir))
+                users.into_iter().map(|u| format!("{users_dir}/{u}")).find(|dir| has_entries(fs, dir))
             }
             SaveSource::Nx2FlowLoader => {
                 let dir = format!("/nx2-flow/{tid_hex}/save");
@@ -138,11 +135,8 @@ pub fn resolve_picked_save(fs: &dyn PlatformFs, dir: &str) -> Result<String, Str
         return Err(String::from("Open the folder of one game's save, not the SD card root"));
     }
     loop {
-        let entries: Vec<_> = fs
-            .read_dir(&dir)
-            .into_iter()
-            .filter(|e| !e.name.is_empty() && e.name != "." && e.name != "..")
-            .collect();
+        let entries: Vec<_> =
+            fs.read_dir(&dir).into_iter().filter(|e| !e.name.is_empty() && e.name != "." && e.name != "..").collect();
         if entries.is_empty() {
             return Err(String::from("This folder is empty. Open the folder that holds the save files."));
         }
@@ -162,12 +156,7 @@ pub fn resolve_picked_save(fs: &dyn PlatformFs, dir: &str) -> Result<String, Str
 /// Copies the save in `from` (a folder the user picked, see [`resolve_picked_save`]) into Kanso's save folder of the
 /// title. When Kanso has a save already, `replace` must be true: that save is then kept next to it as `save.bak-<n>`.
 /// `Err`: nothing changed. The error is for the user.
-pub fn import_save_from(
-    fs: &dyn PlatformFs,
-    title_id: u64,
-    from: &str,
-    replace: bool,
-) -> Result<SaveImport, String> {
+pub fn import_save_from(fs: &dyn PlatformFs, title_id: u64, from: &str, replace: bool) -> Result<SaveImport, String> {
     if title_id == 0 {
         return Err(String::from("This game has no title id, so Kanso has no save folder for it"));
     }
@@ -338,12 +327,8 @@ mod tests {
         }
         fn paths_under(&self, dir: &str) -> Vec<String> {
             let prefix = format!("{dir}/");
-            let mut out: Vec<String> = self
-                .files
-                .borrow()
-                .keys()
-                .filter_map(|p| p.strip_prefix(&prefix).map(String::from))
-                .collect();
+            let mut out: Vec<String> =
+                self.files.borrow().keys().filter_map(|p| p.strip_prefix(&prefix).map(String::from)).collect();
             out.sort();
             out
         }
@@ -508,10 +493,7 @@ mod tests {
 
     #[test]
     fn a_copy_that_stops_halfway_leaves_no_save() {
-        let fs = TreeFs {
-            fail_write: Some(format!("{}.import/b.sav", kanso_save_dir(TID))),
-            ..Default::default()
-        };
+        let fs = TreeFs { fail_write: Some(format!("{}.import/b.sav", kanso_save_dir(TID))), ..Default::default() };
         fs.add_file(&format!("{}/a.sav", nx2_lfs(USER_A)), b"A");
         fs.add_file(&format!("{}/b.sav", nx2_lfs(USER_A)), b"B");
 
@@ -694,10 +676,8 @@ mod tests {
     #[test]
     fn a_direct_launch_does_not_start_the_game_when_the_save_copy_fails() {
         use crate::layeredfs::{launch_game, LaunchMode};
-        let fs = TreeFs {
-            fail_write: Some(format!("{}.import/system.sav", kanso_save_dir(TID))),
-            ..Default::default()
-        };
+        let fs =
+            TreeFs { fail_write: Some(format!("{}.import/system.sav", kanso_save_dir(TID))), ..Default::default() };
         fs.add_file("/switch/kanso/kanso-loader.nro", b"NRO");
         let game_dir = "/games/switch1/Octopath";
         fs.add_file(&format!("{game_dir}/exefs/main"), b"NSO");

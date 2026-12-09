@@ -238,11 +238,7 @@ pub fn text_fs(gles: bool) -> String {
     } else {
         "#version 150\nin vec2 v_uv;\nout vec4 k_frag;\n"
     };
-    let sample_alpha = if gles {
-        "texture2D(u_tex, v_uv).a"
-    } else {
-        "texture(u_tex, v_uv).r"
-    };
+    let sample_alpha = if gles { "texture2D(u_tex, v_uv).a" } else { "texture(u_tex, v_uv).r" };
     let out = if gles { "gl_FragColor" } else { "k_frag" };
     format!(
         "{header}\

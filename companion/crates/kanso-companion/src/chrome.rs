@@ -1,10 +1,7 @@
 //! Shared top navigation bar (with top-right Setup wizard entry) and bottom connection strip.
 
 use kanso_sync::diff_updates;
-use rune::{
-    ChromeInsets, Color, Cursor, El, FileDialogOptions, Orientation, Titlebar, Tx, col, el, row,
-    spacer, text,
-};
+use rune::{ChromeInsets, Color, Cursor, El, FileDialogOptions, Orientation, Titlebar, Tx, col, el, row, spacer, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, Kit, State};
 
 use crate::theme::{BODY_STRONG, BRAND, CAPTION, FOOTNOTE, brand_icon};
@@ -27,10 +24,8 @@ pub fn top_bar(s: &CompanionState, k: &Kit, insets: ChromeInsets, width: f32) ->
         .child(el().size(30.0, 30.0).radius(8.0).pixels(brand_icon()))
         .child(text("Kanso").font(BRAND).color(c.std_text));
 
-    let outdated_count = diff_updates(&s.registry, &s.preflight.installed)
-        .into_iter()
-        .filter(|u| u.needs_update)
-        .count();
+    let outdated_count =
+        diff_updates(&s.registry, &s.preflight.installed).into_iter().filter(|u| u.needs_update).count();
 
     let center_nav = if let Some(wiz) = &s.setup_wizard {
         let step_num = match wiz.step {
@@ -71,26 +66,19 @@ pub fn top_bar(s: &CompanionState, k: &Kit, insets: ChromeInsets, width: f32) ->
             .radius(20.0)
             .fill(c.surface_raised)
             .border(1.0, c.border_weak);
-        for (tab, key) in [
-            (NavTab::Transfer, "nav-transfer"),
-            (NavTab::Build, "nav-build"),
-            (NavTab::Apps, "nav-apps"),
-        ] {
+        for (tab, key) in [(NavTab::Transfer, "nav-transfer"), (NavTab::Build, "nav-build"), (NavTab::Apps, "nav-apps")]
+        {
             let active = s.tab == tab;
             let mut tab_content = row()
                 .gap(6.0)
                 .center_y()
-                .child(text(tab.label()).font(BODY_STRONG).color(if active {
+                .child(text(tab.label()).font(BODY_STRONG).color(if active { Color::BLACK } else { c.text_weak }));
+            if tab == NavTab::Apps && outdated_count > 0 {
+                tab_content = tab_content.child(el().size(6.0, 6.0).radius(3.0).fill(if active {
                     Color::BLACK
                 } else {
-                    c.text_weak
+                    c.warning.fg
                 }));
-            if tab == NavTab::Apps && outdated_count > 0 {
-                tab_content = tab_content.child(
-                    el().size(6.0, 6.0)
-                        .radius(3.0)
-                        .fill(if active { Color::BLACK } else { c.warning.fg }),
-                );
             }
             let button = el()
                 .key(key)
@@ -106,11 +94,7 @@ pub fn top_bar(s: &CompanionState, k: &Kit, insets: ChromeInsets, width: f32) ->
                 .px(14.0)
                 .center()
                 .radius(16.0)
-                .fill(if active {
-                    c.bg_accent
-                } else {
-                    Color::TRANSPARENT
-                })
+                .fill(if active { c.bg_accent } else { Color::TRANSPARENT })
                 .on_press(move |st: &mut CompanionState| st.tab = tab)
                 .child(tab_content);
             nav = nav.child(k.focus_ring(k.interactive(button), 2.0, -2.0));
@@ -160,14 +144,7 @@ pub fn top_bar(s: &CompanionState, k: &Kit, insets: ChromeInsets, width: f32) ->
                 .child(spacer())
                 .child(center_nav)
                 .child(spacer())
-                .child(
-                    row()
-                        .w(wing)
-                        .pr(right)
-                        .center_y()
-                        .child(spacer())
-                        .child(right_action),
-                ),
+                .child(row().w(wing).pr(right).center_y().child(spacer()).child(right_action)),
         )
     } else {
         col()
@@ -185,31 +162,16 @@ pub fn top_bar(s: &CompanionState, k: &Kit, insets: ChromeInsets, width: f32) ->
                     .child(spacer())
                     .child(right_action),
             )
-            .child(
-                el().w_full()
-                    .h(52.0)
-                    .center()
-                    .window_drag()
-                    .child(center_nav),
-            )
+            .child(el().w_full().h(52.0).center().window_drag().child(center_nav))
     };
-    col()
-        .key("top-bar")
-        .w_full()
-        .pt(insets.top)
-        .child(frame)
-        .child(rule(k))
+    col().key("top-bar").w_full().pt(insets.top).child(frame).child(rule(k))
 }
 
 pub fn connection_bar(s: &CompanionState, k: &Kit) -> El {
     let c = &k.c;
     let connected = s.target != DeviceTarget::None;
     let state = if s.busy { State::Disabled } else { State::Rest };
-    let label = if connected {
-        &s.device_label
-    } else {
-        "No console connected"
-    };
+    let label = if connected { &s.device_label } else { "No console connected" };
     col().w_full().child(rule(k)).child(
         row()
             .key("connection-bar")
@@ -218,11 +180,7 @@ pub fn connection_bar(s: &CompanionState, k: &Kit) -> El {
             .px(24.0)
             .gap(12.0)
             .center_y()
-            .child(el().size(7.0, 7.0).radius(3.5).fill(if connected {
-                c.success.fg
-            } else {
-                c.text_faint
-            }))
+            .child(el().size(7.0, 7.0).radius(3.5).fill(if connected { c.success.fg } else { c.text_faint }))
             .child(
                 col()
                     .grow(1.0)
@@ -246,22 +204,13 @@ pub fn connection_bar(s: &CompanionState, k: &Kit) -> El {
                 Button::new("Report Issue")
                     .variant(ButtonVariant::Ghost)
                     .control_size(ControlSize::Regular)
-                    .state(if s.busy || !connected {
-                        State::Disabled
-                    } else {
-                        State::Rest
-                    })
+                    .state(if s.busy || !connected { State::Disabled } else { State::Rest })
                     .on_press(|st: &mut CompanionState| {
                         st.busy = true;
                         st.progress_frac = 0.08;
                         st.progress_label = String::from("Collecting logs…");
                         st.status_banner = None;
-                        send_cmd(
-                            &st.cmd_tx,
-                            WorkerCmd::ReportIssue {
-                                target: st.target.clone(),
-                            },
-                        );
+                        send_cmd(&st.cmd_tx, WorkerCmd::ReportIssue { target: st.target.clone() });
                     })
                     .build(k)
                     .key("report-issue"),

@@ -40,12 +40,7 @@ pub const fn graphics_api(title_id: u64) -> GraphicsApi {
 /// `nvnBootstrapLoader`, a game on Vulkan `vkCreateInstance`, a game on OpenGL
 /// `eglGetProcAddress` or `glGetString`. The same rule as nxkit's build.
 pub fn detect<'a>(modules: impl IntoIterator<Item = &'a [u8]> + Clone) -> GraphicsApi {
-    let has = |needle: &[u8]| {
-        modules
-            .clone()
-            .into_iter()
-            .any(|d| d.windows(needle.len()).any(|w| w == needle))
-    };
+    let has = |needle: &[u8]| modules.clone().into_iter().any(|d| d.windows(needle.len()).any(|w| w == needle));
     if has(b"nvnBootstrapLoader\0") {
         GraphicsApi::Nvn
     } else if has(b"vkCreateInstance\0") {
@@ -63,10 +58,7 @@ mod tests {
 
     #[test]
     fn nxkit_lookup_gives_the_api_and_the_name() {
-        assert_eq!(
-            nxkit_lookup(0x0100_a350_1946_e000),
-            Some((GraphicsApi::Nvn, "OCTOPATH TRAVELER II"))
-        );
+        assert_eq!(nxkit_lookup(0x0100_a350_1946_e000), Some((GraphicsApi::Nvn, "OCTOPATH TRAVELER II")));
         assert_eq!(nxkit_lookup(0x0100_dead_beef_0000), None);
     }
 
@@ -76,10 +68,7 @@ mod tests {
         assert_eq!(graphics_api(0x0100_99c0_22b9_6000), GraphicsApi::Vulkan); // Super Mario Galaxy
         assert_eq!(graphics_api(0x0100_cd80_1ce5_e000), GraphicsApi::OpenGl); // Balatro
         assert_eq!(graphics_api(0x0100_a350_1946_e000), GraphicsApi::Nvn); // Octopath Traveler II
-        assert_eq!(
-            graphics_api(0x0400_a3a0_1ee4_c000),
-            GraphicsApi::Switch2Native
-        );
+        assert_eq!(graphics_api(0x0400_a3a0_1ee4_c000), GraphicsApi::Switch2Native);
         assert_eq!(graphics_api(0x0100_dead_beef_0000), GraphicsApi::Unknown);
         for t in titles::KNOWN_TITLES {
             assert_ne!(graphics_api(t.title_id), GraphicsApi::Unknown, "{}", t.name);

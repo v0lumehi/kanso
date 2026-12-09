@@ -3,9 +3,9 @@ use alloc::string::String;
 use core::ffi::c_void;
 
 use crate::ffi::{
-    cmif_domain_dispatch, r_failed, r_succeeded, svcCloseHandle, usbDsExit, usbDsInitialize,
-    usbDsSetBinaryObjectStore, usbDsSetUsbDeviceDescriptor, Handle, ResultCode, UsbDeviceSpeed,
-    INVALID_HANDLE, USB_DEVICE_SPEED_FULL, USB_DEVICE_SPEED_HIGH, USB_DEVICE_SPEED_SUPER,
+    cmif_domain_dispatch, r_failed, r_succeeded, svcCloseHandle, usbDsExit, usbDsInitialize, usbDsSetBinaryObjectStore,
+    usbDsSetUsbDeviceDescriptor, Handle, ResultCode, UsbDeviceSpeed, INVALID_HANDLE, USB_DEVICE_SPEED_FULL,
+    USB_DEVICE_SPEED_HIGH, USB_DEVICE_SPEED_SUPER,
 };
 
 use super::descs::*;
@@ -71,9 +71,7 @@ impl UsbDsTransport {
             return rc;
         }
         let mut h: Handle = INVALID_HANDLE;
-        let res = unsafe {
-            cmif_domain_dispatch(&self.intf_obj.s, cmd, &[], None, None, Some(&mut h))
-        };
+        let res = unsafe { cmif_domain_dispatch(&self.intf_obj.s, cmd, &[], None, None, Some(&mut h)) };
         let out_rc = match res {
             Ok(()) => {
                 if h != INVALID_HANDLE {
@@ -97,40 +95,24 @@ impl UsbDsTransport {
         let mut descs = fill_descs(self.intf_obj.interface_index, 0);
         let rc = self.append_config(p, USB_DEVICE_SPEED_HIGH, &mut descs, 0x200);
         if r_failed(rc) {
-            self.status.log(&format!(
-                "probe: full USB 2 set with that form: {}",
-                rc_short(rc)
-            ));
+            self.status.log(&format!("probe: full USB 2 set with that form: {}", rc_short(rc)));
         } else {
             let mut ev = false;
             let rc = self.register_endpoint(0, descs.in_ep.b_endpoint_address, &mut ev);
             let a = rc_short(if ev { 0 } else { rc });
             let b = if ev { rc_short(rc) } else { String::from("-") };
-            self.status
-                .log(&format!("probe endpoint: register {a}, completion event {b}"));
+            self.status.log(&format!("probe endpoint: register {a}, completion event {b}"));
         }
         self.probe_close();
     }
 
     pub(super) fn probe(&mut self) -> Option<UsbPlan> {
-        let forms = [
-            (BufKind::Map, false),
-            (BufKind::Auto, false),
-            (BufKind::Ptr, false),
-            (BufKind::Map, true),
-        ];
+        let forms = [(BufKind::Map, false), (BufKind::Auto, false), (BufKind::Ptr, false), (BufKind::Map, true)];
         let mut found: Option<UsbPlan> = None;
 
         // 1. cmd 10 in each form, at each speed.
         for (buf, pre11) in forms {
-            let p = UsbPlan {
-                cmd: 10,
-                buf,
-                pre11,
-                blob: false,
-                full: false,
-                super_: false,
-            };
+            let p = UsbPlan { cmd: 10, buf, pre11, blob: false, full: false, super_: false };
             let rh = self.probe_append(&p, USB_DEVICE_SPEED_HIGH);
             let rf = self.probe_append(&p, USB_DEVICE_SPEED_FULL);
             let rs = self.probe_append(&p, USB_DEVICE_SPEED_SUPER);
@@ -143,11 +125,7 @@ impl UsbDsTransport {
                 rc_short(rs)
             ));
             if found.is_none() && r_succeeded(rh) {
-                found = Some(UsbPlan {
-                    full: r_succeeded(rf),
-                    super_: r_succeeded(rs),
-                    ..p
-                });
+                found = Some(UsbPlan { full: r_succeeded(rf), super_: r_succeeded(rs), ..p });
             }
         }
 
@@ -158,10 +136,7 @@ impl UsbDsTransport {
             p.full = false;
             p.super_ = false;
             let rb = self.probe_append(&p, USB_DEVICE_SPEED_HIGH);
-            self.status.log(&format!(
-                "probe c10 map, whole USB 2 set in one call: {}",
-                rc_short(rb)
-            ));
+            self.status.log(&format!("probe c10 map, whole USB 2 set in one call: {}", rc_short(rb)));
             if found.is_none() && r_succeeded(rb) {
                 p.full = r_succeeded(self.probe_append(&p, USB_DEVICE_SPEED_FULL));
                 p.super_ = r_succeeded(self.probe_append(&p, USB_DEVICE_SPEED_SUPER));
@@ -182,8 +157,7 @@ impl UsbDsTransport {
                     first = Some(cmd);
                 }
             }
-            self.status
-                .log(&format!("probe config shape, cmd 0-15: {map}"));
+            self.status.log(&format!("probe config shape, cmd 0-15: {map}"));
             if found.is_none() {
                 if let Some(cmd) = first {
                     let mut p = K_LIBNX_PLAN;
@@ -201,8 +175,7 @@ impl UsbDsTransport {
             for cmd in 0..16u32 {
                 map.push(rc_char(self.probe_event_shape(cmd)));
             }
-            self.status
-                .log(&format!("probe event shape,  cmd 0-15: {map}"));
+            self.status.log(&format!("probe event shape,  cmd 0-15: {map}"));
         }
 
         // 5. Endpoints, with the form that works.

@@ -90,9 +90,7 @@ pub unsafe fn format_printf_args(out: &mut [u8], fmt: *const c_char, args: &[u64
             p = p.add(1);
         } else {
             while (*p).is_ascii_digit() {
-                width = width
-                    .saturating_mul(10)
-                    .saturating_add((*p - b'0') as usize);
+                width = width.saturating_mul(10).saturating_add((*p - b'0') as usize);
                 p = p.add(1);
             }
         }
@@ -157,11 +155,7 @@ pub unsafe fn format_printf_args(out: &mut [u8], fmt: *const c_char, args: &[u64
                 let ptr = next_arg() as usize as *const u8;
                 if ptr.is_null() {
                     let s = b"(null)";
-                    let slice = if has_prec {
-                        &s[..prec.min(s.len())]
-                    } else {
-                        &s[..]
-                    };
+                    let slice = if has_prec { &s[..prec.min(s.len())] } else { &s[..] };
                     push_padded(&mut pos, out, max_pos, b"", slice, width, false, left_align);
                 } else {
                     let mut len = 0usize;
@@ -190,11 +184,7 @@ pub unsafe fn format_printf_args(out: &mut [u8], fmt: *const c_char, args: &[u64
                     (raw as i32) as i64
                 };
                 let neg = val < 0;
-                let mag: u64 = if neg {
-                    (-(val as i128)) as u64
-                } else {
-                    val as u64
-                };
+                let mag: u64 = if neg { (-(val as i128)) as u64 } else { val as u64 };
                 let prefix: &[u8] = if neg {
                     b"-"
                 } else if plus_sign {
@@ -207,9 +197,7 @@ pub unsafe fn format_printf_args(out: &mut [u8], fmt: *const c_char, args: &[u64
                 let mut tmp = [0u8; 32];
                 let digits = fmt_uint(&mut tmp, mag, 10, false, if has_prec { prec } else { 1 });
                 let zp = zero_pad && !has_prec;
-                push_padded(
-                    &mut pos, out, max_pos, prefix, digits, width, zp, left_align,
-                );
+                push_padded(&mut pos, out, max_pos, prefix, digits, width, zp, left_align);
             }
             b'u' | b'x' | b'X' | b'o' => {
                 let raw = next_arg();
@@ -241,17 +229,13 @@ pub unsafe fn format_printf_args(out: &mut [u8], fmt: *const c_char, args: &[u64
                 let mut tmp = [0u8; 32];
                 let digits = fmt_uint(&mut tmp, val, base, upper, if has_prec { prec } else { 1 });
                 let zp = zero_pad && !has_prec;
-                push_padded(
-                    &mut pos, out, max_pos, prefix, digits, width, zp, left_align,
-                );
+                push_padded(&mut pos, out, max_pos, prefix, digits, width, zp, left_align);
             }
             b'p' => {
                 let val = next_arg();
                 let mut tmp = [0u8; 32];
                 let digits = fmt_uint(&mut tmp, val, 16, false, 1);
-                push_padded(
-                    &mut pos, out, max_pos, b"0x", digits, width, zero_pad, left_align,
-                );
+                push_padded(&mut pos, out, max_pos, b"0x", digits, width, zero_pad, left_align);
             }
             _ => {
                 // Unknown specifier: emit literally
@@ -269,11 +253,7 @@ fn fmt_uint(buf: &mut [u8; 32], mut val: u64, base: u64, upper: bool, min_digits
     if val == 0 && min_digits == 0 {
         return &[];
     }
-    let alpha = if upper {
-        b"0123456789ABCDEF"
-    } else {
-        b"0123456789abcdef"
-    };
+    let alpha = if upper { b"0123456789ABCDEF" } else { b"0123456789abcdef" };
     let mut i = buf.len();
     if val == 0 {
         i -= 1;
@@ -350,15 +330,7 @@ mod tests {
         assert_eq!(
             run(
                 b"[svc] id=%u tid=0x%016llx sign=%d %s%%\0",
-                [
-                    42,
-                    0x0100_0000_0001_2345,
-                    (-7i32) as u32 as u64,
-                    c"ok".as_ptr() as u64,
-                    0,
-                    0,
-                    0
-                ]
+                [42, 0x0100_0000_0001_2345, (-7i32) as u32 as u64, c"ok".as_ptr() as u64, 0, 0, 0]
             ),
             "[svc] id=42 tid=0x0100000000012345 sign=-7 ok%"
         );
@@ -366,21 +338,12 @@ mod tests {
 
     #[test]
     fn printf_precision_star_and_null() {
-        assert_eq!(
-            run(
-                b"%.*s|%s|%p\0",
-                [3, c"abcdef".as_ptr() as u64, 0, 0x1234, 0, 0, 0]
-            ),
-            "abc|(null)|0x1234"
-        );
+        assert_eq!(run(b"%.*s|%s|%p\0", [3, c"abcdef".as_ptr() as u64, 0, 0x1234, 0, 0, 0]), "abc|(null)|0x1234");
     }
 
     #[test]
     fn printf_left_align_and_truncation() {
-        assert_eq!(
-            run(b"[%-5s] %04u\0", [c"hi".as_ptr() as u64, 9, 0, 0, 0, 0, 0]),
-            "[hi   ] 0009"
-        );
+        assert_eq!(run(b"[%-5s] %04u\0", [c"hi".as_ptr() as u64, 9, 0, 0, 0, 0, 0]), "[hi   ] 0009");
         let mut small = [0xAAu8; 6];
         let n = unsafe { format_printf_args(&mut small, c"abcdefgh".as_ptr(), &[0; 7]) };
         assert_eq!(n, 5);
@@ -390,33 +353,10 @@ mod tests {
     #[test]
     fn printf_negative_star_width_precision_and_space_flag() {
         // Negative width passed as 32-bit C `int` (zero-extended in 64-bit register/slot)
-        assert_eq!(
-            run(b"[%*d]\0", [(-5i32) as u32 as u64, 42, 0, 0, 0, 0, 0]),
-            "[42   ]"
-        );
+        assert_eq!(run(b"[%*d]\0", [(-5i32) as u32 as u64, 42, 0, 0, 0, 0, 0]), "[42   ]");
         // Negative precision passed as 32-bit C `int` must ignore precision (print full string)
-        assert_eq!(
-            run(
-                b"[%.*s]\0",
-                [
-                    (-1i32) as u32 as u64,
-                    c"abcdef".as_ptr() as u64,
-                    0,
-                    0,
-                    0,
-                    0,
-                    0
-                ]
-            ),
-            "[abcdef]"
-        );
+        assert_eq!(run(b"[%.*s]\0", [(-1i32) as u32 as u64, c"abcdef".as_ptr() as u64, 0, 0, 0, 0, 0]), "[abcdef]");
         // Space flag on positive vs negative signed decimal (`+` overrides ` `)
-        assert_eq!(
-            run(
-                b"[% d|% d|% +d]\0",
-                [7, (-7i32) as u32 as u64, 7, 0, 0, 0, 0]
-            ),
-            "[ 7|-7|+7]"
-        );
+        assert_eq!(run(b"[% d|% d|% +d]\0", [7, (-7i32) as u32 as u64, 7, 0, 0, 0, 0]), "[ 7|-7|+7]");
     }
 }

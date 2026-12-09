@@ -97,20 +97,12 @@ unsafe impl<T: Send> Send for SpinLock<T> {}
 impl<T> SpinLock<T> {
     #[cfg(not(test))]
     pub const fn new(v: T) -> Self {
-        Self {
-            locked: AtomicBool::new(false),
-            val: UnsafeCell::new(v),
-        }
+        Self { locked: AtomicBool::new(false), val: UnsafeCell::new(v) }
     }
 
     #[cfg(test)]
     pub const fn new(v: T) -> Self {
-        Self {
-            locked: AtomicBool::new(false),
-            name: "unnamed",
-            rank: 35,
-            val: UnsafeCell::new(v),
-        }
+        Self { locked: AtomicBool::new(false), name: "unnamed", rank: 35, val: UnsafeCell::new(v) }
     }
 
     #[cfg(not(test))]
@@ -120,12 +112,7 @@ impl<T> SpinLock<T> {
 
     #[cfg(test)]
     pub const fn new_ranked(v: T, name: &'static str, rank: u8) -> Self {
-        Self {
-            locked: AtomicBool::new(false),
-            name,
-            rank,
-            val: UnsafeCell::new(v),
-        }
+        Self { locked: AtomicBool::new(false), name, rank, val: UnsafeCell::new(v) }
     }
 
     pub fn lock(&self) -> SpinGuard<'_, T> {
@@ -133,11 +120,7 @@ impl<T> SpinLock<T> {
         rank_push(self.name, self.rank);
         let mut spins = 0u32;
         let mut rounds = 0u32;
-        while self
-            .locked
-            .compare_exchange_weak(false, true, Ordering::Acquire, Ordering::Relaxed)
-            .is_err()
-        {
+        while self.locked.compare_exchange_weak(false, true, Ordering::Acquire, Ordering::Relaxed).is_err() {
             spins = spins.wrapping_add(1);
             if spins >= 64 {
                 spins = 0;
@@ -156,11 +139,7 @@ impl<T> SpinLock<T> {
     }
 
     pub fn try_lock(&self) -> Option<SpinGuard<'_, T>> {
-        if self
-            .locked
-            .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
-            .is_ok()
-        {
+        if self.locked.compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed).is_ok() {
             #[cfg(test)]
             rank_push_trylock(self.name, self.rank);
             Some(SpinGuard { parent: self })
@@ -217,10 +196,7 @@ impl<const N: usize> Default for StackBuf<N> {
 
 impl<const N: usize> StackBuf<N> {
     pub const fn new() -> Self {
-        Self {
-            buf: [0u8; N],
-            len: 0,
-        }
+        Self { buf: [0u8; N], len: 0 }
     }
 
     pub fn clear(&mut self) {
@@ -513,8 +489,7 @@ mod tests {
                 if !guard_depths.is_empty() {
                     for fn_name in ["log_rust", "toast_push"] {
                         let pat = format!("{}(", fn_name);
-                        if clean[i..].starts_with(&pat) && (i == 0 || !is_ident_byte(bytes[i - 1]))
-                        {
+                        if clean[i..].starts_with(&pat) && (i == 0 || !is_ident_byte(bytes[i - 1])) {
                             panic!(
                                 "static scan violation in {}: `{}(...)` called while a SpinGuard is held in scope",
                                 path.display(),

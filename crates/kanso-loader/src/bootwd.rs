@@ -19,8 +19,7 @@ use core::ffi::c_void;
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 
 use crate::ffi_switch::{
-    arm_get_system_tick, arm_get_system_tick_freq, svcSleepThread, threadCreate, threadStart,
-    Thread,
+    arm_get_system_tick, arm_get_system_tick_freq, svcSleepThread, threadCreate, threadStart, Thread,
 };
 use crate::prof::{get_last_open, PROF_FS_BYTES, PROF_FS_CALLS, PROF_LOCK_WAITS};
 use crate::shims::core::{log_rust, log_rust_nosync};
@@ -136,22 +135,12 @@ pub unsafe fn start(main_thread: u32) {
     ));
     let hb = (&raw mut HB_THREAD).cast::<Thread>();
     let hb_stk = (&raw mut HB_STACK).cast::<c_void>();
-    let mut hb_rc = threadCreate(
-        hb,
-        heartbeat,
-        core::ptr::null_mut(),
-        hb_stk,
-        0x10000,
-        prio,
-        -2,
-    );
+    let mut hb_rc = threadCreate(hb, heartbeat, core::ptr::null_mut(), hb_stk, 0x10000, prio, -2);
     if hb_rc == 0 {
         hb_rc = threadStart(hb);
     }
     let hb_cores = if hb_rc == 0 { allow_all_cores(hb) } else { 0 };
-    log_rust(format_args!(
-        "[hb] start rc=0x{hb_rc:x} cores_rc=0x{hb_cores:x}"
-    ));
+    log_rust(format_args!("[hb] start rc=0x{hb_rc:x} cores_rc=0x{hb_cores:x}"));
 }
 
 /// Kernel value for "keep the thread's ideal core" in `svcSetThreadCoreMask`.
@@ -167,9 +156,7 @@ const IDEAL_CORE_NO_UPDATE: i32 = -3;
 /// # Safety
 /// `t` is a thread that `threadCreate` made.
 pub unsafe fn allow_all_cores(t: *const Thread) -> u32 {
-    use crate::ffi_switch::{
-        svcGetInfo, svcSetThreadCoreMask, CUR_PROCESS_HANDLE, INFO_TYPE_CORE_MASK,
-    };
+    use crate::ffi_switch::{svcGetInfo, svcSetThreadCoreMask, CUR_PROCESS_HANDLE, INFO_TYPE_CORE_MASK};
     let mut mask = 0u64;
     let rc = svcGetInfo(&mut mask, INFO_TYPE_CORE_MASK, CUR_PROCESS_HANDLE, 0);
     if rc != 0 {
@@ -190,11 +177,7 @@ unsafe extern "C" fn run(_arg: *mut c_void) {
     let (t0, freq) = (arm_get_system_tick(), arm_get_system_tick_freq().max(1));
     let mut last_stage = 0u32;
     for step in 1..=BURST_STEPS + FAST_STEPS {
-        let dt = if step <= BURST_STEPS {
-            BURST_MS
-        } else {
-            FAST_MS
-        };
+        let dt = if step <= BURST_STEPS { BURST_MS } else { FAST_MS };
         if dense::due() {
             dense::run(MAIN_THREAD.load(Ordering::Acquire));
         }
@@ -202,9 +185,7 @@ unsafe extern "C" fn run(_arg: *mut c_void) {
         let t_ms = ((arm_get_system_tick() - t0) * 1000 / freq) as u32;
         exc_stage_check(t_ms, &mut last_stage);
         if crate::ovk_vk::pass_present::pass_present_count() > 0 {
-            log_rust(format_args!(
-                "[boot-wd] first frame after {t_ms}ms, stopping"
-            ));
+            log_rust(format_args!("[boot-wd] first frame after {t_ms}ms, stopping"));
             return;
         }
         let mut lo = [0u8; 96];
@@ -282,9 +263,7 @@ unsafe fn sample_threads(t_ms: u32, last_pc: &mut [u64; MAX_THREADS]) {
             // A thread that has exited (or a closed handle) cannot be paused.
             if last_pc[i] != GONE {
                 last_pc[i] = GONE;
-                log_rust_nosync(format_args!(
-                    "[boot-wd] {t_ms}ms thr=0x{h:x} gone rc=0x{rc_p:x}"
-                ));
+                log_rust_nosync(format_args!("[boot-wd] {t_ms}ms thr=0x{h:x} gone rc=0x{rc_p:x}"));
             }
             continue;
         }
@@ -293,9 +272,7 @@ unsafe fn sample_threads(t_ms: u32, last_pc: &mut [u64; MAX_THREADS]) {
         if rc_c != 0 {
             if last_pc[i] != u64::MAX {
                 last_pc[i] = u64::MAX;
-                log_rust_nosync(format_args!(
-                    "[boot-wd] {t_ms}ms thr=0x{h:x} ctx rc=0x{rc_c:x}"
-                ));
+                log_rust_nosync(format_args!("[boot-wd] {t_ms}ms thr=0x{h:x} ctx rc=0x{rc_c:x}"));
             }
             continue;
         }
@@ -325,9 +302,7 @@ unsafe fn sample_threads(t_ms: u32, last_pc: &mut [u64; MAX_THREADS]) {
 /// # Safety
 /// Reads every readable mapping of the own process; call once, before the hand-off.
 pub unsafe fn dump_process_map() {
-    use crate::ffi_switch::{
-        close, open, svcQueryMemory, write, MemoryInfo, O_CREAT, O_TRUNC, O_WRONLY,
-    };
+    use crate::ffi_switch::{close, open, svcQueryMemory, write, MemoryInfo, O_CREAT, O_TRUNC, O_WRONLY};
     const CODE_STATIC: u32 = 3;
     const CODE_MUTABLE: u32 = 4;
     let mut addr = 0u64;
@@ -369,11 +344,7 @@ pub unsafe fn dump_process_map() {
     let Some((base, size)) = entry else {
         return;
     };
-    let fd = open(
-        c"sdmc:/kanso/hbl.bin".as_ptr(),
-        O_WRONLY | O_CREAT | O_TRUNC,
-        0o644u32,
-    );
+    let fd = open(c"sdmc:/kanso/hbl.bin".as_ptr(), O_WRONLY | O_CREAT | O_TRUNC, 0o644u32);
     if fd < 0 {
         return;
     }
@@ -400,9 +371,7 @@ pub unsafe fn dump_process_map() {
         off += len as u64;
     }
     close(fd);
-    log_rust(format_args!(
-        "[procmap] entry module 0x{base:x}+0x{size:x}: {written} bytes -> sdmc:/kanso/hbl.bin"
-    ));
+    log_rust(format_args!("[procmap] entry module 0x{base:x}+0x{size:x}: {written} bytes -> sdmc:/kanso/hbl.bin"));
 }
 
 /// `true` when the flag file `sdmc:/kanso/thread_dump` was there at the first heartbeat.
@@ -529,8 +498,7 @@ unsafe extern "C" fn heartbeat(_arg: *mut c_void) {
                 held_ticks / 4
             ));
             dump_threads_raw();
-            let mut waiters =
-                [crate::shims::core::LockWaiter::default(); crate::shims::core::WAITER_SLOTS];
+            let mut waiters = [crate::shims::core::LockWaiter::default(); crate::shims::core::WAITER_SLOTS];
             let n = crate::shims::core::shim_lock_waiters(&mut waiters);
             for w in &waiters[..n] {
                 let mut code = [0u64; STACK_CODE];
@@ -595,10 +563,7 @@ unsafe fn read_u64_checked(addr: u64) -> Option<u64> {
     }
     let mut mi = MemoryInfo::default();
     let mut pi = 0u32;
-    if svcQueryMemory(&mut mi, &mut pi, addr) != 0
-        || mi.perm & 1 == 0
-        || addr + 8 > mi.addr + mi.size
-    {
+    if svcQueryMemory(&mut mi, &mut pi, addr) != 0 || mi.perm & 1 == 0 || addr + 8 > mi.addr + mi.size {
         return None;
     }
     Some(core::ptr::read_volatile(addr as *const u64))
@@ -665,10 +630,7 @@ unsafe fn read_u32_checked(addr: u64) -> Option<u32> {
     }
     let mut mi = MemoryInfo::default();
     let mut pi = 0u32;
-    if svcQueryMemory(&mut mi, &mut pi, addr) != 0
-        || mi.perm & 1 == 0
-        || addr + 4 > mi.addr + mi.size
-    {
+    if svcQueryMemory(&mut mi, &mut pi, addr) != 0 || mi.perm & 1 == 0 || addr + 4 > mi.addr + mi.size {
         return None;
     }
     Some(core::ptr::read_volatile(addr as *const u32))
@@ -803,10 +765,7 @@ unsafe fn dump_threads_raw() {
             // No frame chain (loader code has no frame pointers): the callers are on the stack all the same.
             let mut code = [0u64; STACK_CODE];
             let c = code_addresses_on_stack(ctx.sp, &mut code);
-            crate::shims::core::log_raw(format_args!(
-                "[hb] thr=0x{h:x} code on stack={:x?}",
-                &code[..c]
-            ));
+            crate::shims::core::log_raw(format_args!("[hb] thr=0x{h:x} code on stack={:x?}", &code[..c]));
         }
         for reg in KEPT_REGISTERS {
             let value = ctx.x[reg];
@@ -816,9 +775,7 @@ unsafe fn dump_threads_raw() {
                 if n_found == found.len()
                     || !looks_like_handle(candidate)
                     || found[..n_found].contains(&candidate)
-                    || THREADS[..n]
-                        .iter()
-                        .any(|t| t.load(Ordering::Acquire) == candidate)
+                    || THREADS[..n].iter().any(|t| t.load(Ordering::Acquire) == candidate)
                 {
                     continue;
                 }
@@ -839,13 +796,7 @@ unsafe fn dump_threads_raw() {
 /// arguments of the call are not in the registers it reports. So the thread's stack is logged too: libounce's
 /// `mutexLock` keeps the mutex address and the thread's own tag there (third and fourth word) while it waits, and
 /// the word at that address is the owner the kernel was told.
-unsafe fn dump_found_thread(
-    h: u32,
-    ctx: &ThreadContext,
-    via: u32,
-    reg: usize,
-    via_ctx: &ThreadContext,
-) {
+unsafe fn dump_found_thread(h: u32, ctx: &ThreadContext, via: u32, reg: usize, via_ctx: &ThreadContext) {
     let mut frames = [0u64; 12];
     let k = frame_chain(ctx, &mut frames);
     let cpu_ms = thread_cpu_ms(h);
@@ -857,17 +808,10 @@ unsafe fn dump_found_thread(
         ctx.sp,
         &frames[..k]
     ));
-    crate::shims::core::log_raw(format_args!(
-        "[hb] thr=0x{h:x} x19..x28={:x?}",
-        &ctx.x[KEPT_REGISTERS]
-    ));
+    crate::shims::core::log_raw(format_args!("[hb] thr=0x{h:x} x19..x28={:x?}", &ctx.x[KEPT_REGISTERS]));
     let mut words = [0u64; 24];
     let w = stack_words(ctx.sp, &mut words[..16]);
-    let pointed = if w > 2 {
-        read_u32_checked(words[2])
-    } else {
-        None
-    };
+    let pointed = if w > 2 { read_u32_checked(words[2]) } else { None };
     crate::shims::core::log_raw(format_args!(
         "[hb] thr=0x{h:x} stack={:x?} word at stack[2]={:x?}",
         &words[..w],
@@ -875,18 +819,8 @@ unsafe fn dump_found_thread(
     ));
     let mut code = [0u64; STACK_CODE];
     let c = code_addresses_on_stack(ctx.sp, &mut code);
-    crate::shims::core::log_raw(format_args!(
-        "[hb] thr=0x{h:x} code on stack={:x?}",
-        &code[..c]
-    ));
-    crate::shims::core::log_raw(format_args!(
-        "[hb] thr=0x{via:x} x19..x28={:x?}",
-        &via_ctx.x[KEPT_REGISTERS]
-    ));
+    crate::shims::core::log_raw(format_args!("[hb] thr=0x{h:x} code on stack={:x?}", &code[..c]));
+    crate::shims::core::log_raw(format_args!("[hb] thr=0x{via:x} x19..x28={:x?}", &via_ctx.x[KEPT_REGISTERS]));
     let w = stack_words(via_ctx.sp, &mut words);
-    crate::shims::core::log_raw(format_args!(
-        "[hb] thr=0x{via:x} sp=0x{:x} stack={:x?}",
-        via_ctx.sp,
-        &words[..w]
-    ));
+    crate::shims::core::log_raw(format_args!("[hb] thr=0x{via:x} sp=0x{:x} stack={:x?}", via_ctx.sp, &words[..w]));
 }

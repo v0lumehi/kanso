@@ -65,8 +65,7 @@ mod switch_alloc {
             if layout.align() <= core::mem::align_of::<u128>() {
                 realloc(ptr as *mut c_void, new_size.max(1)) as *mut u8
             } else {
-                let new_ptr =
-                    self.alloc(Layout::from_size_align_unchecked(new_size, layout.align()));
+                let new_ptr = self.alloc(Layout::from_size_align_unchecked(new_size, layout.align()));
                 if !new_ptr.is_null() {
                     core::ptr::copy_nonoverlapping(ptr, new_ptr, layout.size().min(new_size));
                     self.dealloc(ptr, layout);
@@ -94,9 +93,7 @@ mod tests {
     use crate::fs::to_sd_path;
     use crate::input::{clamp_frame_dt, InputState};
     use crate::mtp_bridge::{compute_speed_kbs, map_app_state, map_xfer_dir};
-    use crate::sys::{
-        format_homebrew_argv, infer_storage_from_nca_path, parse_autolaunch_line, AutolaunchTarget,
-    };
+    use crate::sys::{format_homebrew_argv, infer_storage_from_nca_path, parse_autolaunch_line, AutolaunchTarget};
 
     #[test]
     fn to_sd_path_normalizes_prefixes() {
@@ -127,34 +124,18 @@ mod tests {
 
     #[test]
     fn nca_storage_and_homebrew_argv_helpers() {
-        assert_eq!(
-            infer_storage_from_nca_path("@SdCardContent:/registered/01.nca", 4),
-            NCM_STORAGE_ID_SD_CARD
-        );
-        assert_eq!(
-            infer_storage_from_nca_path("@UserContent:/registered/01.nca", 5),
-            NCM_STORAGE_ID_BUILT_IN_USER
-        );
-        assert_eq!(
-            infer_storage_from_nca_path("@GameCardContent:/01.nca", 4),
-            NCM_STORAGE_ID_GAME_CARD
-        );
+        assert_eq!(infer_storage_from_nca_path("@SdCardContent:/registered/01.nca", 4), NCM_STORAGE_ID_SD_CARD);
+        assert_eq!(infer_storage_from_nca_path("@UserContent:/registered/01.nca", 5), NCM_STORAGE_ID_BUILT_IN_USER);
+        assert_eq!(infer_storage_from_nca_path("@GameCardContent:/01.nca", 4), NCM_STORAGE_ID_GAME_CARD);
         assert_eq!(infer_storage_from_nca_path("/unknown/01.nca", 5), 5);
 
-        assert_eq!(
-            format_homebrew_argv("/switch/a.nro", "sdmc:/switch/a.nro", ""),
-            "\"sdmc:/switch/a.nro\""
-        );
+        assert_eq!(format_homebrew_argv("/switch/a.nro", "sdmc:/switch/a.nro", ""), "\"sdmc:/switch/a.nro\"");
         assert_eq!(
             format_homebrew_argv("/switch/a.nro", "sdmc:/switch/a.nro", "/switch/a.nro"),
             "\"sdmc:/switch/a.nro\""
         );
         assert_eq!(
-            format_homebrew_argv(
-                "/switch/a.nro",
-                "sdmc:/switch/a.nro",
-                "\"sdmc:/switch/a.nro\" arg1"
-            ),
+            format_homebrew_argv("/switch/a.nro", "sdmc:/switch/a.nro", "\"sdmc:/switch/a.nro\" arg1"),
             "\"sdmc:/switch/a.nro\" arg1"
         );
     }
@@ -169,30 +150,17 @@ mod tests {
         assert_eq!(evs, &[InputAction::Left]);
 
         // Holding for less than initial 0.28s does not repeat.
-        assert!(st
-            .step_actions(0, HID_NPAD_BUTTON_LEFT, neutral, 0.20)
-            .is_empty());
+        assert!(st.step_actions(0, HID_NPAD_BUTTON_LEFT, neutral, 0.20).is_empty());
         // Crossing 0.28s triggers first repeat.
-        assert_eq!(
-            st.step_actions(0, HID_NPAD_BUTTON_LEFT, neutral, 0.10),
-            &[InputAction::Left]
-        );
+        assert_eq!(st.step_actions(0, HID_NPAD_BUTTON_LEFT, neutral, 0.10), &[InputAction::Left]);
         // Subsequent repeat at 0.11s.
-        assert!(st
-            .step_actions(0, HID_NPAD_BUTTON_LEFT, neutral, 0.05)
-            .is_empty());
-        assert_eq!(
-            st.step_actions(0, HID_NPAD_BUTTON_LEFT, neutral, 0.07),
-            &[InputAction::Left]
-        );
+        assert!(st.step_actions(0, HID_NPAD_BUTTON_LEFT, neutral, 0.05).is_empty());
+        assert_eq!(st.step_actions(0, HID_NPAD_BUTTON_LEFT, neutral, 0.07), &[InputAction::Left]);
 
         // Release resets direction; stick past deadzone triggers immediately.
         assert!(st.step_actions(0, 0, neutral, 0.016).is_empty());
         let stick_up = HidAnalogStickState { x: 1000, y: 20000 };
-        assert_eq!(
-            st.step_actions(0, 0, stick_up, 0.016),
-            &[InputAction::Up]
-        );
+        assert_eq!(st.step_actions(0, 0, stick_up, 0.016), &[InputAction::Up]);
     }
 
     #[test]
@@ -229,10 +197,7 @@ mod tests {
         let pad = PadState {
             buttons_cur: HID_NPAD_BUTTON_A | HID_NPAD_BUTTON_PLUS,
             buttons_old: HID_NPAD_BUTTON_A,
-            sticks: [
-                HidAnalogStickState { x: 123, y: -456 },
-                HidAnalogStickState { x: 0, y: 0 },
-            ],
+            sticks: [HidAnalogStickState { x: 123, y: -456 }, HidAnalogStickState { x: 0, y: 0 }],
             ..PadState::default()
         };
         assert_eq!(pad_get_buttons(&pad), HID_NPAD_BUTTON_A | HID_NPAD_BUTTON_PLUS);

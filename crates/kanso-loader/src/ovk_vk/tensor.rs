@@ -8,11 +8,10 @@ use core::sync::atomic::{AtomicBool, Ordering};
 
 use kanso_vk::cmd_ir::OVK_FIF;
 use kanso_vk::shaders::{
-    k_ovk_tensor_comp_fs_spv, k_ovk_tensor_conv0_spv, k_ovk_tensor_conv56x12_spv,
-    k_ovk_tensor_conv8x4_spv, k_ovk_upscale_vs_spv, k_websr_m_3d_fp16, k_websr_m_an_fp16,
-    WEBSR_M_B0_OFF, WEBSR_M_BLAST_OFF, WEBSR_M_MID_BASE_OFF, WEBSR_M_MID_BIAS_OFF,
-    WEBSR_M_MID_STRIDE, WEBSR_M_MODEL_BYTES, WEBSR_M_MODEL_STRIDE, WEBSR_M_W0_OFF,
-    WEBSR_M_WLAST_OFF,
+    k_ovk_tensor_comp_fs_spv, k_ovk_tensor_conv0_spv, k_ovk_tensor_conv56x12_spv, k_ovk_tensor_conv8x4_spv,
+    k_ovk_upscale_vs_spv, k_websr_m_3d_fp16, k_websr_m_an_fp16, WEBSR_M_B0_OFF, WEBSR_M_BLAST_OFF,
+    WEBSR_M_MID_BASE_OFF, WEBSR_M_MID_BIAS_OFF, WEBSR_M_MID_STRIDE, WEBSR_M_MODEL_BYTES, WEBSR_M_MODEL_STRIDE,
+    WEBSR_M_W0_OFF, WEBSR_M_WLAST_OFF,
 };
 
 use crate::ovk_nvn::OVK_VK;
@@ -22,80 +21,63 @@ use crate::prof::SpinLock;
 use crate::shims::core::log_rust_locked;
 use crate::shims::fs::cstr_bytes;
 use crate::vk_ffi::{
-    vkAllocateCommandBuffers, vkAllocateDescriptorSets, vkAllocateMemory, vkBeginCommandBuffer,
-    vkBindImageMemory, vkCmdBeginRenderPass, vkCmdBindDescriptorSets, vkCmdBindPipeline,
-    vkCmdCopyBuffer, vkCmdDispatch, vkCmdDraw, vkCmdEndRenderPass, vkCmdPipelineBarrier,
-    vkCmdPushConstants, vkCmdResetQueryPool, vkCmdWriteTimestamp, vkCreateCommandPool,
-    vkCreateComputePipelines, vkCreateDescriptorPool, vkCreateDescriptorSetLayout, vkCreateDevice,
-    vkCreateGraphicsPipelines, vkCreateImage, vkCreateImageView, vkCreatePipelineLayout,
-    vkCreateQueryPool, vkCreateShaderModule, vkDestroyBuffer, vkDestroyCommandPool,
-    vkDestroyDescriptorPool, vkDestroyDescriptorSetLayout, vkDestroyImage, vkDestroyImageView,
-    vkDestroyPipeline, vkDestroyPipelineLayout, vkDestroyQueryPool, vkDestroyShaderModule,
-    vkDeviceWaitIdle, vkEndCommandBuffer, vkEnumerateDeviceExtensionProperties, vkFreeMemory,
-    vkGetDeviceQueue, vkGetImageMemoryRequirements, vkGetPhysicalDeviceFeatures2,
-    vkGetPhysicalDeviceProperties, vkGetQueryPoolResults, vkMapMemory, vkQueueSubmit,
-    vkQueueWaitIdle, vkUnmapMemory, vkUpdateDescriptorSets, VkBaseInStructure, VkBuffer,
-    VkBufferCopy, VkCommandBufferAllocateInfo, VkCommandBufferBeginInfo, VkCommandPool,
-    VkCommandPoolCreateInfo, VkComponentMapping, VkComputePipelineCreateInfo,
-    VkDescriptorBufferInfo, VkDescriptorImageInfo, VkDescriptorPool, VkDescriptorPoolCreateInfo,
-    VkDescriptorPoolSize, VkDescriptorSet, VkDescriptorSetAllocateInfo, VkDescriptorSetLayout,
-    VkDescriptorSetLayoutBinding, VkDescriptorSetLayoutCreateInfo, VkDevice, VkDeviceCreateInfo,
-    VkDeviceMemory, VkDeviceSize, VkExtensionProperties, VkExtent2D, VkExtent3D, VkFramebuffer,
-    VkGraphicsPipelineCreateInfo, VkImage, VkImageCreateInfo, VkImageSubresourceRange, VkImageView,
-    VkImageViewCreateInfo, VkMemoryAllocateInfo, VkMemoryBarrier, VkMemoryRequirements, VkOffset2D,
-    VkPhysicalDevice, VkPhysicalDevice16BitStorageFeatures,
-    VkPhysicalDeviceCooperativeMatrixFeaturesKHR, VkPhysicalDeviceFeatures2,
-    VkPhysicalDeviceMemoryProperties, VkPhysicalDeviceProperties,
-    VkPhysicalDeviceShaderFloat16Int8Features, VkPhysicalDeviceVulkan11Features,
-    VkPhysicalDeviceVulkan12Features, VkPhysicalDeviceVulkanMemoryModelFeatures, VkPipeline,
-    VkPipelineColorBlendAttachmentState, VkPipelineColorBlendStateCreateInfo,
+    vkAllocateCommandBuffers, vkAllocateDescriptorSets, vkAllocateMemory, vkBeginCommandBuffer, vkBindImageMemory,
+    vkCmdBeginRenderPass, vkCmdBindDescriptorSets, vkCmdBindPipeline, vkCmdCopyBuffer, vkCmdDispatch, vkCmdDraw,
+    vkCmdEndRenderPass, vkCmdPipelineBarrier, vkCmdPushConstants, vkCmdResetQueryPool, vkCmdWriteTimestamp,
+    vkCreateCommandPool, vkCreateComputePipelines, vkCreateDescriptorPool, vkCreateDescriptorSetLayout, vkCreateDevice,
+    vkCreateGraphicsPipelines, vkCreateImage, vkCreateImageView, vkCreatePipelineLayout, vkCreateQueryPool,
+    vkCreateShaderModule, vkDestroyBuffer, vkDestroyCommandPool, vkDestroyDescriptorPool, vkDestroyDescriptorSetLayout,
+    vkDestroyImage, vkDestroyImageView, vkDestroyPipeline, vkDestroyPipelineLayout, vkDestroyQueryPool,
+    vkDestroyShaderModule, vkDeviceWaitIdle, vkEndCommandBuffer, vkEnumerateDeviceExtensionProperties, vkFreeMemory,
+    vkGetDeviceQueue, vkGetImageMemoryRequirements, vkGetPhysicalDeviceFeatures2, vkGetPhysicalDeviceProperties,
+    vkGetQueryPoolResults, vkMapMemory, vkQueueSubmit, vkQueueWaitIdle, vkUnmapMemory, vkUpdateDescriptorSets,
+    VkBaseInStructure, VkBuffer, VkBufferCopy, VkCommandBufferAllocateInfo, VkCommandBufferBeginInfo, VkCommandPool,
+    VkCommandPoolCreateInfo, VkComponentMapping, VkComputePipelineCreateInfo, VkDescriptorBufferInfo,
+    VkDescriptorImageInfo, VkDescriptorPool, VkDescriptorPoolCreateInfo, VkDescriptorPoolSize, VkDescriptorSet,
+    VkDescriptorSetAllocateInfo, VkDescriptorSetLayout, VkDescriptorSetLayoutBinding, VkDescriptorSetLayoutCreateInfo,
+    VkDevice, VkDeviceCreateInfo, VkDeviceMemory, VkDeviceSize, VkExtensionProperties, VkExtent2D, VkExtent3D,
+    VkFramebuffer, VkGraphicsPipelineCreateInfo, VkImage, VkImageCreateInfo, VkImageSubresourceRange, VkImageView,
+    VkImageViewCreateInfo, VkMemoryAllocateInfo, VkMemoryBarrier, VkMemoryRequirements, VkOffset2D, VkPhysicalDevice,
+    VkPhysicalDevice16BitStorageFeatures, VkPhysicalDeviceCooperativeMatrixFeaturesKHR, VkPhysicalDeviceFeatures2,
+    VkPhysicalDeviceMemoryProperties, VkPhysicalDeviceProperties, VkPhysicalDeviceShaderFloat16Int8Features,
+    VkPhysicalDeviceVulkan11Features, VkPhysicalDeviceVulkan12Features, VkPhysicalDeviceVulkanMemoryModelFeatures,
+    VkPipeline, VkPipelineColorBlendAttachmentState, VkPipelineColorBlendStateCreateInfo,
     VkPipelineInputAssemblyStateCreateInfo, VkPipelineLayout, VkPipelineLayoutCreateInfo,
-    VkPipelineMultisampleStateCreateInfo, VkPipelineRasterizationStateCreateInfo,
-    VkPipelineShaderStageCreateInfo, VkPipelineVertexInputStateCreateInfo,
-    VkPipelineViewportStateCreateInfo, VkPushConstantRange, VkQueryPool, VkQueryPoolCreateInfo,
-    VkRect2D, VkRenderPass, VkRenderPassBeginInfo, VkResult, VkSampler, VkShaderModule,
-    VkShaderModuleCreateInfo, VkSubmitInfo, VkViewport, VkWriteDescriptorSet,
-    VK_ACCESS_SHADER_READ_BIT, VK_ACCESS_SHADER_WRITE_BIT, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
-    VK_BUFFER_USAGE_TRANSFER_DST_BIT, VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
-    VK_COMMAND_BUFFER_LEVEL_PRIMARY, VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT,
-    VK_COMMAND_POOL_CREATE_TRANSIENT_BIT, VK_CULL_MODE_NONE,
-    VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
-    VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, VK_ERROR_INITIALIZATION_FAILED, VK_FALSE,
-    VK_FORMAT_R8G8B8A8_UNORM, VK_FRONT_FACE_COUNTER_CLOCKWISE, VK_IMAGE_ASPECT_COLOR_BIT,
-    VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_UNDEFINED,
-    VK_IMAGE_TILING_OPTIMAL, VK_IMAGE_TYPE_2D, VK_IMAGE_USAGE_SAMPLED_BIT,
-    VK_IMAGE_USAGE_STORAGE_BIT, VK_IMAGE_VIEW_TYPE_2D, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,
+    VkPipelineMultisampleStateCreateInfo, VkPipelineRasterizationStateCreateInfo, VkPipelineShaderStageCreateInfo,
+    VkPipelineVertexInputStateCreateInfo, VkPipelineViewportStateCreateInfo, VkPushConstantRange, VkQueryPool,
+    VkQueryPoolCreateInfo, VkRect2D, VkRenderPass, VkRenderPassBeginInfo, VkResult, VkSampler, VkShaderModule,
+    VkShaderModuleCreateInfo, VkSubmitInfo, VkViewport, VkWriteDescriptorSet, VK_ACCESS_SHADER_READ_BIT,
+    VK_ACCESS_SHADER_WRITE_BIT, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+    VK_BUFFER_USAGE_TRANSFER_SRC_BIT, VK_COMMAND_BUFFER_LEVEL_PRIMARY, VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT,
+    VK_COMMAND_POOL_CREATE_TRANSIENT_BIT, VK_CULL_MODE_NONE, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+    VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, VK_ERROR_INITIALIZATION_FAILED, VK_FALSE,
+    VK_FORMAT_R8G8B8A8_UNORM, VK_FRONT_FACE_COUNTER_CLOCKWISE, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_GENERAL,
+    VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_TILING_OPTIMAL, VK_IMAGE_TYPE_2D,
+    VK_IMAGE_USAGE_SAMPLED_BIT, VK_IMAGE_USAGE_STORAGE_BIT, VK_IMAGE_VIEW_TYPE_2D, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,
     VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT, VK_NULL_HANDLE,
-    VK_PIPELINE_BIND_POINT_COMPUTE, VK_PIPELINE_BIND_POINT_GRAPHICS,
-    VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-    VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_POLYGON_MODE_FILL,
-    VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, VK_QUERY_RESULT_64_BIT, VK_QUERY_TYPE_TIMESTAMP,
-    VK_SAMPLE_COUNT_1_BIT, VK_SHADER_STAGE_COMPUTE_BIT, VK_SHADER_STAGE_FRAGMENT_BIT,
-    VK_SHADER_STAGE_VERTEX_BIT, VK_SHARING_MODE_EXCLUSIVE,
-    VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO, VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
-    VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO, VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO,
-    VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO, VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO,
-    VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
+    VK_PIPELINE_BIND_POINT_COMPUTE, VK_PIPELINE_BIND_POINT_GRAPHICS, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,
+    VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+    VK_POLYGON_MODE_FILL, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, VK_QUERY_RESULT_64_BIT, VK_QUERY_TYPE_TIMESTAMP,
+    VK_SAMPLE_COUNT_1_BIT, VK_SHADER_STAGE_COMPUTE_BIT, VK_SHADER_STAGE_FRAGMENT_BIT, VK_SHADER_STAGE_VERTEX_BIT,
+    VK_SHARING_MODE_EXCLUSIVE, VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO,
+    VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO,
+    VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO, VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
+    VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO, VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
     VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO, VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
-    VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO, VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
-    VK_STRUCTURE_TYPE_MEMORY_BARRIER, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_16BIT_STORAGE_FEATURES,
-    VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COOPERATIVE_MATRIX_FEATURES_KHR,
-    VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2,
+    VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO, VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, VK_STRUCTURE_TYPE_MEMORY_BARRIER,
+    VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_16BIT_STORAGE_FEATURES,
+    VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COOPERATIVE_MATRIX_FEATURES_KHR, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2,
     VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_FLOAT16_INT8_FEATURES,
-    VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES,
-    VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES,
+    VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES,
     VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_MEMORY_MODEL_FEATURES,
     VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO,
-    VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO,
-    VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,
+    VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO, VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,
     VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO,
-    VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO,
-    VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
-    VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO,
-    VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO,
+    VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO, VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
+    VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO, VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO,
     VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO, VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO,
-    VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, VK_STRUCTURE_TYPE_SUBMIT_INFO,
-    VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, VK_SUBPASS_CONTENTS_INLINE, VK_SUCCESS, VK_TRUE,
+    VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, VK_STRUCTURE_TYPE_SUBMIT_INFO, VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+    VK_SUBPASS_CONTENTS_INLINE, VK_SUCCESS, VK_TRUE,
 };
 
 #[repr(C)]
@@ -206,11 +188,7 @@ unsafe fn ext_ptr_in_list(list: &[*const c_char], target: &[u8]) -> bool {
 
 unsafe fn dev_has_ext(exts: &[VkExtensionProperties], target: &[u8]) -> bool {
     for e in exts {
-        if cstr_bytes(
-            e.extensionName.as_ptr() as *const c_char,
-            e.extensionName.len(),
-        ) == target
-        {
+        if cstr_bytes(e.extensionName.as_ptr() as *const c_char, e.extensionName.len()) == target {
             return true;
         }
     }
@@ -227,9 +205,7 @@ pub(crate) unsafe fn query_coop_mat_locked(phys: VkPhysicalDevice) -> bool {
         return false;
     }
     let mut exts = vec![VkExtensionProperties::default(); ecnt as usize];
-    if vkEnumerateDeviceExtensionProperties(phys, null(), &mut ecnt, exts.as_mut_ptr())
-        != VK_SUCCESS
-    {
+    if vkEnumerateDeviceExtensionProperties(phys, null(), &mut ecnt, exts.as_mut_ptr()) != VK_SUCCESS {
         return false;
     }
     let slice = &exts[..ecnt as usize];
@@ -322,9 +298,8 @@ pub(crate) unsafe fn create_device_with_coop_locked(
             VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES => {
                 let v12 = &*(p as *const VkPhysicalDeviceVulkan12Features);
                 has_vk12 = true;
-                vk12_ready = v12.shaderFloat16 != 0
-                    && v12.vulkanMemoryModel != 0
-                    && v12.vulkanMemoryModelDeviceScope != 0;
+                vk12_ready =
+                    v12.shaderFloat16 != 0 && v12.vulkanMemoryModel != 0 && v12.vulkanMemoryModelDeviceScope != 0;
             }
             VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_FLOAT16_INT8_FEATURES => has_f16 = true,
             VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_16BIT_STORAGE_FEATURES => has_s16 = true,
@@ -419,9 +394,7 @@ pub(crate) unsafe fn create_device_with_coop_locked(
         let mut phys_f16 = false;
         if ecnt > 0 {
             let mut exts = vec![VkExtensionProperties::default(); ecnt as usize];
-            if vkEnumerateDeviceExtensionProperties(phys, null(), &mut ecnt, exts.as_mut_ptr())
-                == VK_SUCCESS
-            {
+            if vkEnumerateDeviceExtensionProperties(phys, null(), &mut ecnt, exts.as_mut_ptr()) == VK_SUCCESS {
                 phys_f16 = dev_has_ext(&exts[..ecnt as usize], EXT_F16_I8);
             }
         }
@@ -449,11 +422,7 @@ pub(crate) unsafe fn create_device_with_coop_locked(
             };
             lci.pNext = &mut f16_f as *mut _ as *const c_void;
             lci.enabledExtensionCount = ext_vec.len() as u32;
-            lci.ppEnabledExtensionNames = if ext_vec.is_empty() {
-                null()
-            } else {
-                ext_vec.as_ptr()
-            };
+            lci.ppEnabledExtensionNames = if ext_vec.is_empty() { null() } else { ext_vec.as_ptr() };
             let rc = vkCreateDevice(phys, &lci, null(), out_dev);
             if rc == VK_SUCCESS {
                 if !out_fp16.is_null() {
@@ -466,11 +435,7 @@ pub(crate) unsafe fn create_device_with_coop_locked(
 
     lci = *bci;
     lci.enabledExtensionCount = base_exts.len() as u32;
-    lci.ppEnabledExtensionNames = if base_exts.is_empty() {
-        null()
-    } else {
-        base_exts.as_ptr()
-    };
+    lci.ppEnabledExtensionNames = if base_exts.is_empty() { null() } else { base_exts.as_ptr() };
     let rc = vkCreateDevice(phys, &lci, null(), out_dev);
     if rc == VK_SUCCESS && !out_fp16.is_null() {
         *out_fp16 = allow_fp16 && (has_f16 || vk12_ready);
@@ -579,21 +544,8 @@ unsafe fn create_disp_pipe_locked(
         topology: VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST,
         primitiveRestartEnable: VK_FALSE,
     };
-    let vp = VkViewport {
-        x: 0.0,
-        y: 0.0,
-        width: sw_w as f32,
-        height: sw_h as f32,
-        minDepth: 0.0,
-        maxDepth: 1.0,
-    };
-    let sc = VkRect2D {
-        offset: VkOffset2D { x: 0, y: 0 },
-        extent: VkExtent2D {
-            width: sw_w,
-            height: sw_h,
-        },
-    };
+    let vp = VkViewport { x: 0.0, y: 0.0, width: sw_w as f32, height: sw_h as f32, minDepth: 0.0, maxDepth: 1.0 };
+    let sc = VkRect2D { offset: VkOffset2D { x: 0, y: 0 }, extent: VkExtent2D { width: sw_w, height: sw_h } };
     let vps = VkPipelineViewportStateCreateInfo {
         sType: VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO,
         pNext: null(),
@@ -629,10 +581,7 @@ unsafe fn create_disp_pipe_locked(
         alphaToCoverageEnable: VK_FALSE,
         alphaToOneEnable: VK_FALSE,
     };
-    let cba = VkPipelineColorBlendAttachmentState {
-        colorWriteMask: 0xF,
-        ..Default::default()
-    };
+    let cba = VkPipelineColorBlendAttachmentState { colorWriteMask: 0xF, ..Default::default() };
     let cbs = VkPipelineColorBlendStateCreateInfo {
         sType: VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO,
         pNext: null(),
@@ -706,11 +655,7 @@ unsafe fn upload_weights_unlocked(
         return None;
     }
     let dst = mp as *mut u8;
-    core::ptr::copy_nonoverlapping(
-        k_websr_m_3d_fp16.as_ptr() as *const u8,
-        dst,
-        WEBSR_M_MODEL_BYTES,
-    );
+    core::ptr::copy_nonoverlapping(k_websr_m_3d_fp16.as_ptr() as *const u8, dst, WEBSR_M_MODEL_BYTES);
     core::ptr::copy_nonoverlapping(
         k_websr_m_an_fp16.as_ptr() as *const u8,
         dst.add(WEBSR_M_MODEL_BYTES),
@@ -744,11 +689,7 @@ unsafe fn upload_weights_unlocked(
                 flags: VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT,
                 pInheritanceInfo: null(),
             };
-            let bc = VkBufferCopy {
-                srcOffset: 0,
-                dstOffset: 0,
-                size: total,
-            };
+            let bc = VkBufferCopy { srcOffset: 0, dstOffset: 0, size: total };
             vkBeginCommandBuffer(cb, &cbbi);
             vkCmdCopyBuffer(cb, sb, wb, 1, &bc);
             vkEndCommandBuffer(cb);
@@ -862,16 +803,7 @@ pub(crate) unsafe fn tensor_init_locked(swap_rp: VkRenderPass, sampler: VkSample
     }
     let (dev, phys, pcache, q_fam, coop_ok, sw_w, sw_h, mem_props) = {
         let vk = OVK_VK.lock();
-        (
-            vk.dev,
-            vk.phys,
-            vk.pipe_cache,
-            vk.q_fam,
-            vk.coop_matrix_enabled,
-            vk.sw_w,
-            vk.sw_h,
-            vk.mem_props,
-        )
+        (vk.dev, vk.phys, vk.pipe_cache, vk.q_fam, vk.coop_matrix_enabled, vk.sw_w, vk.sw_h, vk.mem_props)
     };
     if !coop_ok || dev.is_null() || swap_rp == VK_NULL_HANDLE || sampler == VK_NULL_HANDLE {
         return;
@@ -979,14 +911,8 @@ pub(crate) unsafe fn tensor_init_locked(swap_rp: VkRenderPass, sampler: VkSample
             type_: VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
             descriptorCount: 2 * (OVK_FIF as u32),
         },
-        VkDescriptorPoolSize {
-            type_: VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
-            descriptorCount: 2 * (OVK_FIF as u32),
-        },
-        VkDescriptorPoolSize {
-            type_: VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,
-            descriptorCount: OVK_FIF as u32,
-        },
+        VkDescriptorPoolSize { type_: VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, descriptorCount: 2 * (OVK_FIF as u32) },
+        VkDescriptorPoolSize { type_: VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, descriptorCount: OVK_FIF as u32 },
     ];
     let dpci = VkDescriptorPoolCreateInfo {
         sType: VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
@@ -1066,9 +992,7 @@ pub(crate) unsafe fn tensor_init_locked(swap_rp: VkRenderPass, sampler: VkSample
         *g = st;
         TEN_READY.store(true, Ordering::Release);
     }
-    log_rust_locked(format_args!(
-        "[ouncevk] tensor upscaler ready (WebSR cnn-2x-m 3D+2D HMMA)"
-    ));
+    log_rust_locked(format_args!("[ouncevk] tensor upscaler ready (WebSR cnn-2x-m 3D+2D HMMA)"));
 }
 
 struct WorkBufAlloc {
@@ -1147,11 +1071,7 @@ unsafe fn alloc_work_buffers_unlocked(
         flags: 0,
         imageType: VK_IMAGE_TYPE_2D,
         format: VK_FORMAT_R8G8B8A8_UNORM,
-        extent: VkExtent3D {
-            width: hi_w,
-            height: hi_h,
-            depth: 1,
-        },
+        extent: VkExtent3D { width: hi_w, height: hi_h, depth: 1 },
         mipLevels: 1,
         arrayLayers: 1,
         samples: VK_SAMPLE_COUNT_1_BIT,
@@ -1293,8 +1213,7 @@ pub(crate) unsafe fn tensor_record_locked(
         vkDeviceWaitIdle(dev);
         destroy_work_buf_alloc(dev, &mut old);
 
-        let Some(mut new_alloc) =
-            alloc_work_buffers_unlocked(dev, &mem_props, pad_w, pad_h, cw as u32, ch as u32)
+        let Some(mut new_alloc) = alloc_work_buffers_unlocked(dev, &mem_props, pad_w, pad_h, cw as u32, ch as u32)
         else {
             return false;
         };
@@ -1364,21 +1283,10 @@ pub(crate) unsafe fn tensor_record_locked(
         imageView: src_view,
         imageLayout: VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
     };
-    let db_w = VkDescriptorBufferInfo {
-        buffer: st.w_buf,
-        offset: 0,
-        range: (WEBSR_M_MODEL_BYTES as u64) * 2,
-    };
-    let db_f = VkDescriptorBufferInfo {
-        buffer: st.f_buf,
-        offset: 0,
-        range: st.f_bytes,
-    };
-    let di_hi_w = VkDescriptorImageInfo {
-        sampler: VK_NULL_HANDLE,
-        imageView: st.hi_view,
-        imageLayout: VK_IMAGE_LAYOUT_GENERAL,
-    };
+    let db_w = VkDescriptorBufferInfo { buffer: st.w_buf, offset: 0, range: (WEBSR_M_MODEL_BYTES as u64) * 2 };
+    let db_f = VkDescriptorBufferInfo { buffer: st.f_buf, offset: 0, range: st.f_bytes };
+    let di_hi_w =
+        VkDescriptorImageInfo { sampler: VK_NULL_HANDLE, imageView: st.hi_view, imageLayout: VK_IMAGE_LAYOUT_GENERAL };
     let di_hi_r = VkDescriptorImageInfo {
         sampler: st.sampler,
         imageView: st.hi_view,
@@ -1455,26 +1363,13 @@ pub(crate) unsafe fn tensor_record_locked(
         vkCmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, st.qp, qbase);
     }
 
-    let mbase = if use_2d_model {
-        WEBSR_M_MODEL_STRIDE as u32
-    } else {
-        0
-    };
+    let mbase = if use_2d_model { WEBSR_M_MODEL_STRIDE as u32 } else { 0 };
     let layer_stride = pad_w * pad_h;
     let gx16 = pad_w / 16;
     let gy16 = pad_h / 16;
     let gy4 = pad_h / 4;
 
-    vkCmdBindDescriptorSets(
-        cmd,
-        VK_PIPELINE_BIND_POINT_COMPUTE,
-        st.comp_pl,
-        0,
-        1,
-        &st.comp_ds[slot],
-        0,
-        null(),
-    );
+    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, st.comp_pl, 0, 1, &st.comp_ds[slot], 0, null());
     let mut pc = TenCompPush {
         cw: cw as u32,
         ch: ch as u32,
@@ -1595,28 +1490,13 @@ pub(crate) unsafe fn tensor_record_locked(
         pNext: null(),
         renderPass: swap_rp,
         framebuffer: swap_fb,
-        renderArea: VkRect2D {
-            offset: VkOffset2D { x: 0, y: 0 },
-            extent: VkExtent2D {
-                width: sw_w,
-                height: sw_h,
-            },
-        },
+        renderArea: VkRect2D { offset: VkOffset2D { x: 0, y: 0 }, extent: VkExtent2D { width: sw_w, height: sw_h } },
         clearValueCount: 0,
         pClearValues: null(),
     };
     vkCmdBeginRenderPass(cmd, &rpbi, VK_SUBPASS_CONTENTS_INLINE);
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, st.pipe_disp);
-    vkCmdBindDescriptorSets(
-        cmd,
-        VK_PIPELINE_BIND_POINT_GRAPHICS,
-        st.disp_pl,
-        0,
-        1,
-        &st.disp_ds[slot],
-        0,
-        null(),
-    );
+    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, st.disp_pl, 0, 1, &st.disp_ds[slot], 0, null());
     vkCmdDraw(cmd, 3, 1, 0, 0);
     vkCmdEndRenderPass(cmd);
     if st.qp != VK_NULL_HANDLE {
@@ -1646,15 +1526,12 @@ mod tests {
 
     #[test]
     fn tensor_init_and_record_obey_spinlock_rank_ordering() {
-        let _vk_guard = crate::ovk_nvn::TEST_OVK_VK_MUTEX
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+        let _vk_guard = crate::ovk_nvn::TEST_OVK_VK_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
         unsafe {
             tensor_shutdown_locked();
             let mut mp = VkPhysicalDeviceMemoryProperties::default();
             mp.memoryTypeCount = 1;
-            mp.memoryTypes[0].propertyFlags =
-                VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT | VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT;
+            mp.memoryTypes[0].propertyFlags = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT | VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT;
             {
                 let mut vk = OVK_VK.lock();
                 vk.dev = 0x1000usize as VkDevice;
@@ -1679,9 +1556,7 @@ mod tests {
                 TEN_READY.store(true, Ordering::Release);
             }
             let fake_cmd = 0x3000usize as crate::vk_ffi::VkCommandBuffer;
-            assert!(!tensor_record_locked(
-                fake_cmd, 0, 0x111, 0x444, 0x555, 1280, 720, 0, 0, 1280, 720, false,
-            ));
+            assert!(!tensor_record_locked(fake_cmd, 0, 0x111, 0x444, 0x555, 1280, 720, 0, 0, 1280, 720, false,));
 
             // 3. tensor_record_locked fast path with matching buffers records commands under TEN (35) -> LOG_RING (40).
             {
@@ -1699,9 +1574,7 @@ mod tests {
                 st.w_buf = 0x333;
                 TEN_READY.store(true, Ordering::Release);
             }
-            assert!(tensor_record_locked(
-                fake_cmd, 0, 0x111, 0x444, 0x555, 1280, 720, 0, 0, 1280, 720, true,
-            ));
+            assert!(tensor_record_locked(fake_cmd, 0, 0x111, 0x444, 0x555, 1280, 720, 0, 0, 1280, 720, true,));
 
             tensor_shutdown_locked();
             {

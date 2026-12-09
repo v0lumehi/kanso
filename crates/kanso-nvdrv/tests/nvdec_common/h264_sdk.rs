@@ -49,7 +49,11 @@ impl<'a> Bits<'a> {
 
     pub fn se(&mut self) -> i32 {
         let code = self.ue() as i32;
-        if code & 1 == 1 { (code + 1) / 2 } else { -(code / 2) }
+        if code & 1 == 1 {
+            (code + 1) / 2
+        } else {
+            -(code / 2)
+        }
     }
 
     /// `true` when more than the stop bit is left (`more_rbsp_data`).

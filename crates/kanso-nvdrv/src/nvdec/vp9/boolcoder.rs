@@ -300,7 +300,8 @@ mod tests {
     #[test]
     fn updates_come_back_from_the_decoder() {
         let mut encoder = BoolEncoder::new();
-        let pairs: Vec<(u8, u8)> = (1..=255u8).flat_map(|old| [1, 2, 64, 128, 200, 254, 255].map(|new| (old, new))).collect();
+        let pairs: Vec<(u8, u8)> =
+            (1..=255u8).flat_map(|old| [1, 2, 64, 128, 200, 254, 255].map(|new| (old, new))).collect();
         for &(old, new) in &pairs {
             assert!(put_diff_update(&mut encoder, old, new));
             assert_eq!(put_mv_update(&mut encoder, old, new), new == old || new & 1 == 1);

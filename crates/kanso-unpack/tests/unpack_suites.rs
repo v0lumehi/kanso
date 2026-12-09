@@ -1,31 +1,24 @@
 mod common;
 
 use common::builders::{
-    build_pfs0, format_test_prod_keys, make_control_nca_ex, make_program_nca, nca_to_ncz_ex,
-    w_u32le, w_u64le, xts_encrypt_nintendo, TEST_CTR_KEY, TEST_HK, TEST_KAK, TEST_TK_KEK,
+    build_pfs0, format_test_prod_keys, make_control_nca_ex, make_program_nca, nca_to_ncz_ex, w_u32le, w_u64le,
+    xts_encrypt_nintendo, TEST_CTR_KEY, TEST_HK, TEST_KAK, TEST_TK_KEK,
 };
 use common::mem_fs::MemFs;
 use common::zstd_codec::TestZstdCodec;
 use kanso_unpack::{
-    aes128_ctr_apply, aes128_ctr_apply_scalar, run_unpack, xts_decrypt_nintendo, Aes128Ctx,
-    CancelToken, UnpackFs, UnpackError, UnpackProgress, UnpackState,
+    aes128_ctr_apply, aes128_ctr_apply_scalar, run_unpack, xts_decrypt_nintendo, Aes128Ctx, CancelToken, UnpackError,
+    UnpackFs, UnpackProgress, UnpackState,
 };
 
 #[test]
 fn test_aes_vectors_and_scalar_neon_parity() {
     // FIPS-197 Appendix B
-    let key: [u8; 16] = [
-        0x2b, 0x7e, 0x15, 0x16, 0x28, 0xae, 0xd2, 0xa6, 0xab, 0xf7, 0x15, 0x88, 0x09, 0xcf, 0x4f,
-        0x3c,
-    ];
-    let pt: [u8; 16] = [
-        0x32, 0x43, 0xf6, 0xa8, 0x88, 0x5a, 0x30, 0x8d, 0x31, 0x31, 0x98, 0xa2, 0xe0, 0x37, 0x07,
-        0x34,
-    ];
-    let exp: [u8; 16] = [
-        0x39, 0x25, 0x84, 0x1d, 0x02, 0xdc, 0x09, 0xfb, 0xdc, 0x11, 0x85, 0x97, 0x19, 0x6a, 0x0b,
-        0x32,
-    ];
+    let key: [u8; 16] =
+        [0x2b, 0x7e, 0x15, 0x16, 0x28, 0xae, 0xd2, 0xa6, 0xab, 0xf7, 0x15, 0x88, 0x09, 0xcf, 0x4f, 0x3c];
+    let pt: [u8; 16] = [0x32, 0x43, 0xf6, 0xa8, 0x88, 0x5a, 0x30, 0x8d, 0x31, 0x31, 0x98, 0xa2, 0xe0, 0x37, 0x07, 0x34];
+    let exp: [u8; 16] =
+        [0x39, 0x25, 0x84, 0x1d, 0x02, 0xdc, 0x09, 0xfb, 0xdc, 0x11, 0x85, 0x97, 0x19, 0x6a, 0x0b, 0x32];
 
     let ctx = Aes128Ctx::new(&key);
     let mut blk = pt;
@@ -90,34 +83,14 @@ fn test_nsp_unpack_with_common_ticket() {
     tik[0x2A0..0x2B0].copy_from_slice(&rights_id);
 
     let p_nca = make_program_nca(0x0100_1234_5678_0000, main_base, &rom_base, Some(&rights_id));
-    let c_nca = make_control_nca_ex(
-        0x0100_1234_5678_0000,
-        "Kanso Test Game",
-        "1.0.0",
-        false,
-        None,
-    );
-    let nsp = build_pfs0(&[
-        ("0100123456780000.tik", &tik),
-        ("aaaa0000.nca", &p_nca),
-        ("bbbb0000.nca", &c_nca),
-    ]);
+    let c_nca = make_control_nca_ex(0x0100_1234_5678_0000, "Kanso Test Game", "1.0.0", false, None);
+    let nsp = build_pfs0(&[("0100123456780000.tik", &tik), ("aaaa0000.nca", &p_nca), ("bbbb0000.nca", &c_nca)]);
     fs.write_file("/game.nsp", &nsp);
 
     let mut prog = UnpackProgress::default();
     let cancel = CancelToken::new();
-    run_unpack(
-        "/game.nsp",
-        None,
-        "/out_nsp",
-        None,
-        "",
-        &fs,
-        &zstd,
-        &mut prog,
-        &cancel,
-    )
-    .expect("NSP unpack must succeed");
+    run_unpack("/game.nsp", None, "/out_nsp", None, "", &fs, &zstd, &mut prog, &cancel)
+        .expect("NSP unpack must succeed");
 
     assert_eq!(prog.state, UnpackState::Done);
     assert_eq!(fs.read_file("/out_nsp/exefs/main").as_deref(), Some(main_base.as_slice()));
@@ -125,10 +98,7 @@ fn test_nsp_unpack_with_common_ticket() {
     assert_eq!(fs.read_file("/out_nsp/romfs.bin").as_deref(), Some(rom_base.as_slice()));
     assert!(fs.exists("/out_nsp/control.nacp"));
     let info = String::from_utf8(fs.read_file("/out_nsp/info.txt").unwrap()).unwrap();
-    assert_eq!(
-        info,
-        "title_id=0100123456780000\ntitle=Kanso Test Game\nversion=1.0.0\nkind=1\n"
-    );
+    assert_eq!(info, "title_id=0100123456780000\ntitle=Kanso Test Game\nversion=1.0.0\nkind=1\n");
 }
 
 #[test]
@@ -141,13 +111,7 @@ fn test_nsz_block_and_solid_stream_unpack() {
     let rom_len = 70 * 1024usize;
     let rom_base: Vec<u8> = (0..rom_len).map(|i| ((i * 13 + 5) & 0xFF) as u8).collect();
     let p_nca = make_program_nca(0x0100_1234_5678_0000, main_base, &rom_base, None);
-    let c_nca = make_control_nca_ex(
-        0x0100_1234_5678_0000,
-        "Kanso Test Game",
-        "1.0.0",
-        false,
-        None,
-    );
+    let c_nca = make_control_nca_ex(0x0100_1234_5678_0000, "Kanso Test Game", "1.0.0", false, None);
 
     // 3a: NCZBLOCK v2
     let bncz = nca_to_ncz_ex(&p_nca, true, 2, 20, None);
@@ -156,18 +120,8 @@ fn test_nsz_block_and_solid_stream_unpack() {
 
     let mut prog = UnpackProgress::default();
     let cancel = CancelToken::new();
-    run_unpack(
-        "/game_block.nsz",
-        None,
-        "/out_bnsz",
-        Some("/keys/prod.keys"),
-        "",
-        &fs,
-        &zstd,
-        &mut prog,
-        &cancel,
-    )
-    .expect("NSZ block unpack must succeed");
+    run_unpack("/game_block.nsz", None, "/out_bnsz", Some("/keys/prod.keys"), "", &fs, &zstd, &mut prog, &cancel)
+        .expect("NSZ block unpack must succeed");
     assert_eq!(prog.state, UnpackState::Done);
     assert_eq!(fs.read_file("/out_bnsz/exefs/main").as_deref(), Some(main_base.as_slice()));
     assert_eq!(fs.read_file("/out_bnsz/romfs.bin").as_deref(), Some(rom_base.as_slice()));
@@ -279,12 +233,7 @@ fn test_base_plus_update_bktr_merge() {
     aes128_ctr_apply(&ctr, &uu0, usec0_s as u64, &mut unca[usec0_s..usec0_s + usec0_l]);
 
     unca[usec1_s..usec1_s + patch_data_len].fill(0x7E);
-    aes128_ctr_apply(
-        &ctr,
-        &uu1_gen2,
-        usec1_s as u64,
-        &mut unca[usec1_s..usec1_s + patch_data_len],
-    );
+    aes128_ctr_apply(&ctr, &uu1_gen2, usec1_s as u64, &mut unca[usec1_s..usec1_s + patch_data_len]);
 
     let mut itbl = vec![0u8; ind_tbl_len];
     w_u32le(&mut itbl, 4, 1);
@@ -321,18 +270,8 @@ fn test_base_plus_update_bktr_merge() {
 
     let mut prog = UnpackProgress::default();
     let cancel = CancelToken::new();
-    run_unpack(
-        "/game.nsp",
-        Some("/upd.nsp"),
-        "/out_bktr",
-        None,
-        "sdmc:",
-        &fs,
-        &zstd,
-        &mut prog,
-        &cancel,
-    )
-    .expect("BKTR unpack must succeed");
+    run_unpack("/game.nsp", Some("/upd.nsp"), "/out_bktr", None, "sdmc:", &fs, &zstd, &mut prog, &cancel)
+        .expect("BKTR unpack must succeed");
 
     assert_eq!(prog.state, UnpackState::Done);
     assert_eq!(fs.read_file("sdmc:/out_bktr/exefs/main").as_deref(), Some(main_upd.as_slice()));
@@ -353,18 +292,7 @@ fn test_pre_cancel_rollback() {
     let cancel = CancelToken::new();
     cancel.cancel();
 
-    let err = run_unpack(
-        "/game.nsp",
-        None,
-        "/out_cancel",
-        None,
-        "",
-        &fs,
-        &zstd,
-        &mut prog,
-        &cancel,
-    )
-    .unwrap_err();
+    let err = run_unpack("/game.nsp", None, "/out_cancel", None, "", &fs, &zstd, &mut prog, &cancel).unwrap_err();
     assert_eq!(err, UnpackError::Cancelled);
     assert_eq!(prog.state, UnpackState::Cancelled);
     assert!(!fs.exists("/out_cancel/info.txt"));

@@ -60,10 +60,7 @@ fn dispatches_offline_services_and_stood_in_controls() {
 
     let mut close_msg = [0u8; TLS_MSG_SIZE];
     write_u32_le(&mut close_msg, 0, u32::from(hipc::TYPE_CLOSE));
-    assert_eq!(
-        table.answer_stood(&mut close_msg, h, who).rc,
-        RESULT_SESSION_CLOSED
-    );
+    assert_eq!(table.answer_stood(&mut close_msg, h, who).rc, RESULT_SESSION_CLOSED);
 }
 
 #[test]
@@ -78,10 +75,7 @@ fn eval_stood_plain_and_answer_stood_synthesize_handles_for_optional_services() 
     assert!(table.eval_stood_plain("nsd:u", 0).handled);
 
     for svc in ["nifm:u", "pctl:a", "friend:u", "prepo:u", "lm"] {
-        assert!(
-            !table.eval_stood_plain(svc, 0).handled,
-            "{svc} must not be plain"
-        );
+        assert!(!table.eval_stood_plain(svc, 0).handled, "{svc} must not be plain");
 
         let (idx, h) = table.register_stood(svc).unwrap();
         // Normal non-domain session call without receive buffer must synthesize copy + move handles
@@ -90,21 +84,10 @@ fn eval_stood_plain_and_answer_stood_synthesize_handles_for_optional_services() 
         let mut req = build_cmif_req(hipc::TYPE_REQUEST, 0);
         let out = table.answer_stood(&mut req, h, nwho);
         assert_eq!(out.rc, 0);
-        assert!(
-            out.new_move_handle.is_some(),
-            "{svc} should synthesize move handle"
-        );
+        assert!(out.new_move_handle.is_some(), "{svc} should synthesize move handle");
         let special = read_u32_le(&req, 8).unwrap();
-        assert_ne!(
-            (special >> 1) & 0xF,
-            0,
-            "{svc} should synthesize copy handle"
-        );
-        assert_ne!(
-            (special >> 5) & 0xF,
-            0,
-            "{svc} should synthesize move handle"
-        );
+        assert_ne!((special >> 1) & 0xF, 0, "{svc} should synthesize copy handle");
+        assert_ne!((special >> 5) & 0xF, 0, "{svc} should synthesize move handle");
 
         // Domain session call without receive buffer must synthesize domain object + copy handle
         let (dtag, dlen) = StoodTable::format_stood_tag(1, idx, svc);
@@ -120,11 +103,7 @@ fn eval_stood_plain_and_answer_stood_synthesize_handles_for_optional_services() 
         assert_eq!(dout.rc, 0);
         assert!(dout.new_move_handle.is_none());
         let dspecial = read_u32_le(&dreq, 8).unwrap();
-        assert_ne!(
-            (dspecial >> 1) & 0xF,
-            0,
-            "{svc} domain should synthesize copy handle"
-        );
+        assert_ne!((dspecial >> 1) & 0xF, 0, "{svc} domain should synthesize copy handle");
         let sfco_off = find_magic(&dreq, *b"SFCO").unwrap();
         let obj = read_u32_le(&dreq, sfco_off + 16).unwrap();
         assert!(obj >= 0x200, "{svc} domain should synthesize object ID");

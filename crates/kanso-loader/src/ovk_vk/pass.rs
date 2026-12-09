@@ -12,15 +12,15 @@ use kanso_vk::pass::{mask_physical_device_features, FEATURE_COUNT};
 
 use crate::elf_link::Linker;
 use crate::ffi_switch::{
-    arm_get_system_tick, arm_get_system_tick_freq, nwindowGetDefault, nwindowSetFrameRates,
-    nwindowSetModeDimensions, setenv, svcSleepThread,
+    arm_get_system_tick, arm_get_system_tick_freq, nwindowGetDefault, nwindowSetFrameRates, nwindowSetModeDimensions,
+    setenv, svcSleepThread,
 };
 use crate::ovk_nvn::OVK_VK;
 use crate::ovk_vk::pass_cmds::pass_cmd_entries;
 use crate::ovk_vk::pass_present::{
-    on_device_created_locked, on_device_destroy_locked, pass_acquire_next_image,
-    pass_create_compute_pipelines, pass_create_graphics_pipelines, pass_create_swapchain,
-    pass_destroy_swapchain, pass_get_swapchain_images, pass_queue_present,
+    on_device_created_locked, on_device_destroy_locked, pass_acquire_next_image, pass_create_compute_pipelines,
+    pass_create_graphics_pipelines, pass_create_swapchain, pass_destroy_swapchain, pass_get_swapchain_images,
+    pass_queue_present,
 };
 use crate::ovk_vk::tensor::create_device_with_coop_locked;
 use crate::prof::{SpinLock, PROF_IN_VK, PROF_VK_WF_TICKS};
@@ -28,18 +28,15 @@ use crate::shims::core::{kanso_shims_tls_enter, kanso_shims_tls_exit, log_rust};
 use crate::shims::fs::cstr_bytes;
 use crate::splash::close as splash_close;
 use crate::vk_ffi::{
-    vkCreateInstance, vkCreateViSurfaceNN, vkDestroyDevice, vkDestroyInstance,
-    vkEnumerateDeviceExtensionProperties, vkEnumerateInstanceExtensionProperties,
-    vkEnumeratePhysicalDevices, vkGetDeviceProcAddr, vkGetInstanceProcAddr,
-    vkGetPhysicalDeviceFeatures, vkWaitForFences, vk_make_api_version, PFN_vkVoidFunction,
-    VkAllocationCallbacks, VkApplicationInfo, VkBool32, VkDevice, VkDeviceCreateInfo,
-    VkExtensionProperties, VkFence, VkInstance, VkInstanceCreateInfo, VkPhysicalDevice,
-    VkPhysicalDeviceFeatures, VkResult, VkSurfaceKHR, VkViSurfaceCreateInfoNN,
+    vkCreateInstance, vkCreateViSurfaceNN, vkDestroyDevice, vkDestroyInstance, vkEnumerateDeviceExtensionProperties,
+    vkEnumerateInstanceExtensionProperties, vkEnumeratePhysicalDevices, vkGetDeviceProcAddr, vkGetInstanceProcAddr,
+    vkGetPhysicalDeviceFeatures, vkWaitForFences, vk_make_api_version, PFN_vkVoidFunction, VkAllocationCallbacks,
+    VkApplicationInfo, VkBool32, VkDevice, VkDeviceCreateInfo, VkExtensionProperties, VkFence, VkInstance,
+    VkInstanceCreateInfo, VkPhysicalDevice, VkPhysicalDeviceFeatures, VkResult, VkSurfaceKHR, VkViSurfaceCreateInfoNN,
     VK_ERROR_INITIALIZATION_FAILED, VK_SUCCESS, VK_TIMEOUT,
 };
 
-static PASS_TABLE: SpinLock<Option<BTreeMap<&'static str, usize>>> =
-    SpinLock::new_ranked(None, "PASS_TABLE", 35);
+static PASS_TABLE: SpinLock<Option<BTreeMap<&'static str, usize>>> = SpinLock::new_ranked(None, "PASS_TABLE", 35);
 static PASS_INST: SpinLock<usize> = SpinLock::new_ranked(0, "PASS_INST", 35);
 static PASS_PHYS: SpinLock<usize> = SpinLock::new_ranked(0, "PASS_PHYS", 35);
 static PASS_DEV: SpinLock<usize> = SpinLock::new_ranked(0, "PASS_DEV", 35);
@@ -63,10 +60,7 @@ unsafe extern "C" fn pass_vkCreateInstance(
     let mut ecnt = 0u32;
     vkEnumerateInstanceExtensionProperties(null(), &mut ecnt, null_mut());
     let mut exts = vec![VkExtensionProperties::default(); ecnt as usize];
-    if ecnt > 0
-        && vkEnumerateInstanceExtensionProperties(null(), &mut ecnt, exts.as_mut_ptr())
-            != VK_SUCCESS
-    {
+    if ecnt > 0 && vkEnumerateInstanceExtensionProperties(null(), &mut ecnt, exts.as_mut_ptr()) != VK_SUCCESS {
         ecnt = 0;
     }
 
@@ -77,12 +71,9 @@ unsafe extern "C" fn pass_vkCreateInstance(
             continue;
         }
         let nb = cstr_bytes(nm, 256);
-        let ok = exts[..ecnt as usize].iter().any(|e| {
-            cstr_bytes(
-                e.extensionName.as_ptr() as *const c_char,
-                e.extensionName.len(),
-            ) == nb
-        });
+        let ok = exts[..ecnt as usize]
+            .iter()
+            .any(|e| cstr_bytes(e.extensionName.as_ptr() as *const c_char, e.extensionName.len()) == nb);
         if ok {
             kept.push(nm);
         }
@@ -112,11 +103,7 @@ unsafe extern "C" fn pass_vkCreateInstance(
         enabledLayerCount: 0,
         ppEnabledLayerNames: null(),
         enabledExtensionCount: kept.len() as u32,
-        ppEnabledExtensionNames: if kept.is_empty() {
-            null()
-        } else {
-            kept.as_ptr()
-        },
+        ppEnabledExtensionNames: if kept.is_empty() { null() } else { kept.as_ptr() },
     };
     let rc = vkCreateInstance(&lci, null(), out);
     if rc == VK_SUCCESS {
@@ -136,10 +123,7 @@ unsafe extern "C" fn pass_vkCreateInstance(
     rc
 }
 
-unsafe extern "C" fn pass_vkDestroyInstance(
-    inst: VkInstance,
-    _alloc: *const VkAllocationCallbacks,
-) {
+unsafe extern "C" fn pass_vkDestroyInstance(inst: VkInstance, _alloc: *const VkAllocationCallbacks) {
     let g = kanso_shims_tls_enter();
     vkDestroyInstance(inst, null());
     if inst as usize == *PASS_INST.lock() {
@@ -165,27 +149,15 @@ unsafe extern "C" fn pass_vkCreateViSurfaceNN(
     let req_120 = if target_fps >= 120 { 120 } else { 60 };
     let g = kanso_shims_tls_enter();
     splash_close();
-    let win = if !(*ci).window.is_null() {
-        (*ci).window as *mut crate::ffi_switch::NWindow
-    } else {
-        nwindowGetDefault()
-    };
-    let _ = nwindowSetModeDimensions(
-        win,
-        dims.handheld_w,
-        dims.handheld_h,
-        dims.docked_w,
-        dims.docked_h,
-    );
+    let win =
+        if !(*ci).window.is_null() { (*ci).window as *mut crate::ffi_switch::NWindow } else { nwindowGetDefault() };
+    let _ = nwindowSetModeDimensions(win, dims.handheld_w, dims.handheld_h, dims.docked_w, dims.docked_h);
     let fr_rc = nwindowSetFrameRates(win, req_120, 60, true);
     let mut lci = *ci;
     lci.window = win as *mut c_void;
     let rc = vkCreateViSurfaceNN(inst, &lci, null(), out);
     kanso_shims_tls_exit(g);
-    log_rust(format_args!(
-        "[vk-pass] vkCreateViSurfaceNN win={:p} req={}Hz fr=0x{:x} rc={}",
-        win, req_120, fr_rc, rc
-    ));
+    log_rust(format_args!("[vk-pass] vkCreateViSurfaceNN win={:p} req={}Hz fr=0x{:x} rc={}", win, req_120, fr_rc, rc));
     rc
 }
 
@@ -208,10 +180,7 @@ unsafe extern "C" fn pass_vkCreateDevice(
     let mut ecnt = 0u32;
     vkEnumerateDeviceExtensionProperties(phys, null(), &mut ecnt, null_mut());
     let mut exts = vec![VkExtensionProperties::default(); ecnt as usize];
-    if ecnt > 0
-        && vkEnumerateDeviceExtensionProperties(phys, null(), &mut ecnt, exts.as_mut_ptr())
-            != VK_SUCCESS
-    {
+    if ecnt > 0 && vkEnumerateDeviceExtensionProperties(phys, null(), &mut ecnt, exts.as_mut_ptr()) != VK_SUCCESS {
         ecnt = 0;
     }
 
@@ -222,12 +191,9 @@ unsafe extern "C" fn pass_vkCreateDevice(
             continue;
         }
         let nb = cstr_bytes(nm, 256);
-        let ok = exts[..ecnt as usize].iter().any(|e| {
-            cstr_bytes(
-                e.extensionName.as_ptr() as *const c_char,
-                e.extensionName.len(),
-            ) == nb
-        });
+        let ok = exts[..ecnt as usize]
+            .iter()
+            .any(|e| cstr_bytes(e.extensionName.as_ptr() as *const c_char, e.extensionName.len()) == nb);
         if ok {
             kept.push(nm);
         }
@@ -249,16 +215,7 @@ unsafe extern "C" fn pass_vkCreateDevice(
 
     let mut fp16_ok = false;
     let mut coop_ok = false;
-    let rc = create_device_with_coop_locked(
-        phys,
-        &lci,
-        &kept,
-        true,
-        true,
-        out,
-        &mut fp16_ok,
-        &mut coop_ok,
-    );
+    let rc = create_device_with_coop_locked(phys, &lci, &kept, true, true, out, &mut fp16_ok, &mut coop_ok);
     if rc == VK_SUCCESS {
         *PASS_DEV.lock() = *out as usize;
         let qf = if ci_ref.queueCreateInfoCount > 0 && !ci_ref.pQueueCreateInfos.is_null() {
@@ -302,31 +259,19 @@ unsafe extern "C" fn pass_vkWaitForFences(
         kanso_shims_tls_exit(g);
         if rc != VK_TIMEOUT {
             PROF_IN_VK.store(0, Ordering::Relaxed);
-            PROF_VK_WF_TICKS.fetch_add(
-                arm_get_system_tick().saturating_sub(start),
-                Ordering::Relaxed,
-            );
+            PROF_VK_WF_TICKS.fetch_add(arm_get_system_tick().saturating_sub(start), Ordering::Relaxed);
             return rc;
         }
         if timeout == 0 {
             PROF_IN_VK.store(0, Ordering::Relaxed);
-            PROF_VK_WF_TICKS.fetch_add(
-                arm_get_system_tick().saturating_sub(start),
-                Ordering::Relaxed,
-            );
+            PROF_VK_WF_TICKS.fetch_add(arm_get_system_tick().saturating_sub(start), Ordering::Relaxed);
             return VK_TIMEOUT;
         }
         if timeout != u64::MAX && freq > 0 {
-            let el_ns = (arm_get_system_tick()
-                .saturating_sub(start)
-                .saturating_mul(1_000_000_000))
-                / freq;
+            let el_ns = (arm_get_system_tick().saturating_sub(start).saturating_mul(1_000_000_000)) / freq;
             if el_ns >= timeout {
                 PROF_IN_VK.store(0, Ordering::Relaxed);
-                PROF_VK_WF_TICKS.fetch_add(
-                    arm_get_system_tick().saturating_sub(start),
-                    Ordering::Relaxed,
-                );
+                PROF_VK_WF_TICKS.fetch_add(arm_get_system_tick().saturating_sub(start), Ordering::Relaxed);
                 return VK_TIMEOUT;
             }
         }
@@ -348,67 +293,22 @@ fn ensure_pass_table() {
     }
     let mut map = BTreeMap::new();
     let top: [(&'static str, usize); 16] = [
-        (
-            "vkCreateInstance",
-            pass_vkCreateInstance as *const () as usize,
-        ),
-        (
-            "vkDestroyInstance",
-            pass_vkDestroyInstance as *const () as usize,
-        ),
-        (
-            "vkCreateViSurfaceNN",
-            pass_vkCreateViSurfaceNN as *const () as usize,
-        ),
+        ("vkCreateInstance", pass_vkCreateInstance as *const () as usize),
+        ("vkDestroyInstance", pass_vkDestroyInstance as *const () as usize),
+        ("vkCreateViSurfaceNN", pass_vkCreateViSurfaceNN as *const () as usize),
         ("vkCreateDevice", pass_vkCreateDevice as *const () as usize),
-        (
-            "vkDestroyDevice",
-            pass_vkDestroyDevice as *const () as usize,
-        ),
-        (
-            "vkCreateSwapchainKHR",
-            pass_create_swapchain as *const () as usize,
-        ),
-        (
-            "vkDestroySwapchainKHR",
-            pass_destroy_swapchain as *const () as usize,
-        ),
-        (
-            "vkGetSwapchainImagesKHR",
-            pass_get_swapchain_images as *const () as usize,
-        ),
-        (
-            "vkAcquireNextImageKHR",
-            pass_acquire_next_image as *const () as usize,
-        ),
-        (
-            "vkWaitForFences",
-            pass_vkWaitForFences as *const () as usize,
-        ),
-        (
-            "vkQueuePresentKHR",
-            pass_queue_present as *const () as usize,
-        ),
-        (
-            "vkCreateGraphicsPipelines",
-            pass_create_graphics_pipelines as *const () as usize,
-        ),
-        (
-            "vkCreateComputePipelines",
-            pass_create_compute_pipelines as *const () as usize,
-        ),
-        (
-            "vkGetInstanceProcAddr",
-            pass_vkGetInstanceProcAddr as *const () as usize,
-        ),
-        (
-            "vk_icdGetInstanceProcAddr",
-            pass_vkGetInstanceProcAddr as *const () as usize,
-        ),
-        (
-            "vkGetDeviceProcAddr",
-            pass_vkGetDeviceProcAddr as *const () as usize,
-        ),
+        ("vkDestroyDevice", pass_vkDestroyDevice as *const () as usize),
+        ("vkCreateSwapchainKHR", pass_create_swapchain as *const () as usize),
+        ("vkDestroySwapchainKHR", pass_destroy_swapchain as *const () as usize),
+        ("vkGetSwapchainImagesKHR", pass_get_swapchain_images as *const () as usize),
+        ("vkAcquireNextImageKHR", pass_acquire_next_image as *const () as usize),
+        ("vkWaitForFences", pass_vkWaitForFences as *const () as usize),
+        ("vkQueuePresentKHR", pass_queue_present as *const () as usize),
+        ("vkCreateGraphicsPipelines", pass_create_graphics_pipelines as *const () as usize),
+        ("vkCreateComputePipelines", pass_create_compute_pipelines as *const () as usize),
+        ("vkGetInstanceProcAddr", pass_vkGetInstanceProcAddr as *const () as usize),
+        ("vk_icdGetInstanceProcAddr", pass_vkGetInstanceProcAddr as *const () as usize),
+        ("vkGetDeviceProcAddr", pass_vkGetDeviceProcAddr as *const () as usize),
     ];
     for (k, v) in top {
         map.insert(k, v);
@@ -446,10 +346,7 @@ unsafe fn lookup_pass_fn(name: *const c_char) -> PFN_vkVoidFunction {
     None
 }
 
-unsafe extern "C" fn pass_vkGetInstanceProcAddr(
-    inst: VkInstance,
-    name: *const c_char,
-) -> PFN_vkVoidFunction {
+unsafe extern "C" fn pass_vkGetInstanceProcAddr(inst: VkInstance, name: *const c_char) -> PFN_vkVoidFunction {
     if let Some(f) = lookup_pass_fn(name) {
         return Some(f);
     }
@@ -462,10 +359,7 @@ unsafe extern "C" fn pass_vkGetInstanceProcAddr(
     f
 }
 
-unsafe extern "C" fn pass_vkGetDeviceProcAddr(
-    dev: VkDevice,
-    name: *const c_char,
-) -> PFN_vkVoidFunction {
+unsafe extern "C" fn pass_vkGetDeviceProcAddr(dev: VkDevice, name: *const c_char) -> PFN_vkVoidFunction {
     if let Some(f) = lookup_pass_fn(name) {
         return Some(f);
     }

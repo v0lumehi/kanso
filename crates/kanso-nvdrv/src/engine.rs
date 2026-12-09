@@ -32,7 +32,12 @@ pub trait EngineHost {
     /// Decodes one frame (see [`crate::video`]).
     fn decode(&mut self, codec: Codec, data: &[u8]) -> Result<Option<DecodedFrame>, DecodeError>;
     /// Submits one frame with an associated `tag` for optional pipelined decoding.
-    fn submit_decode(&mut self, codec: Codec, data: &[u8], tag: u64) -> Result<Option<(u64, DecodedFrame)>, DecodeError> {
+    fn submit_decode(
+        &mut self,
+        codec: Codec,
+        data: &[u8],
+        tag: u64,
+    ) -> Result<Option<(u64, DecodedFrame)>, DecodeError> {
         self.decode(codec, data).map(|opt| opt.map(|f| (tag, f)))
     }
     /// Polls one completed `(tag, frame)` from pipelined decoding.
@@ -164,11 +169,8 @@ impl Timing {
         if self.runs < Self::WINDOW {
             return None;
         }
-        let w = Window {
-            runs: self.runs,
-            avg_us: self.total_ns / u64::from(self.runs) / 1000,
-            max_us: self.max_ns / 1000,
-        };
+        let w =
+            Window { runs: self.runs, avg_us: self.total_ns / u64::from(self.runs) / 1000, max_us: self.max_ns / 1000 };
         *self = Self::default();
         Some(w)
     }

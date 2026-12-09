@@ -33,7 +33,8 @@ fn round_trip(name: &str, size: (u16, u16), frames: u32, two_pass: bool, encoder
     let pass_log = dir.join("pass");
     if two_pass {
         // libvpx makes alt-ref frames (which a stream does not show) only with the statistics of a first pass.
-        let first = [&args[..], &["-pass", "1", "-passlogfile", pass_log.to_str().unwrap(), "-f", "null", "-"]].concat();
+        let first =
+            [&args[..], &["-pass", "1", "-passlogfile", pass_log.to_str().unwrap(), "-f", "null", "-"]].concat();
         ffmpeg(&first);
         args.extend_from_slice(&["-pass", "2", "-passlogfile", pass_log.to_str().unwrap()]);
     }
@@ -85,7 +86,11 @@ fn check_stream(dir: &Path, original: &Path, frames: Option<usize>) -> Vp9Sdk {
             let before = rig.host.decoded.len();
             rig.execute();
             // One picture per decode: the engine shows also what the stream hides.
-            assert!(rig.frames.get(sub.current).is_some(), "frame {executes} gave no picture; log: {:?}", rig.host.logs);
+            assert!(
+                rig.frames.get(sub.current).is_some(),
+                "frame {executes} gave no picture; log: {:?}",
+                rig.host.logs
+            );
             // What the decoder got for this picture: the frame, and at times a small frame before or after.
             made.extend(rig.host.decoded[before..].iter().map(|(_, data)| data.clone()));
             picture_of.insert(sub.current, executes);
@@ -143,7 +148,8 @@ fn error_resilient_stream_with_segmentation() {
 #[test]
 #[ignore = "needs ffmpeg with libvpx"]
 fn frame_parallel_stream_with_segmentation() {
-    let args = ["-frame-parallel", "1", "-aq-mode", "1", "-auto-alt-ref", "0", "-crf", "40", "-b:v", "0", "-cpu-used", "2"];
+    let args =
+        ["-frame-parallel", "1", "-aq-mode", "1", "-auto-alt-ref", "0", "-crf", "40", "-b:v", "0", "-cpu-used", "2"];
     let sdk = round_trip("segments", (480, 270), 30, false, &args);
     assert!(sdk.seen_segmentation > 0, "the clip has no segmentation");
 }
@@ -181,7 +187,12 @@ fn sample_file() {
     let sdk = check_stream(&dir, &original, None);
     eprintln!(
         "sample: {} frames checked; hidden {}, intra-only {}, compound {}, segmentation {}, show-existing {}",
-        packets.len(), sdk.seen_hidden, sdk.seen_intra_only, sdk.seen_compound, sdk.seen_segmentation, sdk.seen_show_existing
+        packets.len(),
+        sdk.seen_hidden,
+        sdk.seen_intra_only,
+        sdk.seen_compound,
+        sdk.seen_segmentation,
+        sdk.seen_show_existing
     );
     let _ = std::fs::remove_dir_all(&dir);
 }

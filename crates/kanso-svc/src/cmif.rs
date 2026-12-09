@@ -64,14 +64,7 @@ pub fn parse_cmif_session(raw: &[u8]) -> Result<CmifCall<'_>, CmifError> {
     }
     let command = read_u32_le(raw, 8).ok_or(CmifError::Truncated)?;
     let data = raw.get(16..).ok_or(CmifError::Truncated)?;
-    Ok(CmifCall {
-        command,
-        data,
-        object_id: 0,
-        in_objects: Vec::new(),
-        close: false,
-        in_bytes_hint: data.len() as u32,
-    })
+    Ok(CmifCall { command, data, object_id: 0, in_objects: Vec::new(), close: false, in_bytes_hint: data.len() as u32 })
 }
 
 /// Parses a domain CMIF request from `raw` (starting at the 16-byte domain header).
@@ -84,14 +77,9 @@ pub fn parse_cmif_domain(raw: &[u8]) -> Result<CmifCall<'_>, CmifError> {
     let object_id = read_u32_le(raw, 4).ok_or(CmifError::Truncated)?;
 
     match kind {
-        DOMAIN_CLOSE => Ok(CmifCall {
-            command: 0,
-            data: &[],
-            object_id,
-            in_objects: Vec::new(),
-            close: true,
-            in_bytes_hint: 0,
-        }),
+        DOMAIN_CLOSE => {
+            Ok(CmifCall { command: 0, data: &[], object_id, in_objects: Vec::new(), close: true, in_bytes_hint: 0 })
+        }
         DOMAIN_SEND => {
             let body = raw.get(16..).ok_or(CmifError::Truncated)?;
             let magic = read_u32_le(body, 0).ok_or(CmifError::Truncated)?;
@@ -104,9 +92,7 @@ pub fn parse_cmif_domain(raw: &[u8]) -> Result<CmifCall<'_>, CmifError> {
             }
             let mut in_objects = Vec::with_capacity(n_objects);
             for i in 0..n_objects {
-                let obj_off = data_size
-                    .checked_add(i.saturating_mul(4))
-                    .ok_or(CmifError::Truncated)?;
+                let obj_off = data_size.checked_add(i.saturating_mul(4)).ok_or(CmifError::Truncated)?;
                 in_objects.push(read_u32_le(body, obj_off).ok_or(CmifError::Truncated)?);
             }
             Ok(CmifCall {
@@ -163,9 +149,7 @@ pub fn parse_hipc_cmif_raw(msg: &[u8]) -> Option<(usize, u64, u64)> {
         let size_lo = read_u32_le(m, o)?;
         let addr_lo = read_u32_le(m, o + 4)?;
         let hi = read_u32_le(m, o + 8)?;
-        b_addr = u64::from(addr_lo)
-            | (u64::from((hi >> 28) & 15) << 32)
-            | (u64::from((hi >> 2) & 0x3F_FFFF) << 36);
+        b_addr = u64::from(addr_lo) | (u64::from((hi >> 28) & 15) << 32) | (u64::from((hi >> 2) & 0x3F_FFFF) << 36);
         b_size = u64::from(size_lo) | (u64::from((hi >> 24) & 15) << 32);
     }
     o = o.checked_add((n_recv_b + n_exch_b) * 12)?;
@@ -256,14 +240,8 @@ mod tests {
     fn rejects_invalid_magic_and_domain_types() {
         let mut bad = [0u8; 16];
         bad[0..4].copy_from_slice(b"NOPE");
-        assert!(matches!(
-            parse_cmif_session(&bad),
-            Err(CmifError::BadMagic(_))
-        ));
-        assert_eq!(
-            parse_cmif_domain(&[9, 0, 0, 0, 1, 0, 0, 0]).unwrap_err(),
-            CmifError::BadDomainType(9)
-        );
+        assert!(matches!(parse_cmif_session(&bad), Err(CmifError::BadMagic(_))));
+        assert_eq!(parse_cmif_domain(&[9, 0, 0, 0, 1, 0, 0, 0]).unwrap_err(), CmifError::BadDomainType(9));
         let (buf, len) = decode_service_name_8(b"nifm:u\0\0extra");
         assert_eq!(&buf[..len], b"nifm:u");
     }

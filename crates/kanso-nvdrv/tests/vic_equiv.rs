@@ -4,13 +4,15 @@
 mod vic_common;
 
 use kanso_nvdrv::engine::{Engine, EngineHost, FrameStore};
-use kanso_nvdrv::surface::{align_up, gob_offset, gobs_across, Layout, GOB_HEIGHT, GOB_SIZE, GOB_WIDTH, MAX_BLOCK_HEIGHT, MAX_PLANE_BYTES};
-use kanso_nvdrv::video::DecodedFrame;
+use kanso_nvdrv::surface::{
+    align_up, gob_offset, gobs_across, Layout, GOB_HEIGHT, GOB_SIZE, GOB_WIDTH, MAX_BLOCK_HEIGHT, MAX_PLANE_BYTES,
+};
 use kanso_nvdrv::vic::config::{fmt, Config, Matrix, OutputCfg, SlotCfg, CONFIG_SIZE};
 use kanso_nvdrv::vic::convert::{pick_color_space, yuv_to_rgb, ColorSpace};
 use kanso_nvdrv::vic::io::{output_is_yuv, output_supported, MAX_PIXELS, MAX_SIDE};
 use kanso_nvdrv::vic::regs::{self, surface_reg, EXECUTE, REG_COUNT, SET_CONFIG_STRUCT_OFFSET, SET_OUTPUT_SURFACE};
 use kanso_nvdrv::vic::Vic;
+use kanso_nvdrv::video::DecodedFrame;
 use vic_common::*;
 
 // --- Verbatim reference implementation (pre-optimization) ---
@@ -81,8 +83,7 @@ mod ref_impl {
         while x < wb {
             let n = (wb - x).min(16);
             let off = (x / GOB_WIDTH) * bh * GOB_SIZE + gob_in_block * GOB_SIZE + gob_offset(x, local);
-            let (Some(s), Some(p)) = (span.get_mut(off..off + n), plane.get_mut(y * wb + x..y * wb + x + n))
-            else {
+            let (Some(s), Some(p)) = (span.get_mut(off..off + n), plane.get_mut(y * wb + x..y * wb + x + n)) else {
                 return false;
             };
             if to_plane {
@@ -114,10 +115,9 @@ mod ref_impl {
                 }
                 for y in 0..height {
                     let s = y * pitch as usize;
-                    let (Some(src), Some(dst)) = (
-                        tmp.get(s..s + width_bytes),
-                        out.get_mut(y * width_bytes..(y + 1) * width_bytes),
-                    ) else {
+                    let (Some(src), Some(dst)) =
+                        (tmp.get(s..s + width_bytes), out.get_mut(y * width_bytes..(y + 1) * width_bytes))
+                    else {
                         return false;
                     };
                     dst.copy_from_slice(src);
@@ -162,10 +162,9 @@ mod ref_impl {
                 let mut tmp = vec![0u8; size];
                 for y in 0..height {
                     let s = y * pitch as usize;
-                    let (Some(dst), Some(src)) = (
-                        tmp.get_mut(s..s + width_bytes),
-                        data.get(y * width_bytes..(y + 1) * width_bytes),
-                    ) else {
+                    let (Some(dst), Some(src)) =
+                        (tmp.get_mut(s..s + width_bytes), data.get(y * width_bytes..(y + 1) * width_bytes))
+                    else {
                         return false;
                     };
                     dst.copy_from_slice(src);
@@ -224,11 +223,7 @@ mod ref_impl {
             let r = apply_matrix(m, x);
             let hi = if d.slot.clamp_high == 0 { 1023 } else { d.slot.clamp_high as i64 };
             let lo = (d.slot.clamp_low as i64).min(hi);
-            return [
-                (r[0].clamp(lo, hi) >> 2) as u8,
-                (r[1].clamp(lo, hi) >> 2) as u8,
-                (r[2].clamp(lo, hi) >> 2) as u8,
-            ];
+            return [(r[0].clamp(lo, hi) >> 2) as u8, (r[1].clamp(lo, hi) >> 2) as u8, (r[2].clamp(lo, hi) >> 2) as u8];
         }
         if d.default_convert {
             return yuv_to_rgb(c[0], c[1], c[2], d.color_space);
@@ -335,12 +330,9 @@ mod ref_impl {
                 if ox < 0 || ox >= cw as i64 {
                     continue;
                 }
-                let (Some(a), Some(b), Some(c), Some(e)) = (
-                    pic.px.get(row0 + x0),
-                    pic.px.get(row0 + x1),
-                    pic.px.get(row1 + x0),
-                    pic.px.get(row1 + x1),
-                ) else {
+                let (Some(a), Some(b), Some(c), Some(e)) =
+                    (pic.px.get(row0 + x0), pic.px.get(row0 + x1), pic.px.get(row1 + x0), pic.px.get(row1 + x1))
+                else {
                     continue;
                 };
                 let mut v = [0u8; 3];
@@ -522,10 +514,9 @@ mod ref_impl {
                 let mut uv = vec![0u8; cw * 2 * ch];
                 for y in 0..ch {
                     for x in 0..cw {
-                        if let (Some(d), Some(p)) = (
-                            uv.get_mut(y * cw * 2 + x * 2..y * cw * 2 + x * 2 + 2),
-                            canvas.get(y * 2 * w + x * 2),
-                        ) {
+                        if let (Some(d), Some(p)) =
+                            (uv.get_mut(y * cw * 2 + x * 2..y * cw * 2 + x * 2 + 2), canvas.get(y * 2 * w + x * 2))
+                        {
                             if x * 2 < w && y * 2 < h {
                                 d[0] = if swap { p[2] } else { p[1] };
                                 d[1] = if swap { p[1] } else { p[2] };
@@ -583,7 +574,8 @@ mod ref_impl {
                 return Err("unsupported output pixel format");
             }
             let bg = o.background;
-            let mut canvas = vec![[(bg[1] >> 2) as u8, (bg[2] >> 2) as u8, (bg[3] >> 2) as u8, (bg[0] >> 2) as u8]; w * h];
+            let mut canvas =
+                vec![[(bg[1] >> 2) as u8, (bg[2] >> 2) as u8, (bg[3] >> 2) as u8, (bg[0] >> 2) as u8]; w * h];
             let yuv_out = output_is_yuv(o.format);
             for (i, s) in cfg.slots.iter().enumerate() {
                 if !s.enable {
@@ -801,7 +793,9 @@ fn equiv_sizes_odd_widths_and_padded_strides() {
         let mut frames = FrameStore::new();
         let (pad_l, pad_c) = (rng.range(0, 32), rng.range(0, 16));
         frames.insert(IN_Y, random_frame(&mut rng, iw, ih, pad_l, pad_c));
-        for &out_fmt in &[fmt::Y8_V8U8_N420, fmt::Y8_U8V8_N420, fmt::A8B8G8R8, fmt::X8B8G8R8, fmt::A8R8G8B8, fmt::X8R8G8B8] {
+        for &out_fmt in
+            &[fmt::Y8_V8U8_N420, fmt::Y8_U8V8_N420, fmt::A8B8G8R8, fmt::X8B8G8R8, fmt::A8R8G8B8, fmt::X8R8G8B8]
+        {
             for &(kind, bh) in &[(0, 0), (1, 0), (1, 1), (1, 2)] {
                 let mut c = Cfg::new();
                 c.out(out_fmt, ow, oh, kind, bh);
@@ -870,7 +864,14 @@ fn equiv_memory_inputs_and_edge_cases() {
                     } else {
                         Layout::BlockLinear { block_height: 1 << in_bh }
                     };
-                    assert!(kanso_nvdrv::surface::write_plane(&mut host, IN_Y, lw as usize * 4, ih as usize, lay, &rgba));
+                    assert!(kanso_nvdrv::surface::write_plane(
+                        &mut host,
+                        IN_Y,
+                        lw as usize * 4,
+                        ih as usize,
+                        lay,
+                        &rgba
+                    ));
                 }
                 fmt::Y8_U8_V8_N420 => {
                     let lay_c = if in_kind == 0 {
@@ -889,18 +890,22 @@ fn equiv_memory_inputs_and_edge_cases() {
                         Layout::BlockLinear { block_height: 1 << in_bh }
                     };
                     assert!(kanso_nvdrv::surface::write_plane(&mut host, IN_Y, lw as usize, ih as usize, lay_l, &luma));
-                    assert!(kanso_nvdrv::surface::write_plane(&mut host, IN_U, cw as usize * 2, ch as usize, lay_c, &uv));
+                    assert!(kanso_nvdrv::surface::write_plane(
+                        &mut host,
+                        IN_U,
+                        cw as usize * 2,
+                        ch as usize,
+                        lay_c,
+                        &uv
+                    ));
                 }
             }
             mem_seed = host.bytes;
         }
 
-        for &(out_fmt, out_kind, out_bh) in &[
-            (fmt::A8B8G8R8, 1u32, 1u32),
-            (fmt::A8R8G8B8, 0, 0),
-            (fmt::Y8_V8U8_N420, 0, 0),
-            (fmt::Y8_U8V8_N420, 1, 1),
-        ] {
+        for &(out_fmt, out_kind, out_bh) in
+            &[(fmt::A8B8G8R8, 1u32, 1u32), (fmt::A8R8G8B8, 0, 0), (fmt::Y8_V8U8_N420, 0, 0), (fmt::Y8_U8V8_N420, 1, 1)]
+        {
             let mut c = Cfg::new();
             c.out(out_fmt, 73, 41, out_kind, out_bh);
             // Non-zero background
@@ -941,7 +946,15 @@ fn equiv_memory_inputs_and_edge_cases() {
         put(&mut c0.0, 16, 16, 10, 77 << 2);
         put(&mut c0.0, 16, 26, 10, 99 << 2);
         put(&mut c0.0, 16, 36, 10, 111 << 2);
-        assert_equiv("0 slots background", &base_mem, &c0.0, &mut frames, &[[IN_Y, IN_U, IN_V]], [OUT_Y, OUT_UV, 0], Some(&mut vic));
+        assert_equiv(
+            "0 slots background",
+            &base_mem,
+            &c0.0,
+            &mut frames,
+            &[[IN_Y, IN_U, IN_V]],
+            [OUT_Y, OUT_UV, 0],
+            Some(&mut vic),
+        );
     }
 
     {
@@ -1078,7 +1091,11 @@ impl EngineHost for InPlaceMem {
         self.in_place_writes += 1;
         Some(true)
     }
-    fn decode(&mut self, codec: kanso_nvdrv::video::Codec, data: &[u8]) -> Result<Option<DecodedFrame>, kanso_nvdrv::video::DecodeError> {
+    fn decode(
+        &mut self,
+        codec: kanso_nvdrv::video::Codec,
+        data: &[u8],
+    ) -> Result<Option<DecodedFrame>, kanso_nvdrv::video::DecodeError> {
         self.inner.decode(codec, data)
     }
     fn log(&mut self, args: std::fmt::Arguments<'_>) {
@@ -1128,12 +1145,22 @@ fn equiv_nv12_frame_and_in_place_write() {
         mem_in_place.inner.bytes[CFG_IOVA as usize..CFG_IOVA as usize + c.0.len()].copy_from_slice(&c.0);
 
         vic_new.write_method(regs::SET_APPLICATION_ID, 1, &mut mem_in_place, &mut frames_nv12);
-        vic_new.write_method(regs::SET_CONFIG_STRUCT_OFFSET, (CFG_IOVA >> 8) as u32, &mut mem_in_place, &mut frames_nv12);
+        vic_new.write_method(
+            regs::SET_CONFIG_STRUCT_OFFSET,
+            (CFG_IOVA >> 8) as u32,
+            &mut mem_in_place,
+            &mut frames_nv12,
+        );
         for (p, a) in [IN_Y, IN_U, 0].iter().enumerate() {
             vic_new.write_method(regs::surface_reg(0, 0, p), (*a >> 8) as u32, &mut mem_in_place, &mut frames_nv12);
         }
         for (p, a) in [OUT_Y, OUT_UV, 0].iter().enumerate() {
-            vic_new.write_method(regs::SET_OUTPUT_SURFACE + p as u32, (*a >> 8) as u32, &mut mem_in_place, &mut frames_nv12);
+            vic_new.write_method(
+                regs::SET_OUTPUT_SURFACE + p as u32,
+                (*a >> 8) as u32,
+                &mut mem_in_place,
+                &mut frames_nv12,
+            );
         }
         vic_new.write_method(regs::EXECUTE, 0, &mut mem_in_place, &mut frames_nv12);
 

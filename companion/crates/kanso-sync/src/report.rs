@@ -14,10 +14,7 @@ use crate::updater::COMPANION_VERSION;
 mod body;
 mod names;
 
-use body::{
-    BodyFacts, count_shader_gap_lines, issue_title, issue_url, loader_version_from_log,
-    missing_nvn_line,
-};
+use body::{BodyFacts, count_shader_gap_lines, issue_title, issue_url, loader_version_from_log, missing_nvn_line};
 use names::find_game_name;
 
 const GITHUB_NEW_ISSUE_URL: &str = "https://github.com/v0lumehi/kanso/issues/new";
@@ -68,9 +65,7 @@ pub fn sanitize_log_text(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
     for raw in input.lines() {
         let lower = raw.to_ascii_lowercase();
-        if (lower.contains("prod.keys") || lower.contains("title.keys"))
-            && (raw.contains('/') || raw.contains('\\'))
-        {
+        if (lower.contains("prod.keys") || lower.contains("title.keys")) && (raw.contains('/') || raw.contains('\\')) {
             out.push_str("<KEYS_PATH>");
             out.push('\n');
             continue;
@@ -119,9 +114,7 @@ pub fn percent_encode(input: &str) -> String {
 }
 
 pub fn is_switch_title_id(s: &str) -> bool {
-    s.len() == 16
-        && s.bytes().all(|b| b.is_ascii_hexdigit())
-        && (s.starts_with("0100") || s.starts_with("0400"))
+    s.len() == 16 && s.bytes().all(|b| b.is_ascii_hexdigit()) && (s.starts_with("0100") || s.starts_with("0400"))
 }
 
 pub fn extract_latest_title_id(loader_log: &str) -> Option<String> {
@@ -174,9 +167,7 @@ fn pick_highlights(loader_log: &str) -> Vec<String> {
 }
 
 fn default_export_dir() -> PathBuf {
-    dirs::desktop_dir()
-        .or_else(dirs::download_dir)
-        .unwrap_or_else(std::env::temp_dir)
+    dirs::desktop_dir().or_else(dirs::download_dir).unwrap_or_else(std::env::temp_dir)
 }
 
 pub fn collect_and_export_issue_report(
@@ -194,10 +185,7 @@ const ZIP_OVERHEAD_ESTIMATE: u64 = 64 * 1024;
 /// Whether `frame.bmp` can go into the zip. The check uses the sizes before compression, so the
 /// zip is always smaller than the number it checks.
 pub(crate) fn frame_fits(other_bytes: u64, frame_bytes: u64) -> bool {
-    other_bytes
-        .saturating_add(frame_bytes)
-        .saturating_add(ZIP_OVERHEAD_ESTIMATE)
-        <= GITHUB_ATTACHMENT_LIMIT
+    other_bytes.saturating_add(frame_bytes).saturating_add(ZIP_OVERHEAD_ESTIMATE) <= GITHUB_ATTACHMENT_LIMIT
 }
 
 fn read_clean_text(backend: &mut dyn StorageBackend, path: &str, cap: usize) -> Option<String> {
@@ -275,15 +263,10 @@ pub fn collect_and_export_issue_report_to_dir(
     emit(4, 6, "Reading per-title configs & crash reports…");
     let mut shader_gap_text: Option<String> = None;
     if let Ok(kanso_dirs) = backend.list_dir("/kanso") {
-        let mut dirs: Vec<String> = kanso_dirs
-            .into_iter()
-            .filter(|d| d.is_dir && is_switch_title_id(&d.name))
-            .map(|d| d.name)
-            .collect();
+        let mut dirs: Vec<String> =
+            kanso_dirs.into_iter().filter(|d| d.is_dir && is_switch_title_id(&d.name)).map(|d| d.name).collect();
         // The reported title comes first, so the limit of 8 folders never leaves it out.
-        let reported = title_id
-            .as_deref()
-            .and_then(|t| dirs.iter().position(|d| d.eq_ignore_ascii_case(t)));
+        let reported = title_id.as_deref().and_then(|t| dirs.iter().position(|d| d.eq_ignore_ascii_case(t)));
         if let Some(pos) = reported {
             let d = dirs.remove(pos);
             dirs.insert(0, d);
@@ -310,11 +293,8 @@ pub fn collect_and_export_issue_report_to_dir(
     }
 
     if let Ok(crashes) = backend.list_dir("/atmosphere/crash_reports") {
-        let mut logs: Vec<String> = crashes
-            .into_iter()
-            .filter(|e| !e.is_dir && e.name.ends_with(".log"))
-            .map(|e| e.name)
-            .collect();
+        let mut logs: Vec<String> =
+            crashes.into_iter().filter(|e| !e.is_dir && e.name.ends_with(".log")).map(|e| e.name).collect();
         logs.sort();
         for name in logs.into_iter().rev().take(3) {
             let p = format!("/atmosphere/crash_reports/{name}");
@@ -344,16 +324,9 @@ pub fn collect_and_export_issue_report_to_dir(
         }
     }
 
-    let game_name = title_id
-        .as_deref()
-        .and_then(|t| find_game_name(backend, t, installed_raw.as_deref()));
-    let classification = run_result_text.as_deref().map(|rr| {
-        classify(
-            Some(rr),
-            Some(loader_text.as_str()),
-            crash_text.as_deref(),
-        )
-    });
+    let game_name = title_id.as_deref().and_then(|t| find_game_name(backend, t, installed_raw.as_deref()));
+    let classification =
+        run_result_text.as_deref().map(|rr| classify(Some(rr), Some(loader_text.as_str()), crash_text.as_deref()));
     let outcome_line = classification.as_ref().map(outcome_text);
     let highlights = pick_highlights(&loader_text);
     let mut tail_lines: Vec<&str> = loader_text.lines().collect();
@@ -418,30 +391,20 @@ pub fn collect_and_export_issue_report_to_dir(
 
     emit(5, 6, "Writing bug report archive…");
     std::fs::create_dir_all(out_dir).map_err(|e| format!("Create {}: {e}", out_dir.display()))?;
-    let ts = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
+    let ts = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
     let zip_name = format!("kanso-bug-report-{ts}.zip");
     let zip_path = out_dir.join(&zip_name);
-    let file = std::fs::File::create(&zip_path)
-        .map_err(|e| format!("Create {}: {e}", zip_path.display()))?;
+    let file = std::fs::File::create(&zip_path).map_err(|e| format!("Create {}: {e}", zip_path.display()))?;
     let mut zw = ZipWriter::new(file);
     let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
     for (name, data) in &entries {
-        zw.start_file(name, opts)
-            .map_err(|e| format!("Zip {name}: {e}"))?;
-        zw.write_all(data)
-            .map_err(|e| format!("Zip write {name}: {e}"))?;
+        zw.start_file(name, opts).map_err(|e| format!("Zip {name}: {e}"))?;
+        zw.write_all(data).map_err(|e| format!("Zip write {name}: {e}"))?;
     }
     zw.finish().map_err(|e| format!("Finalize zip: {e}"))?;
 
     let issue_title = issue_title(game_name.as_deref(), tid_label);
-    let snippet = if !highlights.is_empty() {
-        highlights.join("\n")
-    } else {
-        tail_lines.join("\n")
-    };
+    let snippet = if !highlights.is_empty() { highlights.join("\n") } else { tail_lines.join("\n") };
     let facts = BodyFacts {
         game_name: game_name.clone(),
         title_id: title_id.clone(),
@@ -450,31 +413,17 @@ pub fn collect_and_export_issue_report_to_dir(
         loader_version,
         outcome_line,
         shader_gaps: gap_count,
-        missing_nvn_line: classification
-            .as_ref()
-            .and_then(|c| missing_nvn_line(&c.missing_nvn)),
+        missing_nvn_line: classification.as_ref().and_then(|c| missing_nvn_line(&c.missing_nvn)),
         file_count: included_files.len(),
         snippet,
         zip_name,
     };
     let issue_url = issue_url(&issue_title, &facts);
 
-    let name_part = game_name
-        .as_deref()
-        .map(|n| format!("{n}, "))
-        .unwrap_or_default();
-    let summary_line = format!(
-        "Saved {} ({} file(s), {name_part}Title ID: {tid_label}).",
-        zip_path.display(),
-        included_files.len()
-    );
-    Ok(IssueReportBundle {
-        zip_path,
-        issue_url,
-        included_files,
-        title_id,
-        summary_line,
-    })
+    let name_part = game_name.as_deref().map(|n| format!("{n}, ")).unwrap_or_default();
+    let summary_line =
+        format!("Saved {} ({} file(s), {name_part}Title ID: {tid_label}).", zip_path.display(), included_files.len());
+    Ok(IssueReportBundle { zip_path, issue_url, included_files, title_id, summary_line })
 }
 
 /// One line for the body and `summary.txt`: `frozen: <where>`, with the first frame and the
@@ -518,11 +467,7 @@ pub fn open_issue(bundle: &IssueReportBundle) -> Result<(), String> {
 /// Shows the zip in the file manager. For callers with no window to drag the zip from.
 pub fn reveal_bundle(bundle: &IssueReportBundle) {
     let quiet = |cmd: &mut Command| {
-        let _ = cmd
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn();
+        let _ = cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn();
     };
     #[cfg(target_os = "macos")]
     quiet(Command::new("open").arg("-R").arg(&bundle.zip_path));

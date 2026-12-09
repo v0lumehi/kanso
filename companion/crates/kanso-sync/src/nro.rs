@@ -12,11 +12,7 @@ pub struct NroNacpInfo {
 fn cstr_utf8(slice: &[u8]) -> Option<String> {
     let end = slice.iter().position(|&b| b == 0).unwrap_or(slice.len());
     let s = std::str::from_utf8(&slice[..end]).ok()?.trim();
-    if s.is_empty() {
-        None
-    } else {
-        Some(s.to_string())
-    }
+    if s.is_empty() { None } else { Some(s.to_string()) }
 }
 
 /// Decodes title and display version from an NRO header + ASET/NACP section using bounded range reads.
@@ -82,7 +78,7 @@ pub fn read_sd_nro_nacp(backend: &mut dyn StorageBackend, sd_path: &str) -> Opti
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::classifier::{classify_path, TransferKind};
+    use crate::classifier::{TransferKind, classify_path};
     use std::time::{SystemTime, UNIX_EPOCH};
 
     pub(crate) fn build_synthetic_nro(title: &str, version: &str) -> Vec<u8> {
@@ -96,13 +92,11 @@ mod tests {
 
         data[nro_size..nro_size + 4].copy_from_slice(b"ASET");
         data[nro_size + 0x18..nro_size + 0x20].copy_from_slice(&nacp_rel_off.to_le_bytes());
-        data[nro_size + 0x20..nro_size + 0x28]
-            .copy_from_slice(&(nacp_size as u64).to_le_bytes());
+        data[nro_size + 0x20..nro_size + 0x28].copy_from_slice(&(nacp_size as u64).to_le_bytes());
 
         let abs_nacp = nro_size + nacp_rel_off as usize;
         let t_bytes = title.as_bytes();
-        data[abs_nacp..abs_nacp + t_bytes.len().min(0x1FF)]
-            .copy_from_slice(&t_bytes[..t_bytes.len().min(0x1FF)]);
+        data[abs_nacp..abs_nacp + t_bytes.len().min(0x1FF)].copy_from_slice(&t_bytes[..t_bytes.len().min(0x1FF)]);
         let v_bytes = version.as_bytes();
         data[abs_nacp + 0x3060..abs_nacp + 0x3060 + v_bytes.len().min(0x0F)]
             .copy_from_slice(&v_bytes[..v_bytes.len().min(0x0F)]);
@@ -111,10 +105,7 @@ mod tests {
 
     #[test]
     fn parses_local_nro_nacp_title_and_version_and_routes_to_switch_apps() {
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
+        let nanos = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
         let dir = std::env::temp_dir().join(format!("kanso_nro_test_{nanos}"));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("my_homebrew.nro");

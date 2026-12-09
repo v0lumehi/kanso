@@ -17,9 +17,7 @@ use kanso_vk::clip_probe::{judge, CLEAR_DEPTH, SIZE};
 use kanso_vk::shaders::{k_ovk_clip_probe_gs_spv, k_ovk_clip_probe_vs_spv};
 
 use crate::ovk_nvn::OVK_VK;
-use crate::ovk_vk::core::{
-    begin_work_cmd_locked, ensure_cap_buffer_locked, submit_work_cmd_sync_locked,
-};
+use crate::ovk_vk::core::{begin_work_cmd_locked, ensure_cap_buffer_locked, submit_work_cmd_sync_locked};
 use crate::ovk_vk::mem::find_mem_type;
 use crate::shims::core::log_rust_locked;
 use crate::vk_ffi::*;
@@ -92,11 +90,7 @@ unsafe fn make_case(
         flags: 0,
         imageType: VK_IMAGE_TYPE_2D,
         format,
-        extent: VkExtent3D {
-            width: SIZE,
-            height: SIZE,
-            depth: 1,
-        },
+        extent: VkExtent3D { width: SIZE, height: SIZE, depth: 1 },
         mipLevels: 1,
         arrayLayers: 1,
         samples: VK_SAMPLE_COUNT_1_BIT,
@@ -159,10 +153,7 @@ unsafe fn make_case(
         initialLayout: VK_IMAGE_LAYOUT_UNDEFINED,
         finalLayout: VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
     };
-    let depth_ref = VkAttachmentReference {
-        attachment: 0,
-        layout: VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
-    };
+    let depth_ref = VkAttachmentReference { attachment: 0, layout: VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL };
     let sub = VkSubpassDescription {
         flags: 0,
         pipelineBindPoint: VK_PIPELINE_BIND_POINT_GRAPHICS,
@@ -225,10 +216,7 @@ unsafe fn make_case(
         pName: c"main".as_ptr(),
         pSpecializationInfo: null(),
     };
-    let stages = [
-        stage(VK_SHADER_STAGE_VERTEX_BIT, vs),
-        stage(VK_SHADER_STAGE_GEOMETRY_BIT, gs),
-    ];
+    let stages = [stage(VK_SHADER_STAGE_VERTEX_BIT, vs), stage(VK_SHADER_STAGE_GEOMETRY_BIT, gs)];
     let vis = VkPipelineVertexInputStateCreateInfo {
         sType: VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO,
         pNext: null(),
@@ -334,19 +322,8 @@ unsafe fn make_case(
 /// Draws the triangle to the target of `c` and copies the target to `buf`. Waits for the GPU.
 unsafe fn draw_and_read(c: &Case, buf: VkBuffer) {
     let cmd = begin_work_cmd_locked(0);
-    let clear = VkClearValue {
-        depthStencil: VkClearDepthStencilValue {
-            depth: CLEAR_DEPTH,
-            stencil: 0,
-        },
-    };
-    let area = VkRect2D {
-        offset: VkOffset2D { x: 0, y: 0 },
-        extent: VkExtent2D {
-            width: SIZE,
-            height: SIZE,
-        },
-    };
+    let clear = VkClearValue { depthStencil: VkClearDepthStencilValue { depth: CLEAR_DEPTH, stencil: 0 } };
+    let area = VkRect2D { offset: VkOffset2D { x: 0, y: 0 }, extent: VkExtent2D { width: SIZE, height: SIZE } };
     let rpbi = VkRenderPassBeginInfo {
         sType: VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO,
         pNext: null(),
@@ -358,14 +335,7 @@ unsafe fn draw_and_read(c: &Case, buf: VkBuffer) {
     };
     vkCmdBeginRenderPass(cmd, &rpbi, VK_SUBPASS_CONTENTS_INLINE);
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, c.pipe);
-    let vp = VkViewport {
-        x: 0.0,
-        y: 0.0,
-        width: SIZE as f32,
-        height: SIZE as f32,
-        minDepth: 0.0,
-        maxDepth: 1.0,
-    };
+    let vp = VkViewport { x: 0.0, y: 0.0, width: SIZE as f32, height: SIZE as f32, minDepth: 0.0, maxDepth: 1.0 };
     vkCmdSetViewport(cmd, 0, 1, &vp);
     vkCmdSetScissor(cmd, 0, 1, &area);
     vkCmdDraw(cmd, 3, 1, 0, 0);
@@ -381,20 +351,9 @@ unsafe fn draw_and_read(c: &Case, buf: VkBuffer) {
             layerCount: 1,
         },
         imageOffset: VkOffset3D { x: 0, y: 0, z: 0 },
-        imageExtent: VkExtent3D {
-            width: SIZE,
-            height: SIZE,
-            depth: 1,
-        },
+        imageExtent: VkExtent3D { width: SIZE, height: SIZE, depth: 1 },
     };
-    vkCmdCopyImageToBuffer(
-        cmd,
-        c.img,
-        VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-        buf,
-        1,
-        &bic,
-    );
+    vkCmdCopyImageToBuffer(cmd, c.img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, buf, 1, &bic);
     submit_work_cmd_sync_locked(0);
 }
 
@@ -446,12 +405,7 @@ pub(crate) unsafe fn run_locked() {
             let made = if vs == VK_NULL_HANDLE || (with_gs && gs == VK_NULL_HANDLE) {
                 Err("shader")
             } else {
-                make_case(
-                    &mut c,
-                    format,
-                    vs,
-                    if with_gs { gs } else { VK_NULL_HANDLE },
-                )
+                make_case(&mut c, format, vs, if with_gs { gs } else { VK_NULL_HANDLE })
             };
             match made {
                 Ok(()) => {

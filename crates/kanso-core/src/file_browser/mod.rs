@@ -103,9 +103,7 @@ fn norm(path: &str) -> String {
 /// FAT names ignore case. Whole path components are compared (`/kaihen2` is not `/kaihen`).
 pub fn is_protected(path: &str, protected: &[ProtectedPath]) -> bool {
     let p = norm(path);
-    protected
-        .iter()
-        .any(|q| norm(q.path) == p || (q.tree && is_inside(path, q.path)))
+    protected.iter().any(|q| norm(q.path) == p || (q.tree && is_inside(path, q.path)))
 }
 
 /// True if `path` is inside `dir` (not equal to it).
@@ -200,17 +198,9 @@ pub struct DeleteJob {
 
 impl DeleteJob {
     pub fn new(target: DeleteTarget) -> Self {
-        let first = if target.is_dir {
-            Step::Visit(target.path.clone())
-        } else {
-            Step::RemoveFile(target.path.clone())
-        };
-        Self {
-            target,
-            stack: alloc::vec![first],
-            blocked: Vec::new(),
-            report: DeleteReport::default(),
-        }
+        let first =
+            if target.is_dir { Step::Visit(target.path.clone()) } else { Step::RemoveFile(target.path.clone()) };
+        Self { target, stack: alloc::vec![first], blocked: Vec::new(), report: DeleteReport::default() }
     }
 
     pub fn is_done(&self) -> bool {
@@ -258,11 +248,7 @@ impl DeleteJob {
                             continue;
                         }
                         let child = join_path(&dir, &e.name);
-                        self.stack.push(if e.is_dir {
-                            Step::Visit(child)
-                        } else {
-                            Step::RemoveFile(child)
-                        });
+                        self.stack.push(if e.is_dir { Step::Visit(child) } else { Step::RemoveFile(child) });
                     }
                 }
                 Step::RemoveFile(path) => {
@@ -296,10 +282,7 @@ impl DeleteJob {
         let name = &self.target.name;
         let r = &self.report;
         if r.stopped {
-            return (
-                format!("Stopped: {} item(s) removed from \"{name}\"", r.removed),
-                true,
-            );
+            return (format!("Stopped: {} item(s) removed from \"{name}\"", r.removed), true);
         }
         if r.failed == 0 && r.kept_protected == 0 {
             let msg = if self.target.is_dir {
@@ -311,17 +294,12 @@ impl DeleteJob {
         }
         if r.failed == 0 {
             return (
-                format!(
-                    "Deleted \"{name}\" except {} protected item(s) the system needs",
-                    r.kept_protected
-                ),
+                format!("Deleted \"{name}\" except {} protected item(s) the system needs", r.kept_protected),
                 false,
             );
         }
-        let (fail_path, reason) = r
-            .first_failure
-            .clone()
-            .unwrap_or_else(|| (self.target.path.clone(), String::from("unknown error")));
+        let (fail_path, reason) =
+            r.first_failure.clone().unwrap_or_else(|| (self.target.path.clone(), String::from("unknown error")));
         if !self.target.is_dir {
             return (format!("Could not delete \"{name}\": {reason}"), true);
         }
@@ -343,7 +321,10 @@ impl DeleteJob {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum FilesDialog {
     /// `focused`: 0 = Delete, 1 = Cancel. Cancel is the default.
-    Confirm { target: DeleteTarget, focused: usize },
+    Confirm {
+        target: DeleteTarget,
+        focused: usize,
+    },
     Deleting,
 }
 
@@ -484,11 +465,7 @@ impl FileBrowser {
         let Some(e) = self.focused_entry() else {
             return FilesOutcome::Stay;
         };
-        let target = DeleteTarget {
-            path: join_path(&self.dir, &e.name),
-            name: e.name.clone(),
-            is_dir: e.is_dir,
-        };
+        let target = DeleteTarget { path: join_path(&self.dir, &e.name), name: e.name.clone(), is_dir: e.is_dir };
         if let Err(msg) = check_delete(&target.path, &self.protected) {
             self.status = Some(FilesStatus { text: msg.clone(), is_error: true });
             return FilesOutcome::Toast(msg);
@@ -546,12 +523,8 @@ impl FileBrowser {
         match action {
             InputAction::Up => self.focused = self.focused.saturating_sub(1),
             InputAction::Down => self.focused = (self.focused + 1).min(last),
-            InputAction::Left | InputAction::PrevTab => {
-                self.focused = self.focused.saturating_sub(PAGE_ROWS)
-            }
-            InputAction::Right | InputAction::NextTab => {
-                self.focused = (self.focused + PAGE_ROWS).min(last)
-            }
+            InputAction::Left | InputAction::PrevTab => self.focused = self.focused.saturating_sub(PAGE_ROWS),
+            InputAction::Right | InputAction::NextTab => self.focused = (self.focused + PAGE_ROWS).min(last),
             InputAction::Activate => self.enter_focused(fs),
             InputAction::Options if self.is_picking() => return FilesOutcome::Picked(self.dir.clone()),
             InputAction::Options => return self.request_delete(),

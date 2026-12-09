@@ -50,8 +50,8 @@ const ZIGZAG_4X4: [u8; 16] = [0, 1, 4, 8, 5, 2, 3, 6, 9, 12, 13, 10, 7, 11, 14, 
 /// The same for an 8x8 list.
 const ZIGZAG_8X8: [u8; 64] = [
     0, 1, 8, 16, 9, 2, 3, 10, 17, 24, 32, 25, 18, 11, 4, 5, 12, 19, 26, 33, 40, 48, 41, 34, 27, 20, 13, 6, 7, 14, 21,
-    28, 35, 42, 49, 56, 57, 50, 43, 36, 29, 22, 15, 23, 30, 37, 44, 51, 58, 59, 52, 45, 38, 31, 39, 46, 53, 60, 61,
-    54, 47, 55, 62, 63,
+    28, 35, 42, 49, 56, 57, 50, 43, 36, 29, 22, 15, 23, 30, 37, 44, 51, 58, 59, 52, 45, 38, 31, 39, 46, 53, 60, 61, 54,
+    47, 55, 62, 63,
 ];
 
 /// Appends the SPS (id 0) of the picture to `out`, as an Annex B NAL unit.
@@ -260,7 +260,8 @@ pub(crate) fn decode(cx: &mut Cx<'_>) {
     if !annexb::has_start_code(&bitstream) {
         let count = info.slice_count.min(MAX_SLICES) as usize;
         if let Some(table) = cx.read_buffer(SET_SLICE_OFFSETS_BUF_OFFSET, count * 4) {
-            slice_offsets.extend(table.chunks_exact(4).map(|c| c.iter().rev().fold(0u32, |v, &b| v << 8 | u32::from(b))));
+            slice_offsets
+                .extend(table.chunks_exact(4).map(|c| c.iter().rev().fold(0u32, |v, &b| v << 8 | u32::from(b))));
         }
     }
 

@@ -109,11 +109,7 @@ pub enum DecodeError {
     /// A `usize` field holds a value too large for this machine.
     UsizeOverflow(u64),
     /// A record's declared payload length does not match its tag's layout.
-    PayloadLength {
-        tag: u16,
-        declared: usize,
-        used: usize,
-    },
+    PayloadLength { tag: u16, declared: usize, used: usize },
     /// Bytes are left after the last expected item.
     TrailingBytes(usize),
 }
@@ -122,10 +118,7 @@ impl fmt::Display for DecodeError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             DecodeError::UnexpectedEof { offset, needed } => {
-                write!(
-                    f,
-                    "input ends at offset {offset}, {needed} more bytes needed"
-                )
+                write!(f, "input ends at offset {offset}, {needed} more bytes needed")
             }
             DecodeError::BadMagic { found } => write!(f, "bad magic {found:02x?}"),
             DecodeError::UnsupportedVersion(v) => write!(f, "unsupported format version {v}"),
@@ -133,14 +126,9 @@ impl fmt::Display for DecodeError {
             DecodeError::UnknownTag(t) => write!(f, "unknown command tag {t}"),
             DecodeError::BadBool(b) => write!(f, "bool byte is {b}, not 0 or 1"),
             DecodeError::UsizeOverflow(v) => write!(f, "value {v} does not fit in usize"),
-            DecodeError::PayloadLength {
-                tag,
-                declared,
-                used,
-            } => write!(
-                f,
-                "tag {tag}: payload length is {declared} but the fields use {used}"
-            ),
+            DecodeError::PayloadLength { tag, declared, used } => {
+                write!(f, "tag {tag}: payload length is {declared} but the fields use {used}")
+            }
             DecodeError::TrailingBytes(n) => write!(f, "{n} unexpected bytes after the end"),
         }
     }
@@ -170,10 +158,7 @@ impl<'a> ByteReader<'a> {
 
     /// Takes the next `n` bytes, or gives an error if fewer are left.
     pub fn take(&mut self, n: usize) -> Result<&'a [u8], DecodeError> {
-        let err = DecodeError::UnexpectedEof {
-            offset: self.pos,
-            needed: n,
-        };
+        let err = DecodeError::UnexpectedEof { offset: self.pos, needed: n };
         let end = self.pos.checked_add(n).ok_or(err.clone())?;
         let bytes = self.buf.get(self.pos..end).ok_or(err)?;
         self.pos = end;
@@ -273,23 +258,9 @@ impl<T: Wire, const N: usize> Wire for [T; N] {
 }
 
 impl Wire for NvnCopyRegion {
-    const ZERO: Self = NvnCopyRegion {
-        xoffset: 0,
-        yoffset: 0,
-        zoffset: 0,
-        width: 0,
-        height: 0,
-        depth: 0,
-    };
+    const ZERO: Self = NvnCopyRegion { xoffset: 0, yoffset: 0, zoffset: 0, width: 0, height: 0, depth: 0 };
     fn put<S: ByteSink + ?Sized>(&self, out: &mut S) {
-        for v in [
-            self.xoffset,
-            self.yoffset,
-            self.zoffset,
-            self.width,
-            self.height,
-            self.depth,
-        ] {
+        for v in [self.xoffset, self.yoffset, self.zoffset, self.width, self.height, self.depth] {
             v.put(out);
         }
     }
@@ -322,11 +293,7 @@ pub fn decode_cmd(input: &mut ByteReader<'_>) -> Result<OvkCmd, DecodeError> {
     let mut body = ByteReader::new(input.take(declared)?);
     let cmd = decode_cmd_body(tag, &mut body)?;
     if body.remaining() != 0 {
-        return Err(DecodeError::PayloadLength {
-            tag,
-            declared,
-            used: body.position(),
-        });
+        return Err(DecodeError::PayloadLength { tag, declared, used: body.position() });
     }
     Ok(cmd)
 }

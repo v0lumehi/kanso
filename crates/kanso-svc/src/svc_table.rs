@@ -112,20 +112,20 @@ pub const fn svc_entry(n: u32) -> SvcEntry {
         0x15 => (Allowed, GameRun(&["2026-12-07-ot2-run10", "2026-12-08-mario11"])), // CreateTransferMemory
         0x16 => (Allowed, GameRun(BOTH)),                    // CloseHandle (loader handles are closed by the loader)
         0x17 => (Allowed, GameRun(MARIO)),                   // ResetSignal (loader events are reset by the loader)
-        0x18 => (Allowed, GameRun(BOTH)),                    // WaitSynchronization (loader events are waited on by the loader)
-        0x19 => (Allowed, GameRun(MARIO)),                   // CancelSynchronization
-        0x1A => (Allowed, GameRun(BOTH)),                    // ArbitrateLock
-        0x1B => (Allowed, GameRun(BOTH)),                    // ArbitrateUnlock
-        0x1C => (Allowed, GameRun(BOTH)),                    // WaitProcessWideKeyAtomic
-        0x1D => (Allowed, GameRun(BOTH)),                    // SignalProcessWideKey
-        0x1F => (Allowed, GameRun(BOTH)),                    // ConnectToNamedPort
-        0x21 => (Allowed, GameRun(BOTH)),                    // SendSyncRequest (stand-in sessions answered by the loader)
-        0x25 => (Allowed, GameRun(BOTH)),                    // GetThreadId
-        0x29 => (Allowed, GameRun(BOTH)),                    // GetInfo (memory types answered by the loader)
-        0x2C => (Allowed, GameRun(BOTH)),                    // MapPhysicalMemory
+        0x18 => (Allowed, GameRun(BOTH)), // WaitSynchronization (loader events are waited on by the loader)
+        0x19 => (Allowed, GameRun(MARIO)), // CancelSynchronization
+        0x1A => (Allowed, GameRun(BOTH)), // ArbitrateLock
+        0x1B => (Allowed, GameRun(BOTH)), // ArbitrateUnlock
+        0x1C => (Allowed, GameRun(BOTH)), // WaitProcessWideKeyAtomic
+        0x1D => (Allowed, GameRun(BOTH)), // SignalProcessWideKey
+        0x1F => (Allowed, GameRun(BOTH)), // ConnectToNamedPort
+        0x21 => (Allowed, GameRun(BOTH)), // SendSyncRequest (stand-in sessions answered by the loader)
+        0x25 => (Allowed, GameRun(BOTH)), // GetThreadId
+        0x29 => (Allowed, GameRun(BOTH)), // GetInfo (memory types answered by the loader)
+        0x2C => (Allowed, GameRun(BOTH)), // MapPhysicalMemory
         0x2D => (Allowed, GameRun(&["2026-12-07-ot2-run10"])), // UnmapPhysicalMemory
-        0x34 => (Allowed, GameRun(MARIO)),                   // WaitForAddress
-        0x35 => (Allowed, GameRun(MARIO)),                   // SignalToAddress
+        0x34 => (Allowed, GameRun(MARIO)), // WaitForAddress
+        0x35 => (Allowed, GameRun(MARIO)), // SignalToAddress
 
         // --- Allowed, because the loader makes the call itself in every run. ---
         // SetHeapSize: the loader sets its heap at boot (`kanso-loader/src/entry.rs`), every run in build/runs.
@@ -144,8 +144,8 @@ pub const fn svc_entry(n: u32) -> SvcEntry {
         0x10 => (Allowed, Unchecked("returns the core number, not a result; libounce newlib calls it")), // GetCurrentProcessorNumber
         0x14 => (Allowed, Unchecked("the unmap of MapSharedMemory (0x13, proved); libounce shmem calls it")), // UnmapSharedMemory
         0x1E => (Allowed, Unchecked("returns the tick, not a result; libounce vi2 calls it")), // GetSystemTick
-        0x32 => (Allowed, Unchecked("Unity GC: the dispatcher had an arm to pass it")), // SetThreadActivity
-        0x33 => (Allowed, Unchecked("Unity GC: the dispatcher had an arm to pass it")), // GetThreadContext3
+        0x32 => (Allowed, Unchecked("Unity GC: the dispatcher had an arm to pass it")),        // SetThreadActivity
+        0x33 => (Allowed, Unchecked("Unity GC: the dispatcher had an arm to pass it")),        // GetThreadContext3
         // SignalEvent: not all writable events are the loader's. Mario Kart World gets a kernel event from the
         // applet service (command 204) and signals it; refused, the game aborted with 0xE401 (run 2026-12-08-mkw2).
         // Events of the loader are still answered by the dispatcher arm.
@@ -167,11 +167,7 @@ pub const fn svc_entry(n: u32) -> SvcEntry {
         // before 2026-12-08-mario18 a death looked the same after svcGetInfo 9, but this was not proved alone.
         _ => (Unknown, Proof::None),
     };
-    SvcEntry {
-        name: svc_full_name(n),
-        action,
-        proof,
-    }
+    SvcEntry { name: svc_full_name(n), action, proof }
 }
 
 /// What the dispatcher does with SVC `n` when no arm of it answered the call.
@@ -221,11 +217,7 @@ impl SvcOnce {
 
     /// `true` the first time it is called for `n` (since the last [`SvcOnce::reset`]).
     pub fn first(&self, n: u32) -> bool {
-        let slot = if (n as usize) < SVC_COUNT {
-            n as usize
-        } else {
-            SVC_COUNT
-        };
+        let slot = if (n as usize) < SVC_COUNT { n as usize } else { SVC_COUNT };
         let bit = 1u32 << (slot % 32);
         match self.bits.get(slot / 32) {
             Some(word) => (word.fetch_or(bit, Ordering::Relaxed) & bit) == 0,

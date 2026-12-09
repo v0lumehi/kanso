@@ -147,11 +147,7 @@ impl Vp9PicInfo {
         let mut info = Self {
             stream_len: u32_at(data, OFF_STREAM_LEN)?,
             header_skip: (u32_at(data, OFF_ENCRYPTION)? >> 10) & 0x3FFF,
-            ref_sizes: [
-                size_at(data, OFF_LAST_SIZE)?,
-                size_at(data, OFF_GOLDEN_SIZE)?,
-                size_at(data, OFF_ALT_SIZE)?,
-            ],
+            ref_sizes: [size_at(data, OFF_LAST_SIZE)?, size_at(data, OFF_GOLDEN_SIZE)?, size_at(data, OFF_ALT_SIZE)?],
             size: size_at(data, OFF_CURRENT_SIZE)?,
             key_frame: flags & 1 != 0,
             last_was_key_frame: flags & 2 != 0,

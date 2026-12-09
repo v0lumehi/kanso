@@ -3,8 +3,7 @@
 //! Matches `kanso_svc_handle_preselected_before` in `kanso_svc_stood.c`.
 
 use crate::hipc::{
-    self, encode_domain_answer_into, read_u32_le, read_u64_le, write_u32_le, write_u64_le,
-    TLS_MSG_SIZE,
+    self, encode_domain_answer_into, read_u32_le, read_u64_le, write_u32_le, write_u64_le, TLS_MSG_SIZE,
 };
 use alloc::vec::Vec;
 
@@ -44,13 +43,7 @@ impl Default for PreselectedState {
 impl PreselectedState {
     /// Creates a PreselectedUser state with an account UID.
     pub const fn new(uid_lo: u64, uid_hi: u64, uid_valid: bool) -> Self {
-        Self {
-            storage_mask: 0,
-            accessor_mask: 0,
-            uid_lo,
-            uid_hi,
-            uid_valid,
-        }
+        Self { storage_mask: 0, accessor_mask: 0, uid_lo, uid_hi, uid_valid }
     }
 
     /// Resets active storage and accessor masks.
@@ -137,11 +130,7 @@ impl PreselectedState {
             let active = (self.accessor_mask & (1u32 << slot)) != 0;
             let magic = read_u32_le(msg, domain_off + 16);
             let cmd = read_u32_le(msg, domain_off + 24);
-            if kind == 1
-                && active
-                && domain_off + 32 <= TLS_MSG_SIZE
-                && magic == Some(hipc::SFCI_MAGIC)
-            {
+            if kind == 1 && active && domain_off + 32 <= TLS_MSG_SIZE && magic == Some(hipc::SFCI_MAGIC) {
                 match cmd {
                     Some(0) => {
                         let out = (PRESEL_SIZE as u64).to_le_bytes();
@@ -224,11 +213,7 @@ impl PreselectedState {
             let active = (self.accessor_mask & (1u32 << slot)) != 0;
             let magic = domain_off.checked_add(16).and_then(|o| read_u32_le(msg, o));
             let cmd = domain_off.checked_add(24).and_then(|o| read_u32_le(msg, o));
-            if kind == 1
-                && active
-                && domain_off.saturating_add(32) <= TLS_MSG_SIZE
-                && magic == Some(hipc::SFCI_MAGIC)
-            {
+            if kind == 1 && active && domain_off.saturating_add(32) <= TLS_MSG_SIZE && magic == Some(hipc::SFCI_MAGIC) {
                 match cmd {
                     Some(0) => {
                         let out = (PRESEL_SIZE as u64).to_le_bytes();
@@ -259,10 +244,7 @@ impl PreselectedState {
                         let mut data = [0u8; PRESEL_SIZE];
                         data[..copy_len].copy_from_slice(&payload[off_u..off_u + copy_len]);
                         let _ = encode_domain_answer_into(msg, 0, &[], None);
-                        return PreselResult::WriteRecv {
-                            data,
-                            len: copy_len,
-                        };
+                        return PreselResult::WriteRecv { data, len: copy_len };
                     }
                     _ => {}
                 }
@@ -291,10 +273,7 @@ mod tests {
         write_u32_le(&mut m, d + 4, sid);
         write_u32_le(&mut m, d + 16, hipc::SFCI_MAGIC);
         write_u32_le(&mut m, d + 24, 0);
-        assert!(presel
-            .handle_domain_call(&mut m, 1, sid, d, 0)
-            .unwrap()
-            .is_empty());
+        assert!(presel.handle_domain_call(&mut m, 1, sid, d, 0).unwrap().is_empty());
         let acc_id = read_u32_le(&m, 0x30).unwrap();
         assert_eq!(acc_id, PRESEL_ACCESSOR_BASE);
 
@@ -304,9 +283,7 @@ mod tests {
         write_u32_le(&mut m, d + 16, hipc::SFCI_MAGIC);
         write_u32_le(&mut m, d + 24, 11);
         write_u64_le(&mut m, d + 32, 0);
-        let payload = presel
-            .handle_domain_call(&mut m, 1, acc_id, d, PRESEL_SIZE as u64)
-            .unwrap();
+        let payload = presel.handle_domain_call(&mut m, 1, acc_id, d, PRESEL_SIZE as u64).unwrap();
         assert_eq!(payload.len(), PRESEL_SIZE);
         assert_eq!(read_u32_le(&payload, 0), Some(PRESEL_MAGIC));
         assert_eq!(read_u64_le(&payload, 8), Some(0x1122_3344));
@@ -350,10 +327,7 @@ mod tests {
         write_u32_le(&mut m, d + 4, sid);
         write_u32_le(&mut m, d + 16, hipc::SFCI_MAGIC);
         write_u32_le(&mut m, d + 24, 0);
-        assert_eq!(
-            presel.handle_domain_call_zero_alloc(&mut m, 1, sid, d, 0, 0),
-            PreselResult::Handled
-        );
+        assert_eq!(presel.handle_domain_call_zero_alloc(&mut m, 1, sid, d, 0, 0), PreselResult::Handled);
         let acc_id = read_u32_le(&m, 0x30).unwrap();
 
         // Non-zero buf_size with buf_addr == 0 must yield PRESEL_RES_OOB
@@ -363,10 +337,7 @@ mod tests {
         write_u32_le(&mut m, d + 16, hipc::SFCI_MAGIC);
         write_u32_le(&mut m, d + 24, 11);
         write_u64_le(&mut m, d + 32, 0);
-        assert_eq!(
-            presel.handle_domain_call_zero_alloc(&mut m, 1, acc_id, d, 0, 16),
-            PreselResult::Handled
-        );
+        assert_eq!(presel.handle_domain_call_zero_alloc(&mut m, 1, acc_id, d, 0, 16), PreselResult::Handled);
         assert_eq!(read_u32_le(&m, 0x28), Some(PRESEL_RES_OOB));
 
         // Valid buf_addr yields WriteRecv
@@ -387,9 +358,6 @@ mod tests {
         }
 
         // Unrelated object returns NotPresel
-        assert_eq!(
-            presel.handle_domain_call_zero_alloc(&mut m, 1, 0x99, d, 0, 0),
-            PreselResult::NotPresel
-        );
+        assert_eq!(presel.handle_domain_call_zero_alloc(&mut m, 1, 0x99, d, 0, 0), PreselResult::NotPresel);
     }
 }

@@ -46,7 +46,12 @@ pub trait NvPlatform {
     fn decode(&mut self, codec: Codec, data: &[u8]) -> Result<Option<DecodedFrame>, DecodeError>;
     /// Submits one compressed frame with an associated surface `tag` for optional pipelined decoding.
     /// Returns an immediately finished `(tag, frame)` pair if available; defaults to synchronous [`Self::decode`].
-    fn submit_decode(&mut self, codec: Codec, data: &[u8], tag: u64) -> Result<Option<(u64, DecodedFrame)>, DecodeError> {
+    fn submit_decode(
+        &mut self,
+        codec: Codec,
+        data: &[u8],
+        tag: u64,
+    ) -> Result<Option<(u64, DecodedFrame)>, DecodeError> {
         self.decode(codec, data).map(|opt| opt.map(|f| (tag, f)))
     }
     /// Retrieves one finished `(tag, frame)` from pipelined decoding. When `wait` is `true`, blocks until

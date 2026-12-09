@@ -8,7 +8,5 @@ use crate::layers::PartialProfile;
 pub const NXKIT_ENGINES: &[&str] = &["supergiant"];
 
 /// Engine-level profile truths shared by Supergiant Games titles.
-pub const PROFILE: PartialProfile = PartialProfile {
-    engine_family: Some(EngineFamily::Supergiant),
-    ..PartialProfile::EMPTY
-};
+pub const PROFILE: PartialProfile =
+    PartialProfile { engine_family: Some(EngineFamily::Supergiant), ..PartialProfile::EMPTY };

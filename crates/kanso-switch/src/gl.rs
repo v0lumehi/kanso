@@ -49,9 +49,7 @@ mod imp {
                 ];
                 let mut cfg: EGLConfig = null_mut();
                 let mut ncfg: EGLint = 0;
-                if eglChooseConfig(display, cfg_attrs.as_ptr(), &mut cfg, 1, &mut ncfg) == EGL_FALSE
-                    || ncfg < 1
-                {
+                if eglChooseConfig(display, cfg_attrs.as_ptr(), &mut cfg, 1, &mut ncfg) == EGL_FALSE || ncfg < 1 {
                     return None;
                 }
 
@@ -60,9 +58,7 @@ mod imp {
                 let mut win_w = 1920u32;
                 let mut win_h = 1080u32;
                 let _ = nwindowGetDimensions(win, &mut win_w, &mut win_h);
-                if appletGetOperationMode() == APPLET_OPERATION_MODE_CONSOLE
-                    && (win_w < 1920 || win_h < 1080)
-                {
+                if appletGetOperationMode() == APPLET_OPERATION_MODE_CONSOLE && (win_w < 1920 || win_h < 1080) {
                     let _ = nwindowSetModeDimensions(win, 1920, 1080, 1920, 1080);
                     let _ = nwindowGetDimensions(win, &mut win_w, &mut win_h);
                 }
@@ -95,17 +91,7 @@ mod imp {
                 }
                 let _ = eglSwapInterval(display, 1);
 
-                Some(Self {
-                    display,
-                    cfg,
-                    win,
-                    surface,
-                    ctx,
-                    win_w,
-                    win_h,
-                    cur_w,
-                    cur_h,
-                })
+                Some(Self { display, cfg, win, surface, ctx, win_w, win_h, cur_w, cur_h })
             }
         }
 
@@ -118,18 +104,11 @@ mod imp {
                     && nw_h > 0
                     && (nw_w != self.win_w || nw_h != self.win_h)
                 {
-                    if appletGetOperationMode() == APPLET_OPERATION_MODE_CONSOLE
-                        && (nw_w < 1920 || nw_h < 1080)
-                    {
+                    if appletGetOperationMode() == APPLET_OPERATION_MODE_CONSOLE && (nw_w < 1920 || nw_h < 1080) {
                         let _ = nwindowSetModeDimensions(self.win, 1920, 1080, 1920, 1080);
                         let _ = nwindowGetDimensions(self.win, &mut nw_w, &mut nw_h);
                     }
-                    let _ = eglMakeCurrent(
-                        self.display,
-                        EGL_NO_SURFACE,
-                        EGL_NO_SURFACE,
-                        EGL_NO_CONTEXT,
-                    );
+                    let _ = eglMakeCurrent(self.display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
                     let _ = eglDestroySurface(self.display, self.surface);
                     self.surface = eglCreateWindowSurface(self.display, self.cfg, self.win, null());
                     if self.surface == EGL_NO_SURFACE {
@@ -144,8 +123,7 @@ mod imp {
                     let mut rsw: EGLint = 0;
                     let mut rsh: EGLint = 0;
                     if eglQuerySurface(self.display, self.surface, EGL_WIDTH, &mut rsw) != EGL_FALSE
-                        && eglQuerySurface(self.display, self.surface, EGL_HEIGHT, &mut rsh)
-                            != EGL_FALSE
+                        && eglQuerySurface(self.display, self.surface, EGL_HEIGHT, &mut rsh) != EGL_FALSE
                         && rsw > 0
                         && rsh > 0
                     {
@@ -166,12 +144,7 @@ mod imp {
         pub fn shutdown(&mut self) {
             unsafe {
                 glFinish();
-                let _ = eglMakeCurrent(
-                    self.display,
-                    EGL_NO_SURFACE,
-                    EGL_NO_SURFACE,
-                    EGL_NO_CONTEXT,
-                );
+                let _ = eglMakeCurrent(self.display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
                 if self.ctx != EGL_NO_CONTEXT {
                     let _ = eglDestroyContext(self.display, self.ctx);
                     self.ctx = EGL_NO_CONTEXT;

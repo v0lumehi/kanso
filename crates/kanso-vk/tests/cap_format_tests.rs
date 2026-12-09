@@ -4,14 +4,13 @@ mod cmd_samples;
 
 use cmd_samples::one_of_each;
 use kanso_vk::cap_format::{
-    section, CapError, CapFile, CapHeader, CapWriter, CAP_HEADER_LEN, CAP_TRAILER_LEN,
-    INDEX_ENTRY_LEN, MEM_VIEW_GUEST, MEM_VIEW_MAPPED, SECTION_HEADER_LEN,
+    section, CapError, CapFile, CapHeader, CapWriter, CAP_HEADER_LEN, CAP_TRAILER_LEN, INDEX_ENTRY_LEN, MEM_VIEW_GUEST,
+    MEM_VIEW_MAPPED, SECTION_HEADER_LEN,
 };
 use kanso_vk::cap_read::CapBatch;
 use kanso_vk::cap_tables::{
-    decode_list, encode_list, global, pool_bits, tex_contents, tex_state, CapBinding, CapDeferred,
-    CapGlobal, CapGpuRange, CapNote, CapPool, CapProgram, CapSampSlot, CapShader, CapTexSlot,
-    CapTexture,
+    decode_list, encode_list, global, pool_bits, tex_contents, tex_state, CapBinding, CapDeferred, CapGlobal,
+    CapGpuRange, CapNote, CapPool, CapProgram, CapSampSlot, CapShader, CapTexSlot, CapTexture,
 };
 use kanso_vk::cmd_codec::{ByteSink, DecodeError};
 use kanso_vk::cmd_ir::{OvkCmd, OvkReplayState};
@@ -28,13 +27,7 @@ struct ChunkSink {
 
 impl ChunkSink {
     fn new(cap: usize) -> Self {
-        Self {
-            file: Vec::new(),
-            chunk: Vec::with_capacity(cap),
-            cap,
-            max_held: 0,
-            writes: 0,
-        }
+        Self { file: Vec::new(), chunk: Vec::with_capacity(cap), cap, max_held: 0, writes: 0 }
     }
 
     fn flush(&mut self) {
@@ -60,12 +53,7 @@ impl ByteSink for ChunkSink {
     }
 }
 
-const HEADER: CapHeader = CapHeader {
-    title_id: 0x0100_ABCD_1234_E000,
-    frame: 4711,
-    batch_seq: 99,
-    cmdbuf_count: 2,
-};
+const HEADER: CapHeader = CapHeader { title_id: 0x0100_ABCD_1234_E000, frame: 4711, batch_seq: 99, cmdbuf_count: 2 };
 
 struct Sample {
     state: OvkReplayState,
@@ -105,10 +93,7 @@ fn sample() -> Sample {
 
     Sample {
         state,
-        bufs: vec![
-            (0x4F56_4B00_0000_0007, first.to_vec()),
-            (0x4F56_4B00_0000_0008, second.to_vec()),
-        ],
+        bufs: vec![(0x4F56_4B00_0000_0007, first.to_vec()), (0x4F56_4B00_0000_0008, second.to_vec())],
         deferred: vec![CapDeferred {
             cmdbuf: 0,
             cmd: 21,
@@ -219,23 +204,9 @@ fn sample() -> Sample {
             flags: -3,
             bits: pool_bits::MAPPED | pool_bits::HAS_CPU,
         }],
-        globals: vec![
-            CapGlobal {
-                key: global::DEPTH_MODE,
-                value: 1,
-            },
-            CapGlobal {
-                key: global::FLIP_Y,
-                value: 1,
-            },
-        ],
-        gpu_written: vec![CapGpuRange {
-            addr: MAPPED_ADDR,
-            len: 300,
-        }],
-        notes: vec![CapNote {
-            text: "texture 0x1: contents left out".to_string(),
-        }],
+        globals: vec![CapGlobal { key: global::DEPTH_MODE, value: 1 }, CapGlobal { key: global::FLIP_Y, value: 1 }],
+        gpu_written: vec![CapGpuRange { addr: MAPPED_ADDR, len: 300 }],
+        notes: vec![CapNote { text: "texture 0x1: contents left out".to_string() }],
     }
 }
 
@@ -333,17 +304,11 @@ fn capture_round_trips_through_a_chunked_sink() {
     assert_matches_sample(&b, &s);
     assert_eq!(b.mem.len(), 2);
     assert_eq!(b.guest_mem(GUEST_ADDR, 5000), Some(&s.guest_mem[..]));
-    assert_eq!(
-        b.guest_mem(GUEST_ADDR + 100, 16),
-        Some(&s.guest_mem[100..116])
-    );
+    assert_eq!(b.guest_mem(GUEST_ADDR + 100, 16), Some(&s.guest_mem[100..116]));
     assert_eq!(b.guest_mem(GUEST_ADDR + 4990, 11), None, "past the end");
     assert_eq!(b.guest_mem(GUEST_ADDR - 1, 2), None, "before the start");
     assert_eq!(b.guest_mem(MAPPED_ADDR, 4), None, "wrong view");
-    assert_eq!(
-        b.mem_at(MEM_VIEW_MAPPED, MAPPED_ADDR + 1, 299),
-        Some(&s.mapped_mem[1..])
-    );
+    assert_eq!(b.mem_at(MEM_VIEW_MAPPED, MAPPED_ADDR + 1, 299), Some(&s.mapped_mem[1..]));
     assert_eq!(b.mem_at(7, GUEST_ADDR, 1), None);
 }
 
@@ -354,10 +319,7 @@ fn index_lists_every_section_and_unknown_kinds_are_skipped() {
     write_sample(&mut out, &s, Some((0x7777, b"from a later version")));
     let file = CapFile::parse(&out).expect("parse");
     let kinds: Vec<u32> = file.sections().iter().map(|x| x.kind).collect();
-    assert_eq!(
-        kinds,
-        [1, 2, 2, 3, 0x7777, 12, 13, 11, 9, 10, 5, 6, 8, 7, 4, 4, 14]
-    );
+    assert_eq!(kinds, [1, 2, 2, 3, 0x7777, 12, 13, 11, 9, 10, 5, 6, 8, 7, 4, 4, 14]);
     let unknown = file.of_kind(0x7777).next().expect("unknown section");
     assert_eq!(unknown.param, 7);
     assert_eq!(file.payload(unknown), b"from a later version");
@@ -388,20 +350,14 @@ fn every_truncation_is_an_error_and_never_a_panic() {
         let part = &out[..cut];
         let err = CapFile::parse(part).expect_err("a cut file must not parse");
         if cut < CAP_HEADER_LEN {
-            assert!(
-                matches!(err, CapError::Decode(DecodeError::UnexpectedEof { .. })),
-                "cut {cut}: {err:?}"
-            );
+            assert!(matches!(err, CapError::Decode(DecodeError::UnexpectedEof { .. })), "cut {cut}: {err:?}");
             assert!(CapFile::scan(part).is_err());
             continue;
         }
         // Past the header every cut is found by the trailer check or a
         // bounds check: no index entry can point into the trailer.
         assert!(
-            matches!(
-                err,
-                CapError::NoTrailer | CapError::BadIndex { .. } | CapError::Decode(_)
-            ),
+            matches!(err, CapError::NoTrailer | CapError::BadIndex { .. } | CapError::Decode(_)),
             "cut {cut}: {err:?}"
         );
         assert!(CapBatch::read(part).is_err());
@@ -411,11 +367,8 @@ fn every_truncation_is_an_error_and_never_a_panic() {
         // the trailer is cut then).
         let (scanned, complete) = CapFile::scan(part).expect("scan");
         assert_eq!(complete, cut >= out.len() - CAP_TRAILER_LEN, "cut {cut}");
-        let whole = full
-            .sections()
-            .iter()
-            .filter(|x| x.offset + SECTION_HEADER_LEN as u64 + x.len <= cut as u64)
-            .count();
+        let whole =
+            full.sections().iter().filter(|x| x.offset + SECTION_HEADER_LEN as u64 + x.len <= cut as u64).count();
         assert_eq!(scanned.sections(), &full.sections()[..whole], "cut {cut}");
     }
 
@@ -432,10 +385,7 @@ fn every_truncation_is_an_error_and_never_a_panic() {
     // Without the state section there is no batch.
     let state = full.of_kind(section::STATE).next().expect("state");
     let (scanned, _) = CapFile::scan(&out[..state.offset as usize + 5]).expect("scan");
-    assert_eq!(
-        CapBatch::from_file(&scanned).err(),
-        Some(CapError::MissingSection(section::STATE))
-    );
+    assert_eq!(CapBatch::from_file(&scanned).err(), Some(CapError::MissingSection(section::STATE)));
 }
 
 #[test]
@@ -450,18 +400,9 @@ fn bad_header_is_rejected() {
         CapFile::parse(&patched(0, b'X')).err(),
         Some(CapError::Decode(DecodeError::BadMagic { found: *b"XVKP" }))
     );
-    assert_eq!(
-        CapFile::parse(&patched(4, 2)).err(),
-        Some(CapError::Decode(DecodeError::UnsupportedVersion(2)))
-    );
-    assert_eq!(
-        CapFile::scan(&patched(6, 1)).err(),
-        Some(CapError::Decode(DecodeError::BadFlags(1)))
-    );
-    assert_eq!(
-        CapFile::parse(&[]).err().map(|e| e.to_string()).is_some(),
-        true
-    );
+    assert_eq!(CapFile::parse(&patched(4, 2)).err(), Some(CapError::Decode(DecodeError::UnsupportedVersion(2))));
+    assert_eq!(CapFile::scan(&patched(6, 1)).err(), Some(CapError::Decode(DecodeError::BadFlags(1))));
+    assert_eq!(CapFile::parse(&[]).err().map(|e| e.to_string()).is_some(), true);
 }
 
 #[test]
@@ -476,51 +417,29 @@ fn damaged_index_and_trailer_give_named_errors() {
         b
     };
 
-    assert_eq!(
-        CapFile::parse(&put(n - 1, b"X")).err(),
-        Some(CapError::NoTrailer)
-    );
+    assert_eq!(CapFile::parse(&put(n - 1, b"X")).err(), Some(CapError::NoTrailer));
     // The trailer points outside the file, into the header, or at a
     // section that is not the index.
     for bad in [n as u64 * 2, 8, CAP_HEADER_LEN as u64, u64::MAX] {
-        assert_eq!(
-            CapFile::parse(&put(n - 16, &bad.to_le_bytes())).err(),
-            Some(CapError::BadIndex { offset: bad })
-        );
+        assert_eq!(CapFile::parse(&put(n - 16, &bad.to_le_bytes())).err(), Some(CapError::BadIndex { offset: bad }));
     }
     let len = count as u64 * INDEX_ENTRY_LEN as u64;
     assert_eq!(
         CapFile::parse(&put(n - 8, &(count - 1).to_le_bytes())).err(),
-        Some(CapError::IndexLength {
-            entries: count - 1,
-            payload_len: len
-        })
+        Some(CapError::IndexLength { entries: count - 1, payload_len: len })
     );
 
     // First index entry: kind at +0, offset at +8, length at +16.
     let entry0 = index_offset as usize + SECTION_HEADER_LEN;
     let err = CapFile::parse(&put(entry0 + 8, &index_offset.to_le_bytes())).err();
-    assert!(
-        matches!(err, Some(CapError::SectionOutOfRange { kind: 1, .. })),
-        "{err:?}"
-    );
+    assert!(matches!(err, Some(CapError::SectionOutOfRange { kind: 1, .. })), "{err:?}");
     let err = CapFile::parse(&put(entry0 + 16, &u64::MAX.to_le_bytes())).err();
-    assert!(
-        matches!(err, Some(CapError::SectionOutOfRange { .. })),
-        "{err:?}"
-    );
+    assert!(matches!(err, Some(CapError::SectionOutOfRange { .. })), "{err:?}");
     assert_eq!(
         CapFile::parse(&put(entry0, &9u32.to_le_bytes())).err(),
-        Some(CapError::IndexMismatch {
-            kind: 9,
-            offset: CAP_HEADER_LEN as u64
-        })
+        Some(CapError::IndexMismatch { kind: 9, offset: CAP_HEADER_LEN as u64 })
     );
-    for e in [
-        CapError::NoTrailer,
-        CapError::BadIndex { offset: 1 },
-        CapError::MissingSection(1),
-    ] {
+    for e in [CapError::NoTrailer, CapError::BadIndex { offset: 1 }, CapError::MissingSection(1)] {
         assert!(!e.to_string().is_empty());
     }
 }
@@ -552,10 +471,7 @@ fn writer_keeps_the_framing_when_a_payload_has_the_wrong_length() {
     assert_eq!(payload(0x101), [9, 9, 9]);
     assert_eq!(payload(0x102), [0, 0]);
     assert_eq!(payload(0x103), b"ok");
-    assert_eq!(
-        file.first(0x104).err(),
-        Some(CapError::MissingSection(0x104))
-    );
+    assert_eq!(file.first(0x104).err(), Some(CapError::MissingSection(0x104)));
 }
 
 #[test]
@@ -565,19 +481,13 @@ fn table_payloads_reject_truncation_and_trailing_bytes() {
     assert_eq!(decode_list::<CapShader>(&payload).as_ref(), Ok(&s.shaders));
     for cut in 0..payload.len() {
         assert!(
-            matches!(
-                decode_list::<CapShader>(&payload[..cut]),
-                Err(DecodeError::UnexpectedEof { .. })
-            ),
+            matches!(decode_list::<CapShader>(&payload[..cut]), Err(DecodeError::UnexpectedEof { .. })),
             "cut {cut}"
         );
     }
     let mut long = payload.clone();
     long.push(0);
-    assert_eq!(
-        decode_list::<CapShader>(&long),
-        Err(DecodeError::TrailingBytes(1))
-    );
+    assert_eq!(decode_list::<CapShader>(&long), Err(DecodeError::TrailingBytes(1)));
     // A count that the payload cannot hold does not make a huge allocation.
     let mut lying = encode_list::<CapPool>(&[]);
     lying[..4].copy_from_slice(&u32::MAX.to_le_bytes());
@@ -585,10 +495,7 @@ fn table_payloads_reject_truncation_and_trailing_bytes() {
     // A bool byte other than 0 or 1 is an error, as in the command codec.
     let mut slots = encode_list(&s.tex_slots);
     slots[4 + 4 + 8] = 2;
-    assert_eq!(
-        decode_list::<CapTexSlot>(&slots),
-        Err(DecodeError::BadBool(2))
-    );
+    assert_eq!(decode_list::<CapTexSlot>(&slots), Err(DecodeError::BadBool(2)));
     // Programs carry byte blobs; an empty list is four zero bytes.
     let programs = encode_list(&s.programs);
     assert_eq!(decode_list::<CapProgram>(&programs), Ok(s.programs));

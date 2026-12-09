@@ -8,16 +8,16 @@ use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use crate::elf_link::{ElfModule, Linker};
 use crate::ffi_switch::{
-    aligned_alloc, armDCacheFlush, armICacheInvalidate, arm_get_system_tick,
-    arm_get_system_tick_freq, free, ldrRoExit, ldrRoInitialize, ldrRoLoadNro, ldrRoUnloadNro,
-    r_failed, r_succeeded, AccountUid, NroHeader, NROHEADER_MAGIC, RES_OK,
+    aligned_alloc, armDCacheFlush, armICacheInvalidate, arm_get_system_tick, arm_get_system_tick_freq, free, ldrRoExit,
+    ldrRoInitialize, ldrRoLoadNro, ldrRoUnloadNro, r_failed, r_succeeded, AccountUid, NroHeader, NROHEADER_MAGIC,
+    RES_OK,
 };
 use crate::prof::SpinLock;
 use crate::shims::core::{kanso_shims_tls_enter, kanso_shims_tls_exit, log_rust, log_rust_locked};
 use crate::shims::fs::cstr_bytes;
 use crate::shims::{
-    active_linker_with_mut, cached_aruid, cached_lang_code, cached_op_mode, cached_uid,
-    is_switch2_mode, runtime_cfg_copy, set_op_mode,
+    active_linker_with_mut, cached_aruid, cached_lang_code, cached_op_mode, cached_uid, is_switch2_mode,
+    runtime_cfg_copy, set_op_mode,
 };
 use crate::svc::kanso_svc_register_module;
 
@@ -36,11 +36,9 @@ static RO_LIST: SpinLock<Vec<RoEntry>> = SpinLock::new_ranked(Vec::new(), "RO_LI
 static RO_INITED: AtomicBool = AtomicBool::new(false);
 static TICK_LOGGED: AtomicBool = AtomicBool::new(false);
 
-static OE_NOTIF_EVENT: SpinLock<Option<Box<[u8; 64]>>> =
-    SpinLock::new_ranked(None, "OE_NOTIF_EVENT", 35);
+static OE_NOTIF_EVENT: SpinLock<Option<Box<[u8; 64]>>> = SpinLock::new_ranked(None, "OE_NOTIF_EVENT", 35);
 static OE_NOTIF_ADDR: AtomicU64 = AtomicU64::new(0);
-static AOC_CHANGED_EVENT: SpinLock<Option<Box<[u8; 64]>>> =
-    SpinLock::new_ranked(None, "AOC_CHANGED_EVENT", 35);
+static AOC_CHANGED_EVENT: SpinLock<Option<Box<[u8; 64]>>> = SpinLock::new_ranked(None, "AOC_CHANGED_EVENT", 35);
 static AOC_CHANGED_ADDR: AtomicU64 = AtomicU64::new(0);
 
 const RES_ACCOUNT_NOT_AVAILABLE: u32 = 0x00027C;
@@ -83,11 +81,7 @@ unsafe extern "C" fn shim_aoc_CountAddOnContent() -> c_int {
 unsafe extern "C" fn shim_aoc_CountAddOnContentByApplicationId(_app_id: u64) -> c_int {
     0
 }
-unsafe extern "C" fn shim_aoc_ListAddOnContent(
-    _out: *mut c_int,
-    _off: c_int,
-    _cnt: c_int,
-) -> c_int {
+unsafe extern "C" fn shim_aoc_ListAddOnContent(_out: *mut c_int, _off: c_int, _cnt: c_int) -> c_int {
     0
 }
 unsafe extern "C" fn shim_aoc_ListAddOnContentByApplicationId(
@@ -118,10 +112,7 @@ unsafe extern "C" fn shim_pctl_Initialize() {}
 unsafe extern "C" fn shim_fs_InitializeForApplication() {}
 unsafe extern "C" fn shim_fs_SetLocalApplicationAccessLog(_en: bool) {}
 unsafe extern "C" fn shim_fs_SetResultHandledByApplication(_en: bool) {}
-unsafe extern "C" fn shim_fs_EnableDefaultGlobalFileDataCache(
-    _buf: *mut c_void,
-    _sz: usize,
-) -> u32 {
+unsafe extern "C" fn shim_fs_EnableDefaultGlobalFileDataCache(_buf: *mut c_void, _sz: usize) -> u32 {
     RES_OK
 }
 unsafe extern "C" fn shim_fs_DisableGlobalFileDataCache() {}
@@ -151,10 +142,7 @@ unsafe extern "C" fn shim_os_GetSystemTick() -> u64 {
     let t = arm_get_system_tick();
     let f = arm_get_system_tick_freq();
     if !TICK_LOGGED.swap(true, Ordering::Relaxed) {
-        log_rust(format_args!(
-            "nn::os::GetSystemTick -> scaled {}Hz -> 19200000Hz",
-            f
-        ));
+        log_rust(format_args!("nn::os::GetSystemTick -> scaled {}Hz -> 19200000Hz", f));
     }
     scale_tick_to_19_2mhz(t, f)
 }
@@ -184,9 +172,7 @@ unsafe extern "C" fn shim_os_ConvertToTick(ns: i64) -> i64 {
 // ---------------------------------------------------------------------------
 
 unsafe extern "C" fn shim_oe_RequestToRelaunchApplication() -> ! {
-    log_rust(format_args!(
-        "nn::oe::RequestToRelaunchApplication() -> exit"
-    ));
+    log_rust(format_args!("nn::oe::RequestToRelaunchApplication() -> exit"));
     crate::ffi_switch::svcExitProcess()
 }
 
@@ -228,11 +214,7 @@ unsafe extern "C" fn shim_oe_SetPerformanceConfiguration(_mode: c_int, _cfg: c_i
 unsafe extern "C" fn shim_oe_SetCpuBoostMode(_mode: c_int) {}
 unsafe extern "C" fn shim_oe_Noop() {}
 unsafe extern "C" fn shim_oe_NoopBool(_v: bool) {}
-unsafe extern "C" fn shim_oe_TryPopLaunchParameter(
-    out_sz: *mut usize,
-    _buf: *mut c_void,
-    _cap: usize,
-) -> bool {
+unsafe extern "C" fn shim_oe_TryPopLaunchParameter(out_sz: *mut usize, _buf: *mut c_void, _cap: usize) -> bool {
     if !out_sz.is_null() {
         *out_sz = 0;
     }
@@ -263,11 +245,10 @@ unsafe extern "C" fn shim_oe_GetPseudoDeviceId(out: *mut u8) {
 /// first query, so it starts near 0 and grows like the SDK value.
 unsafe extern "C" fn shim_oe_GetProgramTotalActiveTime() -> i64 {
     let now = arm_get_system_tick();
-    let start =
-        match ACTIVE_TIME_START.compare_exchange(0, now, Ordering::AcqRel, Ordering::Acquire) {
-            Ok(_) => now,
-            Err(s) => s,
-        };
+    let start = match ACTIVE_TIME_START.compare_exchange(0, now, Ordering::AcqRel, Ordering::Acquire) {
+        Ok(_) => now,
+        Err(s) => s,
+    };
     let f = u128::from(arm_get_system_tick_freq().max(1));
     (u128::from(now.saturating_sub(start)) * 1_000_000_000 / f) as i64
 }
@@ -300,18 +281,11 @@ pub(crate) unsafe fn init_lazy_system_event_ex(
     }
     let guard = kanso_shims_tls_enter();
     let create_fn = active_linker_with_mut(|l| {
-        l.resolve_symbol(
-            "_ZN2nn2os17CreateSystemEventEPNS0_15SystemEventTypeENS0_14EventClearModeEb",
-        )
-        .0
+        l.resolve_symbol("_ZN2nn2os17CreateSystemEventEPNS0_15SystemEventTypeENS0_14EventClearModeEb").0
     })
     .flatten();
     let signal_fn = if signalled {
-        active_linker_with_mut(|l| {
-            l.resolve_symbol("_ZN2nn2os17SignalSystemEventEPNS0_15SystemEventTypeE")
-                .0
-        })
-        .flatten()
+        active_linker_with_mut(|l| l.resolve_symbol("_ZN2nn2os17SignalSystemEventEPNS0_15SystemEventTypeE").0).flatten()
     } else {
         None
     };
@@ -323,8 +297,7 @@ pub(crate) unsafe fn init_lazy_system_event_ex(
             let mut buf = fresh;
             let ptr = buf.as_mut_ptr() as *mut c_void;
             if let Some(fn_addr) = create_fn {
-                let f: unsafe extern "C" fn(*mut c_void, c_int, bool) =
-                    core::mem::transmute(fn_addr);
+                let f: unsafe extern "C" fn(*mut c_void, c_int, bool) = core::mem::transmute(fn_addr);
                 f(ptr, if signalled { 0 } else { 1 }, false);
                 if let Some(sig) = signal_fn {
                     let s: unsafe extern "C" fn(*mut c_void) = core::mem::transmute(sig);
@@ -350,10 +323,7 @@ pub(crate) unsafe fn create_system_event_at(out: *mut c_void) {
     }
     let guard = kanso_shims_tls_enter();
     let create_fn = active_linker_with_mut(|l| {
-        l.resolve_symbol(
-            "_ZN2nn2os17CreateSystemEventEPNS0_15SystemEventTypeENS0_14EventClearModeEb",
-        )
-        .0
+        l.resolve_symbol("_ZN2nn2os17CreateSystemEventEPNS0_15SystemEventTypeENS0_14EventClearModeEb").0
     })
     .flatten();
     kanso_shims_tls_exit(guard);
@@ -374,12 +344,7 @@ unsafe extern "C" fn shim_oe_GetNotificationMessageEvent() -> *mut c_void {
     init_lazy_system_event(&OE_NOTIF_EVENT, &OE_NOTIF_ADDR)
 }
 
-unsafe extern "C" fn shim_album_SaveScreenshot(
-    _buf: *const c_void,
-    _sz: usize,
-    _a: c_int,
-    _b: c_int,
-) -> u32 {
+unsafe extern "C" fn shim_album_SaveScreenshot(_buf: *const c_void, _sz: usize, _a: c_int, _b: c_int) -> u32 {
     RES_OK
 }
 unsafe extern "C" fn shim_prepo_SaveOk() -> u32 {
@@ -441,8 +406,7 @@ unsafe extern "C" fn shim_oe_RestartProgram(_param: *const c_void, _size: usize)
     crate::ffi_switch::svcExitProcess()
 }
 
-static OE_HEALTH_EVENT: SpinLock<Option<Box<[u8; 64]>>> =
-    SpinLock::new_ranked(None, "OE_HEALTH_EVENT", 35);
+static OE_HEALTH_EVENT: SpinLock<Option<Box<[u8; 64]>>> = SpinLock::new_ranked(None, "OE_HEALTH_EVENT", 35);
 static OE_HEALTH_ADDR: AtomicU64 = AtomicU64::new(0);
 
 /// `nn::oe::GetHealthWarningDisappearedSystemEvent()`: Kanso shows no health warning, so the event
@@ -477,10 +441,7 @@ unsafe extern "C" fn shim_account_TryOpenPreselectedUser(out_handle: *mut Accoun
     u.uid[0] != 0 || u.uid[1] != 0
 }
 
-unsafe extern "C" fn shim_account_OpenUser(
-    out_handle: *mut AccountUid,
-    uid: *const AccountUid,
-) -> u32 {
+unsafe extern "C" fn shim_account_OpenUser(out_handle: *mut AccountUid, uid: *const AccountUid) -> u32 {
     if out_handle.is_null() || uid.is_null() {
         return RES_ACCOUNT_NOT_AVAILABLE;
     }
@@ -488,18 +449,11 @@ unsafe extern "C" fn shim_account_OpenUser(
     RES_OK
 }
 
-unsafe extern "C" fn shim_account_GetUserId(
-    out_uid: *mut AccountUid,
-    handle: *const AccountUid,
-) -> u32 {
+unsafe extern "C" fn shim_account_GetUserId(out_uid: *mut AccountUid, handle: *const AccountUid) -> u32 {
     if out_uid.is_null() {
         return RES_ACCOUNT_NOT_AVAILABLE;
     }
-    *out_uid = if handle.is_null() {
-        cached_uid()
-    } else {
-        *handle
-    };
+    *out_uid = if handle.is_null() { cached_uid() } else { *handle };
     RES_OK
 }
 
@@ -513,11 +467,7 @@ unsafe extern "C" fn shim_account_GetLastOpenedUser(out_uid: *mut AccountUid) ->
     RES_OK
 }
 
-unsafe extern "C" fn shim_account_ListAllUsers(
-    out_cnt: *mut c_int,
-    out_uids: *mut AccountUid,
-    max_cnt: c_int,
-) -> u32 {
+unsafe extern "C" fn shim_account_ListAllUsers(out_cnt: *mut c_int, out_uids: *mut AccountUid, max_cnt: c_int) -> u32 {
     if out_cnt.is_null() {
         return RES_ACCOUNT_NOT_AVAILABLE;
     }
@@ -634,12 +584,7 @@ unsafe extern "C" fn shim_ro_LoadModuleEx(
     let hdr = &*(nro_image as *const u8).add(0x10).cast::<NroHeader>();
     log_rust(format_args!(
         "nn::ro::LoadModule: image=0x{:x} magic=0x{:x} size=0x{:x} bss=0x{:x} buf=0x{:x}+0x{:x}",
-        nro_image as usize,
-        hdr.magic,
-        hdr.size,
-        hdr.bss_size,
-        bss_buf as usize,
-        bss_sz
+        nro_image as usize, hdr.magic, hdr.size, hdr.bss_size, bss_buf as usize, bss_sz
     ));
     if hdr.magic != NROHEADER_MAGIC || hdr.size < 0x80 {
         return RES_RO_INVALID_ARG;
@@ -686,13 +631,7 @@ unsafe extern "C" fn shim_ro_LoadModuleEx(
 
     let mut mapped_addr = 0u64;
     log_rust_locked(format_args!("nn::ro::LoadModule: ldrRoLoadNro: calling"));
-    let rc = ldrRoLoadNro(
-        &mut mapped_addr,
-        nro_host as u64,
-        nro_size as u64,
-        own_bss as u64,
-        need_bss as u64,
-    );
+    let rc = ldrRoLoadNro(&mut mapped_addr, nro_host as u64, nro_size as u64, own_bss as u64, need_bss as u64);
     log_rust_locked(format_args!("nn::ro::LoadModule: ldrRoLoadNro rc=0x{rc:x} at 0x{mapped_addr:x}"));
     if r_failed(rc) || mapped_addr == 0 {
         if !own_bss.is_null() {
@@ -761,9 +700,7 @@ unsafe extern "C" fn shim_ro_UnloadModule(mod_ptr: *mut c_void) -> u32 {
     let key = mod_ptr as usize;
     let removed = {
         let mut list = RO_LIST.lock();
-        list.iter()
-            .position(|e| e.module_struct == key)
-            .map(|pos| list.swap_remove(pos))
+        list.iter().position(|e| e.module_struct == key).map(|pos| list.swap_remove(pos))
     };
     if let Some(e) = removed {
         let guard = kanso_shims_tls_enter();
@@ -820,129 +757,48 @@ pub fn register_sys(linker: &mut Linker, is_switch2: bool) {
         "_ZN2nn2os6detail18NotifyDebuggerImplE22nnosNotificationReasonmm",
         shim_os_NotifyDebugger_noop as *const () as usize,
     );
-    reg(
-        "nnosNotifyDebugger",
-        shim_os_NotifyDebugger_noop as *const () as usize,
-    );
+    reg("nnosNotifyDebugger", shim_os_NotifyDebugger_noop as *const () as usize);
     reg("nndiagStartup", shim_diag_Startup as *const () as usize);
-    reg(
-        "_ZN2nn2lm10InitializeEv",
-        shim_diag_Startup as *const () as usize,
-    );
-    reg(
-        "_ZN2nn3aoc10InitializeEv",
-        shim_aoc_Initialize as *const () as usize,
-    );
-    reg(
-        "_ZN2nn3aoc8FinalizeEv",
-        shim_aoc_Initialize as *const () as usize,
-    );
-    reg(
-        "_ZN2nn3err26InitializeContextWriterApiEv",
-        shim_err_InitializeContextWriterApi as *const () as usize,
-    );
-    reg(
-        "_ZN2nn3err9ShowErrorENS_6ResultE",
-        shim_err_ShowError as *const () as usize,
-    );
-    reg(
-        "_ZN2nn4pctl10InitializeEv",
-        shim_pctl_Initialize as *const () as usize,
-    );
-    reg(
-        "_ZN2nn4bcat10InitializeEv",
-        shim_offline_ok as *const () as usize,
-    );
-    reg(
-        "_ZN2nn7friends10InitializeEv",
-        shim_offline_ok as *const () as usize,
-    );
-    reg(
-        "_ZN2nn3ssl10InitializeEv",
-        shim_offline_ok as *const () as usize,
-    );
-    reg(
-        "_ZN2nn3ssl8FinalizeEv",
-        shim_offline_ok as *const () as usize,
-    );
-    reg(
-        "_ZN2nn2oe29IsDevelopmentParameterEnabledEv",
-        shim_oe_IsDevelopmentParameterEnabled as *const () as usize,
-    );
-    reg(
-        "_ZN2nn2fs24InitializeForApplicationEv",
-        shim_fs_InitializeForApplication as *const () as usize,
-    );
-    reg(
-        "_ZN2nn2fs28SetLocalApplicationAccessLogEb",
-        shim_fs_SetLocalApplicationAccessLog as *const () as usize,
-    );
-    reg(
-        "_ZN2nn2fs29SetResultHandledByApplicationEb",
-        shim_fs_SetResultHandledByApplication as *const () as usize,
-    );
+    reg("_ZN2nn2lm10InitializeEv", shim_diag_Startup as *const () as usize);
+    reg("_ZN2nn3aoc10InitializeEv", shim_aoc_Initialize as *const () as usize);
+    reg("_ZN2nn3aoc8FinalizeEv", shim_aoc_Initialize as *const () as usize);
+    reg("_ZN2nn3err26InitializeContextWriterApiEv", shim_err_InitializeContextWriterApi as *const () as usize);
+    reg("_ZN2nn3err9ShowErrorENS_6ResultE", shim_err_ShowError as *const () as usize);
+    reg("_ZN2nn4pctl10InitializeEv", shim_pctl_Initialize as *const () as usize);
+    reg("_ZN2nn4bcat10InitializeEv", shim_offline_ok as *const () as usize);
+    reg("_ZN2nn7friends10InitializeEv", shim_offline_ok as *const () as usize);
+    reg("_ZN2nn3ssl10InitializeEv", shim_offline_ok as *const () as usize);
+    reg("_ZN2nn3ssl8FinalizeEv", shim_offline_ok as *const () as usize);
+    reg("_ZN2nn2oe29IsDevelopmentParameterEnabledEv", shim_oe_IsDevelopmentParameterEnabled as *const () as usize);
+    reg("_ZN2nn2fs24InitializeForApplicationEv", shim_fs_InitializeForApplication as *const () as usize);
+    reg("_ZN2nn2fs28SetLocalApplicationAccessLogEb", shim_fs_SetLocalApplicationAccessLog as *const () as usize);
+    reg("_ZN2nn2fs29SetResultHandledByApplicationEb", shim_fs_SetResultHandledByApplication as *const () as usize);
     reg(
         "_ZN2nn2fs32EnableDefaultGlobalFileDataCacheEPvm",
         shim_fs_EnableDefaultGlobalFileDataCache as *const () as usize,
     );
-    reg(
-        "_ZN2nn2fs25EnableGlobalFileDataCacheEPvm",
-        shim_fs_EnableDefaultGlobalFileDataCache as *const () as usize,
-    );
-    reg(
-        "_ZN2nn2fs26DisableGlobalFileDataCacheEv",
-        shim_fs_DisableGlobalFileDataCache as *const () as usize,
-    );
+    reg("_ZN2nn2fs25EnableGlobalFileDataCacheEPvm", shim_fs_EnableDefaultGlobalFileDataCache as *const () as usize);
+    reg("_ZN2nn2fs26DisableGlobalFileDataCacheEv", shim_fs_DisableGlobalFileDataCache as *const () as usize);
 
-    reg(
-        "_ZN2nn2oe28RequestToRelaunchApplicationEv",
-        shim_oe_RequestToRelaunchApplication as *const () as usize,
-    );
+    reg("_ZN2nn2oe28RequestToRelaunchApplicationEv", shim_oe_RequestToRelaunchApplication as *const () as usize);
     if !is_switch2 && !is_switch2_mode() {
-        reg(
-            "_ZN2nn2oe10InitializeEv",
-            shim_oe_Initialize as *const () as usize,
-        );
-        reg(
-            "_ZN2nn2oe16GetOperationModeEv",
-            shim_oe_GetOperationMode as *const () as usize,
-        );
-        reg(
-            "_ZN2nn2oe18GetPerformanceModeEv",
-            shim_oe_GetPerformanceMode as *const () as usize,
-        );
-        reg(
-            "_ZN2nn2oe27GetDefaultDisplayResolutionEPiS1_",
-            shim_oe_GetDefaultDisplayResolution as *const () as usize,
-        );
-        reg(
-            "_ZN2nn2oe17FinishStartupLogoEv",
-            shim_oe_FinishStartupLogo as *const () as usize,
-        );
-        reg(
-            "_ZN2nn2oe18GetDesiredLanguageEv",
-            shim_oe_GetDesiredLanguage as *const () as usize,
-        );
-        reg(
-            "_ZN2nn2oe25TryPopNotificationMessageEPj",
-            shim_oe_TryPopNotificationMessage as *const () as usize,
-        );
+        reg("_ZN2nn2oe10InitializeEv", shim_oe_Initialize as *const () as usize);
+        reg("_ZN2nn2oe16GetOperationModeEv", shim_oe_GetOperationMode as *const () as usize);
+        reg("_ZN2nn2oe18GetPerformanceModeEv", shim_oe_GetPerformanceMode as *const () as usize);
+        reg("_ZN2nn2oe27GetDefaultDisplayResolutionEPiS1_", shim_oe_GetDefaultDisplayResolution as *const () as usize);
+        reg("_ZN2nn2oe17FinishStartupLogoEv", shim_oe_FinishStartupLogo as *const () as usize);
+        reg("_ZN2nn2oe18GetDesiredLanguageEv", shim_oe_GetDesiredLanguage as *const () as usize);
+        reg("_ZN2nn2oe25TryPopNotificationMessageEPj", shim_oe_TryPopNotificationMessage as *const () as usize);
         reg(
             "_ZN2nn2oe42SetOperationModeChangedNotificationEnabledEb",
             shim_oe_SetOperationModeChangedNotificationEnabled as *const () as usize,
         );
-        reg(
-            "_ZN2nn2oe28SetResumeNotificationEnabledEb",
-            shim_oe_SetResumeNotificationEnabled as *const () as usize,
-        );
+        reg("_ZN2nn2oe28SetResumeNotificationEnabledEb", shim_oe_SetResumeNotificationEnabled as *const () as usize);
         reg(
             "_ZN2nn2oe44SetPerformanceModeChangedNotificationEnabledEb",
             shim_oe_SetPerformanceModeChangedNotificationEnabled as *const () as usize,
         );
-        reg(
-            "_ZN2nn2oe20GetCurrentFocusStateEv",
-            shim_oe_GetCurrentFocusState as *const () as usize,
-        );
+        reg("_ZN2nn2oe20GetCurrentFocusStateEv", shim_oe_GetCurrentFocusState as *const () as usize);
         reg(
             "_ZN2nn2oe20SetFocusHandlingModeENS0_17FocusHandlingModeE",
             shim_oe_SetFocusHandlingMode as *const () as usize,
@@ -951,207 +807,66 @@ pub fn register_sys(linker: &mut Linker, is_switch2: bool) {
             "_ZN2nn2oe27SetPerformanceConfigurationENS0_15PerformanceModeEi",
             shim_oe_SetPerformanceConfiguration as *const () as usize,
         );
-        reg(
-            "_ZN2nn2oe15SetCpuBoostModeENS0_12CpuBoostModeE",
-            shim_oe_SetCpuBoostMode as *const () as usize,
-        );
-        reg(
-            "_ZN2nn2oe27GetNotificationMessageEventEv",
-            shim_oe_GetNotificationMessageEvent as *const () as usize,
-        );
-        reg(
-            "_ZN2nn2oe17GetPseudoDeviceIdEPNS_4util4UuidE",
-            shim_oe_GetPseudoDeviceId as *const () as usize,
-        );
-        reg(
-            "_ZN2nn2oe25GetProgramTotalActiveTimeEv",
-            shim_oe_GetProgramTotalActiveTime as *const () as usize,
-        );
-        reg(
-            "_ZN2nn2oe17GetDisplayVersionEPNS0_14DisplayVersionE",
-            shim_oe_GetDisplayVersion as *const () as usize,
-        );
-        reg(
-            "_ZN2nn2oe16DisableRecordingEv",
-            shim_oe_Noop as *const () as usize,
-        );
-        reg(
-            "_ZN2nn2oe15EnableRecordingEv",
-            shim_oe_Noop as *const () as usize,
-        );
-        reg(
-            "_ZN2nn2oe13MuteRecordingEv",
-            shim_oe_Noop as *const () as usize,
-        );
-        reg(
-            "_ZN2nn2oe15UnmuteRecordingEv",
-            shim_oe_Noop as *const () as usize,
-        );
-        reg(
-            "_ZN2nn2oe16EnableScreenShotEv",
-            shim_oe_Noop as *const () as usize,
-        );
-        reg(
-            "_ZN2nn2oe17DisableScreenShotEv",
-            shim_oe_Noop as *const () as usize,
-        );
-        reg(
-            "_ZN2nn2oe31EnterExitRequestHandlingSectionEv",
-            shim_oe_Noop as *const () as usize,
-        );
-        reg(
-            "_ZN2nn2oe31LeaveExitRequestHandlingSectionEv",
-            shim_oe_Noop as *const () as usize,
-        );
-        reg(
-            "_ZN2nn2oe29BeginAutoSleepDisabledSectionEv",
-            shim_oe_Noop as *const () as usize,
-        );
-        reg(
-            "_ZN2nn2oe27EndAutoSleepDisabledSectionEv",
-            shim_oe_Noop as *const () as usize,
-        );
-        reg(
-            "_ZN2nn2oe23BeginBlockingHomeButtonEv",
-            shim_oe_Noop as *const () as usize,
-        );
-        reg(
-            "_ZN2nn2oe21EndBlockingHomeButtonEv",
-            shim_oe_Noop as *const () as usize,
-        );
-        reg(
-            "_ZN2nn2oe38SetUserInactivityDetectionTimeExtendedEb",
-            shim_oe_NoopBool as *const () as usize,
-        );
-        reg(
-            "_ZN2nn2oe44SetUserInactivityDetectionTimeExtendedUnsafeEb",
-            shim_oe_NoopBool as *const () as usize,
-        );
-        reg(
-            "_ZN2nn2oe21TryPopLaunchParameterEPmPvm",
-            shim_oe_TryPopLaunchParameter as *const () as usize,
-        );
-        reg(
-            "_ZN2nn2oe23GetPreviousProgramIndexEv",
-            shim_oe_GetPreviousProgramIndex as *const () as usize,
-        );
-        reg(
-            "_ZN2nn2oe14ExecuteProgramEiPKvm",
-            shim_oe_ExecuteProgram as *const () as usize,
-        );
-        reg(
-            "_ZN2nn5album10InitializeEv",
-            shim_oe_Noop as *const () as usize,
-        );
-        reg(
-            "_ZN2nn5album8FinalizeEv",
-            shim_oe_Noop as *const () as usize,
-        );
+        reg("_ZN2nn2oe15SetCpuBoostModeENS0_12CpuBoostModeE", shim_oe_SetCpuBoostMode as *const () as usize);
+        reg("_ZN2nn2oe27GetNotificationMessageEventEv", shim_oe_GetNotificationMessageEvent as *const () as usize);
+        reg("_ZN2nn2oe17GetPseudoDeviceIdEPNS_4util4UuidE", shim_oe_GetPseudoDeviceId as *const () as usize);
+        reg("_ZN2nn2oe25GetProgramTotalActiveTimeEv", shim_oe_GetProgramTotalActiveTime as *const () as usize);
+        reg("_ZN2nn2oe17GetDisplayVersionEPNS0_14DisplayVersionE", shim_oe_GetDisplayVersion as *const () as usize);
+        reg("_ZN2nn2oe16DisableRecordingEv", shim_oe_Noop as *const () as usize);
+        reg("_ZN2nn2oe15EnableRecordingEv", shim_oe_Noop as *const () as usize);
+        reg("_ZN2nn2oe13MuteRecordingEv", shim_oe_Noop as *const () as usize);
+        reg("_ZN2nn2oe15UnmuteRecordingEv", shim_oe_Noop as *const () as usize);
+        reg("_ZN2nn2oe16EnableScreenShotEv", shim_oe_Noop as *const () as usize);
+        reg("_ZN2nn2oe17DisableScreenShotEv", shim_oe_Noop as *const () as usize);
+        reg("_ZN2nn2oe31EnterExitRequestHandlingSectionEv", shim_oe_Noop as *const () as usize);
+        reg("_ZN2nn2oe31LeaveExitRequestHandlingSectionEv", shim_oe_Noop as *const () as usize);
+        reg("_ZN2nn2oe29BeginAutoSleepDisabledSectionEv", shim_oe_Noop as *const () as usize);
+        reg("_ZN2nn2oe27EndAutoSleepDisabledSectionEv", shim_oe_Noop as *const () as usize);
+        reg("_ZN2nn2oe23BeginBlockingHomeButtonEv", shim_oe_Noop as *const () as usize);
+        reg("_ZN2nn2oe21EndBlockingHomeButtonEv", shim_oe_Noop as *const () as usize);
+        reg("_ZN2nn2oe38SetUserInactivityDetectionTimeExtendedEb", shim_oe_NoopBool as *const () as usize);
+        reg("_ZN2nn2oe44SetUserInactivityDetectionTimeExtendedUnsafeEb", shim_oe_NoopBool as *const () as usize);
+        reg("_ZN2nn2oe21TryPopLaunchParameterEPmPvm", shim_oe_TryPopLaunchParameter as *const () as usize);
+        reg("_ZN2nn2oe23GetPreviousProgramIndexEv", shim_oe_GetPreviousProgramIndex as *const () as usize);
+        reg("_ZN2nn2oe14ExecuteProgramEiPKvm", shim_oe_ExecuteProgram as *const () as usize);
+        reg("_ZN2nn5album10InitializeEv", shim_oe_Noop as *const () as usize);
+        reg("_ZN2nn5album8FinalizeEv", shim_oe_Noop as *const () as usize);
         reg(
             "_ZN2nn5album14SaveScreenshotEPKvmNS0_9ImageSizeENS0_17AlbumReportOptionE",
             shim_album_SaveScreenshot as *const () as usize,
         );
-        reg("_ZN2nn5album14SaveScreenshotEPKvmNS0_9ImageSizeENS0_16ImageOrientationENS0_17AlbumReportOptionE", shim_album_SaveScreenshot as *const () as usize);
         reg(
-            "_ZN2nn5prepo10PlayReport4SaveERKNS_7account3UidE",
-            shim_prepo_SaveOk as *const () as usize,
+            "_ZN2nn5album14SaveScreenshotEPKvmNS0_9ImageSizeENS0_16ImageOrientationENS0_17AlbumReportOptionE",
+            shim_album_SaveScreenshot as *const () as usize,
         );
-        reg(
-            "_ZN2nn5prepo10PlayReport4SaveEv",
-            shim_prepo_SaveOk as *const () as usize,
-        );
-        reg(
-            "_ZN2nn2am23GetAppletResourceUserIdEv",
-            shim_am_GetAppletResourceUserId as *const () as usize,
-        );
-        reg(
-            "_ZN2nn6applet23GetAppletResourceUserIdEv",
-            shim_am_GetAppletResourceUserId as *const () as usize,
-        );
-        reg(
-            "_ZN2nn3hid7utility23GetAppletResourceUserIdEv",
-            shim_am_GetAppletResourceUserId as *const () as usize,
-        );
-        reg(
-            "_ZN2nn6hidbus6detail23GetAppletResourceUserIdEv",
-            shim_am_GetAppletResourceUserId as *const () as usize,
-        );
-        reg(
-            "_ZN2nn8irsensor6detail23GetAppletResourceUserIdEv",
-            shim_am_GetAppletResourceUserId as *const () as usize,
-        );
-        reg(
-            "_ZN2nn2os13GetSystemTickEv",
-            shim_os_GetSystemTick as *const () as usize,
-        );
-        reg(
-            "_ZN2nn2os20GetSystemTickOrderedEv",
-            shim_os_GetSystemTick as *const () as usize,
-        );
-        reg(
-            "_ZN2nn2os22GetSystemTickFrequencyEv",
-            shim_os_GetSystemTickFrequency as *const () as usize,
-        );
-        reg(
-            "_ZN2nn2os17ConvertToTimeSpanENS0_4TickE",
-            shim_os_ConvertToTimeSpan as *const () as usize,
-        );
-        reg(
-            "_ZNK2nn2os4Tick10ToTimeSpanEv",
-            shim_os_Tick_ToTimeSpan as *const () as usize,
-        );
-        reg(
-            "_ZN2nn2os13ConvertToTickENS_8TimeSpanE",
-            shim_os_ConvertToTick as *const () as usize,
-        );
-        reg(
-            "nnosGetSystemTick",
-            shim_os_GetSystemTick as *const () as usize,
-        );
-        reg(
-            "nnosGetSystemTickFrequency",
-            shim_os_GetSystemTickFrequency as *const () as usize,
-        );
-        reg(
-            "_ZN2nn4nifm10InitializeEv",
-            shim_nifm_Initialize as *const () as usize,
-        );
-        reg(
-            "_ZN2nn4nifm18IsNetworkAvailableEv",
-            shim_nifm_False as *const () as usize,
-        );
-        reg(
-            "_ZN2nn4nifm20CancelNetworkRequestEv",
-            shim_nifm_Noop as *const () as usize,
-        );
-        reg(
-            "_ZN2nn4nifm20SubmitNetworkRequestEv",
-            shim_nifm_Noop as *const () as usize,
-        );
+        reg("_ZN2nn5prepo10PlayReport4SaveERKNS_7account3UidE", shim_prepo_SaveOk as *const () as usize);
+        reg("_ZN2nn5prepo10PlayReport4SaveEv", shim_prepo_SaveOk as *const () as usize);
+        reg("_ZN2nn2am23GetAppletResourceUserIdEv", shim_am_GetAppletResourceUserId as *const () as usize);
+        reg("_ZN2nn6applet23GetAppletResourceUserIdEv", shim_am_GetAppletResourceUserId as *const () as usize);
+        reg("_ZN2nn3hid7utility23GetAppletResourceUserIdEv", shim_am_GetAppletResourceUserId as *const () as usize);
+        reg("_ZN2nn6hidbus6detail23GetAppletResourceUserIdEv", shim_am_GetAppletResourceUserId as *const () as usize);
+        reg("_ZN2nn8irsensor6detail23GetAppletResourceUserIdEv", shim_am_GetAppletResourceUserId as *const () as usize);
+        reg("_ZN2nn2os13GetSystemTickEv", shim_os_GetSystemTick as *const () as usize);
+        reg("_ZN2nn2os20GetSystemTickOrderedEv", shim_os_GetSystemTick as *const () as usize);
+        reg("_ZN2nn2os22GetSystemTickFrequencyEv", shim_os_GetSystemTickFrequency as *const () as usize);
+        reg("_ZN2nn2os17ConvertToTimeSpanENS0_4TickE", shim_os_ConvertToTimeSpan as *const () as usize);
+        reg("_ZNK2nn2os4Tick10ToTimeSpanEv", shim_os_Tick_ToTimeSpan as *const () as usize);
+        reg("_ZN2nn2os13ConvertToTickENS_8TimeSpanE", shim_os_ConvertToTick as *const () as usize);
+        reg("nnosGetSystemTick", shim_os_GetSystemTick as *const () as usize);
+        reg("nnosGetSystemTickFrequency", shim_os_GetSystemTickFrequency as *const () as usize);
+        reg("_ZN2nn4nifm10InitializeEv", shim_nifm_Initialize as *const () as usize);
+        reg("_ZN2nn4nifm18IsNetworkAvailableEv", shim_nifm_False as *const () as usize);
+        reg("_ZN2nn4nifm20CancelNetworkRequestEv", shim_nifm_Noop as *const () as usize);
+        reg("_ZN2nn4nifm20SubmitNetworkRequestEv", shim_nifm_Noop as *const () as usize);
         reg(
             "_ZN2nn4nifm22GetCurrentProxySettingEPNS0_12ProxySettingE",
             shim_nifm_GetCurrentProxySetting as *const () as usize,
         );
-        reg(
-            "_ZN2nn4nifm22IsNetworkRequestOnHoldEv",
-            shim_nifm_False as *const () as usize,
-        );
-        reg(
-            "_ZN2nn4nifm27SubmitNetworkRequestAndWaitEv",
-            shim_nifm_Noop as *const () as usize,
-        );
-        reg(
-            "_ZN2nn4nifm31HandleNetworkRequestErrorResultEv",
-            shim_nifm_False as *const () as usize,
-        );
-        reg(
-            "_ZN2nn4nifm26HandleNetworkRequestResultEv",
-            shim_nifm_False as *const () as usize,
-        );
-        reg(
-            "_ZN2nn4nifm19SetLocalNetworkModeEb",
-            shim_nifm_Noop as *const () as usize,
-        );
+        reg("_ZN2nn4nifm22IsNetworkRequestOnHoldEv", shim_nifm_False as *const () as usize);
+        reg("_ZN2nn4nifm27SubmitNetworkRequestAndWaitEv", shim_nifm_Noop as *const () as usize);
+        reg("_ZN2nn4nifm31HandleNetworkRequestErrorResultEv", shim_nifm_False as *const () as usize);
+        reg("_ZN2nn4nifm26HandleNetworkRequestResultEv", shim_nifm_False as *const () as usize);
+        reg("_ZN2nn4nifm19SetLocalNetworkModeEb", shim_nifm_Noop as *const () as usize);
         reg(
             "_ZN2nn4nifm22GetCurrentIpConfigInfoEP7in_addrS2_S2_S2_S2_",
             shim_nifm_GetCurrentIpConfigInfo as *const () as usize,
@@ -1164,40 +879,19 @@ pub fn register_sys(linker: &mut Linker, is_switch2: bool) {
             "_ZN2nn4nifm26GetCurrentPrimaryIpAddressEP7in_addr",
             shim_nifm_GetCurrentPrimaryIpAddress as *const () as usize,
         );
-        reg(
-            "_ZN2nn2oe17EnableCrashReportEv",
-            shim_oe_Noop as *const () as usize,
-        );
-        reg(
-            "_ZN2nn2oe18DisableCrashReportEv",
-            shim_oe_Noop as *const () as usize,
-        );
-        reg(
-            "_ZN2nn2oe24GetExpectedVolumeBalanceEPfS1_",
-            shim_oe_GetExpectedVolumeBalance as *const () as usize,
-        );
-        reg(
-            "_ZN2nn2oe24SetExpectedVolumeBalanceEff",
-            shim_oe_Noop as *const () as usize,
-        );
-        reg(
-            "_ZN2nn2oe27SetPerformanceConfigurationEi",
-            shim_oe_SetCpuBoostMode as *const () as usize,
-        );
-        reg(
-            "_ZN2nn2oe14RestartProgramEPKvm",
-            shim_oe_RestartProgram as *const () as usize,
-        );
+        reg("_ZN2nn2oe17EnableCrashReportEv", shim_oe_Noop as *const () as usize);
+        reg("_ZN2nn2oe18DisableCrashReportEv", shim_oe_Noop as *const () as usize);
+        reg("_ZN2nn2oe24GetExpectedVolumeBalanceEPfS1_", shim_oe_GetExpectedVolumeBalance as *const () as usize);
+        reg("_ZN2nn2oe24SetExpectedVolumeBalanceEff", shim_oe_Noop as *const () as usize);
+        reg("_ZN2nn2oe27SetPerformanceConfigurationEi", shim_oe_SetCpuBoostMode as *const () as usize);
+        reg("_ZN2nn2oe14RestartProgramEPKvm", shim_oe_RestartProgram as *const () as usize);
         reg(
             "_ZN2nn2oe38GetHealthWarningDisappearedSystemEventEv",
             shim_oe_GetHealthWarningDisappearedSystemEvent as *const () as usize,
         );
     }
 
-    reg(
-        "_ZN2nn7account10InitializeEv",
-        shim_account_Initialize as *const () as usize,
-    );
+    reg("_ZN2nn7account10InitializeEv", shim_account_Initialize as *const () as usize);
     reg(
         "_ZN2nn7account19OpenPreselectedUserEPNS0_10UserHandleE",
         shim_account_OpenPreselectedUser as *const () as usize,
@@ -1206,34 +900,13 @@ pub fn register_sys(linker: &mut Linker, is_switch2: bool) {
         "_ZN2nn7account22TryOpenPreselectedUserEPNS0_10UserHandleE",
         shim_account_TryOpenPreselectedUser as *const () as usize,
     );
-    reg(
-        "_ZN2nn7account8OpenUserEPNS0_10UserHandleERKNS0_3UidE",
-        shim_account_OpenUser as *const () as usize,
-    );
-    reg(
-        "_ZN2nn7account9GetUserIdEPNS0_3UidERKNS0_10UserHandleE",
-        shim_account_GetUserId as *const () as usize,
-    );
-    reg(
-        "_ZN2nn7account9CloseUserERKNS0_10UserHandleE",
-        shim_account_CloseUser as *const () as usize,
-    );
-    reg(
-        "_ZN2nn7account10CloseUserERKNS0_10UserHandleE",
-        shim_account_CloseUser as *const () as usize,
-    );
-    reg(
-        "_ZN2nn7account17GetLastOpenedUserEPNS0_3UidE",
-        shim_account_GetLastOpenedUser as *const () as usize,
-    );
-    reg(
-        "_ZN2nn7account12ListAllUsersEPiPNS0_3UidEi",
-        shim_account_ListAllUsers as *const () as usize,
-    );
-    reg(
-        "_ZN2nn7account12GetUserCountEPi",
-        shim_account_GetUserCount as *const () as usize,
-    );
+    reg("_ZN2nn7account8OpenUserEPNS0_10UserHandleERKNS0_3UidE", shim_account_OpenUser as *const () as usize);
+    reg("_ZN2nn7account9GetUserIdEPNS0_3UidERKNS0_10UserHandleE", shim_account_GetUserId as *const () as usize);
+    reg("_ZN2nn7account9CloseUserERKNS0_10UserHandleE", shim_account_CloseUser as *const () as usize);
+    reg("_ZN2nn7account10CloseUserERKNS0_10UserHandleE", shim_account_CloseUser as *const () as usize);
+    reg("_ZN2nn7account17GetLastOpenedUserEPNS0_3UidE", shim_account_GetLastOpenedUser as *const () as usize);
+    reg("_ZN2nn7account12ListAllUsersEPiPNS0_3UidEi", shim_account_ListAllUsers as *const () as usize);
+    reg("_ZN2nn7account12GetUserCountEPi", shim_account_GetUserCount as *const () as usize);
     reg(
         "_ZN2nn7account32IsNetworkServiceAccountAvailableEPbRKNS0_10UserHandleE",
         shim_account_IsNetworkServiceAccountAvailable as *const () as usize,
@@ -1246,23 +919,14 @@ pub fn register_sys(linker: &mut Linker, is_switch2: bool) {
         "_ZN2nn7account37LoadNetworkServiceAccountIdTokenCacheEPmPcmRKNS0_10UserHandleE",
         shim_account_NsaUnavailable as *const () as usize,
     );
-    reg("_ZN2nn7account44EnsureNetworkServiceAccountIdTokenCacheAsyncEPNS0_12AsyncContextERKNS0_10UserHandleE", shim_account_NsaUnavailable as *const () as usize);
     reg(
-        "_ZN2nn7account11GetNicknameEPNS0_8NicknameERKNS0_3UidE",
-        shim_account_GetNickname as *const () as usize,
+        "_ZN2nn7account44EnsureNetworkServiceAccountIdTokenCacheAsyncEPNS0_12AsyncContextERKNS0_10UserHandleE",
+        shim_account_NsaUnavailable as *const () as usize,
     );
-    reg(
-        "_ZN2nn7account13PushOpenUsersEv",
-        shim_account_PushOpenUsers as *const () as usize,
-    );
-    reg(
-        "_ZN2nn7account12PopOpenUsersEPiPNS0_10UserHandleEi",
-        shim_account_PopOpenUsers as *const () as usize,
-    );
-    reg(
-        "_ZN2nn3aoc17CountAddOnContentEv",
-        shim_aoc_CountAddOnContent as *const () as usize,
-    );
+    reg("_ZN2nn7account11GetNicknameEPNS0_8NicknameERKNS0_3UidE", shim_account_GetNickname as *const () as usize);
+    reg("_ZN2nn7account13PushOpenUsersEv", shim_account_PushOpenUsers as *const () as usize);
+    reg("_ZN2nn7account12PopOpenUsersEPiPNS0_10UserHandleEi", shim_account_PopOpenUsers as *const () as usize);
+    reg("_ZN2nn3aoc17CountAddOnContentEv", shim_aoc_CountAddOnContent as *const () as usize);
     reg(
         "_ZN2nn3aoc32CountAddOnContentByApplicationIdENS_13ApplicationIdE",
         shim_aoc_CountAddOnContentByApplicationId as *const () as usize,
@@ -1271,10 +935,7 @@ pub fn register_sys(linker: &mut Linker, is_switch2: bool) {
         "_ZN2nn3aoc32CountAddOnContentByApplicationIdENS_3ncm13ApplicationIdE",
         shim_aoc_CountAddOnContentByApplicationId as *const () as usize,
     );
-    reg(
-        "_ZN2nn3aoc16ListAddOnContentEPiii",
-        shim_aoc_ListAddOnContent as *const () as usize,
-    );
+    reg("_ZN2nn3aoc16ListAddOnContentEPiii", shim_aoc_ListAddOnContent as *const () as usize);
     reg(
         "_ZN2nn3aoc31ListAddOnContentByApplicationIdEPiiiNS_13ApplicationIdE",
         shim_aoc_ListAddOnContentByApplicationId as *const () as usize,
@@ -1300,58 +961,19 @@ pub fn register_sys(linker: &mut Linker, is_switch2: bool) {
         shim_aoc_GetAddOnContentListChangedEventOut as *const () as usize,
     );
 
-    reg(
-        "_ZN2nn2ro10InitializeEv",
-        shim_ro_Initialize as *const () as usize,
-    );
-    reg(
-        "_ZN2nn2ro8FinalizeEv",
-        shim_ro_Finalize as *const () as usize,
-    );
-    reg(
-        "_ZN2nn2ro7LoadNrrEPNS0_16RegistrationInfoEPKv",
-        shim_ro_LoadNrr as *const () as usize,
-    );
-    reg(
-        "_ZN2nn2ro9UnloadNrrEPNS0_16RegistrationInfoE",
-        shim_ro_UnloadNrr as *const () as usize,
-    );
-    reg(
-        "_ZN2nn2ro18RegisterModuleInfoEPNS0_16RegistrationInfoEPKv",
-        shim_ro_RegisterModuleInfo as *const () as usize,
-    );
-    reg(
-        "_ZN2nn2ro20UnregisterModuleInfoEPNS0_16RegistrationInfoE",
-        shim_ro_UnloadNrr as *const () as usize,
-    );
-    reg(
-        "_ZN2nn2ro13GetBufferSizeEPmPKv",
-        shim_ro_GetBufferSize as *const () as usize,
-    );
-    reg(
-        "_ZN2nn2ro10LoadModuleEPNS0_6ModuleEPKvPvmNS0_8BindFlagE",
-        shim_ro_LoadModule as *const () as usize,
-    );
-    reg(
-        "_ZN2nn2ro10LoadModuleEPNS0_6ModuleEPKvPvmi",
-        shim_ro_LoadModule as *const () as usize,
-    );
-    reg(
-        "_ZN2nn2ro10LoadModuleEPNS0_6ModuleEPKvPvmib",
-        shim_ro_LoadModuleEx as *const () as usize,
-    );
-    reg(
-        "_ZN2nn2ro12UnloadModuleEPNS0_6ModuleE",
-        shim_ro_UnloadModule as *const () as usize,
-    );
-    reg(
-        "_ZN2nn2ro12LookupSymbolEPmPKc",
-        shim_ro_LookupSymbol as *const () as usize,
-    );
-    reg(
-        "_ZN2nn2ro12ProtectRelroEPKvS2_S2_S2_S2_",
-        shim_ro_ProtectRelro as *const () as usize,
-    );
+    reg("_ZN2nn2ro10InitializeEv", shim_ro_Initialize as *const () as usize);
+    reg("_ZN2nn2ro8FinalizeEv", shim_ro_Finalize as *const () as usize);
+    reg("_ZN2nn2ro7LoadNrrEPNS0_16RegistrationInfoEPKv", shim_ro_LoadNrr as *const () as usize);
+    reg("_ZN2nn2ro9UnloadNrrEPNS0_16RegistrationInfoE", shim_ro_UnloadNrr as *const () as usize);
+    reg("_ZN2nn2ro18RegisterModuleInfoEPNS0_16RegistrationInfoEPKv", shim_ro_RegisterModuleInfo as *const () as usize);
+    reg("_ZN2nn2ro20UnregisterModuleInfoEPNS0_16RegistrationInfoE", shim_ro_UnloadNrr as *const () as usize);
+    reg("_ZN2nn2ro13GetBufferSizeEPmPKv", shim_ro_GetBufferSize as *const () as usize);
+    reg("_ZN2nn2ro10LoadModuleEPNS0_6ModuleEPKvPvmNS0_8BindFlagE", shim_ro_LoadModule as *const () as usize);
+    reg("_ZN2nn2ro10LoadModuleEPNS0_6ModuleEPKvPvmi", shim_ro_LoadModule as *const () as usize);
+    reg("_ZN2nn2ro10LoadModuleEPNS0_6ModuleEPKvPvmib", shim_ro_LoadModuleEx as *const () as usize);
+    reg("_ZN2nn2ro12UnloadModuleEPNS0_6ModuleE", shim_ro_UnloadModule as *const () as usize);
+    reg("_ZN2nn2ro12LookupSymbolEPmPKc", shim_ro_LookupSymbol as *const () as usize);
+    reg("_ZN2nn2ro12ProtectRelroEPKvS2_S2_S2_S2_", shim_ro_ProtectRelro as *const () as usize);
 }
 
 #[cfg(test)]
@@ -1385,10 +1007,7 @@ mod tests {
             assert_eq!(shim_aoc_CountAddOnContentByApplicationId(0x0100), 0);
             let mut buf = [7i32; 4];
             assert_eq!(shim_aoc_ListAddOnContent(buf.as_mut_ptr(), 0, 4), 0);
-            assert_eq!(
-                shim_aoc_ListAddOnContentByApplicationId(buf.as_mut_ptr(), 0, 4, 0x0100),
-                0
-            );
+            assert_eq!(shim_aoc_ListAddOnContentByApplicationId(buf.as_mut_ptr(), 0, 4, 0x0100), 0);
             assert!(!shim_aoc_CheckAddOnContentMountStatusChange());
             assert!(!shim_oe_IsDevelopmentParameterEnabled());
             assert_eq!(shim_offline_ok(), RES_OK);

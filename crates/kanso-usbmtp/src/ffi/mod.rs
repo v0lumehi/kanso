@@ -314,9 +314,9 @@ pub const fn arm_ticks_to_ms(tick: u64) -> u64 {
 }
 
 #[cfg(target_os = "none")]
-mod externs;
-#[cfg(target_os = "none")]
 mod cmif;
+#[cfg(target_os = "none")]
+mod externs;
 
 #[cfg(target_os = "none")]
 pub use cmif::*;

@@ -14,11 +14,7 @@ use crate::traits::{write_all, OpenMode, UnpackFile, UnpackFs, ZstdCodec, ZstdDS
 const DIRECT_IN_BUF: usize = 256 * 1024;
 const DIRECT_OUT_BUF: usize = 1024 * 1024;
 
-pub(crate) fn write_exefs_from_pfs0<F: UnpackFs>(
-    pfs: &[u8],
-    out_dir: &str,
-    fs: &F,
-) -> Result<(), UnpackError> {
+pub(crate) fn write_exefs_from_pfs0<F: UnpackFs>(pfs: &[u8], out_dir: &str, fs: &F) -> Result<(), UnpackError> {
     let entries = parse_pfs0_slice(pfs)?;
     let exefs_dir = join_path(out_dir, "exefs");
     fs.create_dir_all(&exefs_dir)?;
@@ -27,8 +23,7 @@ pub(crate) fn write_exefs_from_pfs0<F: UnpackFs>(
         if !is_safe_filename(&entry.name) {
             continue;
         }
-        let off =
-            usize::try_from(entry.offset).map_err(|_| UnpackError::Overflow("ExeFS offset"))?;
+        let off = usize::try_from(entry.offset).map_err(|_| UnpackError::Overflow("ExeFS offset"))?;
         let sz = usize::try_from(entry.size).map_err(|_| UnpackError::Overflow("ExeFS size"))?;
         let payload = subslice(pfs, off, sz)?;
         let dst_path = join_path(&exefs_dir, &entry.name);
@@ -59,25 +54,18 @@ pub(crate) fn extract_exefs_from_nca<F: UnpackFs, Z: ZstdCodec, P: ProgressSink>
         (s.valid, s.hash_type, doff, dsize)
     };
     if !valid {
-        return Err(UnpackError::InvalidFormat(String::from(
-            "Program NCA has no ExeFS section",
-        )));
+        return Err(UnpackError::InvalidFormat(String::from("Program NCA has no ExeFS section")));
     }
     if hash_type != 2 {
-        return Err(UnpackError::InvalidFormat(String::from(
-            "ExeFS section missing hierarchical SHA-256 header",
-        )));
+        return Err(UnpackError::InvalidFormat(String::from("ExeFS section missing hierarchical SHA-256 header")));
     }
     if !(16..=512 * 1024 * 1024).contains(&dsize) {
-        return Err(UnpackError::InvalidFormat(String::from(
-            "Invalid ExeFS size",
-        )));
+        return Err(UnpackError::InvalidFormat(String::from("Invalid ExeFS size")));
     }
 
     let len = usize::try_from(dsize).map_err(|_| UnpackError::Overflow("ExeFS alloc"))?;
     let mut pfs = Vec::new();
-    pfs.try_reserve_exact(len)
-        .map_err(|_| UnpackError::Io(String::from("Out of memory allocating ExeFS buffer")))?;
+    pfs.try_reserve_exact(len).map_err(|_| UnpackError::Io(String::from("Out of memory allocating ExeFS buffer")))?;
     pfs.resize(len, 0);
 
     nca.read_section_plain(0, ks, doff, &mut pfs, zstd, cancel, progress, prog_state)?;
@@ -99,9 +87,7 @@ pub(crate) fn try_solid_ncz_direct_extract<F: UnpackFs, Z: ZstdCodec, P: Progres
     let Some(span) = nca.src.virtual_size.checked_sub(0x4000) else {
         return Ok(false);
     };
-    if nca.src.solid_stream_sum != span
-        || !sections_are_contiguous_from_0x4000(&nca.src.secs, nca.src.virtual_size)
-    {
+    if nca.src.solid_stream_sum != span || !sections_are_contiguous_from_0x4000(&nca.src.secs, nca.src.virtual_size) {
         return Ok(false);
     }
     let s0 = &nca.sections[0];
@@ -109,8 +95,7 @@ pub(crate) fn try_solid_ncz_direct_extract<F: UnpackFs, Z: ZstdCodec, P: Progres
     if !s0.valid || !s1.valid || s0.hash_type != 2 {
         return Ok(false);
     }
-    let (Ok(ex_doff), Ok(ex_dsize)) = (read_u64_le(&s0.raw, 0x40), read_u64_le(&s0.raw, 0x48))
-    else {
+    let (Ok(ex_doff), Ok(ex_dsize)) = (read_u64_le(&s0.raw, 0x40), read_u64_le(&s0.raw, 0x48)) else {
         return Ok(false);
     };
     let Some((ivfc_off, ivfc_size)) = ivfc_data_span(s1, true) else {
@@ -122,28 +107,14 @@ pub(crate) fn try_solid_ncz_direct_extract<F: UnpackFs, Z: ZstdCodec, P: Progres
 
     let s0_span = s0.end.saturating_sub(s0.start);
     if !ex_doff.checked_add(ex_dsize).is_some_and(|e| e <= s0_span) {
-        return Err(UnpackError::InvalidFormat(String::from(
-            "Direct NSZ ExeFS span exceeds section bounds",
-        )));
+        return Err(UnpackError::InvalidFormat(String::from("Direct NSZ ExeFS span exceeds section bounds")));
     }
-    let ex_abs_start = s0
-        .start
-        .checked_add(ex_doff)
-        .ok_or(UnpackError::Overflow("Direct ExeFS start"))?;
-    let ex_abs_end = ex_abs_start
-        .checked_add(ex_dsize)
-        .ok_or(UnpackError::Overflow("Direct ExeFS end"))?;
-    let rom_abs_start = s1
-        .start
-        .checked_add(ivfc_off)
-        .ok_or(UnpackError::Overflow("Direct RomFS start"))?;
-    let rom_abs_end = rom_abs_start
-        .checked_add(ivfc_size)
-        .ok_or(UnpackError::Overflow("Direct RomFS end"))?;
+    let ex_abs_start = s0.start.checked_add(ex_doff).ok_or(UnpackError::Overflow("Direct ExeFS start"))?;
+    let ex_abs_end = ex_abs_start.checked_add(ex_dsize).ok_or(UnpackError::Overflow("Direct ExeFS end"))?;
+    let rom_abs_start = s1.start.checked_add(ivfc_off).ok_or(UnpackError::Overflow("Direct RomFS start"))?;
+    let rom_abs_end = rom_abs_start.checked_add(ivfc_size).ok_or(UnpackError::Overflow("Direct RomFS end"))?;
     let stream_stop = ex_abs_end.max(rom_abs_end);
-    let bytes_total = ivfc_size
-        .checked_add(ex_dsize)
-        .ok_or(UnpackError::Overflow("Direct NSZ total bytes"))?;
+    let bytes_total = ivfc_size.checked_add(ex_dsize).ok_or(UnpackError::Overflow("Direct NSZ total bytes"))?;
 
     let ex_len = usize::try_from(ex_dsize).map_err(|_| UnpackError::Overflow("Direct ExeFS"))?;
     let mut exefs_buf = Vec::new();
@@ -175,9 +146,7 @@ pub(crate) fn try_solid_ncz_direct_extract<F: UnpackFs, Z: ZstdCodec, P: Progres
         }
         let to_read = usize::try_from((in_end - in_pos).min(DIRECT_IN_BUF as u64))
             .map_err(|_| UnpackError::Overflow("Direct NSZ read"))?;
-        let in_slice = in_buf
-            .get_mut(..to_read)
-            .ok_or(UnpackError::Overflow("Direct in_buf"))?;
+        let in_slice = in_buf.get_mut(..to_read).ok_or(UnpackError::Overflow("Direct in_buf"))?;
         nca.src.read_pkg_exact(in_pos, in_slice)?;
         in_pos += to_read as u64;
 
@@ -190,19 +159,17 @@ pub(crate) fn try_solid_ncz_direct_extract<F: UnpackFs, Z: ZstdCodec, P: Progres
             let done = zs.decompress_step(in_slice, &mut zi_pos, &mut out_buf, &mut zo_pos)?;
             if zo_pos > 0 {
                 let chunk_start = abs_cur;
-                let chunk_end = abs_cur
-                    .checked_add(zo_pos as u64)
-                    .ok_or(UnpackError::Overflow("Direct NSZ chunk end"))?;
+                let chunk_end =
+                    abs_cur.checked_add(zo_pos as u64).ok_or(UnpackError::Overflow("Direct NSZ chunk end"))?;
 
                 if chunk_start < ex_abs_end && chunk_end > ex_abs_start {
                     let a = chunk_start.max(ex_abs_start);
                     let b = chunk_end.min(ex_abs_end);
-                    let dst_off = usize::try_from(a - ex_abs_start)
-                        .map_err(|_| UnpackError::Overflow("Direct ExeFS dst"))?;
-                    let src_off = usize::try_from(a - chunk_start)
-                        .map_err(|_| UnpackError::Overflow("Direct ExeFS src"))?;
-                    let n = usize::try_from(b - a)
-                        .map_err(|_| UnpackError::Overflow("Direct ExeFS len"))?;
+                    let dst_off =
+                        usize::try_from(a - ex_abs_start).map_err(|_| UnpackError::Overflow("Direct ExeFS dst"))?;
+                    let src_off =
+                        usize::try_from(a - chunk_start).map_err(|_| UnpackError::Overflow("Direct ExeFS src"))?;
+                    let n = usize::try_from(b - a).map_err(|_| UnpackError::Overflow("Direct ExeFS len"))?;
                     let src = subslice(&out_buf, src_off, n)?;
                     if let Some(dst) = exefs_buf.get_mut(dst_off..dst_off + n) {
                         dst.copy_from_slice(src);
@@ -212,10 +179,9 @@ pub(crate) fn try_solid_ncz_direct_extract<F: UnpackFs, Z: ZstdCodec, P: Progres
                 if chunk_start < rom_abs_end && chunk_end > rom_abs_start {
                     let a = chunk_start.max(rom_abs_start);
                     let b = chunk_end.min(rom_abs_end);
-                    let src_off = usize::try_from(a - chunk_start)
-                        .map_err(|_| UnpackError::Overflow("Direct RomFS src"))?;
-                    let n = usize::try_from(b - a)
-                        .map_err(|_| UnpackError::Overflow("Direct RomFS len"))?;
+                    let src_off =
+                        usize::try_from(a - chunk_start).map_err(|_| UnpackError::Overflow("Direct RomFS src"))?;
+                    let n = usize::try_from(b - a).map_err(|_| UnpackError::Overflow("Direct RomFS len"))?;
                     let src = subslice(&out_buf, src_off, n)?;
                     write_all(&mut rom_f, src)?;
                     prog_state.bytes_done += b - a;
@@ -232,49 +198,46 @@ pub(crate) fn try_solid_ncz_direct_extract<F: UnpackFs, Z: ZstdCodec, P: Progres
 
     if !finished {
         loop {
-        if cancel.is_cancelled() {
-            return Err(UnpackError::Cancelled);
-        }
-        let mut zi_pos = 0usize;
-        let mut zo_pos = 0usize;
-        let done = zs.decompress_step(&[], &mut zi_pos, &mut out_buf, &mut zo_pos)?;
-        if zo_pos > 0 {
-            let chunk_start = abs_cur;
-            let chunk_end = abs_cur
-                .checked_add(zo_pos as u64)
-                .ok_or(UnpackError::Overflow("Direct NSZ chunk end"))?;
-            if chunk_start < ex_abs_end && chunk_end > ex_abs_start {
-                let a = chunk_start.max(ex_abs_start);
-                let b = chunk_end.min(ex_abs_end);
-                let dst_off = usize::try_from(a - ex_abs_start)
-                    .map_err(|_| UnpackError::Overflow("Direct ExeFS dst"))?;
-                let src_off = usize::try_from(a - chunk_start)
-                    .map_err(|_| UnpackError::Overflow("Direct ExeFS src"))?;
-                let n = usize::try_from(b - a)
-                    .map_err(|_| UnpackError::Overflow("Direct ExeFS len"))?;
-                let src = subslice(&out_buf, src_off, n)?;
-                if let Some(dst) = exefs_buf.get_mut(dst_off..dst_off + n) {
-                    dst.copy_from_slice(src);
+            if cancel.is_cancelled() {
+                return Err(UnpackError::Cancelled);
+            }
+            let mut zi_pos = 0usize;
+            let mut zo_pos = 0usize;
+            let done = zs.decompress_step(&[], &mut zi_pos, &mut out_buf, &mut zo_pos)?;
+            if zo_pos > 0 {
+                let chunk_start = abs_cur;
+                let chunk_end =
+                    abs_cur.checked_add(zo_pos as u64).ok_or(UnpackError::Overflow("Direct NSZ chunk end"))?;
+                if chunk_start < ex_abs_end && chunk_end > ex_abs_start {
+                    let a = chunk_start.max(ex_abs_start);
+                    let b = chunk_end.min(ex_abs_end);
+                    let dst_off =
+                        usize::try_from(a - ex_abs_start).map_err(|_| UnpackError::Overflow("Direct ExeFS dst"))?;
+                    let src_off =
+                        usize::try_from(a - chunk_start).map_err(|_| UnpackError::Overflow("Direct ExeFS src"))?;
+                    let n = usize::try_from(b - a).map_err(|_| UnpackError::Overflow("Direct ExeFS len"))?;
+                    let src = subslice(&out_buf, src_off, n)?;
+                    if let Some(dst) = exefs_buf.get_mut(dst_off..dst_off + n) {
+                        dst.copy_from_slice(src);
+                    }
+                    prog_state.bytes_done += b - a;
                 }
-                prog_state.bytes_done += b - a;
+                if chunk_start < rom_abs_end && chunk_end > rom_abs_start {
+                    let a = chunk_start.max(rom_abs_start);
+                    let b = chunk_end.min(rom_abs_end);
+                    let src_off =
+                        usize::try_from(a - chunk_start).map_err(|_| UnpackError::Overflow("Direct RomFS src"))?;
+                    let n = usize::try_from(b - a).map_err(|_| UnpackError::Overflow("Direct RomFS len"))?;
+                    let src = subslice(&out_buf, src_off, n)?;
+                    write_all(&mut rom_f, src)?;
+                    prog_state.bytes_done += b - a;
+                }
+                progress.on_progress(prog_state);
+                abs_cur = chunk_end;
             }
-            if chunk_start < rom_abs_end && chunk_end > rom_abs_start {
-                let a = chunk_start.max(rom_abs_start);
-                let b = chunk_end.min(rom_abs_end);
-                let src_off = usize::try_from(a - chunk_start)
-                    .map_err(|_| UnpackError::Overflow("Direct RomFS src"))?;
-                let n = usize::try_from(b - a)
-                    .map_err(|_| UnpackError::Overflow("Direct RomFS len"))?;
-                let src = subslice(&out_buf, src_off, n)?;
-                write_all(&mut rom_f, src)?;
-                prog_state.bytes_done += b - a;
+            if done || abs_cur >= stream_stop || zo_pos == 0 {
+                break;
             }
-            progress.on_progress(prog_state);
-            abs_cur = chunk_end;
-        }
-        if done || abs_cur >= stream_stop || zo_pos == 0 {
-            break;
-        }
         }
     }
 
@@ -291,10 +254,7 @@ pub(crate) fn try_solid_ncz_direct_extract<F: UnpackFs, Z: ZstdCodec, P: Progres
 
 fn cstr_prefix(bytes: &[u8], max_len: usize) -> String {
     let capped = bytes.get(..bytes.len().min(max_len)).unwrap_or(bytes);
-    let end = capped
-        .iter()
-        .position(|&b| b == 0)
-        .unwrap_or(capped.len());
+    let end = capped.iter().position(|&b| b == 0).unwrap_or(capped.len());
     String::from_utf8_lossy(capped.get(..end).unwrap_or(capped)).into_owned()
 }
 
@@ -330,16 +290,11 @@ pub(crate) fn try_extract_control_nacp<F: UnpackFs, Z: ZstdCodec, P: ProgressSin
     if read_u64_le(&rom, 0)? != 0x50 {
         return Ok((None, None));
     }
-    let dm_off =
-        usize::try_from(read_u64_le(&rom, 0x18)?).map_err(|_| UnpackError::Overflow("dm"))?;
-    let dm_size =
-        usize::try_from(read_u64_le(&rom, 0x20)?).map_err(|_| UnpackError::Overflow("dm_sz"))?;
-    let fm_off =
-        usize::try_from(read_u64_le(&rom, 0x38)?).map_err(|_| UnpackError::Overflow("fm"))?;
-    let fm_size =
-        usize::try_from(read_u64_le(&rom, 0x40)?).map_err(|_| UnpackError::Overflow("fm_sz"))?;
-    let data_off =
-        usize::try_from(read_u64_le(&rom, 0x48)?).map_err(|_| UnpackError::Overflow("data"))?;
+    let dm_off = usize::try_from(read_u64_le(&rom, 0x18)?).map_err(|_| UnpackError::Overflow("dm"))?;
+    let dm_size = usize::try_from(read_u64_le(&rom, 0x20)?).map_err(|_| UnpackError::Overflow("dm_sz"))?;
+    let fm_off = usize::try_from(read_u64_le(&rom, 0x38)?).map_err(|_| UnpackError::Overflow("fm"))?;
+    let fm_size = usize::try_from(read_u64_le(&rom, 0x40)?).map_err(|_| UnpackError::Overflow("fm_sz"))?;
+    let data_off = usize::try_from(read_u64_le(&rom, 0x48)?).map_err(|_| UnpackError::Overflow("data"))?;
 
     let dirs = subslice(&rom, dm_off, dm_size)?;
     let files = subslice(&rom, fm_off, fm_size)?;
@@ -361,9 +316,7 @@ pub(crate) fn try_extract_control_nacp<F: UnpackFs, Z: ZstdCodec, P: ProgressSin
         }
         let nlen = read_u32_le(files, f_usize + 0x1C)? as usize;
         let name_start = f_usize + 0x20;
-        let name_opt = name_start
-            .checked_add(nlen)
-            .and_then(|end| files.get(name_start..end));
+        let name_opt = name_start.checked_add(nlen).and_then(|end| files.get(name_start..end));
         if let Some(name_bytes) = name_opt {
             let foff = read_u64_le(files, f_usize + 8)?;
             let fsz = read_u64_le(files, f_usize + 16)?;

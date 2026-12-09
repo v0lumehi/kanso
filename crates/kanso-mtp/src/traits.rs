@@ -1,6 +1,6 @@
 //! Platform-agnostic filesystem, USB bulk transport, and aligned DMA buffer abstractions.
 
-use alloc::alloc::{Layout, alloc_zeroed, dealloc};
+use alloc::alloc::{alloc_zeroed, dealloc, Layout};
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::ops::{Deref, DerefMut};

@@ -46,11 +46,7 @@ pub fn input_graphics(input: &Path) -> Option<InputGraphics> {
         .and_then(kanso_titles::nxkit_lookup)
         .map(|(_, n)| n.to_string())
         .unwrap_or(fallback_name);
-    Some(InputGraphics {
-        api: api_for_tid_hex(&base),
-        title_id: base,
-        name,
-    })
+    Some(InputGraphics { api: api_for_tid_hex(&base), title_id: base, name })
 }
 
 /// A short label for a badge.
@@ -73,18 +69,18 @@ pub fn needs_shader_pack(api: GraphicsApi) -> bool {
 /// What the user does with a game on `api`, in one plain sentence.
 pub fn api_guidance(api: GraphicsApi, name: &str) -> String {
     match api {
-        GraphicsApi::Nvn => format!(
-            "{name} renders with NVN. Kanso recompiles its shaders for Switch 2: build the shader pack here."
-        ),
+        GraphicsApi::Nvn => {
+            format!("{name} renders with NVN. Kanso recompiles its shaders for Switch 2: build the shader pack here.")
+        }
         GraphicsApi::Vulkan => format!(
             "{name} renders with Vulkan. It runs on Switch 2 without a shader pack: transfer it directly in the Transfer tab."
         ),
         GraphicsApi::OpenGl => format!(
             "{name} renders with OpenGL. Kanso cannot run OpenGL games yet, so there is nothing to build or transfer."
         ),
-        GraphicsApi::Switch2Native => format!(
-            "{name} is a Switch 2 game. It runs natively: transfer it directly in the Transfer tab."
-        ),
+        GraphicsApi::Switch2Native => {
+            format!("{name} is a Switch 2 game. It runs natively: transfer it directly in the Transfer tab.")
+        }
         GraphicsApi::Unknown => format!(
             "Kanso has no entry for {name}. The build reads the graphics API from the game's code and tells you what it found."
         ),
@@ -119,10 +115,7 @@ mod tests {
         assert_eq!(api_for_tid_hex("0100535012974000"), GraphicsApi::Vulkan); // Hades
         assert_eq!(api_for_tid_hex("0100A3501946E800"), GraphicsApi::Nvn); // Octopath II update
         assert_eq!(api_for_tid_hex("0100cd801ce5e000"), GraphicsApi::OpenGl); // Balatro
-        assert_eq!(
-            api_for_tid_hex("0400a3a01ee4c000"),
-            GraphicsApi::Switch2Native
-        );
+        assert_eq!(api_for_tid_hex("0400a3a01ee4c000"), GraphicsApi::Switch2Native);
         assert_eq!(api_for_tid_hex("0100deadbeef0000"), GraphicsApi::Unknown);
         assert_eq!(api_for_tid_hex("nope"), GraphicsApi::Unknown);
     }
@@ -150,9 +143,7 @@ mod tests {
             Some(GraphicsApi::Vulkan)
         );
         assert_eq!(
-            api_from_nxb_refusal(&line(
-                "unsupported: --platform switch2 requires an NVN title (found opengl)"
-            )),
+            api_from_nxb_refusal(&line("unsupported: --platform switch2 requires an NVN title (found opengl)")),
             Some(GraphicsApi::OpenGl)
         );
         assert_eq!(api_from_nxb_refusal(&line("nxb: error: other")), None);

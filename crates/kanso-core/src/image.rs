@@ -2,9 +2,9 @@
 
 use alloc::vec;
 use alloc::vec::Vec;
-use zune_jpeg::JpegDecoder;
 use zune_jpeg::zune_core::colorspace::ColorSpace;
 use zune_jpeg::zune_core::options::DecoderOptions;
+use zune_jpeg::JpegDecoder;
 
 use crate::tokens::{color, Color};
 
@@ -51,11 +51,7 @@ impl RgbaImage {
         } else {
             return None;
         };
-        Some(Self {
-            width: w,
-            height: h,
-            pixels: rgba,
-        })
+        Some(Self { width: w, height: h, pixels: rgba })
     }
 
     pub fn decode_png(bytes: &[u8]) -> Option<Self> {
@@ -182,21 +178,12 @@ impl RgbaImage {
             core::mem::swap(&mut prev, &mut curr);
         }
 
-        Some(Self {
-            width,
-            height,
-            pixels: rgba,
-        })
+        Some(Self { width, height, pixels: rgba })
     }
 
     /// Generates an NX2Apple ConsolePlaceholder gradient banner (480x270) tinted deterministically by title.
     pub fn placeholder_for_title(title: &str) -> Self {
-        let accents = [
-            color::ACCENT,
-            color::STATUS_READY,
-            color::STATUS_WARNING,
-            Color::rgb(0x6E, 0xA8, 0xFF),
-        ];
+        let accents = [color::ACCENT, color::STATUS_READY, color::STATUS_WARNING, Color::rgb(0x6E, 0xA8, 0xFF)];
         let mut seed: u32 = 5381;
         for b in title.bytes() {
             seed = seed.wrapping_mul(33).wrapping_add(b as u32);
@@ -217,11 +204,7 @@ impl RgbaImage {
             for x in 0..w {
                 let fx = x as f32 / w as f32;
                 let diag = (fx * 0.55 + fy * 0.65).clamp(0.0, 1.0);
-                let base = if diag < 0.5 {
-                    top.lerp(mid, diag * 2.0)
-                } else {
-                    mid.lerp(bot, (diag - 0.5) * 2.0)
-                };
+                let base = if diag < 0.5 { top.lerp(mid, diag * 2.0) } else { mid.lerp(bot, (diag - 0.5) * 2.0) };
                 // Subtle soft radial highlight for rich editorial depth
                 let dx = (x as f32 - cx) / (w as f32 * 0.55);
                 let dy = (y as f32 - cy) / (h as f32 * 0.65);
@@ -236,11 +219,7 @@ impl RgbaImage {
                 pixels[idx + 3] = 255;
             }
         }
-        Self {
-            width: w,
-            height: h,
-            pixels,
-        }
+        Self { width: w, height: h, pixels }
     }
 }
 

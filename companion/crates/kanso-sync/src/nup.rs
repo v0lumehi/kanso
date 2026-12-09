@@ -26,16 +26,7 @@ fn rd32(b: &[u8], off: usize) -> u32 {
 
 #[inline]
 fn rd64(b: &[u8], off: usize) -> u64 {
-    u64::from_le_bytes([
-        b[off],
-        b[off + 1],
-        b[off + 2],
-        b[off + 3],
-        b[off + 4],
-        b[off + 5],
-        b[off + 6],
-        b[off + 7],
-    ])
+    u64::from_le_bytes([b[off], b[off + 1], b[off + 2], b[off + 3], b[off + 4], b[off + 5], b[off + 6], b[off + 7]])
 }
 
 fn cstr_utf8(slice: &[u8]) -> String {
@@ -161,12 +152,7 @@ where
                 }
             }
         }
-        packages.push(Pkg {
-            title,
-            version,
-            kind,
-            facts,
-        });
+        packages.push(Pkg { title, version, kind, facts });
     }
 
     let base_fact = first_fact.unwrap_or(0);
@@ -218,10 +204,7 @@ where
         npdm_pid
     };
 
-    let mut out = NupMeta {
-        title_id: resolved_tid,
-        ..NupMeta::default()
-    };
+    let mut out = NupMeta { title_id: resolved_tid, ..NupMeta::default() };
 
     for idx in [newest, base] {
         let pk = &packages[idx];
@@ -337,10 +320,7 @@ pub(crate) mod tests {
             "1.4.3",
             b"\xFF\xD8\xFF\xD9",
         );
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
+        let nanos = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
         let path = std::env::temp_dir().join(format!("kanso_nup_test_{nanos}.nup"));
         std::fs::write(&path, &bytes).unwrap();
         let meta = read_local_nup_meta(&path).unwrap();

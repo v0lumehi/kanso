@@ -24,112 +24,8 @@ pub trait TraceCpuView {
     fn read_mapped(&self, map_ptr: u64, rel_off: u64, out_len: usize) -> Option<&[u8]>;
 }
 
-#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
-pub struct TrMem {
-    pub mem: u64,
-    pub size: u64,
-    pub map_off: u64,
-    pub map_sz: u64,
-    pub mt: u32,
-    pub ptr: u64,
-}
-
-#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
-pub struct TrBuf {
-    pub buf: u64,
-    pub size: u64,
-    pub mem_off: u64,
-    pub usage: u32,
-    pub mem: u64,
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct TrShd {
-    pub mod_h: u64,
-    pub stage: u8,
-    pub used: bool,
-    pub dumped: bool,
-    pub code: Vec<u32>,
-}
-
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub struct TrPipe {
-    pub pipe: u64,
-    pub topo: u8,
-    pub restart: u8,
-    pub discard: u8,
-    pub has_gs: u8,
-    pub vb_cnt: u8,
-    pub va_cnt: u8,
-    pub vs_idx: i16,
-    pub gs_idx: i16,
-    pub vb_stride: [u16; 8],
-    pub va_loc: [u8; 16],
-    pub va_bind: [u8; 16],
-    pub va_fmt: [u8; 16],
-    pub va_off: [u16; 16],
-}
-
-impl Default for TrPipe {
-    fn default() -> Self {
-        Self {
-            pipe: 0,
-            topo: 0,
-            restart: 0,
-            discard: 0,
-            has_gs: 0,
-            vb_cnt: 0,
-            va_cnt: 0,
-            vs_idx: -1,
-            gs_idx: -1,
-            vb_stride: [0; 8],
-            va_loc: [0; 16],
-            va_bind: [0; 16],
-            va_fmt: [0; 16],
-            va_off: [0; 16],
-        }
-    }
-}
-
-#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
-pub struct TrBoundState {
-    pub pipe: u64,
-    pub vb: [u64; 8],
-    pub vb_off: [u64; 8],
-    pub ib: u64,
-    pub ib_off: u64,
-    pub ib_ty: u32,
-    pub ds: [u64; 4],
-    pub ds_doff: [[u32; DS_SLOTS]; 4],
-    pub ds_dcnt: [u8; 4],
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum TracePresentAction {
-    None,
-    Started { cap_idx: u32, frame_num: u32 },
-    Finished { cap_idx: u32, frame_num: u32, draws: u32, flushes: u32, text: String },
-}
-
-#[derive(Clone, Debug, Default)]
-pub struct TraceCollector {
-    pub armed: bool,
-    pub active: bool,
-    pub cap_idx: u32,
-    pub draws: u32,
-    pub flushes: u32,
-    pub log: String,
-    pub mems: Vec<TrMem>,
-    pub bufs: Vec<TrBuf>,
-    pub shds: Vec<TrShd>,
-    pub pipes: Vec<TrPipe>,
-    pub dss: DsTable,
-    pub bound: TrBoundState,
-    /// Frames between two traces; 0: the frames in [`TRIGGER_FRAMES`].
-    pub every: u32,
-    /// How many traces `every` gives.
-    pub count: u32,
-}
+mod objects;
+pub use objects::*;
 
 pub fn f32_is_bad(v: f32) -> bool {
     !v.is_finite() || f32::from_bits(v.to_bits() & 0x7FFF_FFFF) > 1e6
@@ -159,7 +55,13 @@ impl TraceCollector {
             let _ = writeln!(
                 self.log,
                 "# END draws={} flushes={} ds_writes={} by_template={} copies={} sets_replaced={} no_slot={}",
-                self.draws, self.flushes, self.dss.writes, self.dss.tpl_writes, self.dss.copies, self.dss.replaced, self.dss.no_slot
+                self.draws,
+                self.flushes,
+                self.dss.writes,
+                self.dss.tpl_writes,
+                self.dss.copies,
+                self.dss.replaced,
+                self.dss.no_slot
             );
             let text = core::mem::take(&mut self.log);
             return TracePresentAction::Finished {
@@ -176,16 +78,9 @@ impl TraceCollector {
             self.flushes = 0;
             self.bound = TrBoundState::default();
             self.log.clear();
-            let _ = writeln!(
-                self.log,
-                "# Kanso Vulkan 1-Frame Trace #{} after_present={}",
-                self.cap_idx, frame_num
-            );
+            let _ = writeln!(self.log, "# Kanso Vulkan 1-Frame Trace #{} after_present={}", self.cap_idx, frame_num);
             self.active = true;
-            return TracePresentAction::Started {
-                cap_idx: self.cap_idx,
-                frame_num,
-            };
+            return TracePresentAction::Started { cap_idx: self.cap_idx, frame_num };
         }
         TracePresentAction::None
     }
@@ -302,11 +197,15 @@ impl TraceCollector {
     }
 
     pub fn cmd_bind_pipe(&mut self, p: u64) {
-        if self.active { self.bound.pipe = p; }
+        if self.active {
+            self.bound.pipe = p;
+        }
     }
 
     pub fn cmd_bind_vb(&mut self, first: u32, bufs: &[u64], offs: &[u64]) {
-        if !self.active { return; }
+        if !self.active {
+            return;
+        }
         for (i, &b) in bufs.iter().enumerate() {
             let slot = (first as usize).saturating_add(i);
             if slot < 8 {
@@ -325,7 +224,9 @@ impl TraceCollector {
     }
 
     pub fn cmd_bind_ds(&mut self, first_set: u32, sets: &[u64], dyn_offs: &[u32]) {
-        if !self.active { return; }
+        if !self.active {
+            return;
+        }
         let mut di = 0usize;
         for (i, &ds_h) in sets.iter().enumerate() {
             let s = (first_set as usize).saturating_add(i);
@@ -339,8 +240,12 @@ impl TraceCollector {
             let (slots, n) = d.ordered();
             let mut c = 0usize;
             for sl in &slots[..n] {
-                if !is_dynamic_buffer(sl.dtype) { continue; }
-                if di >= dyn_offs.len() { break; }
+                if !is_dynamic_buffer(sl.dtype) {
+                    continue;
+                }
+                if di >= dyn_offs.len() {
+                    break;
+                }
                 if s < 4 && c < DS_SLOTS {
                     self.bound.ds_doff[s][c] = dyn_offs[di];
                     c += 1;
@@ -355,7 +260,9 @@ impl TraceCollector {
     }
 
     pub fn cmd_push_const(&mut self, stages: u32, off: u32, words: &[u32]) {
-        if !self.active { return; }
+        if !self.active {
+            return;
+        }
         let sz = words.len() * 4;
         let _ = write!(self.log, "  PUSH stages=0x{stages:x} off={off} sz={sz} data=");
         for &w in words.iter().take(16) {
@@ -371,46 +278,48 @@ impl TraceCollector {
     }
 
     pub fn cmd_draw(&mut self, vc: u32, ic: u32, fv: u32, fi: u32) {
-        if !self.active { return; }
+        if !self.active {
+            return;
+        }
         self.draws += 1;
         if self.draws <= DETAIL_DRAWS {
-            let _ = writeln!(
-                self.log,
-                "DRAW #{} vc={vc} ic={ic} fv={fv} fi={fi} pipe=0x{:x}",
-                self.draws, self.bound.pipe
-            );
+            let _ =
+                writeln!(self.log, "DRAW #{} vc={vc} ic={ic} fv={fv} fi={fi} pipe=0x{:x}", self.draws, self.bound.pipe);
         }
     }
 
-    pub fn cmd_draw_indexed<V: TraceCpuView>(
-        &mut self,
-        view: &V,
-        idxc: u32,
-        ic: u32,
-        fi: u32,
-        vo: i32,
-        finst: u32,
-    ) {
-        if !self.active { return; }
+    pub fn cmd_draw_indexed<V: TraceCpuView>(&mut self, view: &V, idxc: u32, ic: u32, fi: u32, vo: i32, finst: u32) {
+        if !self.active {
+            return;
+        }
         self.draws += 1;
         let dr = self.draws;
         let tp = self.pipes.iter().rfind(|p| p.pipe == self.bound.pipe).copied();
         if let Some(p) = tp {
-            if p.vs_idx >= 0 && (p.vs_idx as usize) < self.shds.len() { self.shds[p.vs_idx as usize].used = true; }
-            if p.gs_idx >= 0 && (p.gs_idx as usize) < self.shds.len() { self.shds[p.gs_idx as usize].used = true; }
+            if p.vs_idx >= 0 && (p.vs_idx as usize) < self.shds.len() {
+                self.shds[p.vs_idx as usize].used = true;
+            }
+            if p.gs_idx >= 0 && (p.gs_idx as usize) < self.shds.len() {
+                self.shds[p.gs_idx as usize].used = true;
+            }
         }
         let _ = writeln!(
             self.log,
             "DRAW_IDX #{dr} idxc={idxc} ic={ic} fi={fi} vo={vo} finst={finst} topo={} gs={} vs={} gs_s={}",
-            tp.map_or(99, |p| p.topo), tp.map_or(0, |p| p.has_gs),
-            tp.map_or(-1, |p| p.vs_idx), tp.map_or(-1, |p| p.gs_idx)
+            tp.map_or(99, |p| p.topo),
+            tp.map_or(0, |p| p.has_gs),
+            tp.map_or(-1, |p| p.vs_idx),
+            tp.map_or(-1, |p| p.gs_idx)
         );
-        if dr > DETAIL_DRAWS || idxc < 3 { return; }
+        if dr > DETAIL_DRAWS || idxc < 3 {
+            return;
+        }
         if let Some(p) = tp {
             let _ = write!(self.log, "  VA cnt={}:", p.va_cnt);
             for a in 0..(p.va_cnt as usize).min(16) {
                 let st = if (p.va_bind[a] as usize) < 8 { p.vb_stride[p.va_bind[a] as usize] } else { 0 };
-                let _ = write!(self.log, " l{}(b{}:f{}:+{}/s{st})", p.va_loc[a], p.va_bind[a], p.va_fmt[a], p.va_off[a]);
+                let _ =
+                    write!(self.log, " l{}(b{}:f{}:+{}/s{st})", p.va_loc[a], p.va_bind[a], p.va_fmt[a], p.va_off[a]);
             }
             self.log.push('\n');
         }
@@ -424,11 +333,17 @@ impl TraceCollector {
     fn read_buf<'a, V: TraceCpuView>(&self, view: &'a V, buf: u64, off: u64, max_len: usize) -> Option<&'a [u8]> {
         let tb = self.bufs.iter().find(|b| b.buf == buf)?;
         let tm = self.mems.iter().find(|m| m.mem == tb.mem)?;
-        if tm.ptr == 0 { return None; }
+        if tm.ptr == 0 {
+            return None;
+        }
         let addr = tb.mem_off.checked_add(off)?;
-        if addr < tm.map_off { return None; }
+        if addr < tm.map_off {
+            return None;
+        }
         let rel = addr - tm.map_off;
-        if rel >= tm.map_sz { return None; }
+        if rel >= tm.map_sz {
+            return None;
+        }
         let avail = (tm.map_sz - rel).min(max_len as u64) as usize;
         view.read_mapped(tm.ptr, rel, avail)
     }
@@ -444,7 +359,9 @@ impl TraceCollector {
             return (0, 0);
         };
         let scan_n = (ib.len() / esz).min(idxc as usize).min(65536);
-        if scan_n == 0 { return (0, 0); }
+        if scan_n == 0 {
+            return (0, 0);
+        }
         let mut min_v = u32::MAX;
         let mut max_v = 0u32;
         let _ = write!(self.log, "  IB(ty={}):", self.bound.ib_ty);
@@ -455,7 +372,9 @@ impl TraceCollector {
             } else {
                 u32::from(u16::from_le_bytes([ib[p], ib[p + 1]]))
             };
-            if k < 18 { let _ = write!(self.log, " {ix}"); }
+            if k < 18 {
+                let _ = write!(self.log, " {ix}");
+            }
             min_v = min_v.min(ix);
             max_v = max_v.max(ix);
         }
@@ -465,52 +384,71 @@ impl TraceCollector {
 
     fn log_vertex_buffers<V: TraceCpuView>(&mut self, view: &V, tp: &TrPipe, min_v: u32, max_v: u32, vo: i32) {
         for b in 0..8usize {
-            if self.bound.vb[b] == 0 { continue; }
+            if self.bound.vb[b] == 0 {
+                continue;
+            }
             let (mut used, mut is_f3, mut is_f2, mut foff) = (false, false, false, 0usize);
             let mut u3_off = None; // an R32G32B32_UINT attribute: a game's matrix indexes
             for a in 0..(tp.va_cnt as usize).min(16) {
                 if tp.va_bind[a] as usize == b {
                     used = true;
-                    if tp.va_fmt[a] == 104 { u3_off = Some(tp.va_off[a] as usize); }
-                    if tp.va_fmt[a] == 106 { is_f3 = true; foff = tp.va_off[a] as usize; }
-                    else if tp.va_fmt[a] == 103 && !is_f3 { is_f2 = true; foff = tp.va_off[a] as usize; }
+                    if tp.va_fmt[a] == 104 {
+                        u3_off = Some(tp.va_off[a] as usize);
+                    }
+                    if tp.va_fmt[a] == 106 {
+                        is_f3 = true;
+                        foff = tp.va_off[a] as usize;
+                    } else if tp.va_fmt[a] == 103 && !is_f3 {
+                        is_f2 = true;
+                        foff = tp.va_off[a] as usize;
+                    }
                 }
             }
-            if !used { continue; }
+            if !used {
+                continue;
+            }
             let str_b = tp.vb_stride[b] as usize;
             let base_v = ((min_v as i64) + (vo as i64)).max(0) as u64;
-            let vcnt = if max_v >= min_v {
-                (max_v - min_v).saturating_add(1).min(4096) as usize
-            } else {
-                1
-            };
+            let vcnt = if max_v >= min_v { (max_v - min_v).saturating_add(1).min(4096) as usize } else { 1 };
             let read_len = (vcnt * str_b.max(24)).min(1024 * 1024);
-            let Some(vb_off) = base_v
-                .checked_mul(str_b as u64)
-                .and_then(|d| self.bound.vb_off[b].checked_add(d))
+            let Some(vb_off) = base_v.checked_mul(str_b as u64).and_then(|d| self.bound.vb_off[b].checked_add(d))
             else {
                 continue;
             };
             let Some(vb) = self.read_buf(view, self.bound.vb[b], vb_off, read_len) else {
                 continue;
             };
-            let ncomp = if is_f3 { 3 } else if is_f2 { 2 } else { 0 };
+            let ncomp = if is_f3 {
+                3
+            } else if is_f2 {
+                2
+            } else {
+                0
+            };
             let mut bad = 0u32;
             if ncomp > 0 && str_b > 0 {
                 for v in 0..vcnt {
                     let base = v * str_b + foff;
-                    if base + ncomp * 4 > vb.len() { break; }
+                    if base + ncomp * 4 > vb.len() {
+                        break;
+                    }
                     for c in 0..ncomp {
                         let p = base + c * 4;
                         let fv = f32::from_le_bytes([vb[p], vb[p + 1], vb[p + 2], vb[p + 3]]);
-                        if f32_is_bad(fv) { bad += 1; }
+                        if f32_is_bad(fv) {
+                            bad += 1;
+                        }
                     }
                 }
             }
             // Bytes of the buffer after the last vertex the draw uses: 0 when that vertex ends at the buffer's end.
             let buf_size = self.bufs.iter().find(|x| x.buf == self.bound.vb[b]).map_or(0, |x| x.size);
             let end = vb_off + (u64::from(max_v.saturating_sub(min_v)) + 1) * str_b as u64;
-            let _ = write!(self.log, "  VB[{b}] str={str_b} vb_bad={bad} size={buf_size} end={end} room={}:", buf_size as i64 - end as i64);
+            let _ = write!(
+                self.log,
+                "  VB[{b}] str={str_b} vb_bad={bad} size={buf_size} end={end} room={}:",
+                buf_size as i64 - end as i64
+            );
             if let Some((lo, hi)) = u3_off.and_then(|o| u32x3_span(vb, str_b, o, vcnt)) {
                 let _ = write!(self.log, " u3={lo}..{hi}/{vcnt}v");
             }
@@ -518,9 +456,13 @@ impl TraceCollector {
             let bpr = if str_b > 0 && str_b < 24 { str_b } else { 24 };
             for v in 0..show_v {
                 let base = v * str_b;
-                if base + bpr > vb.len() { break; }
+                if base + bpr > vb.len() {
+                    break;
+                }
                 self.log.push_str(" [");
-                for &byte in &vb[base..base + bpr] { let _ = write!(self.log, "{byte:02x}"); }
+                for &byte in &vb[base..base + bpr] {
+                    let _ = write!(self.log, "{byte:02x}");
+                }
                 self.log.push(']');
             }
             self.log.push('\n');
@@ -530,7 +472,9 @@ impl TraceCollector {
     fn log_descriptor_sets<V: TraceCpuView>(&mut self, view: &V, dr: u32) {
         for s in 0..4usize {
             let ds_h = self.bound.ds[s];
-            if ds_h == 0 { continue; }
+            if ds_h == 0 {
+                continue;
+            }
             let Some(d) = self.dss.find(ds_h).copied() else {
                 let _ = writeln!(self.log, "  DS[{s}] set={ds_h:x} not in the table");
                 continue;
@@ -545,16 +489,23 @@ impl TraceCollector {
                     dyn_off = self.bound.ds_doff[s][di] as u64;
                     di += 1;
                 }
-                let Some(doff) = sl.off.checked_add(dyn_off) else { continue; };
+                let Some(doff) = sl.off.checked_add(dyn_off) else {
+                    continue;
+                };
                 let mut lim = sl.rng;
                 if lim == VK_WHOLE_SIZE {
-                    lim = self.bufs.iter().find(|b| b.buf == sl.buf)
-                        .map_or(0, |ub| ub.size.saturating_sub(doff));
+                    lim = self.bufs.iter().find(|b| b.buf == sl.buf).map_or(0, |ub| ub.size.saturating_sub(doff));
                 }
                 let _ = write!(
                     self.log,
                     "  DS[{s}].b{}[{}] ty={} buf={:x} off={} dyn={dyn_off} rng={} mod64={}",
-                    sl.bind, sl.elem, sl.dtype, sl.buf, sl.off, sl.rng as i64, doff % 64
+                    sl.bind,
+                    sl.elem,
+                    sl.dtype,
+                    sl.buf,
+                    sl.off,
+                    sl.rng as i64,
+                    doff % 64
                 );
                 let max_read = (lim.min(8192)) as usize;
                 let Some(up) = self.read_buf(view, sl.buf, doff, max_read) else {
@@ -567,18 +518,24 @@ impl TraceCollector {
                     let p = f * 4;
                     let fv = f32::from_le_bytes([up[p], up[p + 1], up[p + 2], up[p + 3]]);
                     if f32_is_bad(fv) {
-                        if bad == 0 { bad_i = f; bad_v = fv; }
+                        if bad == 0 {
+                            bad_i = f;
+                            bad_v = fv;
+                        }
                         bad += 1;
                     }
                 }
                 let _ = write!(self.log, " sz={} ubo_bad={bad}", up.len());
-                if bad > 0 { let _ = write!(self.log, "(f{bad_i}={bad_v})"); }
+                if bad > 0 {
+                    let _ = write!(self.log, "(f{bad_i}={bad_v})");
+                }
                 if show_values {
                     self.log.push_str(" v4=");
                     let mut f = 0usize;
                     while f + 3 < nf && f < 64 {
                         let p = f * 4;
-                        let rd = |o: usize| f32::from_le_bytes([up[p + o], up[p + o + 1], up[p + o + 2], up[p + o + 3]]);
+                        let rd =
+                            |o: usize| f32::from_le_bytes([up[p + o], up[p + o + 1], up[p + o + 2], up[p + o + 3]]);
                         let _ = write!(self.log, "({:.3},{:.3},{:.3},{:.3})", rd(0), rd(4), rd(8), rd(12));
                         f += 4;
                     }

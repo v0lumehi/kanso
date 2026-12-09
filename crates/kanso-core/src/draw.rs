@@ -32,12 +32,7 @@ impl Rect {
     }
 
     pub fn inset(self, dx: f32, dy: f32) -> Self {
-        Self {
-            x: self.x + dx,
-            y: self.y + dy,
-            w: (self.w - dx * 2.0).max(0.0),
-            h: (self.h - dy * 2.0).max(0.0),
-        }
+        Self { x: self.x + dx, y: self.y + dy, w: (self.w - dx * 2.0).max(0.0), h: (self.h - dy * 2.0).max(0.0) }
     }
 }
 
@@ -134,31 +129,12 @@ impl DrawList {
         });
     }
 
-    pub fn stroked_rect(
-        &mut self,
-        rect: Rect,
-        radius: f32,
-        fill: Color,
-        border_color: Color,
-        border_width: f32,
-    ) {
-        self.cmds.push(DrawCmd::RoundedRect {
-            rect,
-            radius,
-            fill,
-            border_color,
-            border_width,
-        });
+    pub fn stroked_rect(&mut self, rect: Rect, radius: f32, fill: Color, border_color: Color, border_width: f32) {
+        self.cmds.push(DrawCmd::RoundedRect { rect, radius, fill, border_color, border_width });
     }
 
     pub fn gradient(&mut self, rect: Rect, radius: f32, top: Color, bottom: Color, dir: GradientDir) {
-        self.cmds.push(DrawCmd::LinearGradient {
-            rect,
-            radius,
-            top,
-            bottom,
-            dir,
-        });
+        self.cmds.push(DrawCmd::LinearGradient { rect, radius, top, bottom, dir });
     }
 
     pub fn image_flat(
@@ -238,14 +214,7 @@ impl DrawList {
         });
     }
 
-    pub fn text(
-        &mut self,
-        text: impl Into<String>,
-        x: f32,
-        y: f32,
-        size: f32,
-        color: Color,
-    ) {
+    pub fn text(&mut self, text: impl Into<String>, x: f32, y: f32, size: f32, color: Color) {
         self.cmds.push(DrawCmd::Text {
             text: text.into(),
             x,
@@ -326,18 +295,9 @@ impl DrawList {
 
         for cmd in &mut self.cmds[start..] {
             match cmd {
-                DrawCmd::RoundedRect {
-                    rect,
-                    radius,
-                    fill,
-                    border_color,
-                    ..
-                } => {
-                    let is_full_bleed = *radius == 0.0
-                        && rect.x <= 0.5
-                        && rect.y <= 0.5
-                        && rect.w >= w - 1.0
-                        && rect.h >= h - 1.0;
+                DrawCmd::RoundedRect { rect, radius, fill, border_color, .. } => {
+                    let is_full_bleed =
+                        *radius == 0.0 && rect.x <= 0.5 && rect.y <= 0.5 && rect.w >= w - 1.0 && rect.h >= h - 1.0;
                     if !is_full_bleed {
                         rect.x += dx;
                         rect.y += dy;
@@ -345,13 +305,7 @@ impl DrawList {
                     *fill = fill.with_alpha(alpha);
                     *border_color = border_color.with_alpha(alpha);
                 }
-                DrawCmd::LinearGradient {
-                    rect,
-                    radius,
-                    top,
-                    bottom,
-                    ..
-                } => {
+                DrawCmd::LinearGradient { rect, radius, top, bottom, .. } => {
                     let is_full_width = *radius == 0.0 && rect.x <= 0.5 && rect.w >= w - 1.0;
                     if !is_full_width {
                         rect.x += dx;
@@ -360,15 +314,9 @@ impl DrawList {
                     *top = top.with_alpha(alpha);
                     *bottom = bottom.with_alpha(alpha);
                 }
-                DrawCmd::ImageQuad {
-                    corners,
-                    radius,
-                    opacity,
-                    ..
-                } => {
-                    let is_full_width = *radius == 0.0
-                        && corners[0].0 <= 0.5
-                        && (corners[1].0 - corners[0].0) >= w - 1.0;
+                DrawCmd::ImageQuad { corners, radius, opacity, .. } => {
+                    let is_full_width =
+                        *radius == 0.0 && corners[0].0 <= 0.5 && (corners[1].0 - corners[0].0) >= w - 1.0;
                     if !is_full_width {
                         for c in corners.iter_mut() {
                             c.0 += dx;

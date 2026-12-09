@@ -118,11 +118,7 @@ pub fn diff_updates(registry: &PackageRegistry, installed: &InstalledManifest) -
         .packages
         .iter()
         .map(|spec| {
-            let cur = installed
-                .packages
-                .iter()
-                .find(|r| r.id == spec.id)
-                .map(|r| r.version.clone());
+            let cur = installed.packages.iter().find(|r| r.id == spec.id).map(|r| r.version.clone());
             let needs_update = if spec.unreleased {
                 false
             } else {
@@ -132,19 +128,12 @@ pub fn diff_updates(registry: &PackageRegistry, installed: &InstalledManifest) -
                         let cur_n = normalize_version(v);
                         let latest_n = normalize_version(&spec.version);
                         !cur_n.eq_ignore_ascii_case(latest_n)
-                            && !spec
-                                .nacp_versions
-                                .iter()
-                                .any(|nv| normalize_version(nv).eq_ignore_ascii_case(cur_n))
+                            && !spec.nacp_versions.iter().any(|nv| normalize_version(nv).eq_ignore_ascii_case(cur_n))
                     }
                     None => false,
                 }
             };
-            UpdateItem {
-                spec: spec.clone(),
-                installed_version: cur,
-                needs_update,
-            }
+            UpdateItem { spec: spec.clone(), installed_version: cur, needs_update }
         })
         .collect()
 }
@@ -154,10 +143,8 @@ pub fn refresh_registry_from_github(reg: &mut PackageRegistry) {
     use std::collections::HashMap;
     use std::time::Duration;
 
-    let agent = ureq::AgentBuilder::new()
-        .timeout_connect(Duration::from_secs(2))
-        .timeout_read(Duration::from_secs(3))
-        .build();
+    let agent =
+        ureq::AgentBuilder::new().timeout_connect(Duration::from_secs(2)).timeout_read(Duration::from_secs(3)).build();
 
     let mut cache: HashMap<String, Option<(String, Vec<(String, String)>)>> = HashMap::new();
     for spec in &mut reg.packages {
@@ -210,9 +197,10 @@ pub fn refresh_registry_from_github(reg: &mut PackageRegistry) {
         let old_ver = normalize_version(&spec.version);
         if let Some(old_fname) = spec.url.rsplit('/').next() {
             let expected_fname = old_fname.replace(old_ver, tag_clean);
-            if let Some((_, dl_url)) = assets.iter().find(|(name, _)| {
-                name.eq_ignore_ascii_case(&expected_fname) || name.eq_ignore_ascii_case(old_fname)
-            }) {
+            if let Some((_, dl_url)) = assets
+                .iter()
+                .find(|(name, _)| name.eq_ignore_ascii_case(&expected_fname) || name.eq_ignore_ascii_case(old_fname))
+            {
                 spec.version = tag_clean.to_string();
                 spec.url = dl_url.clone();
             }
@@ -283,16 +271,9 @@ mod tests {
         let usb = updates.iter().find(|u| u.spec.id == "ns2xusbdirect").unwrap();
         assert!(usb.needs_update);
 
-        reg.packages
-            .iter_mut()
-            .find(|p| p.id == "ns2xusbdirect")
-            .unwrap()
-            .unreleased = true;
+        reg.packages.iter_mut().find(|p| p.id == "ns2xusbdirect").unwrap().unreleased = true;
         let updates_unreleased = diff_updates(&reg, &installed);
-        let usb_unreleased = updates_unreleased
-            .iter()
-            .find(|u| u.spec.id == "ns2xusbdirect")
-            .unwrap();
+        let usb_unreleased = updates_unreleased.iter().find(|u| u.spec.id == "ns2xusbdirect").unwrap();
         assert!(!usb_unreleased.needs_update);
     }
 }

@@ -7,18 +7,15 @@ use core::ffi::{c_char, c_void};
 use core::ptr::{null, null_mut};
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
-use kanso_vk::config::{
-    compute_window_dims, fnv1a64, parse_caps_line, parse_runtime_line, parse_settings_line,
-};
+use kanso_vk::config::{compute_window_dims, fnv1a64, parse_caps_line, parse_runtime_line, parse_settings_line};
 use kanso_vk::driver_env::driver_env_value;
 use kanso_vk::origin::DepthMode;
 use kanso_vk::pipe_gaps::{check_cache_blob, CacheBlobCheck, SaveGate};
 
 use crate::ffi_switch::{
-    appletGetOperationMode, arm_get_system_tick, arm_get_system_tick_freq, nwindowGetDefault,
-    nwindowGetVi2Display, nwindowSetFrameRates, nwindowSetModeDimensions, r_succeeded, setenv,
-    vi2QueryDisplayModeCapability, vi2QueryDisplayRefreshRate, Vi2Display,
-    Vi2DisplayModeCapability, APPLET_OP_MODE_CONSOLE,
+    appletGetOperationMode, arm_get_system_tick, arm_get_system_tick_freq, nwindowGetDefault, nwindowGetVi2Display,
+    nwindowSetFrameRates, nwindowSetModeDimensions, r_succeeded, setenv, vi2QueryDisplayModeCapability,
+    vi2QueryDisplayRefreshRate, Vi2Display, Vi2DisplayModeCapability, APPLET_OP_MODE_CONSOLE,
 };
 use crate::nso_loader::{file_exists_non_dir, read_file_bytes};
 use crate::ovk_nvn::OVK_VK;
@@ -26,49 +23,39 @@ use crate::ovk_types::OVK_MAX_SW_IMAGES;
 use crate::ovk_vk::core::{get_cmd_pool, set_cmd_pool};
 use crate::ovk_vk::pipe_record::{write_file_atomic_locked, LAST_CREATE_TICK, TOTALS};
 use crate::prof::SpinLock;
-use crate::shims::core::{
-    kanso_shims_tls_enter, kanso_shims_tls_exit, log_rust, log_rust_locked,
-};
+use crate::shims::core::{kanso_shims_tls_enter, kanso_shims_tls_exit, log_rust, log_rust_locked};
 use crate::spvpack::{parse_switch2_pack_meta, SpvPack};
 use crate::vk_ffi::{
-    vkAcquireNextImageKHR, vkAllocateCommandBuffers, vkCreateCommandPool, vkCreateFence,
-    vkCreateImageView, vkCreateInstance, vkCreatePipelineCache, vkCreateSemaphore,
-    vkCreateSwapchainKHR, vkCreateViSurfaceNN, vkDestroyCommandPool, vkDestroyDevice,
-    vkDestroyFence, vkDestroyImageView, vkDestroyInstance, vkDestroyPipelineCache,
-    vkDestroySemaphore, vkDestroySurfaceKHR, vkDestroySwapchainKHR, vkDeviceWaitIdle,
-    vkEnumerateDeviceExtensionProperties, vkEnumeratePhysicalDevices, vkGetDeviceQueue,
-    vkGetPhysicalDeviceFeatures, vkGetPhysicalDeviceFeatures2, vkGetPhysicalDeviceProperties,
-    vkGetPhysicalDeviceQueueFamilyProperties, vkGetPhysicalDeviceSurfaceCapabilitiesKHR,
-    vkGetPhysicalDeviceSurfaceFormatsKHR, vkGetPhysicalDeviceSurfacePresentModesKHR,
-    vkGetPhysicalDeviceSurfaceSupportKHR, vkGetPipelineCacheData, vkGetSwapchainImagesKHR,
-    vk_make_api_version, VkApplicationInfo, VkCommandPoolCreateInfo, VkComponentMapping,
-    VkDeviceCreateInfo, VkDeviceQueueCreateInfo, VkExtensionProperties, VkExtent2D,
-    VkImageSubresourceRange, VkImageViewCreateInfo, VkInstanceCreateInfo, VkPhysicalDevice,
-    VkPhysicalDeviceDepthClipControlFeaturesEXT, VkPhysicalDeviceFeatures,
-    VkPhysicalDeviceFeatures2, VkPhysicalDeviceShaderDrawParametersFeatures,
+    vkAcquireNextImageKHR, vkAllocateCommandBuffers, vkCreateCommandPool, vkCreateFence, vkCreateImageView,
+    vkCreateInstance, vkCreatePipelineCache, vkCreateSemaphore, vkCreateSwapchainKHR, vkCreateViSurfaceNN,
+    vkDestroyCommandPool, vkDestroyDevice, vkDestroyFence, vkDestroyImageView, vkDestroyInstance,
+    vkDestroyPipelineCache, vkDestroySemaphore, vkDestroySurfaceKHR, vkDestroySwapchainKHR, vkDeviceWaitIdle,
+    vkEnumerateDeviceExtensionProperties, vkEnumeratePhysicalDevices, vkGetDeviceQueue, vkGetPhysicalDeviceFeatures,
+    vkGetPhysicalDeviceFeatures2, vkGetPhysicalDeviceProperties, vkGetPhysicalDeviceQueueFamilyProperties,
+    vkGetPhysicalDeviceSurfaceCapabilitiesKHR, vkGetPhysicalDeviceSurfaceFormatsKHR,
+    vkGetPhysicalDeviceSurfacePresentModesKHR, vkGetPhysicalDeviceSurfaceSupportKHR, vkGetPipelineCacheData,
+    vkGetSwapchainImagesKHR, vk_make_api_version, VkApplicationInfo, VkCommandPoolCreateInfo, VkComponentMapping,
+    VkDeviceCreateInfo, VkDeviceQueueCreateInfo, VkExtensionProperties, VkExtent2D, VkImageSubresourceRange,
+    VkImageViewCreateInfo, VkInstanceCreateInfo, VkPhysicalDevice, VkPhysicalDeviceDepthClipControlFeaturesEXT,
+    VkPhysicalDeviceFeatures, VkPhysicalDeviceFeatures2, VkPhysicalDeviceShaderDrawParametersFeatures,
     VkPipelineCacheCreateInfo, VkPresentModeKHR, VkQueueFamilyProperties, VkSemaphoreCreateInfo,
-    VkSurfaceCapabilitiesKHR, VkSurfaceFormatKHR, VkSwapchainCreateInfoKHR,
-    VkViSurfaceCreateInfoNN, VK_COLOR_SPACE_SRGB_NONLINEAR_KHR,
-    VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT, VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR,
-    VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR, VK_FENCE_CREATE_SIGNALED_BIT, VK_FORMAT_B8G8R8A8_UNORM,
-    VK_FORMAT_R8G8B8A8_UNORM, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT,
-    VK_IMAGE_USAGE_TRANSFER_DST_BIT, VK_IMAGE_VIEW_TYPE_2D, VK_NULL_HANDLE,
-    VK_PRESENT_MODE_FIFO_KHR, VK_PRESENT_MODE_IMMEDIATE_KHR, VK_PRESENT_MODE_MAILBOX_KHR,
-    VK_QUEUE_GRAPHICS_BIT, VK_SHARING_MODE_EXCLUSIVE, VK_STRUCTURE_TYPE_APPLICATION_INFO,
-    VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO, VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,
-    VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO, VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
-    VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO,
-    VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DEPTH_CLIP_CONTROL_FEATURES_EXT,
-    VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2,
-    VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_DRAW_PARAMETERS_FEATURES,
-    VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO, VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO,
-    VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR, VK_STRUCTURE_TYPE_VI_SURFACE_CREATE_INFO_NN,
-    VK_SUCCESS, VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR, VK_TRUE,
+    VkSurfaceCapabilitiesKHR, VkSurfaceFormatKHR, VkSwapchainCreateInfoKHR, VkViSurfaceCreateInfoNN,
+    VK_COLOR_SPACE_SRGB_NONLINEAR_KHR, VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT,
+    VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR, VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR, VK_FENCE_CREATE_SIGNALED_BIT,
+    VK_FORMAT_B8G8R8A8_UNORM, VK_FORMAT_R8G8B8A8_UNORM, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT,
+    VK_IMAGE_USAGE_TRANSFER_DST_BIT, VK_IMAGE_VIEW_TYPE_2D, VK_NULL_HANDLE, VK_PRESENT_MODE_FIFO_KHR,
+    VK_PRESENT_MODE_IMMEDIATE_KHR, VK_PRESENT_MODE_MAILBOX_KHR, VK_QUEUE_GRAPHICS_BIT, VK_SHARING_MODE_EXCLUSIVE,
+    VK_STRUCTURE_TYPE_APPLICATION_INFO, VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO,
+    VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO,
+    VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO, VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO,
+    VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DEPTH_CLIP_CONTROL_FEATURES_EXT, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2,
+    VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_DRAW_PARAMETERS_FEATURES, VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO,
+    VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO, VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR,
+    VK_STRUCTURE_TYPE_VI_SURFACE_CREATE_INFO_NN, VK_SUCCESS, VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR, VK_TRUE,
 };
 use kanso_vk::cmd_ir::OVK_FIF;
 
-static PIPE_CACHE_PATH: SpinLock<String> =
-    SpinLock::new_ranked(String::new(), "PIPE_CACHE_PATH", 35);
+static PIPE_CACHE_PATH: SpinLock<String> = SpinLock::new_ranked(String::new(), "PIPE_CACHE_PATH", 35);
 static CAPS_PATH: SpinLock<String> = SpinLock::new_ranked(String::new(), "CAPS_PATH", 35);
 static SAVED_CACHE_SIZE: AtomicU32 = AtomicU32::new(0);
 static SAVED_CACHE_HASH: AtomicU64 = AtomicU64::new(0);
@@ -164,9 +151,7 @@ pub(crate) unsafe fn init(tid_hex: &str) -> bool {
                 vk.cfg.gfx_preset, vk.cfg.custom_upscaler, vk.cfg.force_handheld as u8
             ));
         }
-        None => log_rust_locked(format_args!(
-            "[ouncevk] no runtime.ini for this title: default settings"
-        )),
+        None => log_rust_locked(format_args!("[ouncevk] no runtime.ini for this title: default settings")),
     }
 
     // 3. caps.ini
@@ -222,10 +207,7 @@ pub(crate) unsafe fn init(tid_hex: &str) -> bool {
             }
         }
     } else {
-        log_rust_locked(format_args!(
-            "[ouncevk] no shaders.spvpack found for {}",
-            tid_hex
-        ));
+        log_rust_locked(format_args!("[ouncevk] no shaders.spvpack found for {}", tid_hex));
     }
 
     INITED_CONFIG.store(true, Ordering::Release);
@@ -238,35 +220,26 @@ pub(crate) unsafe fn init(tid_hex: &str) -> bool {
 /// Whether the device has the extension `name`.
 unsafe fn query_device_extension_locked(phys: VkPhysicalDevice, name: &[u8]) -> bool {
     let mut cnt = 0u32;
-    if vkEnumerateDeviceExtensionProperties(phys, null(), &mut cnt, null_mut()) != VK_SUCCESS
-        || cnt == 0
-    {
+    if vkEnumerateDeviceExtensionProperties(phys, null(), &mut cnt, null_mut()) != VK_SUCCESS || cnt == 0 {
         return false;
     }
     let mut exts = alloc::vec![VkExtensionProperties::default(); cnt as usize];
-    if vkEnumerateDeviceExtensionProperties(phys, null(), &mut cnt, exts.as_mut_ptr()) != VK_SUCCESS
-    {
+    if vkEnumerateDeviceExtensionProperties(phys, null(), &mut cnt, exts.as_mut_ptr()) != VK_SUCCESS {
         return false;
     }
     exts.iter().any(|e| {
         let len = e.extensionName.iter().position(|&b| b == 0).unwrap_or(0);
-        e.extensionName[..len]
-            .iter()
-            .map(|&c| c as u8)
-            .eq(name.iter().copied())
+        e.extensionName[..len].iter().map(|&c| c as u8).eq(name.iter().copied())
     })
 }
 
 unsafe fn query_depth_clip_control_locked(phys: VkPhysicalDevice) -> bool {
     let mut cnt = 0u32;
-    if vkEnumerateDeviceExtensionProperties(phys, null(), &mut cnt, null_mut()) != VK_SUCCESS
-        || cnt == 0
-    {
+    if vkEnumerateDeviceExtensionProperties(phys, null(), &mut cnt, null_mut()) != VK_SUCCESS || cnt == 0 {
         return false;
     }
     let mut exts = alloc::vec![VkExtensionProperties::default(); cnt as usize];
-    if vkEnumerateDeviceExtensionProperties(phys, null(), &mut cnt, exts.as_mut_ptr()) != VK_SUCCESS
-    {
+    if vkEnumerateDeviceExtensionProperties(phys, null(), &mut cnt, exts.as_mut_ptr()) != VK_SUCCESS {
         return false;
     }
     let has_ext = exts.iter().any(|e| {
@@ -294,14 +267,11 @@ unsafe fn query_depth_clip_control_locked(phys: VkPhysicalDevice) -> bool {
 /// dynamic on/off switch of the depth bounds test (`depth_bounds`).
 unsafe fn query_extended_dynamic_state_locked(phys: VkPhysicalDevice) -> bool {
     let mut cnt = 0u32;
-    if vkEnumerateDeviceExtensionProperties(phys, null(), &mut cnt, null_mut()) != VK_SUCCESS
-        || cnt == 0
-    {
+    if vkEnumerateDeviceExtensionProperties(phys, null(), &mut cnt, null_mut()) != VK_SUCCESS || cnt == 0 {
         return false;
     }
     let mut exts = alloc::vec![VkExtensionProperties::default(); cnt as usize];
-    if vkEnumerateDeviceExtensionProperties(phys, null(), &mut cnt, exts.as_mut_ptr()) != VK_SUCCESS
-    {
+    if vkEnumerateDeviceExtensionProperties(phys, null(), &mut cnt, exts.as_mut_ptr()) != VK_SUCCESS {
         return false;
     }
     let has_ext = exts.iter().take(cnt as usize).any(|e| {
@@ -356,10 +326,7 @@ pub(crate) unsafe fn create_swapchain_and_sync(req_w: u32, req_h: u32) -> bool {
     let mut chosen_fmt = if fmt_cnt > 0 {
         fmts[0]
     } else {
-        VkSurfaceFormatKHR {
-            format: VK_FORMAT_B8G8R8A8_UNORM,
-            colorSpace: VK_COLOR_SPACE_SRGB_NONLINEAR_KHR,
-        }
+        VkSurfaceFormatKHR { format: VK_FORMAT_B8G8R8A8_UNORM, colorSpace: VK_COLOR_SPACE_SRGB_NONLINEAR_KHR }
     };
     for f in fmts.iter().take(fmt_cnt as usize) {
         if (f.format == VK_FORMAT_R8G8B8A8_UNORM || f.format == VK_FORMAT_B8G8R8A8_UNORM)
@@ -374,8 +341,7 @@ pub(crate) unsafe fn create_swapchain_and_sync(req_w: u32, req_h: u32) -> bool {
     let _ = vkGetPhysicalDeviceSurfacePresentModesKHR(phys, surf, &mut pm_cnt, null_mut());
     let mut pms = alloc::vec![VK_PRESENT_MODE_FIFO_KHR; pm_cnt.max(1) as usize];
     if pm_cnt > 0 {
-        let _ =
-            vkGetPhysicalDeviceSurfacePresentModesKHR(phys, surf, &mut pm_cnt, pms.as_mut_ptr());
+        let _ = vkGetPhysicalDeviceSurfacePresentModesKHR(phys, surf, &mut pm_cnt, pms.as_mut_ptr());
     }
     let sw_fifo = OVK_VK.lock().sw_fifo;
     let mut pres_mode: VkPresentModeKHR = VK_PRESENT_MODE_FIFO_KHR;
@@ -477,11 +443,7 @@ pub(crate) unsafe fn create_swapchain_and_sync(req_w: u32, req_h: u32) -> bool {
         vk.sw_img_cnt = n_imgs as u32;
         vk.sw_present_mode = pres_mode;
 
-        let smci = VkSemaphoreCreateInfo {
-            sType: VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO,
-            pNext: null(),
-            flags: 0,
-        };
+        let smci = VkSemaphoreCreateInfo { sType: VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO, pNext: null(), flags: 0 };
         for i in 0..OVK_FIF {
             if vk.sw_acq_sems[i] == VK_NULL_HANDLE {
                 let _ = vkCreateSemaphore(dev, &smci, null(), &mut vk.sw_acq_sems[i]);
@@ -515,10 +477,7 @@ pub(crate) unsafe fn create_swapchain_and_sync(req_w: u32, req_h: u32) -> bool {
             pNext: null(),
             flags: 0,
             initialDataSize: cache_data.as_ref().map(|d| d.len()).unwrap_or(0),
-            pInitialData: cache_data
-                .as_ref()
-                .map(|d| d.as_ptr() as *const c_void)
-                .unwrap_or(null()),
+            pInitialData: cache_data.as_ref().map(|d| d.as_ptr() as *const c_void).unwrap_or(null()),
         };
         let mut pc = VK_NULL_HANDLE;
         if vkCreatePipelineCache(dev, &pcci, null(), &mut pc) == VK_SUCCESS {
@@ -562,11 +521,7 @@ unsafe fn load_pipeline_cache_blob_locked(ppath: &str) -> Option<Vec<u8>> {
     let d = data?;
     let (vendor, device, uuid) = {
         let vk = OVK_VK.lock();
-        (
-            vk.phys_props.vendorID,
-            vk.phys_props.deviceID,
-            vk.phys_props.pipelineCacheUUID,
-        )
+        (vk.phys_props.vendorID, vk.phys_props.deviceID, vk.phys_props.pipelineCacheUUID)
     };
     let chk = check_cache_blob(&d, vendor, device, &uuid);
     log_rust_locked(format_args!(
@@ -647,14 +602,10 @@ unsafe fn save_pipeline_cache_now_locked(cur_frame: u32) -> bool {
     let mut ok = false;
     if vkGetPipelineCacheData(dev, pc, &mut sz, null_mut()) == VK_SUCCESS && sz >= 32 {
         let mut buf = alloc::vec![0u8; sz];
-        if vkGetPipelineCacheData(dev, pc, &mut sz, buf.as_mut_ptr() as *mut c_void) == VK_SUCCESS
-            && sz >= 32
-        {
+        if vkGetPipelineCacheData(dev, pc, &mut sz, buf.as_mut_ptr() as *mut c_void) == VK_SUCCESS && sz >= 32 {
             buf.truncate(sz);
             let h = fnv1a64(&buf);
-            if sz as u32 == SAVED_CACHE_SIZE.load(Ordering::Relaxed)
-                && h == SAVED_CACHE_HASH.load(Ordering::Relaxed)
-            {
+            if sz as u32 == SAVED_CACHE_SIZE.load(Ordering::Relaxed) && h == SAVED_CACHE_HASH.load(Ordering::Relaxed) {
                 unchanged = true;
                 saved_bytes = sz;
                 ok = true;
@@ -722,15 +673,7 @@ pub(crate) unsafe fn log_vi2_state(tag: &str) {
     kanso_shims_tls_exit(guard);
     log_rust(format_args!(
         "[ouncevk] vi2({}): disp_rc=0x{:x} hz={} vrr={} r1=0x{:x} rates=0x{:x}/0x{:x} hdr=0x{:x} r2=0x{:x}",
-        tag,
-        r0,
-        hz,
-        vrr as u8,
-        r1,
-        cap.refresh_rates,
-        cap.refresh_rates_secondary,
-        cap.hdr_output_formats,
-        r2
+        tag, r0, hz, vrr as u8, r1, cap.refresh_rates, cap.refresh_rates_secondary, cap.hdr_output_formats, r2
     ));
 }
 
@@ -759,14 +702,8 @@ unsafe fn apply_mesa_log_locked() {
 /// Caller holds the SHIM lock and no table lock.
 unsafe fn apply_mesa_cache_flags_locked() {
     if file_exists_non_dir("sdmc:/kanso/mesa_cache_off") {
-        setenv(
-            c"MESA_SHADER_CACHE_DISABLE".as_ptr(),
-            c"true".as_ptr(),
-            1,
-        );
-        log_rust_locked(format_args!(
-            "[ouncevk] mesa_cache_off: MESA_SHADER_CACHE_DISABLE=true"
-        ));
+        setenv(c"MESA_SHADER_CACHE_DISABLE".as_ptr(), c"true".as_ptr(), 1);
+        log_rust_locked(format_args!("[ouncevk] mesa_cache_off: MESA_SHADER_CACHE_DISABLE=true"));
     } else if file_exists_non_dir("sdmc:/kanso/mesa_cache_title") {
         let (tid, n) = {
             let vk = OVK_VK.lock();
@@ -775,11 +712,7 @@ unsafe fn apply_mesa_cache_flags_locked() {
         if let Ok(t) = core::str::from_utf8(&tid[..n.min(tid.len())]) {
             if !t.is_empty() {
                 let dir = format!("sdmc:/kanso/{}/mesa_cache\0", t);
-                setenv(
-                    c"MESA_SHADER_CACHE_DIR".as_ptr(),
-                    dir.as_ptr() as *const c_char,
-                    1,
-                );
+                setenv(c"MESA_SHADER_CACHE_DIR".as_ptr(), dir.as_ptr() as *const c_char, 1);
                 log_rust_locked(format_args!(
                     "[ouncevk] mesa_cache_title: MESA_SHADER_CACHE_DIR={}",
                     dir.trim_end_matches('\0')
@@ -819,13 +752,8 @@ unsafe fn apply_nvk_debug_flag_locked() {
 /// the file operation failed), so this connection does not have them. In that run the known device was the GPU
 /// channel `/dev/nvhost-gpu`: it opened, and the run did not come back to the menu at its end. The GPU channel
 /// is not in the list for that reason; no run has shown that the open and close of it was the cause.
-const NV_PROBE_DEVICES: [&core::ffi::CStr; 5] = [
-    c"/dev/nvhost-nvdec",
-    c"/dev/nvhost-vic",
-    c"/dev/nvhost-nvjpg",
-    c"/dev/nvmap",
-    c"/dev/nvhost-ctrl-gpu",
-];
+const NV_PROBE_DEVICES: [&core::ffi::CStr; 5] =
+    [c"/dev/nvhost-nvdec", c"/dev/nvhost-vic", c"/dev/nvhost-nvjpg", c"/dev/nvmap", c"/dev/nvhost-ctrl-gpu"];
 
 /// Flag file `sdmc:/kanso/nv_probe` for a measurement: opens each device of [`NV_PROBE_DEVICES`] on the
 /// connection of the loader to the NVIDIA driver service, logs the result and closes it again. The answer
@@ -869,7 +797,9 @@ pub(crate) unsafe fn probe_nv_devices_locked() {
 /// calls that the service made, on its own stack (runs mario14 to mario17, 2026-12-08). This tells whether the
 /// call itself ends the process, or the place it is made from.
 unsafe fn probe_svcs_locked() {
-    use crate::ffi_switch::{svcCloseHandle, svcCreateEvent, svcGetInfo, svcGetResourceLimitCurrentValue, svcGetResourceLimitLimitValue};
+    use crate::ffi_switch::{
+        svcCloseHandle, svcCreateEvent, svcGetInfo, svcGetResourceLimitCurrentValue, svcGetResourceLimitLimitValue,
+    };
     if file_exists_non_dir("sdmc:/kanso/svc_probe_event") {
         log_rust_locked(format_args!("[svc_probe] svcCreateEvent: calling"));
         let (mut w, mut r) = (0u32, 0u32);
@@ -951,9 +881,7 @@ pub(crate) unsafe fn ensure_nvn_device() -> bool {
     if phys_cnt == 0 {
         vkDestroyInstance(inst, null());
         kanso_shims_tls_exit(guard);
-        log_rust(format_args!(
-            "[ouncevk] vkEnumeratePhysicalDevices returned 0"
-        ));
+        log_rust(format_args!("[ouncevk] vkEnumeratePhysicalDevices returned 0"));
         return false;
     }
     let pdev = phys[0];
@@ -966,19 +894,10 @@ pub(crate) unsafe fn ensure_nvn_device() -> bool {
     };
     let target_fps = OVK_VK.lock().cfg.pack.target_fps;
     let win = nwindowGetDefault();
-    let _ = nwindowSetModeDimensions(
-        win,
-        dims.handheld_w,
-        dims.handheld_h,
-        dims.docked_w,
-        dims.docked_h,
-    );
+    let _ = nwindowSetModeDimensions(win, dims.handheld_w, dims.handheld_h, dims.docked_w, dims.docked_h);
     let req_120 = if target_fps >= 120 { 120 } else { 60 };
     let fr_rc = nwindowSetFrameRates(win, req_120, 60, true);
-    log_rust_locked(format_args!(
-        "[ouncevk] nwindowSetFrameRates({}, 60, vrr=1) -> 0x{:x}",
-        req_120, fr_rc
-    ));
+    log_rust_locked(format_args!("[ouncevk] nwindowSetFrameRates({}, 60, vrr=1) -> 0x{:x}", req_120, fr_rc));
 
     let vsci = VkViSurfaceCreateInfoNN {
         sType: VK_STRUCTURE_TYPE_VI_SURFACE_CREATE_INFO_NN,
@@ -1031,18 +950,10 @@ pub(crate) unsafe fn ensure_nvn_device() -> bool {
     let eds_ok = depth_bounds_feature && query_extended_dynamic_state_locked(pdev);
     let mut eds_f = crate::vk_ffi::VkPhysicalDeviceExtendedDynamicStateFeaturesEXT {
         sType: crate::vk_ffi::VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTENDED_DYNAMIC_STATE_FEATURES_EXT,
-        pNext: if dcc_ok {
-            &mut dcc_f as *mut _ as *mut c_void
-        } else {
-            null_mut()
-        },
+        pNext: if dcc_ok { &mut dcc_f as *mut _ as *mut c_void } else { null_mut() },
         extendedDynamicState: VK_TRUE,
     };
-    let sdp_next: *mut c_void = if eds_ok {
-        &mut eds_f as *mut _ as *mut c_void
-    } else {
-        eds_f.pNext
-    };
+    let sdp_next: *mut c_void = if eds_ok { &mut eds_f as *mut _ as *mut c_void } else { eds_f.pNext };
     let mut sdp_f = VkPhysicalDeviceShaderDrawParametersFeatures {
         sType: VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_DRAW_PARAMETERS_FEATURES,
         pNext: sdp_next,
@@ -1060,10 +971,7 @@ pub(crate) unsafe fn ensure_nvn_device() -> bool {
         pNext: &mut sdp_f as *mut _ as *mut c_void,
         depthClampZeroOne: VK_TRUE,
     };
-    log_rust_locked(format_args!(
-        "[ouncevk] depth clamp to 0..1 (VK_EXT_depth_clamp_zero_one): {}",
-        dczo_ok as u8
-    ));
+    log_rust_locked(format_args!("[ouncevk] depth clamp to 0..1 (VK_EXT_depth_clamp_zero_one): {}", dczo_ok as u8));
     let mut dev_exts: Vec<*const c_char> = Vec::new();
     dev_exts.push(c"VK_KHR_swapchain".as_ptr());
     if dcc_ok {
@@ -1078,11 +986,7 @@ pub(crate) unsafe fn ensure_nvn_device() -> bool {
 
     let dci = VkDeviceCreateInfo {
         sType: VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,
-        pNext: if dczo_ok {
-            &mut dczo_f as *mut _ as *const c_void
-        } else {
-            &mut sdp_f as *mut _ as *const c_void
-        },
+        pNext: if dczo_ok { &mut dczo_f as *mut _ as *const c_void } else { &mut sdp_f as *mut _ as *const c_void },
         flags: 0,
         queueCreateInfoCount: 1,
         pQueueCreateInfos: &dqci,
@@ -1142,11 +1046,8 @@ pub(crate) unsafe fn ensure_nvn_device() -> bool {
     }
 
     let op = appletGetOperationMode();
-    let (sw_w, sw_h) = if op == APPLET_OP_MODE_CONSOLE {
-        (dims.docked_w, dims.docked_h)
-    } else {
-        (dims.handheld_w, dims.handheld_h)
-    };
+    let (sw_w, sw_h) =
+        if op == APPLET_OP_MODE_CONSOLE { (dims.docked_w, dims.docked_h) } else { (dims.handheld_w, dims.handheld_h) };
     let ok = create_swapchain_and_sync(sw_w, sw_h);
     OVK_VK.lock().active = ok;
     if ok {
@@ -1165,14 +1066,7 @@ pub(crate) unsafe fn ensure_nvn_device() -> bool {
         };
         log_rust(format_args!(
             "[ouncevk] ready: gpu=\"{}\" swap={}x{} ({} imgs) fp16={} coop={} dcc={} gs={}",
-            dname,
-            sw_w,
-            sw_h,
-            sw_img_cnt,
-            fp16_ok as u8,
-            coop_ok as u8,
-            dcc_ok as u8,
-            dev_feats.geometryShader
+            dname, sw_w, sw_h, sw_img_cnt, fp16_ok as u8, coop_ok as u8, dcc_ok as u8, dev_feats.geometryShader
         ));
     }
     let _ = (

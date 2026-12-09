@@ -3,14 +3,12 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::time::Duration;
 
 use kanso_sync::{
-    check_companion_update, collect_and_export_issue_report, deploy_switch2_pack,
-    detect_sd_mounts, download_and_install_companion_update, inspect_preflight, install_packages,
-    is_usb_mtp_available, load_bundled_registry, open_issue,
+    COMPANION_VERSION, CompanionUpdateInfo, CoverSyncReport, InstallOptions, InstallReport, IssueReportBundle,
+    KaiHenEntrypoint, PackageRegistry, PreflightStatus, ProgressEvent, SdCardBackend, StorageBackend,
+    Switch2BuildOptions, Switch2BuildReport, TransferItem, UsbMtpBackend, check_companion_update,
+    collect_and_export_issue_report, deploy_switch2_pack, detect_sd_mounts, download_and_install_companion_update,
+    inspect_preflight, install_packages, is_usb_mtp_available, load_bundled_registry, open_issue,
     refresh_registry_from_github, run_switch2_build, sync_all_library_covers, transfer_items,
-    CompanionUpdateInfo, CoverSyncReport, InstallOptions, InstallReport, IssueReportBundle,
-    KaiHenEntrypoint, PackageRegistry, PreflightStatus, ProgressEvent, SdCardBackend,
-    StorageBackend, Switch2BuildOptions, Switch2BuildReport, TransferItem, UsbMtpBackend,
-    COMPANION_VERSION,
 };
 use rune::AppHandle;
 
@@ -59,18 +57,10 @@ pub enum WorkerCmd {
 
 #[derive(Clone, Debug)]
 pub enum WorkerMsg {
-    Scanned {
-        target: DeviceTarget,
-        device_label: String,
-        preflight: PreflightStatus,
-        available_sds: Vec<PathBuf>,
-    },
+    Scanned { target: DeviceTarget, device_label: String, preflight: PreflightStatus, available_sds: Vec<PathBuf> },
     RegistryUpdated(PackageRegistry),
     CompanionUpdateAvailable(CompanionUpdateInfo),
-    Progress {
-        label: String,
-        frac: f32,
-    },
+    Progress { label: String, frac: f32 },
     BuildLogLine(String),
     InstallFinished(Result<InstallReport, String>),
     TransferFinished(Result<usize, String>),
@@ -100,9 +90,7 @@ fn with_target_backend<T>(
         let mut sd_opt = match target {
             DeviceTarget::SdFolder(p) => Some(SdCardBackend::open(p)?),
             DeviceTarget::None => {
-                return Err(String::from(
-                    "Connect your Switch 2 over USB or select an SD card folder first",
-                ));
+                return Err(String::from("Connect your Switch 2 over USB or select an SD card folder first"));
             }
             DeviceTarget::UsbSwitch2 => None,
         };
@@ -121,33 +109,15 @@ fn with_target_backend<T>(
 }
 
 fn emit_progress<S: 'static>(handle: &AppHandle<S>, apply: fn(&mut S, WorkerMsg), ev: ProgressEvent) {
-    let step = if ev.item_count > 0 {
-        ev.item_index as f32 / ev.item_count as f32
-    } else {
-        0.0
-    };
-    let inner = if ev.bytes_total > 0 {
-        ev.bytes_done as f32 / ev.bytes_total as f32
-    } else {
-        0.0
-    };
+    let step = if ev.item_count > 0 { ev.item_index as f32 / ev.item_count as f32 } else { 0.0 };
+    let inner = if ev.bytes_total > 0 { ev.bytes_done as f32 / ev.bytes_total as f32 } else { 0.0 };
     let frac = (step + inner / ev.item_count.max(1) as f32).clamp(0.02, 1.0);
     handle.update(move |s, _| {
-        apply(
-            s,
-            WorkerMsg::Progress {
-                label: ev.label,
-                frac,
-            },
-        );
+        apply(s, WorkerMsg::Progress { label: ev.label, frac });
     });
 }
 
-pub fn run_worker<S: 'static>(
-    rx: Receiver<WorkerCmd>,
-    handle: AppHandle<S>,
-    apply: fn(&mut S, WorkerMsg),
-) {
+pub fn run_worker<S: 'static>(rx: Receiver<WorkerCmd>, handle: AppHandle<S>, apply: fn(&mut S, WorkerMsg)) {
     let emit = |msg: WorkerMsg| {
         handle.update(move |s, _| {
             apply(s, msg);
@@ -221,15 +191,9 @@ pub fn run_worker<S: 'static>(
                     &mut live_usb,
                 ));
             }
-            Ok(WorkerCmd::Transfer {
-                target,
-                items,
-                sync_covers,
-            }) => {
+            Ok(WorkerCmd::Transfer { target, items, sync_covers }) => {
                 let res = with_target_backend(&target, &mut live_usb, |backend| {
-                    transfer_items(backend, &items, sync_covers, |ev| {
-                        emit_progress(&handle, apply, ev)
-                    })
+                    transfer_items(backend, &items, sync_covers, |ev| emit_progress(&handle, apply, ev))
                 });
                 emit(WorkerMsg::TransferFinished(res));
             }
@@ -239,12 +203,7 @@ pub fn run_worker<S: 'static>(
                 });
                 emit(WorkerMsg::CoversSynced(res));
             }
-            Ok(WorkerCmd::BuildSwitch2 {
-                opts,
-                deploy_target,
-                copy_game,
-                sync_covers,
-            }) => {
+            Ok(WorkerCmd::BuildSwitch2 { opts, deploy_target, copy_game, sync_covers }) => {
                 let res = run_switch2_build(&opts, |ev, log| {
                     emit_progress(&handle, apply, ev);
                     if let Some(line) = log {
@@ -270,40 +229,21 @@ pub fn run_worker<S: 'static>(
                 });
                 emit(WorkerMsg::Switch2BuildFinished(res));
             }
-            Ok(WorkerCmd::DeploySwitch2Pack {
-                target,
-                report,
-                source_game,
-                sync_covers,
-            }) => {
+            Ok(WorkerCmd::DeploySwitch2Pack { target, report, source_game, sync_covers }) => {
                 let res = with_target_backend(&target, &mut live_usb, |backend| {
-                    deploy_switch2_pack(
-                        backend,
-                        &report,
-                        source_game.as_deref(),
-                        sync_covers,
-                        |ev| emit_progress(&handle, apply, ev),
-                    )
+                    deploy_switch2_pack(backend, &report, source_game.as_deref(), sync_covers, |ev| {
+                        emit_progress(&handle, apply, ev)
+                    })
                 });
                 emit(WorkerMsg::Switch2DeployFinished(res));
             }
             Ok(WorkerCmd::SelfUpdate(info)) => {
                 let ver = info.latest_version.clone();
                 let res = download_and_install_companion_update(&info, |done, total| {
-                    let frac = if total > 0 {
-                        (done as f32 / total as f32).clamp(0.05, 0.98)
-                    } else {
-                        0.45
-                    };
+                    let frac = if total > 0 { (done as f32 / total as f32).clamp(0.05, 0.98) } else { 0.45 };
                     let ver_label = ver.clone();
                     handle.update(move |s, _| {
-                        apply(
-                            s,
-                            WorkerMsg::Progress {
-                                label: format!("Downloading Companion v{ver_label}…"),
-                                frac,
-                            },
-                        );
+                        apply(s, WorkerMsg::Progress { label: format!("Downloading Companion v{ver_label}…"), frac });
                     });
                 });
                 emit(WorkerMsg::SelfUpdateFinished(res));

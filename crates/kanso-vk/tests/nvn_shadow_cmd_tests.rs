@@ -1,22 +1,20 @@
 use core::mem::{offset_of, size_of};
 use kanso_vk::bitpack::{
-    adjust_sep_samp_handle, adjust_sep_tex_handle, adjust_tex_handle, decode_tex_handle,
-    encode_sep_samp_handle, encode_sep_tex_handle, encode_tex_handle, ovk_pack32, ovk_pack64,
-    ovk_unpack32, ovk_unpack64,
+    adjust_sep_samp_handle, adjust_sep_tex_handle, adjust_tex_handle, decode_tex_handle, encode_sep_samp_handle,
+    encode_sep_tex_handle, encode_tex_handle, ovk_pack32, ovk_pack64, ovk_unpack32, ovk_unpack64,
 };
 use kanso_vk::cmd_ir::{
-    chunk_ubo_updates, decode_rec_handle, make_counter_report, make_rec_handle,
-    map_nvn_stage_slot, OvkCmd, OvkReplayState, NVN_STAGE_BIT_COMPUTE, NVN_STAGE_BIT_FRAGMENT,
-    NVN_STAGE_BIT_GEOMETRY, NVN_STAGE_BIT_VERTEX, OVK_COUNTER_REPORT_BYTES, OVK_MAX_IMG_BINDS,
-    OVK_MAX_SEP_SAMP, OVK_MAX_SEP_TEX, OVK_MAX_TEX_BINDS, OVK_UBO_UPDATE_CHUNK_BYTES,
+    chunk_ubo_updates, decode_rec_handle, make_counter_report, make_rec_handle, map_nvn_stage_slot, OvkCmd,
+    OvkReplayState, NVN_STAGE_BIT_COMPUTE, NVN_STAGE_BIT_FRAGMENT, NVN_STAGE_BIT_GEOMETRY, NVN_STAGE_BIT_VERTEX,
+    OVK_COUNTER_REPORT_BYTES, OVK_MAX_IMG_BINDS, OVK_MAX_SEP_SAMP, OVK_MAX_SEP_TEX, OVK_MAX_TEX_BINDS,
+    OVK_UBO_UPDATE_CHUNK_BYTES,
 };
 use kanso_vk::nvn_shadow::{
-    register_fast_clear_color_supported, register_fast_clear_depth_supported,
-    resolve_cpu_ptr_range, texture_raw_storage_class, texture_storage_class, zcull_storage_size,
-    zcull_storage_size_for_desc, NvGraphicsMemoryInfo, NvnBufBuilderShadow, NvnBufferInline,
-    NvnCopyRegion, NvnSamplerBuilderShadow, NvnSamplerParams, NvnSamplerShadow,
-    NvnTexBuilderShadow, NvnTexViewShadow, PoolCpuRange, ResolvedCpuRange, IDENTITY_SWIZZLE,
-    OVK_BUF_MAGIC, OVK_SAMPLER_MAGIC,
+    register_fast_clear_color_supported, register_fast_clear_depth_supported, resolve_cpu_ptr_range,
+    texture_raw_storage_class, texture_storage_class, zcull_storage_size, zcull_storage_size_for_desc,
+    NvGraphicsMemoryInfo, NvnBufBuilderShadow, NvnBufferInline, NvnCopyRegion, NvnSamplerBuilderShadow,
+    NvnSamplerParams, NvnSamplerShadow, NvnTexBuilderShadow, NvnTexViewShadow, PoolCpuRange, ResolvedCpuRange,
+    IDENTITY_SWIZZLE, OVK_BUF_MAGIC, OVK_SAMPLER_MAGIC,
 };
 use kanso_vk::origin::SWIZZLE_NEGATIVE_Y;
 
@@ -61,12 +59,7 @@ fn nvn_buffer_inline_48b_layout_and_live_ring_mutation() {
     assert_eq!(offset_of!(NvnBufferInline, offset), 0x18);
     assert_eq!(offset_of!(NvnBufferInline, size), 0x20);
 
-    let mut b = NvnBufBuilderShadow {
-        device: 0xDEAD_BEEF,
-        pool: 0x1000,
-        offset: 0x200,
-        size: 0x400,
-    };
+    let mut b = NvnBufBuilderShadow { device: 0xDEAD_BEEF, pool: 0x1000, offset: 0x200, size: 0x400 };
     b.set_defaults();
     assert_eq!(b.device, 0xDEAD_BEEF);
     assert_eq!(b.pool, 0);
@@ -95,12 +88,7 @@ fn nvn_buffer_inline_48b_layout_and_live_ring_mutation() {
 
 #[test]
 fn tex_builder_defaults_packaged_layout_zcull_and_fast_clear() {
-    let mut tb = NvnTexBuilderShadow {
-        device: 0xCAFE_BABE,
-        width: 512,
-        height: 256,
-        ..NvnTexBuilderShadow::default()
-    };
+    let mut tb = NvnTexBuilderShadow { device: 0xCAFE_BABE, width: 512, height: 256, ..NvnTexBuilderShadow::default() };
     tb.set_packaged_layout(Some(4));
     assert_eq!(tb.has_packaged_layout, 1);
     assert_eq!(tb.packaged_block, 4);
@@ -164,32 +152,19 @@ fn shadow_struct_sizes_and_view_compare() {
 
 #[test]
 fn resolve_cpu_ptr_range_handles_physical_vmap_and_direct() {
-    let pools = [PoolCpuRange {
-        gpu_addr: 0x1_0000_0000,
-        size: 0x4000,
-        storage_cpu: 0xAAAA_0000,
-    }];
+    let pools = [PoolCpuRange { gpu_addr: 0x1_0000_0000, size: 0x4000, storage_cpu: 0xAAAA_0000 }];
     assert_eq!(resolve_cpu_ptr_range(0, &pools, |_| None), None);
     assert_eq!(
         resolve_cpu_ptr_range(0x1_0000_1234, &pools, |_| None),
-        Some(ResolvedCpuRange::PhysicalPool {
-            cpu_addr: 0xAAAA_1234,
-            avail: 0x4000 - 0x1234
-        })
+        Some(ResolvedCpuRange::PhysicalPool { cpu_addr: 0xAAAA_1234, avail: 0x4000 - 0x1234 })
     );
     assert_eq!(
         resolve_cpu_ptr_range(0x2_0000_0000, &pools, |a| Some((a + 0x100, 512))),
-        Some(ResolvedCpuRange::VirtualMap {
-            cpu_addr: 0x2_0000_0100,
-            avail: 512
-        })
+        Some(ResolvedCpuRange::VirtualMap { cpu_addr: 0x2_0000_0100, avail: 512 })
     );
     assert_eq!(
         resolve_cpu_ptr_range(0x0200_0000, &pools, |_| None),
-        Some(ResolvedCpuRange::DirectGuest {
-            cpu_addr: 0x0200_0000,
-            avail: 0x10_0000
-        })
+        Some(ResolvedCpuRange::DirectGuest { cpu_addr: 0x0200_0000, avail: 0x10_0000 })
     );
 }
 
@@ -211,22 +186,8 @@ fn cmd_ir_compute_stage_ubo_chunks_and_replay_state() {
     let payload = [0x5Au8; 150];
     let chunks = chunk_ubo_updates(0x5000, 16, &payload);
     assert_eq!(chunks.len(), 3);
-    assert!(matches!(
-        chunks[0],
-        OvkCmd::UpdateUbo {
-            dst_addr: 0x5010,
-            size: 64,
-            ..
-        }
-    ));
-    assert!(matches!(
-        chunks[2],
-        OvkCmd::UpdateUbo {
-            dst_addr: 0x5090,
-            size: 22,
-            ..
-        }
-    ));
+    assert!(matches!(chunks[0], OvkCmd::UpdateUbo { dst_addr: 0x5010, size: 64, .. }));
+    assert!(matches!(chunks[2], OvkCmd::UpdateUbo { dst_addr: 0x5090, size: 22, .. }));
     assert_eq!(OVK_UBO_UPDATE_CHUNK_BYTES, 64);
 
     let mut st = OvkReplayState::new();
@@ -239,41 +200,21 @@ fn cmd_ir_compute_stage_ubo_chunks_and_replay_state() {
     assert_eq!(st.prog_fs, 0x1111);
     assert_eq!(st.prog_cs, 0);
 
-    st.apply_state_cmd(&OvkCmd::BindProgram {
-        prog: 0x2222,
-        stages: NVN_STAGE_BIT_COMPUTE,
-    });
+    st.apply_state_cmd(&OvkCmd::BindProgram { prog: 0x2222, stages: NVN_STAGE_BIT_COMPUTE });
     assert_eq!(st.prog_cs, 0x2222);
 
-    st.apply_state_cmd(&OvkCmd::BindImg {
-        stage: 2,
-        slot: 3,
-        handle: 0x999,
-    });
+    st.apply_state_cmd(&OvkCmd::BindImg { stage: 2, slot: 3, handle: 0x999 });
     assert!(st.img_bound[2][3]);
     assert_eq!(st.img_handle[2][3], 0x999);
 
-    st.apply_state_cmd(&OvkCmd::SetViewportSwizzles {
-        first: 0,
-        swizzle: SWIZZLE_NEGATIVE_Y,
-    });
+    st.apply_state_cmd(&OvkCmd::SetViewportSwizzles { first: 0, swizzle: SWIZZLE_NEGATIVE_Y });
     assert_eq!(st.vp_swizzle, SWIZZLE_NEGATIVE_Y);
 
     let vs_slot = map_nvn_stage_slot(0).expect("VS slot");
     let gs_slot = map_nvn_stage_slot(2).expect("GS slot");
     assert_ne!(vs_slot, gs_slot);
-    st.apply_state_cmd(&OvkCmd::BindUbo {
-        stage: vs_slot,
-        slot: 0,
-        addr: 0x1000,
-        size: 0x100,
-    });
-    st.apply_state_cmd(&OvkCmd::BindUbo {
-        stage: gs_slot,
-        slot: 0,
-        addr: 0x2000,
-        size: 0x200,
-    });
+    st.apply_state_cmd(&OvkCmd::BindUbo { stage: vs_slot, slot: 0, addr: 0x1000, size: 0x100 });
+    st.apply_state_cmd(&OvkCmd::BindUbo { stage: gs_slot, slot: 0, addr: 0x2000, size: 0x200 });
     assert_eq!(st.ubo_addr[vs_slot][0], 0x1000);
     assert_eq!(st.ubo_addr[gs_slot][0], 0x2000);
 }
@@ -294,26 +235,10 @@ fn replay_state_raised_limits_and_new_pipeline_render_state_cmds() {
     assert_eq!(st.depth_bias_units, 0.0);
     assert_eq!(st.depth_bias_clamp, 0.0);
 
-    st.apply_state_cmd(&OvkCmd::BindSepTex {
-        stage: 1,
-        slot: 127,
-        handle: 0x1234,
-    });
-    st.apply_state_cmd(&OvkCmd::BindSepSamp {
-        stage: 1,
-        slot: 127,
-        handle: 0x5678,
-    });
-    st.apply_state_cmd(&OvkCmd::BindTex {
-        stage: 0,
-        slot: 63,
-        handle: 0x9ABC,
-    });
-    st.apply_state_cmd(&OvkCmd::BindImg {
-        stage: 2,
-        slot: 31,
-        handle: 0xDEF0,
-    });
+    st.apply_state_cmd(&OvkCmd::BindSepTex { stage: 1, slot: 127, handle: 0x1234 });
+    st.apply_state_cmd(&OvkCmd::BindSepSamp { stage: 1, slot: 127, handle: 0x5678 });
+    st.apply_state_cmd(&OvkCmd::BindTex { stage: 0, slot: 63, handle: 0x9ABC });
+    st.apply_state_cmd(&OvkCmd::BindImg { stage: 2, slot: 31, handle: 0xDEF0 });
     assert!(st.sep_tex_bound[1][127]);
     assert_eq!(st.sep_tex_handle[1][127], 0x1234);
     assert!(st.sep_samp_bound[1][127]);
@@ -326,15 +251,8 @@ fn replay_state_raised_limits_and_new_pipeline_render_state_cmds() {
     st.apply_state_cmd(&OvkCmd::SetRenderEnable { enable: false });
     st.apply_state_cmd(&OvkCmd::SetRasterizerDiscard { discard: true });
     st.apply_state_cmd(&OvkCmd::SetDepthClamp { enable: true });
-    st.apply_state_cmd(&OvkCmd::SetPolygonOffsetClamp {
-        factor: 1.5,
-        units: 2.0,
-        clamp: 0.25,
-    });
-    st.apply_state_cmd(&OvkCmd::SetPrimitiveRestart {
-        enable: true,
-        index: -1,
-    });
+    st.apply_state_cmd(&OvkCmd::SetPolygonOffsetClamp { factor: 1.5, units: 2.0, clamp: 0.25 });
+    st.apply_state_cmd(&OvkCmd::SetPrimitiveRestart { enable: true, index: -1 });
     assert!(!st.render_enable);
     assert!(st.rasterizer_discard);
     assert!(st.depth_clamp);

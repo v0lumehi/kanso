@@ -58,12 +58,7 @@ impl ThreadRegistry {
     #[allow(clippy::new_without_default)]
     pub const fn new() -> Self {
         Self {
-            slots: [const {
-                RegSlot {
-                    handle: AtomicU32::new(HANDLE_FREE),
-                    tid: AtomicU64::new(0),
-                }
-            }; REGISTRY_SLOTS],
+            slots: [const { RegSlot { handle: AtomicU32::new(HANDLE_FREE), tid: AtomicU64::new(0) } }; REGISTRY_SLOTS],
         }
     }
 
@@ -77,12 +72,7 @@ impl ThreadRegistry {
         }
         self.remove_handle(handle);
         for slot in &self.slots {
-            let claim = slot.handle.compare_exchange(
-                HANDLE_FREE,
-                HANDLE_RESERVED,
-                Ordering::AcqRel,
-                Ordering::Relaxed,
-            );
+            let claim = slot.handle.compare_exchange(HANDLE_FREE, HANDLE_RESERVED, Ordering::AcqRel, Ordering::Relaxed);
             if claim.is_ok() {
                 slot.tid.store(tid, Ordering::Release);
                 slot.handle.store(handle, Ordering::Release);
@@ -116,12 +106,7 @@ impl ThreadRegistry {
         let mut removed = false;
         for slot in &self.slots {
             if slot.handle.load(Ordering::Acquire) == handle {
-                let freed = slot.handle.compare_exchange(
-                    handle,
-                    HANDLE_FREE,
-                    Ordering::AcqRel,
-                    Ordering::Relaxed,
-                );
+                let freed = slot.handle.compare_exchange(handle, HANDLE_FREE, Ordering::AcqRel, Ordering::Relaxed);
                 removed |= freed.is_ok();
             }
         }
@@ -130,10 +115,7 @@ impl ThreadRegistry {
 
     /// How many threads are in the registry now.
     pub fn count(&self) -> usize {
-        self.slots
-            .iter()
-            .filter(|slot| is_handle(slot.handle.load(Ordering::Acquire)))
-            .count()
+        self.slots.iter().filter(|slot| is_handle(slot.handle.load(Ordering::Acquire))).count()
     }
 }
 
@@ -158,14 +140,7 @@ pub struct TagCache {
 impl TagCache {
     #[allow(clippy::new_without_default)]
     pub const fn new() -> Self {
-        Self {
-            slots: [const {
-                CacheSlot {
-                    key: AtomicUsize::new(0),
-                    val: AtomicU64::new(0),
-                }
-            }; CACHE_SLOTS],
-        }
+        Self { slots: [const { CacheSlot { key: AtomicUsize::new(0), val: AtomicU64::new(0) } }; CACHE_SLOTS] }
     }
 
     /// The set a key falls into. The multiply lets every bit of the key change the result, so keys that are
@@ -228,9 +203,7 @@ impl TagCache {
     /// `true` when an entry of `epoch` holds this handle.
     pub fn holds_handle(&self, handle: u32, epoch: u32) -> bool {
         let want = (u64::from(epoch) << 32) | u64::from(handle);
-        self.slots.iter().any(|slot| {
-            slot.key.load(Ordering::Acquire) != 0 && slot.val.load(Ordering::Acquire) == want
-        })
+        self.slots.iter().any(|slot| slot.key.load(Ordering::Acquire) != 0 && slot.val.load(Ordering::Acquire) == want)
     }
 }
 
@@ -273,12 +246,7 @@ pub const fn tail_handle(tail: &[u64; 4]) -> u32 {
 
 /// The host main thread's words with another thread's handle as the lock owner tag.
 pub const fn tail_with_handle(host_main: &[u64; 4], handle: u32) -> [u64; 4] {
-    [
-        (host_main[0] & 0xFFFF_FFFF) | ((handle as u64) << 32),
-        host_main[1],
-        host_main[2],
-        host_main[3],
-    ]
+    [(host_main[0] & 0xFFFF_FFFF) | ((handle as u64) << 32), host_main[1], host_main[2], host_main[3]]
 }
 
 /// What a thread that is not the main thread is. The registry decides first: a thread the game created is a
@@ -473,12 +441,7 @@ impl ThreadTags {
     /// only when the cache has no answer.
     ///
     /// The caller must own the shim lock (the cache has one user at a time).
-    pub fn resolve(
-        &self,
-        me: usize,
-        current: &[u64; 4],
-        cur_tid: impl FnOnce() -> Option<u64>,
-    ) -> Who {
+    pub fn resolve(&self, me: usize, current: &[u64; 4], cur_tid: impl FnOnce() -> Option<u64>) -> Who {
         if self.is_main(me) {
             return Who::Main;
         }

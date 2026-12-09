@@ -26,15 +26,33 @@ extern "C" {
 
 struct HostFs;
 impl PlatformFs for HostFs {
-    fn exists(&self, _path: &str) -> bool { false }
-    fn is_dir(&self, _path: &str) -> bool { false }
-    fn read_dir(&self, _path: &str) -> Vec<DirEntry> { Vec::new() }
-    fn read_file(&self, _path: &str) -> Option<Vec<u8>> { None }
-    fn write_file(&self, _path: &str, _data: &[u8]) -> bool { false }
-    fn create_dir_all(&self, _path: &str) -> bool { false }
-    fn remove_file(&self, _path: &str) -> bool { false }
-    fn remove_dir_all(&self, _path: &str) -> bool { false }
-    fn rename(&self, _from: &str, _to: &str) -> bool { false }
+    fn exists(&self, _path: &str) -> bool {
+        false
+    }
+    fn is_dir(&self, _path: &str) -> bool {
+        false
+    }
+    fn read_dir(&self, _path: &str) -> Vec<DirEntry> {
+        Vec::new()
+    }
+    fn read_file(&self, _path: &str) -> Option<Vec<u8>> {
+        None
+    }
+    fn write_file(&self, _path: &str, _data: &[u8]) -> bool {
+        false
+    }
+    fn create_dir_all(&self, _path: &str) -> bool {
+        false
+    }
+    fn remove_file(&self, _path: &str) -> bool {
+        false
+    }
+    fn remove_dir_all(&self, _path: &str) -> bool {
+        false
+    }
+    fn rename(&self, _from: &str, _to: &str) -> bool {
+        false
+    }
 }
 
 struct HostSys;
@@ -83,16 +101,7 @@ extern "C" fn cb_init(
     }
 }
 
-extern "C" fn cb_tick(
-    ctx: *mut c_void,
-    w: i32,
-    h: i32,
-    keys: *const i32,
-    klen: i32,
-    tx: f32,
-    ty: f32,
-    has_tap: bool,
-) {
+extern "C" fn cb_tick(ctx: *mut c_void, w: i32, h: i32, keys: *const i32, klen: i32, tx: f32, ty: f32, has_tap: bool) {
     unsafe {
         let host = &mut *(ctx as *mut PreviewHost);
         let now = Instant::now();
@@ -160,10 +169,7 @@ fn render_snapshot(out_path: &str, view: &str, select: usize, is_handheld: bool)
     let h = 1080i32;
     let mut fbo = 0u32;
     unsafe {
-        assert!(
-            kanso_macos_headless_init(w, h, &mut fbo),
-            "Failed to initialize headless CGL 3.2 Core context"
-        );
+        assert!(kanso_macos_headless_init(w, h, &mut fbo), "Failed to initialize headless CGL 3.2 Core context");
     }
     let gl: GlApi = unsafe {
         let mut gl_uninit = core::mem::MaybeUninit::<GlApi>::zeroed();
@@ -325,12 +331,8 @@ fn main() {
     let args: Vec<String> = std::env::args().collect();
     if let Some(pos) = args.iter().position(|a| a == "--snap") {
         let out_path = args.get(pos + 1).expect("Missing --snap path");
-        let view = args
-            .iter()
-            .position(|a| a == "--view")
-            .and_then(|i| args.get(i + 1))
-            .map(String::as_str)
-            .unwrap_or("home");
+        let view =
+            args.iter().position(|a| a == "--view").and_then(|i| args.get(i + 1)).map(String::as_str).unwrap_or("home");
         let select = args
             .iter()
             .position(|a| a == "--select")
@@ -345,13 +347,7 @@ fn main() {
     let fs = HostFs;
     let sys = HostSys;
     let app = KansoApp::new(&fs, &sys, true);
-    let mut host = Box::new(PreviewHost {
-        app,
-        renderer: None,
-        fs: HostFs,
-        sys: HostSys,
-        last: Instant::now(),
-    });
+    let mut host = Box::new(PreviewHost { app, renderer: None, fs: HostFs, sys: HostSys, last: Instant::now() });
     let ptr: *mut PreviewHost = &mut *host;
     unsafe {
         kanso_macos_run_window(ptr as *mut c_void, cb_init, cb_tick);

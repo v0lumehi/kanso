@@ -17,19 +17,16 @@ use core::ffi::{c_char, c_void};
 use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
 use kanso_vk::pipe_gaps::{
-    bump_saturating, commit_new_file, format_gaps, CommitFs, CommitName, GapEvent, GapTable,
-    PipeTotals,
+    bump_saturating, commit_new_file, format_gaps, CommitFs, CommitName, GapEvent, GapTable, PipeTotals,
 };
 
 use crate::ffi_switch::{
-    arm_get_system_tick, arm_get_system_tick_freq, close, fsync, open, rename, unlink, write,
-    O_CREAT, O_TRUNC, O_WRONLY,
+    arm_get_system_tick, arm_get_system_tick_freq, close, fsync, open, rename, unlink, write, O_CREAT, O_TRUNC,
+    O_WRONLY,
 };
 use crate::ovk_nvn::{ovk_find_program, OVK_VK};
 use crate::ovk_types::OunceProgram;
-use crate::shims::core::{
-    ensure_dir_tree, kanso_shims_tls_exit, kanso_shims_tls_try_enter, log_rust_locked,
-};
+use crate::shims::core::{ensure_dir_tree, kanso_shims_tls_exit, kanso_shims_tls_try_enter, log_rust_locked};
 use crate::vk_ffi::VK_NULL_HANDLE;
 
 /// Missing shader keys of this run.
@@ -59,11 +56,7 @@ pub(crate) fn note_compile(compute: bool, t0: u64) -> u64 {
 
 /// Creating a pipeline failed (the draw or dispatch is dropped).
 pub(crate) fn note_pipe_failed(compute: bool) {
-    let c = if compute {
-        &TOTALS.compute_pipe_failed
-    } else {
-        &TOTALS.gfx_pipe_failed
-    };
+    let c = if compute { &TOTALS.compute_pipe_failed } else { &TOTALS.gfx_pipe_failed };
     bump_saturating(c);
 }
 
@@ -79,11 +72,7 @@ pub(crate) fn note_rp_drop() {
 /// # Safety
 /// Caller holds the SHIM lock (draw path). Takes NVN_TABLES briefly through `ovk_find_program`.
 pub(crate) unsafe fn note_stage_missing(prog_u64: u64, stage: u8, ev: GapEvent) {
-    let prog = if prog_u64 != 0 {
-        ovk_find_program(prog_u64 as usize as *const c_void)
-    } else {
-        core::ptr::null_mut()
-    };
+    let prog = if prog_u64 != 0 { ovk_find_program(prog_u64 as usize as *const c_void) } else { core::ptr::null_mut() };
     note_unresolved_in(prog, stage, ev);
 }
 
@@ -141,11 +130,7 @@ impl CommitPaths {
             v.push(0);
             v
         };
-        Self {
-            new_z: name(b".new"),
-            tmp_z: name(b".tmp"),
-            dst_z: name(b""),
-        }
+        Self { new_z: name(b".new"), tmp_z: name(b".tmp"), dst_z: name(b"") }
     }
 
     fn ptr(&self, name: CommitName) -> *const c_char {
@@ -188,11 +173,7 @@ pub(crate) unsafe fn write_file_atomic_locked(path: &str, bytes: &[u8]) -> bool 
     }
     let mut off = 0usize;
     while off < bytes.len() {
-        let w = write(
-            fd,
-            bytes[off..].as_ptr() as *const c_void,
-            bytes.len() - off,
-        );
+        let w = write(fd, bytes[off..].as_ptr() as *const c_void, bytes.len() - off);
         if w <= 0 {
             break;
         }
@@ -221,11 +202,7 @@ pub(crate) unsafe fn write_gaps_locked() -> bool {
         .wrapping_add(t.compute_pipe_failed)
         .wrapping_add(t.rp_failed_drops)
         .wrapping_add(t.cache_saves)
-        .wrapping_add(
-            t.no_stage_drops
-                .iter()
-                .fold(0u32, |a, &b| a.wrapping_add(b)),
-        );
+        .wrapping_add(t.no_stage_drops.iter().fold(0u32, |a, &b| a.wrapping_add(b)));
     if GAPS_WRITES.load(Ordering::Relaxed) > 0
         && gen == GAPS_WRITTEN_GEN.load(Ordering::Relaxed)
         && tot_sig == TOTALS_WRITTEN.load(Ordering::Relaxed)
@@ -310,11 +287,7 @@ mod tests {
         p.hashes[0] = [0xE1, 0, 0, 0, 0, 0, 0, 0x01];
         p.hashes[1] = [0xE1, 0, 0, 0, 0, 0, 0, 0x02];
         unsafe { note_unresolved_in(&p, 1, GapEvent::Dropped) };
-        let mine: alloc::vec::Vec<_> = GAPS
-            .collect()
-            .into_iter()
-            .filter(|e| e.key[0] == 0xE1)
-            .collect();
+        let mine: alloc::vec::Vec<_> = GAPS.collect().into_iter().filter(|e| e.key[0] == 0xE1).collect();
         assert_eq!(mine.len(), 2);
         assert!(mine.iter().all(|e| e.drops == 1 && e.stage_mask == 1 << 1));
 

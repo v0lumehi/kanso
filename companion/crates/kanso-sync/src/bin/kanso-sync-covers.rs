@@ -1,10 +1,8 @@
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use kanso_sync::covers::{libretro_repo_for, LIBRETRO_REPOS};
-use kanso_sync::{
-    run_cover_cli_pipeline, CoverQuery, CoverSyncOptions,
-};
+use kanso_sync::covers::{LIBRETRO_REPOS, libretro_repo_for};
+use kanso_sync::{CoverQuery, CoverSyncOptions, run_cover_cli_pipeline};
 
 struct CliArgs {
     out: Option<PathBuf>,
@@ -69,11 +67,7 @@ fn detect_kanso_nro() -> Option<PathBuf> {
 }
 
 fn print_usage() {
-    let platforms = LIBRETRO_REPOS
-        .iter()
-        .map(|(p, _)| *p)
-        .collect::<Vec<_>>()
-        .join(", ");
+    let platforms = LIBRETRO_REPOS.iter().map(|(p, _)| *p).collect::<Vec<_>>().join(", ");
     println!(
         "\
 kanso-sync-covers — Cross-platform cover downloader, normalizer, and Switch 2 deployer for Kanso
@@ -106,8 +100,7 @@ fn take_value<'a>(
     if let Some(val) = inline {
         return Ok(val.to_string());
     }
-    iter.next()
-        .ok_or_else(|| format!("Missing value for {flag}"))
+    iter.next().ok_or_else(|| format!("Missing value for {flag}"))
 }
 
 fn parse_args(raw: Vec<String>) -> Result<CliArgs, String> {
@@ -121,10 +114,7 @@ fn parse_args(raw: Vec<String>) -> Result<CliArgs, String> {
         sd: None,
         usb: false,
         deploy_nro: false,
-        sgdb_key: std::env::var("SGDB_API_KEY")
-            .ok()
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty()),
+        sgdb_key: std::env::var("SGDB_API_KEY").ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty()),
         no_online_search: false,
         dry_run: false,
         help: false,
@@ -166,19 +156,13 @@ fn parse_args(raw: Vec<String>) -> Result<CliArgs, String> {
             }
             "--width" => {
                 let v = take_value(flag, inline, &mut iter)?;
-                args.width = v
-                    .parse::<u32>()
-                    .ok()
-                    .filter(|&w| w > 0)
-                    .ok_or_else(|| format!("Invalid --width value: {v}"))?;
+                args.width =
+                    v.parse::<u32>().ok().filter(|&w| w > 0).ok_or_else(|| format!("Invalid --width value: {v}"))?;
             }
             "--height" => {
                 let v = take_value(flag, inline, &mut iter)?;
-                args.height = v
-                    .parse::<u32>()
-                    .ok()
-                    .filter(|&h| h > 0)
-                    .ok_or_else(|| format!("Invalid --height value: {v}"))?;
+                args.height =
+                    v.parse::<u32>().ok().filter(|&h| h > 0).ok_or_else(|| format!("Invalid --height value: {v}"))?;
             }
             "--sgdb-key" => {
                 let v = take_value(flag, inline, &mut iter)?;
@@ -219,22 +203,15 @@ fn run() -> Result<(), String> {
     }
 
     let nro_path = if parsed.deploy_nro && !parsed.dry_run {
-        let found = detect_kanso_nro().ok_or_else(|| {
-            String::from("build/kanso.nro not found (build it with ./scripts/build-switch2.sh)")
-        })?;
+        let found = detect_kanso_nro()
+            .ok_or_else(|| String::from("build/kanso.nro not found (build it with ./scripts/build-switch2.sh)"))?;
         Some(found)
     } else {
         None
     };
 
-    let queries: Vec<CoverQuery> = parsed
-        .games
-        .into_iter()
-        .map(|query| CoverQuery {
-            query,
-            platform: parsed.platform.clone(),
-        })
-        .collect();
+    let queries: Vec<CoverQuery> =
+        parsed.games.into_iter().map(|query| CoverQuery { query, platform: parsed.platform.clone() }).collect();
 
     let opts = CoverSyncOptions {
         width: parsed.width,
@@ -251,20 +228,14 @@ fn run() -> Result<(), String> {
         return Ok(());
     }
 
-    let report = run_cover_cli_pipeline(
-        &queries,
-        parsed.sd.as_deref(),
-        parsed.usb,
-        nro_path.as_deref(),
-        &opts,
-        |line| {
+    let report =
+        run_cover_cli_pipeline(&queries, parsed.sd.as_deref(), parsed.usb, nro_path.as_deref(), &opts, |line| {
             if line.starts_with("WARN ") {
                 eprintln!("{line}");
             } else {
                 println!("{line}");
             }
-        },
-    )?;
+        })?;
 
     if !opts.dry_run && report.scanned == 0 && !parsed.deploy_nro {
         println!("No games found to sync.");
@@ -324,9 +295,6 @@ mod tests {
         assert_eq!(parsed.height, 256);
         assert!(parsed.no_online_search);
         assert_eq!(parsed.platform.as_deref(), Some("gba"));
-        assert_eq!(
-            parsed.games,
-            vec!["Pokemon Unbound", "Metroid Zero Mission"]
-        );
+        assert_eq!(parsed.games, vec!["Pokemon Unbound", "Metroid Zero Mission"]);
     }
 }

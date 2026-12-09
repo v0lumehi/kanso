@@ -49,9 +49,7 @@ fn title_id_branch(line: &str) -> Option<&str> {
     while let Some(at) = line[from..].find("0x") {
         let start = from + at;
         let body = &line[start + 2..];
-        let len = body
-            .find(|c: char| !(c.is_ascii_hexdigit() || c == '_'))
-            .unwrap_or(body.len());
+        let len = body.find(|c: char| !(c.is_ascii_hexdigit() || c == '_')).unwrap_or(body.len());
         let end = start + 2 + len;
         let digits: String = body[..len].chars().filter(|c| *c != '_').collect();
         let prefixed = digits.starts_with("0100") || digits.starts_with("0400");
@@ -133,9 +131,7 @@ mod tests {
 
     #[test]
     fn a_branch_on_an_engine_or_on_a_game_is_refused() {
-        let e = errors_of(
-            "fn f(p: RuntimeProfile) {\n    if p.engine_family == EngineFamily::Unity {}\n}\n",
-        );
+        let e = errors_of("fn f(p: RuntimeProfile) {\n    if p.engine_family == EngineFamily::Unity {}\n}\n");
         assert_eq!(e.len(), 1, "{e:?}");
         assert!(e[0].starts_with("x.rs:2: names the engine family `Unity`"));
 
@@ -151,11 +147,7 @@ mod tests {
                    fn h(id: u64) -> bool { matches!(id, 0x0100_abf0_0896_8000) }\n";
         let e = errors_of(src);
         let lines: Vec<&str> = e.iter().filter_map(|m| m.split(": ").next()).collect();
-        assert_eq!(
-            lines,
-            ["x.rs:2", "x.rs:3", "x.rs:5", "x.rs:6", "x.rs:10"],
-            "{e:?}"
-        );
+        assert_eq!(lines, ["x.rs:2", "x.rs:3", "x.rs:5", "x.rs:6", "x.rs:10"], "{e:?}");
         assert!(e[0].contains("branches on the title ID `0x0100_a350_1946_e000`"));
     }
 

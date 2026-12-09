@@ -85,22 +85,17 @@ pub fn bucket_count(n: usize) -> usize {
 }
 
 fn put32(b: &mut [u8], o: usize, v: u32) -> Result<(), UnpackError> {
-    b.get_mut(o..o + 4)
-        .ok_or(UnpackError::Overflow("RomFS table write"))?
-        .copy_from_slice(&v.to_le_bytes());
+    b.get_mut(o..o + 4).ok_or(UnpackError::Overflow("RomFS table write"))?.copy_from_slice(&v.to_le_bytes());
     Ok(())
 }
 
 fn put64(b: &mut [u8], o: usize, v: u64) -> Result<(), UnpackError> {
-    b.get_mut(o..o + 8)
-        .ok_or(UnpackError::Overflow("RomFS table write"))?
-        .copy_from_slice(&v.to_le_bytes());
+    b.get_mut(o..o + 8).ok_or(UnpackError::Overflow("RomFS table write"))?.copy_from_slice(&v.to_le_bytes());
     Ok(())
 }
 
 fn get32(b: &[u8], o: usize) -> u32 {
-    b.get(o..o + 4)
-        .map_or(EMPTY, |s| u32::from_le_bytes([s[0], s[1], s[2], s[3]]))
+    b.get(o..o + 4).map_or(EMPTY, |s| u32::from_le_bytes([s[0], s[1], s[2], s[3]]))
 }
 
 fn to_u32(v: usize) -> Result<u32, UnpackError> {
@@ -184,16 +179,12 @@ impl RomFsLayout {
         for &(d, _) in &order {
             let dir = &dirs[d];
             for pair in dir.dirs.windows(2) {
-                if let (Some(&next_off), Some(slot)) =
-                    (dir_off.get(pair[1]), dir_sibling.get_mut(pair[0]))
-                {
+                if let (Some(&next_off), Some(slot)) = (dir_off.get(pair[1]), dir_sibling.get_mut(pair[0])) {
                     *slot = next_off;
                 }
             }
             for pair in dir.files.windows(2) {
-                if let (Some(&next_off), Some(slot)) =
-                    (file_off.get(pair[1]), file_sibling.get_mut(pair[0]))
-                {
+                if let (Some(&next_off), Some(slot)) = (file_off.get(pair[1]), file_sibling.get_mut(pair[0])) {
                     *slot = next_off;
                 }
             }
@@ -210,14 +201,8 @@ impl RomFsLayout {
         for &f in &data_order {
             let start = align(data_end, FILE_ALIGN);
             data_rel[f] = start;
-            placed.push(Placed {
-                source: files[f].source,
-                offset: Self::DATA_OFFSET + start,
-                size: files[f].size,
-            });
-            data_end = start
-                .checked_add(files[f].size)
-                .ok_or(UnpackError::Overflow("RomFS data size"))?;
+            placed.push(Placed { source: files[f].source, offset: Self::DATA_OFFSET + start, size: files[f].size });
+            data_end = start.checked_add(files[f].size).ok_or(UnpackError::Overflow("RomFS data size"))?;
         }
 
         // Tables.
@@ -294,13 +279,7 @@ impl RomFsLayout {
         tables.extend_from_slice(&file_hash);
         tables.extend_from_slice(&file_meta);
         let total_size = tables_offset + tables.len() as u64;
-        Ok(Self {
-            header,
-            files: placed,
-            tables_offset,
-            tables,
-            total_size,
-        })
+        Ok(Self { header, files: placed, tables_offset, tables, total_size })
     }
 }
 
@@ -349,11 +328,7 @@ mod tests {
                 source: i,
             })
             .collect();
-        let dirs = vec![TreeDir {
-            name: Vec::new(),
-            dirs: Vec::new(),
-            files: (0..count).collect(),
-        }];
+        let dirs = vec![TreeDir { name: Vec::new(), dirs: Vec::new(), files: (0..count).collect() }];
         // Reverse container offsets relative to tree order.
         let l = RomFsLayout::build_with_data_order(&dirs, &files, |src| count - src).unwrap();
         let sources: Vec<usize> = l.files.iter().map(|p| p.source).collect();

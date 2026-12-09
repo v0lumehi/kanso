@@ -6,9 +6,7 @@ use image::{DynamicImage, GenericImageView, ImageBuffer, Rgba, RgbaImage};
 
 /// Extracts `(width, height)` from raw encoded image bytes without full pixel decode when possible.
 pub fn image_dims(raw: &[u8]) -> Option<(u32, u32)> {
-    let reader = image::ImageReader::new(Cursor::new(raw))
-        .with_guessed_format()
-        .ok()?;
+    let reader = image::ImageReader::new(Cursor::new(raw)).with_guessed_format().ok()?;
     reader.into_dimensions().ok()
 }
 
@@ -107,8 +105,7 @@ pub fn normalize_cover_to_jpeg(raw: &[u8], width: u32, height: u32) -> Result<Ve
 
     let mut out = Cursor::new(Vec::new());
     let mut enc = JpegEncoder::new_with_quality(&mut out, 92);
-    enc.encode_image(&rgb)
-        .map_err(|e| format!("JPEG encode failed: {e}"))?;
+    enc.encode_image(&rgb).map_err(|e| format!("JPEG encode failed: {e}"))?;
     Ok(strip_exif_to_jfif(&out.into_inner()))
 }
 
@@ -124,13 +121,8 @@ mod tests {
 
     #[test]
     fn normalizes_rgba_png_to_custom_jpeg_and_composites_dark_bg() {
-        let img: RgbaImage = ImageBuffer::from_fn(32, 32, |x, _| {
-            if x < 16 {
-                Rgba([0, 0, 0, 0])
-            } else {
-                Rgba([255, 255, 255, 255])
-            }
-        });
+        let img: RgbaImage =
+            ImageBuffer::from_fn(32, 32, |x, _| if x < 16 { Rgba([0, 0, 0, 0]) } else { Rgba([255, 255, 255, 255]) });
         let mut png = Cursor::new(Vec::new());
         img.write_to(&mut png, ImageFormat::Png).unwrap();
 

@@ -1,7 +1,7 @@
 //! Atomic, lock-free MTP responder status snapshot shared between worker and UI.
 
 use core::hint::spin_loop;
-use core::sync::atomic::{AtomicU32, AtomicU64, AtomicU8, Ordering, fence};
+use core::sync::atomic::{fence, AtomicU32, AtomicU64, AtomicU8, Ordering};
 
 /// Number of log lines kept in the status ring buffer.
 pub const STATUS_LOG_LINES: usize = 14;
@@ -218,12 +218,7 @@ impl MtpStatus {
                 cur = self.seq.load(Ordering::Relaxed);
                 continue;
             }
-            match self.seq.compare_exchange_weak(
-                cur,
-                cur.wrapping_add(1),
-                Ordering::Acquire,
-                Ordering::Relaxed,
-            ) {
+            match self.seq.compare_exchange_weak(cur, cur.wrapping_add(1), Ordering::Acquire, Ordering::Relaxed) {
                 Ok(_) => break,
                 Err(actual) => cur = actual,
             }
@@ -313,18 +308,14 @@ impl MtpStatus {
                     XferDir::ToPc => {
                         let prev_b = s.bytes_to_pc.load(Ordering::Relaxed);
                         let prev_f = s.files_to_pc.load(Ordering::Relaxed);
-                        s.bytes_to_pc
-                            .store(prev_b.saturating_add(done), Ordering::Relaxed);
-                        s.files_to_pc
-                            .store(prev_f.saturating_add(1), Ordering::Relaxed);
+                        s.bytes_to_pc.store(prev_b.saturating_add(done), Ordering::Relaxed);
+                        s.files_to_pc.store(prev_f.saturating_add(1), Ordering::Relaxed);
                     }
                     XferDir::ToSwitch => {
                         let prev_b = s.bytes_to_switch.load(Ordering::Relaxed);
                         let prev_f = s.files_to_switch.load(Ordering::Relaxed);
-                        s.bytes_to_switch
-                            .store(prev_b.saturating_add(done), Ordering::Relaxed);
-                        s.files_to_switch
-                            .store(prev_f.saturating_add(1), Ordering::Relaxed);
+                        s.bytes_to_switch.store(prev_b.saturating_add(done), Ordering::Relaxed);
+                        s.files_to_switch.store(prev_f.saturating_add(1), Ordering::Relaxed);
                     }
                     XferDir::None | XferDir::Copy => {}
                 }

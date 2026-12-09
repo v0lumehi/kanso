@@ -4,10 +4,9 @@ use core::sync::atomic::Ordering;
 use kanso_mtp::{MtpTransport, TransportError};
 
 use crate::ffi::{
-    eventClear, eventWait, r_failed, r_succeeded, usbDsEndpoint_Cancel,
-    usbDsEndpoint_GetReportData, usbDsEndpoint_PostBufferAsync, usbDsGetSpeed, usbDsGetState,
-    usbDsGetStateChangeEvent, usbDsParseReportData, UsbDsEndpoint, UsbDsReportData,
-    USB_DEVICE_SPEED_FULL, USB_DEVICE_SPEED_SUPER, USB_STATE_CONFIGURED,
+    eventClear, eventWait, r_failed, r_succeeded, usbDsEndpoint_Cancel, usbDsEndpoint_GetReportData,
+    usbDsEndpoint_PostBufferAsync, usbDsGetSpeed, usbDsGetState, usbDsGetStateChangeEvent, usbDsParseReportData,
+    UsbDsEndpoint, UsbDsReportData, USB_DEVICE_SPEED_FULL, USB_DEVICE_SPEED_SUPER, USB_STATE_CONFIGURED,
 };
 
 use super::descs::WAIT_SLICE_NS;
@@ -40,36 +39,16 @@ impl UsbDsTransport {
         *posted = false;
     }
 
-    fn post(
-        &mut self,
-        ep_idx: usize,
-        buf_ptr: *const u8,
-        buf_len: usize,
-        is_read: bool,
-    ) -> Result<(), TransportError> {
+    fn post(&mut self, ep_idx: usize, buf_ptr: *const u8, buf_len: usize, is_read: bool) -> Result<(), TransportError> {
         if !self.is_configured() {
             return Err(TransportError::Disconnected);
         }
-        let urb = if is_read {
-            &mut self.rd_urb
-        } else {
-            &mut self.wr_urb
-        };
-        let rc = unsafe {
-            usbDsEndpoint_PostBufferAsync(
-                &mut self.ep_obj[ep_idx],
-                buf_ptr as *mut c_void,
-                buf_len,
-                urb,
-            )
-        };
+        let urb = if is_read { &mut self.rd_urb } else { &mut self.wr_urb };
+        let rc =
+            unsafe { usbDsEndpoint_PostBufferAsync(&mut self.ep_obj[ep_idx], buf_ptr as *mut c_void, buf_len, urb) };
         if r_failed(rc) {
             self.last_rc = rc;
-            return Err(if self.is_configured() {
-                TransportError::Io(rc)
-            } else {
-                TransportError::Disconnected
-            });
+            return Err(if self.is_configured() { TransportError::Io(rc) } else { TransportError::Disconnected });
         }
         if is_read {
             self.rd_posted = true;
@@ -79,22 +58,11 @@ impl UsbDsTransport {
         Ok(())
     }
 
-    fn complete(
-        &mut self,
-        ep_idx: usize,
-        urb: u32,
-        is_read: bool,
-        timeout_ms: u32,
-    ) -> Result<usize, TransportError> {
+    fn complete(&mut self, ep_idx: usize, urb: u32, is_read: bool, timeout_ms: u32) -> Result<usize, TransportError> {
         let mut waited = 0u64;
         let limit = (timeout_ms as u64).saturating_mul(1_000_000);
         loop {
-            let signaled = unsafe {
-                r_succeeded(eventWait(
-                    &mut self.ep_obj[ep_idx].completion_event,
-                    WAIT_SLICE_NS,
-                ))
-            };
+            let signaled = unsafe { r_succeeded(eventWait(&mut self.ep_obj[ep_idx].completion_event, WAIT_SLICE_NS)) };
             if signaled {
                 break;
             }
@@ -109,11 +77,7 @@ impl UsbDsTransport {
                 None
             };
             if let Some(err) = why {
-                let posted = if is_read {
-                    &mut self.rd_posted
-                } else {
-                    &mut self.wr_posted
-                };
+                let posted = if is_read { &mut self.rd_posted } else { &mut self.wr_posted };
                 Self::cancel_ep(&mut self.ep_obj[ep_idx], posted);
                 return Err(err);
             }
@@ -132,17 +96,11 @@ impl UsbDsTransport {
         let mut got = 0u32;
         let mut rc = unsafe { usbDsEndpoint_GetReportData(&mut self.ep_obj[ep_idx], &mut rep) };
         if r_succeeded(rc) {
-            rc = unsafe {
-                usbDsParseReportData(&mut rep, urb, core::ptr::null_mut(), &mut got)
-            };
+            rc = unsafe { usbDsParseReportData(&mut rep, urb, core::ptr::null_mut(), &mut got) };
         }
         if r_failed(rc) {
             self.last_rc = rc;
-            return Err(if self.is_configured() {
-                TransportError::Io(rc)
-            } else {
-                TransportError::Disconnected
-            });
+            return Err(if self.is_configured() { TransportError::Io(rc) } else { TransportError::Disconnected });
         }
         Ok(got as usize)
     }

@@ -8,19 +8,18 @@ use core::sync::atomic::{AtomicBool, Ordering};
 
 use crate::elf_link::Linker;
 use crate::ffi_switch::{
-    __errno, arm_get_system_tick, close, fstat, fsync, ftruncate, lseek, open, read, s_isdir, stat,
-    svcSleepThread, unlink, write, AccountUid, CStat, KansoGameRuntimeConfig, EACCES, EEXIST,
-    ENOENT, O_CREAT, O_RDONLY, O_RDWR, O_TRUNC, RES_FS_ACCESS_DENIED, RES_FS_ALREADY_EXISTS,
-    RES_FS_INVALID_ARG, RES_FS_NOT_FOUND, RES_OK, RES_OS_OUT_OF_MEMORY, SEEK_SET,
+    __errno, arm_get_system_tick, close, fstat, fsync, ftruncate, lseek, open, read, s_isdir, stat, svcSleepThread,
+    unlink, write, AccountUid, CStat, KansoGameRuntimeConfig, EACCES, EEXIST, ENOENT, O_CREAT, O_RDONLY, O_RDWR,
+    O_TRUNC, RES_FS_ACCESS_DENIED, RES_FS_ALREADY_EXISTS, RES_FS_INVALID_ARG, RES_FS_NOT_FOUND, RES_OK,
+    RES_OS_OUT_OF_MEMORY, SEEK_SET,
 };
 use crate::prof::{
-    set_last_open, SpinLock, StackBuf, BOOT_DONE, PROF_FS_BYTES, PROF_FS_CALLS, PROF_FS_TICKS,
-    PROF_IN_FS, PROF_OPEN_CALLS,
+    set_last_open, SpinLock, StackBuf, BOOT_DONE, PROF_FS_BYTES, PROF_FS_CALLS, PROF_FS_TICKS, PROF_IN_FS,
+    PROF_OPEN_CALLS,
 };
 use crate::romfs::{RomFsIndex, RomFsRead};
 use crate::shims::core::{
-    ensure_dir_tree, ensure_parent_dir, kanso_shims_tls_enter, kanso_shims_tls_exit, log_rust,
-    log_rust_locked,
+    ensure_dir_tree, ensure_parent_dir, kanso_shims_tls_enter, kanso_shims_tls_exit, log_rust, log_rust_locked,
 };
 use crate::shims::{runtime_cfg_copy, runtime_cfg_mod_romfs_dir};
 
@@ -34,13 +33,7 @@ pub struct RomfsCacheSlot {
 
 impl RomfsCacheSlot {
     fn new() -> Self {
-        Self {
-            valid: false,
-            base_off: 0,
-            len: 0,
-            lru: 0,
-            data: Box::new([0u8; 16384]),
-        }
+        Self { valid: false, base_off: 0, len: 0, lru: 0, data: Box::new([0u8; 16384]) }
     }
 }
 
@@ -63,14 +56,7 @@ pub struct FileSlot {
 
 impl FileSlot {
     const fn empty() -> Self {
-        Self {
-            used: false,
-            is_romfs: false,
-            fd: -1,
-            data_offset: 0,
-            size: 0,
-            mode: 0,
-        }
+        Self { used: false, is_romfs: false, fd: -1, data_offset: 0, size: 0, mode: 0 }
     }
 }
 
@@ -298,12 +284,7 @@ fn trim_leading_slashes(s: &[u8]) -> &[u8] {
 
 /// Resolve a VFS path onto an SD-card path into `out` (NUL-terminated).
 /// Note: for `"rom:"`, returns `mod_romfs_dir` override path if configured (caller checks `stat` / RomFS fallback).
-pub fn resolve_sd_path(
-    cfg: &KansoGameRuntimeConfig,
-    cache_dir: &[u8],
-    path: &[u8],
-    out: &mut [u8],
-) -> Option<usize> {
+pub fn resolve_sd_path(cfg: &KansoGameRuntimeConfig, cache_dir: &[u8], path: &[u8], out: &mut [u8]) -> Option<usize> {
     if path.is_empty() || out.is_empty() {
         return None;
     }
@@ -323,11 +304,7 @@ pub fn resolve_sd_path(
             return join_path_to_buf(save_dir, rel, out);
         }
         if mount.eq_ignore_ascii_case(b"cache") {
-            let cdir = if !cache_dir.is_empty() {
-                cache_dir
-            } else {
-                b"sdmc:/kanso/cache"
-            };
+            let cdir = if !cache_dir.is_empty() { cache_dir } else { b"sdmc:/kanso/cache" };
             return join_path_to_buf(cdir, rel, out);
         }
         if mount.eq_ignore_ascii_case(b"temp") || mount.eq_ignore_ascii_case(b"tmp") {
@@ -368,11 +345,7 @@ pub fn resolve_sd_path(
     None
 }
 
-fn resolve_sd_path_for_runtime(
-    cfg: &KansoGameRuntimeConfig,
-    path: &[u8],
-    out: &mut [u8],
-) -> Option<usize> {
+fn resolve_sd_path_for_runtime(cfg: &KansoGameRuntimeConfig, path: &[u8], out: &mut [u8]) -> Option<usize> {
     let (cache_buf, cache_len, temp_mounted, temp_buf, temp_len, temp_name, temp_name_len) = {
         let m = MOUNTS.lock();
         (
@@ -470,11 +443,7 @@ pub unsafe fn fs_init() {
         }
     }
     if fd < 0 {
-        fd = open(
-            c"romfs:/romfs.bin".as_ptr().cast::<c_char>(),
-            O_RDONLY,
-            0u32,
-        );
+        fd = open(c"romfs:/romfs.bin".as_ptr().cast::<c_char>(), O_RDONLY, 0u32);
     }
 
     if fd >= 0 {
@@ -485,12 +454,7 @@ pub unsafe fn fs_init() {
                 *g = Some(RomFsState {
                     fd,
                     index,
-                    cache: [
-                        RomfsCacheSlot::new(),
-                        RomfsCacheSlot::new(),
-                        RomfsCacheSlot::new(),
-                        RomfsCacheSlot::new(),
-                    ],
+                    cache: [RomfsCacheSlot::new(), RomfsCacheSlot::new(), RomfsCacheSlot::new(), RomfsCacheSlot::new()],
                     lru_seq: 0,
                 });
                 log_rust_locked(format_args!("nnsdk_fs: RomFS index ready"));
@@ -579,11 +543,7 @@ pub fn romfs_read_cached_locked(st: &mut RomFsState, abs_off: u64, out: &mut [u8
             if lseek(st.fd, block_base as i64, SEEK_SET) < 0 {
                 -1
             } else {
-                read(
-                    st.fd,
-                    st.cache[victim].data.as_mut_ptr() as *mut c_void,
-                    16384,
-                )
+                read(st.fd, st.cache[victim].data.as_mut_ptr() as *mut c_void, 16384)
             }
         };
         if got > 0 {
@@ -699,11 +659,7 @@ unsafe extern "C" fn shim_fs_SetAllocator(_alloc: *const c_void, _free: *const c
 
 /// `nn::fs::MountRom(name, cache, size)`. The game chooses the name (`rom` is only the usual one): from here
 /// on a path with this name is a path into the RomFS.
-unsafe extern "C" fn shim_fs_MountRom(
-    name: *const c_char,
-    _cache: *mut c_void,
-    _sz: usize,
-) -> u32 {
+unsafe extern "C" fn shim_fs_MountRom(name: *const c_char, _cache: *mut c_void, _sz: usize) -> u32 {
     let name_b: &[u8] = if name.is_null() { b"" } else { cstr_bytes(name, ROM_NAME_CAP + 1) };
     let kept = {
         let mut m = MOUNTS.lock();
@@ -722,12 +678,7 @@ unsafe extern "C" fn shim_fs_MountRom_1(_name: *const c_char) -> u32 {
     shim_fs_MountRom(_name, core::ptr::null_mut(), 0)
 }
 
-unsafe extern "C" fn shim_fs_MountRom_4(
-    _name: *const c_char,
-    _app_id: u64,
-    _cache: *mut c_void,
-    _sz: usize,
-) -> u32 {
+unsafe extern "C" fn shim_fs_MountRom_4(_name: *const c_char, _app_id: u64, _cache: *mut c_void, _sz: usize) -> u32 {
     shim_fs_MountRom(_name, _cache, _sz)
 }
 
@@ -747,11 +698,7 @@ unsafe extern "C" fn shim_fs_MountSaveData_val(_name: *const c_char, _u0: u64, _
     shim_fs_MountSaveData(_name, core::ptr::null())
 }
 
-unsafe extern "C" fn shim_fs_MountSaveData_app(
-    _name: *const c_char,
-    _app_id: u64,
-    _uid: *const AccountUid,
-) -> u32 {
+unsafe extern "C" fn shim_fs_MountSaveData_app(_name: *const c_char, _app_id: u64, _uid: *const AccountUid) -> u32 {
     shim_fs_MountSaveData(_name, _uid)
 }
 
@@ -778,11 +725,7 @@ unsafe extern "C" fn shim_fs_Commit_multi(_names: *const *const c_char, _count: 
     RES_OK
 }
 
-unsafe extern "C" fn shim_fs_OpenFile(
-    out_handle: *mut u64,
-    path: *const c_char,
-    mode: c_int,
-) -> u32 {
+unsafe extern "C" fn shim_fs_OpenFile(out_handle: *mut u64, path: *const c_char, mode: c_int) -> u32 {
     if out_handle.is_null() || path.is_null() {
         return RES_FS_INVALID_ARG;
     }
@@ -842,14 +785,7 @@ unsafe extern "C" fn shim_fs_OpenFile(
         return RES_FS_NOT_FOUND;
     }
 
-    let h = alloc_file_slot(FileSlot {
-        used: true,
-        is_romfs: false,
-        fd,
-        data_offset: 0,
-        size: st.st_size,
-        mode,
-    });
+    let h = alloc_file_slot(FileSlot { used: true, is_romfs: false, fd, data_offset: 0, size: st.st_size, mode });
     *out_handle = h;
     kanso_shims_tls_exit(guard);
     RES_OK
@@ -875,11 +811,7 @@ const READ_CHUNK: usize = 1 << 20;
 /// Reads `want` bytes in pieces of at most `chunk`: `piece(done, n)` reads `n` bytes at `done` and
 /// returns the count or a negative error. Stops at a short read (end of file). Returns the bytes
 /// read, or -1 when the first piece fails (a later failure returns what was read before it).
-fn read_in_pieces(
-    want: usize,
-    chunk: usize,
-    mut piece: impl FnMut(usize, usize) -> isize,
-) -> isize {
+fn read_in_pieces(want: usize, chunk: usize, mut piece: impl FnMut(usize, usize) -> isize) -> isize {
     let mut done = 0usize;
     while done < want {
         let n = (want - done).min(chunk);
@@ -966,12 +898,7 @@ unsafe extern "C" fn shim_fs_ReadFile_6_opt(
     RES_OK
 }
 
-unsafe extern "C" fn shim_fs_ReadFile_4(
-    handle: u64,
-    offset: i64,
-    buffer: *mut c_void,
-    size: usize,
-) -> u32 {
+unsafe extern "C" fn shim_fs_ReadFile_4(handle: u64, offset: i64, buffer: *mut c_void, size: usize) -> u32 {
     let mut dummy = 0usize;
     shim_fs_ReadFile_6_opt(&mut dummy, handle, offset, buffer, size, core::ptr::null())
 }
@@ -1048,11 +975,7 @@ unsafe extern "C" fn shim_fs_CreateFile(path: *const c_char, size: i64) -> u32 {
         kanso_shims_tls_exit(guard);
         return RES_FS_ALREADY_EXISTS;
     }
-    let fd = open(
-        sd_path.as_ptr() as *const c_char,
-        O_RDWR | O_CREAT | O_TRUNC,
-        0o644u32,
-    );
+    let fd = open(sd_path.as_ptr() as *const c_char, O_RDWR | O_CREAT | O_TRUNC, 0o644u32);
     if fd < 0 {
         let rc = current_errno_to_fs_res();
         kanso_shims_tls_exit(guard);
@@ -1168,11 +1091,7 @@ unsafe extern "C" fn shim_fs_DeleteFile(path: *const c_char) -> u32 {
         kanso_shims_tls_exit(guard);
         return RES_FS_ACCESS_DENIED;
     }
-    let rc = if unlink(sd_path.as_ptr() as *const c_char) == 0 {
-        RES_OK
-    } else {
-        current_errno_to_fs_res()
-    };
+    let rc = if unlink(sd_path.as_ptr() as *const c_char) == 0 { RES_OK } else { current_errno_to_fs_res() };
     kanso_shims_tls_exit(guard);
     rc
 }
@@ -1263,21 +1182,14 @@ unsafe extern "C" fn shim_fs_NoopOk() -> u32 {
     RES_OK
 }
 
-unsafe extern "C" fn shim_fs_QueryMountAddOnContentCacheSize(
-    out_sz: *mut usize,
-    _idx: c_int,
-) -> u32 {
+unsafe extern "C" fn shim_fs_QueryMountAddOnContentCacheSize(out_sz: *mut usize, _idx: c_int) -> u32 {
     if !out_sz.is_null() {
         *out_sz = 0;
     }
     RES_OK
 }
 
-unsafe extern "C" fn shim_fs_QueryMountAddOnContentCacheSize_3(
-    out_sz: *mut usize,
-    _app_id: u64,
-    idx: c_int,
-) -> u32 {
+unsafe extern "C" fn shim_fs_QueryMountAddOnContentCacheSize_3(out_sz: *mut usize, _app_id: u64, idx: c_int) -> u32 {
     shim_fs_QueryMountAddOnContentCacheSize(out_sz, idx)
 }
 
@@ -1289,10 +1201,7 @@ unsafe extern "C" fn shim_fs_MountAddOnContent(
 ) -> u32 {
     if !AOC_MOUNT_LOGGED.swap(true, Ordering::Relaxed) {
         let name_s = core::str::from_utf8(cstr_bytes(name, 64)).unwrap_or("");
-        log_rust(format_args!(
-            "nn::fs::MountAddOnContent({}) -> RES_FS_NOT_FOUND",
-            name_s
-        ));
+        log_rust(format_args!("nn::fs::MountAddOnContent({}) -> RES_FS_NOT_FOUND", name_s));
     }
     RES_FS_NOT_FOUND
 }
@@ -1354,50 +1263,20 @@ pub fn register_fs(linker: &mut Linker) {
         linker.register_shim(sym, addr);
     };
 
-    reg(
-        "_ZN2nn2fs22QueryMountRomCacheSizeEPm",
-        shim_fs_QueryMountRomCacheSize as *const () as usize,
-    );
-    reg(
-        "_ZN2nn2fs23QueryMountRomCacheSizeEPm",
-        shim_fs_QueryMountRomCacheSize as *const () as usize,
-    );
+    reg("_ZN2nn2fs22QueryMountRomCacheSizeEPm", shim_fs_QueryMountRomCacheSize as *const () as usize);
+    reg("_ZN2nn2fs23QueryMountRomCacheSizeEPm", shim_fs_QueryMountRomCacheSize as *const () as usize);
     reg(
         "_ZN2nn2fs22QueryMountRomCacheSizeEPmNS_13ApplicationIdE",
         shim_fs_QueryMountRomCacheSize_2 as *const () as usize,
     );
-    reg(
-        "_ZN2nn2fs22QueryMountRomCacheSizeEPmi",
-        shim_fs_QueryMountRomCacheSize_2 as *const () as usize,
-    );
-    reg(
-        "_ZN2nn2fs12SetAllocatorEPFPvmEPFvS1_mE",
-        shim_fs_SetAllocator as *const () as usize,
-    );
-    reg(
-        "_ZN2nn2fs8MountRomEPKcPvm",
-        shim_fs_MountRom as *const () as usize,
-    );
-    reg(
-        "_ZN2nn2fs8MountRomEPKc",
-        shim_fs_MountRom_1 as *const () as usize,
-    );
-    reg(
-        "_ZN2nn2fs8MountRomEPKciPvm",
-        shim_fs_MountRom_4 as *const () as usize,
-    );
-    reg(
-        "_ZN2nn2fs8MountRomEPKcNS_13ApplicationIdEPvm",
-        shim_fs_MountRom_4 as *const () as usize,
-    );
-    reg(
-        "_ZN2nn2fs13MountSaveDataEPKcRKNS_7account3UidE",
-        shim_fs_MountSaveData as *const () as usize,
-    );
-    reg(
-        "_ZN2nn2fs13MountSaveDataEPKcNS0_6UserIdE",
-        shim_fs_MountSaveData_val as *const () as usize,
-    );
+    reg("_ZN2nn2fs22QueryMountRomCacheSizeEPmi", shim_fs_QueryMountRomCacheSize_2 as *const () as usize);
+    reg("_ZN2nn2fs12SetAllocatorEPFPvmEPFvS1_mE", shim_fs_SetAllocator as *const () as usize);
+    reg("_ZN2nn2fs8MountRomEPKcPvm", shim_fs_MountRom as *const () as usize);
+    reg("_ZN2nn2fs8MountRomEPKc", shim_fs_MountRom_1 as *const () as usize);
+    reg("_ZN2nn2fs8MountRomEPKciPvm", shim_fs_MountRom_4 as *const () as usize);
+    reg("_ZN2nn2fs8MountRomEPKcNS_13ApplicationIdEPvm", shim_fs_MountRom_4 as *const () as usize);
+    reg("_ZN2nn2fs13MountSaveDataEPKcRKNS_7account3UidE", shim_fs_MountSaveData as *const () as usize);
+    reg("_ZN2nn2fs13MountSaveDataEPKcNS0_6UserIdE", shim_fs_MountSaveData_val as *const () as usize);
     reg(
         "_ZN2nn2fs13MountSaveDataEPKcNS_13ApplicationIdERKNS_7account3UidE",
         shim_fs_MountSaveData_app as *const () as usize,
@@ -1406,10 +1285,7 @@ pub fn register_fs(linker: &mut Linker) {
         "_ZN2nn2fs13MountSaveDataEPKcNS_3ncm13ApplicationIdENS0_6UserIdE",
         shim_fs_MountSaveData_app as *const () as usize,
     );
-    reg(
-        "_ZN2nn2fs21MountSaveDataReadOnlyEPKcRKNS_7account3UidE",
-        shim_fs_MountSaveData as *const () as usize,
-    );
+    reg("_ZN2nn2fs21MountSaveDataReadOnlyEPKcRKNS_7account3UidE", shim_fs_MountSaveData as *const () as usize);
     reg(
         "_ZN2nn2fs21MountSaveDataReadOnlyEPKcNS_13ApplicationIdERKNS_7account3UidE",
         shim_fs_MountSaveData_app as *const () as usize,
@@ -1418,79 +1294,25 @@ pub fn register_fs(linker: &mut Linker) {
         "_ZN2nn2fs21MountSaveDataReadOnlyEPKcNS_3ncm13ApplicationIdENS0_6UserIdE",
         shim_fs_MountSaveData_app as *const () as usize,
     );
-    reg(
-        "_ZN2nn2fs14EnsureSaveDataERKNS_7account3UidE",
-        shim_fs_EnsureSaveData as *const () as usize,
-    );
-    reg(
-        "_ZN2nn2fs7UnmountEPKc",
-        shim_fs_Unmount as *const () as usize,
-    );
+    reg("_ZN2nn2fs14EnsureSaveDataERKNS_7account3UidE", shim_fs_EnsureSaveData as *const () as usize);
+    reg("_ZN2nn2fs7UnmountEPKc", shim_fs_Unmount as *const () as usize);
     reg("_ZN2nn2fs6CommitEPKc", shim_fs_Commit as *const () as usize);
-    reg(
-        "_ZN2nn2fs6CommitEPKcRKNS0_12CommitOptionE",
-        shim_fs_Commit_opt as *const () as usize,
-    );
-    reg(
-        "_ZN2nn2fs6CommitEPKPKci",
-        shim_fs_Commit_multi as *const () as usize,
-    );
-    reg(
-        "_ZN2nn2fs14CommitSaveDataEPKc",
-        shim_fs_Commit as *const () as usize,
-    );
-    reg(
-        "_ZN2nn2fs8OpenFileEPNS0_10FileHandleEPKci",
-        shim_fs_OpenFile as *const () as usize,
-    );
-    reg(
-        "_ZN2nn2fs8ReadFileENS0_10FileHandleElPvm",
-        shim_fs_ReadFile_4 as *const () as usize,
-    );
-    reg(
-        "_ZN2nn2fs8ReadFileEPmNS0_10FileHandleElPvm",
-        shim_fs_ReadFile_5_out as *const () as usize,
-    );
-    reg(
-        "_ZN2nn2fs8ReadFileENS0_10FileHandleElPvmRKNS0_10ReadOptionE",
-        shim_fs_ReadFile_5_opt as *const () as usize,
-    );
-    reg(
-        "_ZN2nn2fs8ReadFileEPmNS0_10FileHandleElPvmRKNS0_10ReadOptionE",
-        shim_fs_ReadFile_6_opt as *const () as usize,
-    );
-    reg(
-        "_ZN2nn2fs11GetFileSizeEPlNS0_10FileHandleE",
-        shim_fs_GetFileSize as *const () as usize,
-    );
-    reg(
-        "_ZN2nn2fs9CloseFileENS0_10FileHandleE",
-        shim_fs_CloseFile as *const () as usize,
-    );
-    reg(
-        "_ZN2nn2fs10CreateFileEPKcl",
-        shim_fs_CreateFile as *const () as usize,
-    );
-    reg(
-        "_ZN2nn2fs9WriteFileENS0_10FileHandleElPKvm",
-        shim_fs_WriteFile as *const () as usize,
-    );
-    reg(
-        "_ZN2nn2fs9WriteFileENS0_10FileHandleElPKvmRKNS0_11WriteOptionE",
-        shim_fs_WriteFile as *const () as usize,
-    );
-    reg(
-        "_ZN2nn2fs9FlushFileENS0_10FileHandleE",
-        shim_fs_FlushFile as *const () as usize,
-    );
-    reg(
-        "_ZN2nn2fs11SetFileSizeENS0_10FileHandleEl",
-        shim_fs_SetFileSize as *const () as usize,
-    );
-    reg(
-        "_ZN2nn2fs10DeleteFileEPKc",
-        shim_fs_DeleteFile as *const () as usize,
-    );
+    reg("_ZN2nn2fs6CommitEPKcRKNS0_12CommitOptionE", shim_fs_Commit_opt as *const () as usize);
+    reg("_ZN2nn2fs6CommitEPKPKci", shim_fs_Commit_multi as *const () as usize);
+    reg("_ZN2nn2fs14CommitSaveDataEPKc", shim_fs_Commit as *const () as usize);
+    reg("_ZN2nn2fs8OpenFileEPNS0_10FileHandleEPKci", shim_fs_OpenFile as *const () as usize);
+    reg("_ZN2nn2fs8ReadFileENS0_10FileHandleElPvm", shim_fs_ReadFile_4 as *const () as usize);
+    reg("_ZN2nn2fs8ReadFileEPmNS0_10FileHandleElPvm", shim_fs_ReadFile_5_out as *const () as usize);
+    reg("_ZN2nn2fs8ReadFileENS0_10FileHandleElPvmRKNS0_10ReadOptionE", shim_fs_ReadFile_5_opt as *const () as usize);
+    reg("_ZN2nn2fs8ReadFileEPmNS0_10FileHandleElPvmRKNS0_10ReadOptionE", shim_fs_ReadFile_6_opt as *const () as usize);
+    reg("_ZN2nn2fs11GetFileSizeEPlNS0_10FileHandleE", shim_fs_GetFileSize as *const () as usize);
+    reg("_ZN2nn2fs9CloseFileENS0_10FileHandleE", shim_fs_CloseFile as *const () as usize);
+    reg("_ZN2nn2fs10CreateFileEPKcl", shim_fs_CreateFile as *const () as usize);
+    reg("_ZN2nn2fs9WriteFileENS0_10FileHandleElPKvm", shim_fs_WriteFile as *const () as usize);
+    reg("_ZN2nn2fs9WriteFileENS0_10FileHandleElPKvmRKNS0_11WriteOptionE", shim_fs_WriteFile as *const () as usize);
+    reg("_ZN2nn2fs9FlushFileENS0_10FileHandleE", shim_fs_FlushFile as *const () as usize);
+    reg("_ZN2nn2fs11SetFileSizeENS0_10FileHandleEl", shim_fs_SetFileSize as *const () as usize);
+    reg("_ZN2nn2fs10DeleteFileEPKc", shim_fs_DeleteFile as *const () as usize);
     reg(
         "_ZN2nn2fs20OpenCacheStorageListEPNS0_22CacheStorageListHandleE",
         shim_fs_OpenCacheStorageList as *const () as usize,
@@ -1503,26 +1325,11 @@ pub fn register_fs(linker: &mut Linker) {
         "_ZN2nn2fs21CloseCacheStorageListENS0_22CacheStorageListHandleE",
         shim_fs_CloseCacheStorageList as *const () as usize,
     );
-    reg(
-        "_ZN2nn2fs17MountCacheStorageEPKci",
-        shim_fs_MountCacheStorage as *const () as usize,
-    );
-    reg(
-        "_ZN2nn2fs17MountCacheStorageEPKc",
-        shim_fs_MountCacheStorage_1 as *const () as usize,
-    );
-    reg(
-        "_ZN2nn2fs18CreateCacheStorageEill",
-        shim_fs_CreateCacheStorage as *const () as usize,
-    );
-    reg(
-        "_ZN2nn2fs18DeleteCacheStorageEi",
-        shim_fs_DeleteCacheStorage as *const () as usize,
-    );
-    reg(
-        "_ZN2nn2fs9MountHostEPKcS2_",
-        shim_fs_CacheUnsupported as *const () as usize,
-    );
+    reg("_ZN2nn2fs17MountCacheStorageEPKci", shim_fs_MountCacheStorage as *const () as usize);
+    reg("_ZN2nn2fs17MountCacheStorageEPKc", shim_fs_MountCacheStorage_1 as *const () as usize);
+    reg("_ZN2nn2fs18CreateCacheStorageEill", shim_fs_CreateCacheStorage as *const () as usize);
+    reg("_ZN2nn2fs18DeleteCacheStorageEi", shim_fs_DeleteCacheStorage as *const () as usize);
+    reg("_ZN2nn2fs9MountHostEPKcS2_", shim_fs_CacheUnsupported as *const () as usize);
     reg(
         "_ZN2nn2fs30QueryMountAddOnContentCacheSizeEPmi",
         shim_fs_QueryMountAddOnContentCacheSize as *const () as usize,
@@ -1543,38 +1350,17 @@ pub fn register_fs(linker: &mut Linker) {
         "_ZN2nn2fs31QueryMountAddOnContentCacheSizeEPmNS_3ncm13ApplicationIdEi",
         shim_fs_QueryMountAddOnContentCacheSize_3 as *const () as usize,
     );
-    reg(
-        "_ZN2nn2fs17MountAddOnContentEPKciPvm",
-        shim_fs_MountAddOnContent as *const () as usize,
-    );
-    reg(
-        "_ZN2nn2fs17MountAddOnContentEPKcNS_13ApplicationIdEiPvm",
-        shim_fs_MountAddOnContent_5 as *const () as usize,
-    );
+    reg("_ZN2nn2fs17MountAddOnContentEPKciPvm", shim_fs_MountAddOnContent as *const () as usize);
+    reg("_ZN2nn2fs17MountAddOnContentEPKcNS_13ApplicationIdEiPvm", shim_fs_MountAddOnContent_5 as *const () as usize);
     reg(
         "_ZN2nn2fs17MountAddOnContentEPKcNS_3ncm13ApplicationIdEiPvm",
         shim_fs_MountAddOnContent_5 as *const () as usize,
     );
-    reg(
-        "_ZN2nn2fs21MountTemporaryStorageEPKc",
-        shim_fs_MountTemporaryStorage as *const () as usize,
-    );
-    reg(
-        "_ZN2nn2fs22CreateTemporaryStorageEll",
-        shim_fs_CreateTemporaryStorage as *const () as usize,
-    );
-    reg(
-        "_ZN2nn2fs22CreateTemporaryStorageEmm",
-        shim_fs_CreateTemporaryStorage as *const () as usize,
-    );
-    reg(
-        "_ZN2nn2fs27QueryMountTemporaryStorageSizeEPm",
-        shim_fs_QueryMountTemporaryStorageSize as *const () as usize,
-    );
-    reg(
-        "_ZN2nn2fs30QueryMountTemporaryStorageSizeEPm",
-        shim_fs_QueryMountTemporaryStorageSize as *const () as usize,
-    );
+    reg("_ZN2nn2fs21MountTemporaryStorageEPKc", shim_fs_MountTemporaryStorage as *const () as usize);
+    reg("_ZN2nn2fs22CreateTemporaryStorageEll", shim_fs_CreateTemporaryStorage as *const () as usize);
+    reg("_ZN2nn2fs22CreateTemporaryStorageEmm", shim_fs_CreateTemporaryStorage as *const () as usize);
+    reg("_ZN2nn2fs27QueryMountTemporaryStorageSizeEPm", shim_fs_QueryMountTemporaryStorageSize as *const () as usize);
+    reg("_ZN2nn2fs30QueryMountTemporaryStorageSizeEPm", shim_fs_QueryMountTemporaryStorageSize as *const () as usize);
     reg(
         "_ZN2nn2fs35QueryMountTemporaryStorageCacheSizeEPm",
         shim_fs_QueryMountTemporaryStorageSize as *const () as usize,
@@ -1618,27 +1404,15 @@ mod tests {
 
         // A failing first piece is an error; a failure later returns what was read.
         assert_eq!(read_in_pieces(10, 4, |_, _| -1), -1);
-        assert_eq!(
-            read_in_pieces(10, 4, |done, n| if done == 0 { n as isize } else { -1 }),
-            4
-        );
+        assert_eq!(read_in_pieces(10, 4, |done, n| if done == 0 { n as isize } else { -1 }), 4);
         assert_eq!(read_in_pieces(0, 4, |_, _| unreachable!()), 0);
     }
 
     #[test]
     fn split_and_resolve_vfs_paths() {
-        assert_eq!(
-            split_vfs_path(b"rom:/shaders/test.spv"),
-            Some((&b"rom"[..], &b"shaders/test.spv"[..]))
-        );
-        assert_eq!(
-            split_vfs_path(b"save:slot0.bin"),
-            Some((&b"save"[..], &b"slot0.bin"[..]))
-        );
-        assert_eq!(
-            split_vfs_path(b"sdmc://kanso/cfg.ini"),
-            Some((&b"sdmc"[..], &b"kanso/cfg.ini"[..]))
-        );
+        assert_eq!(split_vfs_path(b"rom:/shaders/test.spv"), Some((&b"rom"[..], &b"shaders/test.spv"[..])));
+        assert_eq!(split_vfs_path(b"save:slot0.bin"), Some((&b"save"[..], &b"slot0.bin"[..])));
+        assert_eq!(split_vfs_path(b"sdmc://kanso/cfg.ini"), Some((&b"sdmc"[..], &b"kanso/cfg.ini"[..])));
         assert_eq!(split_vfs_path(b"plain/path.txt"), None);
 
         let mut cfg = KansoGameRuntimeConfig::default();
@@ -1648,26 +1422,16 @@ mod tests {
         cfg.mod_romfs_dir[..mdir.len()].copy_from_slice(mdir);
 
         let mut out = [0u8; 256];
-        let n =
-            resolve_sd_path(&cfg, b"sdmc:/kanso/0100/cache", b"save:/a/b.sav", &mut out).unwrap();
+        let n = resolve_sd_path(&cfg, b"sdmc:/kanso/0100/cache", b"save:/a/b.sav", &mut out).unwrap();
         assert_eq!(&out[..n], b"sdmc:/kanso/0100/save/a/b.sav");
-        let n2 = resolve_sd_path(
-            &cfg,
-            b"sdmc:/kanso/0100/cache",
-            b"cache:shader.bin",
-            &mut out,
-        )
-        .unwrap();
+        let n2 = resolve_sd_path(&cfg, b"sdmc:/kanso/0100/cache", b"cache:shader.bin", &mut out).unwrap();
         assert_eq!(&out[..n2], b"sdmc:/kanso/0100/cache/shader.bin");
         let n3 = resolve_sd_path(&cfg, b"", b"rom:/Content/file.pak", &mut out).unwrap();
         assert_eq!(&out[..n3], b"sdmc:/kanso/0100/romfs/Content/file.pak");
 
         cfg.title_id = 0x0100_1234_0000_0000;
         let n4 = resolve_sd_path(&cfg, b"", b"temp:/scratch/a.bin", &mut out).unwrap();
-        assert_eq!(
-            &out[..n4],
-            b"sdmc:/kanso/0100123400000000/temp/scratch/a.bin"
-        );
+        assert_eq!(&out[..n4], b"sdmc:/kanso/0100123400000000/temp/scratch/a.bin");
         let n5 = resolve_sd_path(&cfg, b"", b"tmp:b.bin", &mut out).unwrap();
         assert_eq!(&out[..n5], b"sdmc:/kanso/0100123400000000/temp/b.bin");
     }
@@ -1680,16 +1444,10 @@ mod tests {
             assert_eq!(sz, 0);
 
             let mut sz3 = 456usize;
-            assert_eq!(
-                shim_fs_QueryMountAddOnContentCacheSize_3(&mut sz3, 0x0100, 1),
-                RES_OK
-            );
+            assert_eq!(shim_fs_QueryMountAddOnContentCacheSize_3(&mut sz3, 0x0100, 1), RES_OK);
             assert_eq!(sz3, 0);
 
-            assert_eq!(
-                shim_fs_MountAddOnContent(c"aoc".as_ptr(), 0, core::ptr::null_mut(), 0),
-                RES_FS_NOT_FOUND
-            );
+            assert_eq!(shim_fs_MountAddOnContent(c"aoc".as_ptr(), 0, core::ptr::null_mut(), 0), RES_FS_NOT_FOUND);
             assert_eq!(
                 shim_fs_MountAddOnContent_5(c"aoc".as_ptr(), 0x0100, 0, core::ptr::null_mut(), 0),
                 RES_FS_NOT_FOUND

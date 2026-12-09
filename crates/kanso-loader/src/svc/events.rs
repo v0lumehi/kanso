@@ -104,7 +104,11 @@ pub(crate) unsafe fn wait(all: &[u32], timeout_ns: i64) -> Option<(u32, u64)> {
             let mut idx: i32 = -1;
             let rc = svcWaitSynchronization(&mut idx, real.as_ptr(), real_n as i32, slice);
             if rc == 0 {
-                let k = if idx >= 0 && (idx as usize) < real_n { u64::from(orig_idx[idx as usize]) } else { idx as i64 as u64 };
+                let k = if idx >= 0 && (idx as usize) < real_n {
+                    u64::from(orig_idx[idx as usize])
+                } else {
+                    idx as i64 as u64
+                };
                 return Some((0, k));
             }
             if rc != RESULT_TIMED_OUT {

@@ -22,10 +22,7 @@ fn sanitize_strips_personal_paths_keys_and_uid() {
 fn percent_encode_and_tid_extraction_work() {
     assert_eq!(percent_encode("a b+c\n"), "a%20b%2Bc%0A");
     let log = "booting tid=0100535012974000\nnext tid=010099c022b96000";
-    assert_eq!(
-        extract_latest_title_id(log),
-        Some(String::from("010099C022B96000"))
-    );
+    assert_eq!(extract_latest_title_id(log), Some(String::from("010099C022B96000")));
 }
 
 #[test]
@@ -38,22 +35,13 @@ fn export_bundle_creates_zip_from_sd_backend() {
         "tid=010099C022B96000 uid=9d4672f85113d89b100113e7151c956c\nAllocateMemoryBlock OOM\n",
     )
     .unwrap();
-    std::fs::write(
-        tmp.join("kanso/010099C022B96000/switch2/runtime.ini"),
-        "fps_mode=60\n",
-    )
-    .unwrap();
+    std::fs::write(tmp.join("kanso/010099C022B96000/switch2/runtime.ini"), "fps_mode=60\n").unwrap();
     let out_dir = tmp.join("out");
     let mut sd = SdCardBackend::open(&tmp).unwrap();
     let bundle = collect_and_export_issue_report_to_dir(&mut sd, &out_dir, |_| {}).unwrap();
     assert!(bundle.zip_path.is_file());
     assert_eq!(bundle.title_id.as_deref(), Some("010099C022B96000"));
-    assert!(
-        bundle
-            .included_files
-            .iter()
-            .any(|f| f == "kanso/loader.log")
-    );
+    assert!(bundle.included_files.iter().any(|f| f == "kanso/loader.log"));
     assert!(bundle.issue_url.starts_with(GITHUB_NEW_ISSUE_URL));
     assert!(bundle.issue_url.len() <= body::MAX_URL_LEN);
     let _ = std::fs::remove_dir_all(&tmp);
@@ -122,13 +110,7 @@ impl Drop for Fixture {
 }
 
 fn text(files: &BTreeMap<String, Vec<u8>>, name: &str) -> String {
-    String::from_utf8(
-        files
-            .get(name)
-            .unwrap_or_else(|| panic!("{name} missing"))
-            .clone(),
-    )
-    .unwrap()
+    String::from_utf8(files.get(name).unwrap_or_else(|| panic!("{name} missing")).clone()).unwrap()
 }
 
 fn url_part(url: &str, key: &str) -> String {
@@ -155,10 +137,7 @@ fn name_from_game_folder_goes_into_title_body_and_summary() {
     fx.loader_log();
     fx.game_folder("Super Test Game");
     let (b, files) = fx.run();
-    assert_eq!(
-        url_part(&b.issue_url, "title"),
-        format!("[Bug] Super Test Game ({TID}): ")
-    );
+    assert_eq!(url_part(&b.issue_url, "title"), format!("[Bug] Super Test Game ({TID}): "));
     let body = url_part(&b.issue_url, "body");
     assert!(body.contains("**Game:** Super Test Game"));
     assert!(body.contains(&format!("**Title ID:** `{TID}`")));
@@ -196,7 +175,9 @@ fn installed_json_name_comes_before_the_folder() {
     fx.game_folder("Folder Name");
     fx.write(
         "kanso/installed.json",
-        format!(r#"{{"packages":[{{"id":"kaihen","version":"1"}}],"games":[{{"title_id":"{TID}","name":"Json Name"}}]}}"#),
+        format!(
+            r#"{{"packages":[{{"id":"kaihen","version":"1"}}],"games":[{{"title_id":"{TID}","name":"Json Name"}}]}}"#
+        ),
     );
     let (b, _) = fx.run();
     assert!(url_part(&b.issue_url, "title").starts_with("[Bug] Json Name ("));
@@ -204,15 +185,9 @@ fn installed_json_name_comes_before_the_folder() {
 
 #[test]
 fn clean_game_name_removes_home_paths_and_junk() {
-    assert_eq!(
-        clean_name("/Users/alice/Zelda"),
-        Some("<USER>/Zelda".into())
-    );
+    assert_eq!(clean_name("/Users/alice/Zelda"), Some("<USER>/Zelda".into()));
     assert_eq!(clean_name("/home/charlie/x"), Some("<USER>/x".into()));
-    assert_eq!(
-        clean_name("C:\\Users\\bob\\Zelda"),
-        Some("<USER>\\Zelda".into())
-    );
+    assert_eq!(clean_name("C:\\Users\\bob\\Zelda"), Some("<USER>\\Zelda".into()));
     assert_eq!(clean_name("a`b\nc"), Some("a b c".into()));
     assert_eq!(clean_name("0100ABCD12345000"), None);
     assert_eq!(clean_name("   "), None);
@@ -232,12 +207,7 @@ fn folder_name_with_a_home_path_is_sanitized_everywhere() {
     // A backslash is a legal character in a Unix file name.
     fx.game_folder("C:\\Users\\bob\\Zelda");
     let (b, files) = fx.run();
-    let all = format!(
-        "{}\n{}\n{}",
-        b.issue_url,
-        url_part(&b.issue_url, "title"),
-        text(&files, "summary.txt")
-    );
+    let all = format!("{}\n{}\n{}", b.issue_url, url_part(&b.issue_url, "title"), text(&files, "summary.txt"));
     assert!(!all.contains("bob"), "{all}");
     assert!(url_part(&b.issue_url, "title").contains("<USER>"));
     assert!(!b.summary_line.contains("bob"));
@@ -258,10 +228,7 @@ fn new_files_are_in_the_zip_and_the_body_when_present() {
         .chain((0..14).map(|i| format!("vs key={i:04x} calls=2\n")))
         .collect();
     fx.write(&format!("kanso/{TID}/shader_gaps.txt"), &gaps);
-    fx.write(
-        &format!("kanso/{TID}/switch2/skipped.json"),
-        r#"{"skipped":[1]}"#,
-    );
+    fx.write(&format!("kanso/{TID}/switch2/skipped.json"), r#"{"skipped":[1]}"#);
     fx.write("kanso/frame.bmp", vec![7u8; 5000]);
     let (b, files) = fx.run();
     for f in [
@@ -278,18 +245,12 @@ fn new_files_are_in_the_zip_and_the_body_when_present() {
     assert!(!text(&files, "kanso/crash.log").contains("alice"));
     let summary = text(&files, "summary.txt");
     assert!(summary.contains("Run result: frozen"), "{summary}");
-    assert!(
-        summary.contains("Shader keys missing from the pack: 14"),
-        "{summary}"
-    );
+    assert!(summary.contains("Shader keys missing from the pack: 14"), "{summary}");
     assert!(summary.contains("  vs key=0000 calls=2"));
     assert!(summary.contains("  # totals: 14 missing"));
     assert!(!summary.contains("key=0009"), "only the first 10 lines");
     assert!(summary.contains("frame.bmp: included"));
-    assert!(
-        summary.contains("Missing NVN functions: nvnA, nvnB, nvnC (+5)"),
-        "{summary}"
-    );
+    assert!(summary.contains("Missing NVN functions: nvnA, nvnB, nvnC (+5)"), "{summary}");
     let body = url_part(&b.issue_url, "body");
     assert!(body.contains("**Run result:** frozen"), "{body}");
     assert!(body.contains("14 shader keys missing from the pack"));
@@ -301,17 +262,8 @@ fn new_files_absent_are_skipped_without_error() {
     let fx = Fixture::new("files_absent");
     fx.loader_log();
     let (b, files) = fx.run();
-    for f in [
-        "run.result",
-        "crash.log",
-        "frame.bmp",
-        "shader_gaps.txt",
-        "skipped.json",
-    ] {
-        assert!(
-            !files.keys().any(|k| k.ends_with(f)),
-            "{f} should be absent"
-        );
+    for f in ["run.result", "crash.log", "frame.bmp", "shader_gaps.txt", "skipped.json"] {
+        assert!(!files.keys().any(|k| k.ends_with(f)), "{f} should be absent");
     }
     let summary = text(&files, "summary.txt");
     assert!(!summary.contains("Run result:"));
@@ -327,10 +279,7 @@ fn shader_files_of_the_reported_title_are_found_when_many_titles_exist() {
     let fx = Fixture::new("many_titles");
     fx.loader_log();
     for i in 0..10 {
-        fx.write(
-            &format!("kanso/0100000000000{i:03X}/switch2/runtime.ini"),
-            "a=1\n",
-        );
+        fx.write(&format!("kanso/0100000000000{i:03X}/switch2/runtime.ini"), "a=1\n");
     }
     fx.write(&format!("kanso/{TID}/shader_gaps.txt"), "1 missing\nvs 1\n");
     let (_, files) = fx.run();
@@ -367,22 +316,12 @@ fn body_ends_with_the_attach_line_and_stays_short() {
         log.push_str(&format!("error {i} {}\n", "\u{00e4}\u{4e2d}!".repeat(120)));
     }
     fx.write("kanso/loader.log", log);
-    fx.write(
-        "kanso/run.result",
-        format!("status=fatal\nreason={}\n", "long reason ".repeat(60)),
-    );
+    fx.write("kanso/run.result", format!("status=fatal\nreason={}\n", "long reason ".repeat(60)));
     let (b, _) = fx.run();
-    assert!(
-        b.issue_url.len() <= body::MAX_URL_LEN,
-        "{}",
-        b.issue_url.len()
-    );
+    assert!(b.issue_url.len() <= body::MAX_URL_LEN, "{}", b.issue_url.len());
     let body = url_part(&b.issue_url, "body");
     let last = body.trim_end().lines().last().unwrap();
-    assert!(
-        last.starts_with("Please attach `kanso-bug-report-"),
-        "{last}"
-    );
+    assert!(last.starts_with("Please attach `kanso-bug-report-"), "{last}");
     assert!(last.contains("cannot be worked on without it"));
     assert!(!last.contains('!'));
 }
@@ -438,19 +377,10 @@ fn shader_gap_lines_and_nvn_line_and_loader_version() {
 fn the_files_of_the_last_run_come_from_its_run_folder() {
     let fx = Fixture::new("run_folder");
     let dir = format!("kanso/logs/{}", TID.to_ascii_lowercase());
-    fx.write(
-        "kanso/logs/last.txt",
-        format!("{}\n", TID.to_ascii_lowercase()),
-    );
-    fx.write(
-        &format!("{dir}/loader.log"),
-        format!("tid={TID}\nrun folder log\n"),
-    );
+    fx.write("kanso/logs/last.txt", format!("{}\n", TID.to_ascii_lowercase()));
+    fx.write(&format!("{dir}/loader.log"), format!("tid={TID}\nrun folder log\n"));
     fx.write(&format!("{dir}/crash.log"), "CRASH bt=[main+0x10]\n");
-    fx.write(
-        &format!("{dir}/run.result"),
-        format!("status=crash\ntitle={TID}\n"),
-    );
+    fx.write(&format!("{dir}/run.result"), format!("status=crash\ntitle={TID}\n"));
     fx.write(&format!("{dir}/frame.bmp"), vec![1u8; 100]);
     // The run before, in prev/, is not the last run.
     fx.write(&format!("{dir}/prev/loader.log"), "older run\n");
@@ -466,16 +396,10 @@ fn the_files_of_the_last_run_come_from_its_run_folder() {
 fn a_run_that_ended_before_the_title_id_was_known_is_read_from_kanso() {
     let fx = Fixture::new("early_end");
     let dir = format!("kanso/logs/{}", TID.to_ascii_lowercase());
-    fx.write(
-        "kanso/logs/last.txt",
-        format!("{}\n", TID.to_ascii_lowercase()),
-    );
+    fx.write("kanso/logs/last.txt", format!("{}\n", TID.to_ascii_lowercase()));
     fx.write(&format!("{dir}/loader.log"), "the run before\n");
     fx.write(&format!("{dir}/crash.log"), "CRASH old\n");
-    fx.write(
-        "kanso/loader.log",
-        format!("STAGE_INIT: userAppInit ok\nSTAGE0: main\ntid={TID}\n"),
-    );
+    fx.write("kanso/loader.log", format!("STAGE_INIT: userAppInit ok\nSTAGE0: main\ntid={TID}\n"));
     let (_, files) = fx.run();
     assert!(text(&files, "kanso/loader.log").contains("STAGE0: main"));
     assert!(!files.contains_key("kanso/crash.log"));
@@ -486,22 +410,10 @@ fn late_breadcrumbs_in_kanso_do_not_hide_the_run_folder() {
     // Run mario28: after the move to the run folder the loader wrote two more lines to /kanso/loader.log.
     let fx = Fixture::new("late_breadcrumbs");
     let dir = format!("kanso/logs/{}", TID.to_ascii_lowercase());
-    fx.write(
-        "kanso/logs/last.txt",
-        format!("{}\n", TID.to_ascii_lowercase()),
-    );
-    fx.write(
-        &format!("{dir}/loader.log"),
-        format!("tid={TID}\nthe whole run\n"),
-    );
-    fx.write(
-        &format!("{dir}/run.result"),
-        format!("status=done\ntitle={TID}\npresents=9000\n"),
-    );
-    fx.write(
-        "kanso/loader.log",
-        "STAGE1: pre-linker\nSTAGE_OVK: init done ok=1\n",
-    );
+    fx.write("kanso/logs/last.txt", format!("{}\n", TID.to_ascii_lowercase()));
+    fx.write(&format!("{dir}/loader.log"), format!("tid={TID}\nthe whole run\n"));
+    fx.write(&format!("{dir}/run.result"), format!("status=done\ntitle={TID}\npresents=9000\n"));
+    fx.write("kanso/loader.log", "STAGE1: pre-linker\nSTAGE_OVK: init done ok=1\n");
     let (_, files) = fx.run();
     assert!(text(&files, "kanso/loader.log").contains("the whole run"));
     assert!(text(&files, "kanso/run.result").contains("presents=9000"));

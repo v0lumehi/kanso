@@ -35,13 +35,7 @@ fn create_of_size_zero_is_refused() {
     let (mut drv, mut plat, fd) = setup();
     let (r, _) = ioctl(&mut drv, &mut plat, fd, NVMAP_CREATE, &words(&[0, 0]));
     assert_eq!(r, result::BAD_VALUE);
-    let (r, _) = ioctl(
-        &mut drv,
-        &mut plat,
-        fd,
-        NVMAP_CREATE,
-        &words(&[0xFFFF_FFFF, 0]),
-    );
+    let (r, _) = ioctl(&mut drv, &mut plat, fd, NVMAP_CREATE, &words(&[0xFFFF_FFFF, 0]));
     assert_eq!(r, result::BAD_VALUE, "size overflows when rounded up");
 }
 
@@ -50,19 +44,10 @@ fn alloc_keeps_the_memory_of_the_game() {
     let (mut drv, mut plat, fd) = setup();
     let (_, out) = ioctl(&mut drv, &mut plat, fd, NVMAP_CREATE, &words(&[0x3000, 0]));
     let h = word_at(&out, 1);
-    let (r, _) = ioctl(
-        &mut drv,
-        &mut plat,
-        fd,
-        NVMAP_ALLOC,
-        &alloc_args(h, 0x100, 7, GAME_AT),
-    );
+    let (r, _) = ioctl(&mut drv, &mut plat, fd, NVMAP_ALLOC, &alloc_args(h, 0x100, 7, GAME_AT));
     assert_eq!(r, result::SUCCESS);
     let m = *drv.nvmap().get(h).unwrap();
-    assert_eq!(
-        (m.addr, m.size, m.align, m.kind, m.allocated),
-        (GAME_AT, 0x3000, 0x1000, 7, true)
-    );
+    assert_eq!((m.addr, m.size, m.align, m.kind, m.allocated), (GAME_AT, 0x3000, 0x1000, 7, true));
     assert!(plat.allocs.is_empty());
     let (r, out) = ioctl(&mut drv, &mut plat, fd, NVMAP_PARAM, &words(&[h, 2, 0]));
     assert_eq!((r, word_at(&out, 2)), (result::SUCCESS, 0x1000));
@@ -79,57 +64,25 @@ fn alloc_at_address_zero_takes_memory_of_the_platform_and_free_gives_it_back() {
     let (mut drv, mut plat, fd) = setup();
     let (_, out) = ioctl(&mut drv, &mut plat, fd, NVMAP_CREATE, &words(&[0x2000, 0]));
     let h = word_at(&out, 1);
-    let (r, _) = ioctl(
-        &mut drv,
-        &mut plat,
-        fd,
-        NVMAP_ALLOC,
-        &alloc_args(h, 0x4000, 0, 0),
-    );
+    let (r, _) = ioctl(&mut drv, &mut plat, fd, NVMAP_ALLOC, &alloc_args(h, 0x4000, 0, 0));
     assert_eq!(r, result::SUCCESS);
     assert_eq!(plat.allocs.len(), 1);
     let (addr, size) = plat.allocs[0];
     assert_eq!((addr % 0x4000, size), (0, 0x2000));
     assert_eq!(drv.nvmap().get(h).unwrap().addr, addr);
-    let (r, out) = ioctl(
-        &mut drv,
-        &mut plat,
-        fd,
-        NVMAP_FREE,
-        &words(&[h, 0, 0, 0, 0, 0]),
-    );
+    let (r, out) = ioctl(&mut drv, &mut plat, fd, NVMAP_FREE, &words(&[h, 0, 0, 0, 0, 0]));
     assert_eq!(r, result::SUCCESS);
     assert_eq!(plat.freed, vec![(addr, 0x2000)]);
-    assert_eq!(
-        (
-            word_at(&out, 2),
-            word_at(&out, 3),
-            word_at(&out, 4),
-            word_at(&out, 5)
-        ),
-        (0, 0, 0x2000, 0)
-    );
+    assert_eq!((word_at(&out, 2), word_at(&out, 3), word_at(&out, 4), word_at(&out, 5)), (0, 0, 0x2000, 0));
     assert!(drv.nvmap().is_empty());
 }
 
 #[test]
 fn alloc_without_memory_answers_insufficient_memory() {
     let (mut drv, mut plat, fd) = setup();
-    let (_, out) = ioctl(
-        &mut drv,
-        &mut plat,
-        fd,
-        NVMAP_CREATE,
-        &words(&[64 << 20, 0]),
-    );
+    let (_, out) = ioctl(&mut drv, &mut plat, fd, NVMAP_CREATE, &words(&[64 << 20, 0]));
     let h = word_at(&out, 1);
-    let (r, _) = ioctl(
-        &mut drv,
-        &mut plat,
-        fd,
-        NVMAP_ALLOC,
-        &alloc_args(h, 0x1000, 0, 0),
-    );
+    let (r, _) = ioctl(&mut drv, &mut plat, fd, NVMAP_ALLOC, &alloc_args(h, 0x1000, 0, 0));
     assert_eq!(r, result::INSUFFICIENT_MEMORY);
     assert!(!drv.nvmap().get(h).unwrap().allocated);
 }
@@ -139,29 +92,11 @@ fn alloc_refuses_bad_alignments_and_handles() {
     let (mut drv, mut plat, fd) = setup();
     let (_, out) = ioctl(&mut drv, &mut plat, fd, NVMAP_CREATE, &words(&[0x1000, 0]));
     let h = word_at(&out, 1);
-    let (r, _) = ioctl(
-        &mut drv,
-        &mut plat,
-        fd,
-        NVMAP_ALLOC,
-        &alloc_args(h, 0x3000, 0, GAME_AT),
-    );
+    let (r, _) = ioctl(&mut drv, &mut plat, fd, NVMAP_ALLOC, &alloc_args(h, 0x3000, 0, GAME_AT));
     assert_eq!(r, result::BAD_VALUE);
-    let (r, _) = ioctl(
-        &mut drv,
-        &mut plat,
-        fd,
-        NVMAP_ALLOC,
-        &alloc_args(h + 5, 0x1000, 0, GAME_AT),
-    );
+    let (r, _) = ioctl(&mut drv, &mut plat, fd, NVMAP_ALLOC, &alloc_args(h + 5, 0x1000, 0, GAME_AT));
     assert_eq!(r, result::BAD_VALUE);
-    let (r, _) = ioctl(
-        &mut drv,
-        &mut plat,
-        fd,
-        NVMAP_ALLOC,
-        &alloc_args(0, 0x1000, 0, GAME_AT),
-    );
+    let (r, _) = ioctl(&mut drv, &mut plat, fd, NVMAP_ALLOC, &alloc_args(0, 0x1000, 0, GAME_AT));
     assert_eq!(r, result::BAD_VALUE);
 }
 
@@ -169,13 +104,7 @@ fn alloc_refuses_bad_alignments_and_handles() {
 fn second_alloc_changes_nothing() {
     let (mut drv, mut plat, fd) = setup();
     let h = nvmap_handle(&mut drv, &mut plat, fd, 0x1000, GAME_AT);
-    let (r, _) = ioctl(
-        &mut drv,
-        &mut plat,
-        fd,
-        NVMAP_ALLOC,
-        &alloc_args(h, 0x1000, 0, GAME_AT + 0x8000),
-    );
+    let (r, _) = ioctl(&mut drv, &mut plat, fd, NVMAP_ALLOC, &alloc_args(h, 0x1000, 0, GAME_AT + 0x8000));
     assert_eq!(r, result::SUCCESS);
     assert_eq!(drv.nvmap().get(h).unwrap().addr, GAME_AT);
 }
@@ -191,42 +120,18 @@ fn get_id_and_from_id_share_the_handle_and_count_references() {
     assert_eq!((r, word_at(&out, 1)), (result::SUCCESS, h));
 
     // Two references: the first free keeps the handle.
-    let (r, out) = ioctl(
-        &mut drv,
-        &mut plat,
-        fd,
-        NVMAP_FREE,
-        &words(&[h, 0, 0, 0, 0, 0]),
-    );
+    let (r, out) = ioctl(&mut drv, &mut plat, fd, NVMAP_FREE, &words(&[h, 0, 0, 0, 0, 0]));
     assert_eq!(r, result::SUCCESS);
-    assert_eq!(
-        (word_at(&out, 2), word_at(&out, 4), word_at(&out, 5)),
-        (0, 0x1000, 1)
-    );
+    assert_eq!((word_at(&out, 2), word_at(&out, 4), word_at(&out, 5)), (0, 0x1000, 1));
     assert!(drv.nvmap().get(h).is_some());
     // The second gives the address of the game back.
-    let (_, out) = ioctl(
-        &mut drv,
-        &mut plat,
-        fd,
-        NVMAP_FREE,
-        &words(&[h, 0, 0, 0, 0, 0]),
-    );
+    let (_, out) = ioctl(&mut drv, &mut plat, fd, NVMAP_FREE, &words(&[h, 0, 0, 0, 0, 0]));
     let addr = u64::from(word_at(&out, 2)) | (u64::from(word_at(&out, 3)) << 32);
     assert_eq!((addr, word_at(&out, 5)), (GAME_AT, 0));
     assert!(drv.nvmap().get(h).is_none());
-    assert!(
-        plat.freed.is_empty(),
-        "the memory of the game is not the platform's"
-    );
+    assert!(plat.freed.is_empty(), "the memory of the game is not the platform's");
 
-    let (r, _) = ioctl(
-        &mut drv,
-        &mut plat,
-        fd,
-        NVMAP_FREE,
-        &words(&[h, 0, 0, 0, 0, 0]),
-    );
+    let (r, _) = ioctl(&mut drv, &mut plat, fd, NVMAP_FREE, &words(&[h, 0, 0, 0, 0, 0]));
     assert_eq!(r, result::BAD_VALUE);
     let (r, _) = ioctl(&mut drv, &mut plat, fd, NVMAP_GET_ID, &words(&[0, h]));
     assert_eq!(r, result::BAD_VALUE);
@@ -239,13 +144,7 @@ fn freed_handles_are_reused() {
     let (mut drv, mut plat, fd) = setup();
     let a = nvmap_handle(&mut drv, &mut plat, fd, 0x1000, GAME_AT);
     let b = nvmap_handle(&mut drv, &mut plat, fd, 0x1000, GAME_AT + 0x1000);
-    ioctl(
-        &mut drv,
-        &mut plat,
-        fd,
-        NVMAP_FREE,
-        &words(&[a, 0, 0, 0, 0, 0]),
-    );
+    ioctl(&mut drv, &mut plat, fd, NVMAP_FREE, &words(&[a, 0, 0, 0, 0, 0]));
     let c = nvmap_handle(&mut drv, &mut plat, fd, 0x1000, GAME_AT + 0x2000);
     assert_eq!(c, a);
     assert_ne!(b, c);
@@ -254,9 +153,7 @@ fn freed_handles_are_reused() {
 #[test]
 fn the_ioctls_that_nvmap_does_not_support() {
     let (mut drv, mut plat, fd) = setup();
-    for nr in [
-        0x02u32, 0x06, 0x07, 0x08, 0x0A, 0x0C, 0x0D, 0x0F, 0x10, 0x11,
-    ] {
+    for nr in [0x02u32, 0x06, 0x07, 0x08, 0x0A, 0x0C, 0x0D, 0x0F, 0x10, 0x11] {
         let (r, _) = ioctl(&mut drv, &mut plat, fd, 0xC008_0100 | nr, &[0; 8]);
         assert_eq!(r, result::NOT_SUPPORTED, "nr {nr:#x}");
     }

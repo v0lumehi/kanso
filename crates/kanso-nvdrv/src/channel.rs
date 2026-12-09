@@ -97,14 +97,7 @@ pub struct ChannelState {
 impl ChannelState {
     /// A fresh channel of `kind`.
     pub fn new(kind: ChannelKind) -> Self {
-        Self {
-            kind,
-            nvmap_fd: 0,
-            submit_timeout: 0,
-            timeout: 3000,
-            priority: 0,
-            clk_rate: DEFAULT_CLK_RATE,
-        }
+        Self { kind, nvmap_fd: 0, submit_timeout: 0, timeout: 3000, priority: 0, clk_rate: DEFAULT_CLK_RATE }
     }
 }
 
@@ -135,19 +128,11 @@ pub struct ChannelCtx<'a> {
 }
 
 fn done(result: u32) -> Outcome {
-    Outcome {
-        result,
-        incremented: false,
-    }
+    Outcome { result, incremented: false }
 }
 
 /// Runs one ioctl of a channel fd.
-pub fn ioctl(
-    ch: &mut ChannelState,
-    code: IoctlCode,
-    args: &mut [u8],
-    cx: &mut ChannelCtx<'_>,
-) -> Outcome {
+pub fn ioctl(ch: &mut ChannelState, code: IoctlCode, args: &mut [u8], cx: &mut ChannelCtx<'_>) -> Outcome {
     let u32_arg = |args: &[u8]| get_u32(args, 0);
     match (code.kind(), code.nr()) {
         (TYPE_NVHOST_CUSTOM, 0x01 | 0x24) => submit(ch, args, cx),
@@ -160,11 +145,9 @@ pub fn ioctl(
         (TYPE_NVHOST_CUSTOM, 0x08) => done(set(&mut ch.clk_rate, u32_arg(args))),
         (TYPE_NVHOST_CUSTOM, 0x09 | 0x25) => done(map_buffers(args, cx, true)),
         (TYPE_NVHOST_CUSTOM, 0x0A | 0x26) => done(map_buffers(args, cx, false)),
-        (TYPE_NVHOST_CUSTOM, 0x23) => done(if put_u32(args, 0, ch.clk_rate) {
-            result::SUCCESS
-        } else {
-            result::INVALID_SIZE
-        }),
+        (TYPE_NVHOST_CUSTOM, 0x23) => {
+            done(if put_u32(args, 0, ch.clk_rate) { result::SUCCESS } else { result::INVALID_SIZE })
+        }
         (TYPE_NVHOST, 0x01) => done(set(&mut ch.nvmap_fd, u32_arg(args))),
         (TYPE_NVHOST, 0x03) => done(set(&mut ch.timeout, u32_arg(args))),
         (TYPE_NVHOST, 0x0D) => done(set(&mut ch.priority, u32_arg(args))),
@@ -209,10 +192,7 @@ fn map_buffers(args: &mut [u8], cx: &mut ChannelCtx<'_>, map: bool) -> u32 {
     let Some(n) = get_u32(args, 0) else {
         return result::INVALID_SIZE;
     };
-    let fits = (n as usize)
-        .checked_mul(8)
-        .and_then(|b| b.checked_add(12))
-        .is_some_and(|end| end <= args.len());
+    let fits = (n as usize).checked_mul(8).and_then(|b| b.checked_add(12)).is_some_and(|end| end <= args.len());
     if !fits {
         return result::INVALID_SIZE;
     }
@@ -285,11 +265,8 @@ fn submit_inner(ch: &ChannelState, args: &mut [u8], cx: &mut ChannelCtx<'_>) -> 
     let mut bufs = Vec::new();
     for i in 0..lay.cmdbufs.1 {
         let at = lay.cmdbufs.0 + i * 12;
-        let (Some(mem), Some(off), Some(words)) = (
-            get_u32(args, at),
-            get_u32(args, at + 4),
-            get_u32(args, at + 8),
-        ) else {
+        let (Some(mem), Some(off), Some(words)) = (get_u32(args, at), get_u32(args, at + 4), get_u32(args, at + 8))
+        else {
             return done(result::INVALID_SIZE);
         };
         let Some(h) = cx.nvmap.get(mem).filter(|h| h.allocated) else {
@@ -312,10 +289,7 @@ fn submit_inner(ch: &ChannelState, args: &mut [u8], cx: &mut ChannelCtx<'_>) -> 
         }
         incrs.push((id, n));
     }
-    let fences: Vec<(u32, u32)> = incrs
-        .iter()
-        .filter_map(|&(id, n)| Some((id, cx.syncpts.add_max(id, n)?)))
-        .collect();
+    let fences: Vec<(u32, u32)> = incrs.iter().filter_map(|&(id, n)| Some((id, cx.syncpts.add_max(id, n)?))).collect();
     apply_relocs(args, &lay, cx);
 
     cx.engines.submits = cx.engines.submits.wrapping_add(1);
@@ -330,12 +304,7 @@ fn submit_inner(ch: &ChannelState, args: &mut [u8], cx: &mut ChannelCtx<'_>) -> 
             submit_failed(ch, cx, "cmdbuf read", (addr >> 12) as u32);
             continue;
         }
-        let stream: Vec<u32> = bytes
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .map(|c| u32::from_le_bytes(*c))
-            .collect();
+        let stream: Vec<u32> = bytes.as_chunks::<4>().0.iter().map(|c| u32::from_le_bytes(*c)).collect();
         total_words += stream.len();
         if trace {
             dump.extend_from_slice(&bytes);
@@ -354,10 +323,11 @@ fn submit_inner(ch: &ChannelState, args: &mut [u8], cx: &mut ChannelCtx<'_>) -> 
     // The engines ran everything: each promised increment is done. A stream with fewer increments than the
     // submit announced would leave the game waiting forever, so the counters catch up (and that is logged).
     for &(id, fence) in &fences {
-        if cx.syncpts.catch_up(id, fence)
-            && (trace || cx.log.first(once::SUBMIT_FIXUP, u64::from(id)))
-        {
-            cx.plat.log(format_args!("nvdrv: submit {number} {}: syncpoint {id} moved up to its fence {fence} after the stream", ch.kind.name()));
+        if cx.syncpts.catch_up(id, fence) && (trace || cx.log.first(once::SUBMIT_FIXUP, u64::from(id))) {
+            cx.plat.log(format_args!(
+                "nvdrv: submit {number} {}: syncpoint {id} moved up to its fence {fence} after the stream",
+                ch.kind.name()
+            ));
         }
     }
     for (i, &(_, fence)) in fences.iter().enumerate().take(lay.fences.1) {
@@ -371,26 +341,14 @@ fn submit_inner(ch: &ChannelState, args: &mut [u8], cx: &mut ChannelCtx<'_>) -> 
             lay.relocs.1,
             fences.as_slice()
         ));
-        cx.plat
-            .dump(&format!("submit_{number:04}_{}.bin", ch.kind.name()), &dump);
+        cx.plat.dump(&format!("submit_{number:04}_{}.bin", ch.kind.name()), &dump);
     }
-    Outcome {
-        result: result::SUCCESS,
-        incremented: true,
-    }
+    Outcome { result: result::SUCCESS, incremented: true }
 }
 
 fn submit_failed(ch: &ChannelState, cx: &mut ChannelCtx<'_>, what: &str, value: u32) -> Outcome {
-    if cx.plat.trace()
-        || cx.log.first(
-            once::SUBMIT_FAILED,
-            crate::ioctl::hash_bytes(what.as_bytes()),
-        )
-    {
-        cx.plat.log(format_args!(
-            "nvdrv: submit on {}: bad {what} {value:#x}",
-            ch.kind.name()
-        ));
+    if cx.plat.trace() || cx.log.first(once::SUBMIT_FAILED, crate::ioctl::hash_bytes(what.as_bytes())) {
+        cx.plat.log(format_args!("nvdrv: submit on {}: bad {what} {value:#x}", ch.kind.name()));
     }
     done(result::BAD_VALUE)
 }
@@ -398,12 +356,7 @@ fn submit_failed(ch: &ChannelState, cx: &mut ChannelCtx<'_>, what: &str, value: 
 fn apply_relocs(args: &[u8], lay: &SubmitLayout, cx: &mut ChannelCtx<'_>) {
     for i in 0..lay.relocs.1 {
         let at = lay.relocs.0 + i * 16;
-        let fields = (
-            get_u32(args, at),
-            get_u32(args, at + 4),
-            get_u32(args, at + 8),
-            get_u32(args, at + 12),
-        );
+        let fields = (get_u32(args, at), get_u32(args, at + 4), get_u32(args, at + 8), get_u32(args, at + 12));
         let (Some(mem), Some(off), Some(target), Some(target_off)) = fields else {
             return;
         };
@@ -469,23 +422,17 @@ impl SubmitSink<'_> {
             host1x::THI_METHOD1 => {
                 let method0 = self.engines.thi_method0.get(index).copied().unwrap_or(0);
                 let e = &mut *self.engines;
-                let mut host = IovaHost {
-                    space: self.space,
-                    plat: &mut *self.plat,
-                };
+                let mut host = IovaHost { space: self.space, plat: &mut *self.plat };
                 if class == CLASS_VIC {
                     e.vic.write_method(method0, value, &mut host, &mut e.frames);
                 } else {
-                    e.nvdec
-                        .write_method(method0, value, &mut host, &mut e.frames);
+                    e.nvdec.write_method(method0, value, &mut host, &mut e.frames);
                 }
             }
             _ => self.note(
                 once::UNKNOWN_METHOD,
                 u64::from(class) << 32 | u64::from(method),
-                format_args!(
-                    "nvdrv: THI method {method:#x} = {value:#x} of class {class:#x} ignored"
-                ),
+                format_args!("nvdrv: THI method {method:#x} = {value:#x} of class {class:#x} ignored"),
             ),
         }
     }
@@ -517,9 +464,7 @@ impl SubmitSink<'_> {
             self.note(
                 once::STREAM_WAIT,
                 u64::from(id),
-                format_args!(
-                    "nvdrv: stream waits for syncpoint {id} >= {thresh} (now {now}); going on"
-                ),
+                format_args!("nvdrv: stream waits for syncpoint {id} >= {thresh} (now {now}); going on"),
             );
         }
     }
@@ -535,7 +480,9 @@ impl StreamSink for SubmitSink<'_> {
                 self.note(
                     once::NO_ENGINE,
                     u64::from(class) << 32 | u64::from(method),
-                    format_args!("nvdrv: {name} stream writes method {method:#x} = {value:#x} of class {class:#x} (no engine)"),
+                    format_args!(
+                        "nvdrv: {name} stream writes method {method:#x} = {value:#x} of class {class:#x} (no engine)"
+                    ),
                 );
             }
         }
@@ -548,14 +495,7 @@ impl StreamSink for SubmitSink<'_> {
         if !self.plat.read(cpu, &mut bytes) {
             return None;
         }
-        Some(
-            bytes
-                .as_chunks::<4>()
-                .0
-                .iter()
-                .map(|c| u32::from_le_bytes(*c))
-                .collect(),
-        )
+        Some(bytes.as_chunks::<4>().0.iter().map(|c| u32::from_le_bytes(*c)).collect())
     }
 
     fn unknown(&mut self, what: Unknown, word: u32) {

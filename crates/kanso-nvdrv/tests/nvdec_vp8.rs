@@ -24,7 +24,14 @@ fn rig(codec_id: u32, info: Vec<u8>, bitstream: Vec<u8>) -> Rig {
 }
 
 fn key_frame() -> Vp8PicInfo {
-    Vp8PicInfo { width: 640, height: 360, key_frame: true, version: 0, first_part_size: 0x1234, stream_len: BODY.len() as u32 }
+    Vp8PicInfo {
+        width: 640,
+        height: 360,
+        key_frame: true,
+        version: 0,
+        first_part_size: 0x1234,
+        stream_len: BODY.len() as u32,
+    }
 }
 
 #[test]

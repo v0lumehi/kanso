@@ -114,10 +114,7 @@ pub struct MemFile {
 impl UnpackFile for MemFile {
     fn read(&mut self, buf: &mut [u8]) -> Result<usize, UnpackError> {
         let g = self.inner.lock().unwrap();
-        let data = g
-            .files
-            .get(&self.path)
-            .ok_or_else(|| UnpackError::Io(format!("File missing: {}", self.path)))?;
+        let data = g.files.get(&self.path).ok_or_else(|| UnpackError::Io(format!("File missing: {}", self.path)))?;
         if self.pos >= data.len() {
             return Ok(0);
         }
@@ -152,10 +149,8 @@ impl UnpackFile for MemFile {
                 tok.cancel();
             }
         }
-        let data = g
-            .files
-            .get_mut(&self.path)
-            .ok_or_else(|| UnpackError::Io(format!("File missing: {}", self.path)))?;
+        let data =
+            g.files.get_mut(&self.path).ok_or_else(|| UnpackError::Io(format!("File missing: {}", self.path)))?;
         let end = self.pos + buf.len();
         if end > data.len() {
             data.resize(end, 0);
@@ -172,10 +167,7 @@ impl UnpackFile for MemFile {
 
     fn size(&mut self) -> Result<u64, UnpackError> {
         let g = self.inner.lock().unwrap();
-        let data = g
-            .files
-            .get(&self.path)
-            .ok_or_else(|| UnpackError::Io(format!("File missing: {}", self.path)))?;
+        let data = g.files.get(&self.path).ok_or_else(|| UnpackError::Io(format!("File missing: {}", self.path)))?;
         Ok(data.len() as u64)
     }
 
@@ -195,32 +187,17 @@ impl UnpackFs for MemFs {
                 if !g.files.contains_key(&norm) {
                     return Err(UnpackError::Io(format!("Cannot open: {norm}")));
                 }
-                Ok(MemFile {
-                    inner: Arc::clone(&self.inner),
-                    path: norm,
-                    pos: 0,
-                    writable: false,
-                })
+                Ok(MemFile { inner: Arc::clone(&self.inner), path: norm, pos: 0, writable: false })
             }
             OpenMode::WriteTruncate => {
                 ensure_parents(&mut g.dirs, &norm);
                 g.files.insert(norm.clone(), Vec::new());
-                Ok(MemFile {
-                    inner: Arc::clone(&self.inner),
-                    path: norm,
-                    pos: 0,
-                    writable: true,
-                })
+                Ok(MemFile { inner: Arc::clone(&self.inner), path: norm, pos: 0, writable: true })
             }
             OpenMode::ReadWriteCreate => {
                 ensure_parents(&mut g.dirs, &norm);
                 g.files.entry(norm.clone()).or_default();
-                Ok(MemFile {
-                    inner: Arc::clone(&self.inner),
-                    path: norm,
-                    pos: 0,
-                    writable: true,
-                })
+                Ok(MemFile { inner: Arc::clone(&self.inner), path: norm, pos: 0, writable: true })
             }
         }
     }
@@ -257,11 +234,7 @@ impl UnpackFs for MemFs {
 
     fn read_dir(&self, path: &str) -> Result<Vec<DirEntry>, UnpackError> {
         let norm = normalize_path(path);
-        let prefix = if norm == "/" {
-            String::from("/")
-        } else {
-            format!("{norm}/")
-        };
+        let prefix = if norm == "/" { String::from("/") } else { format!("{norm}/") };
         let g = self.inner.lock().unwrap();
         if !g.dirs.contains(&norm) {
             return Err(UnpackError::Io(format!("Directory not found: {norm}")));
@@ -270,22 +243,14 @@ impl UnpackFs for MemFs {
         for d in &g.dirs {
             if let Some(rest) = d.strip_prefix(&prefix) {
                 if !rest.is_empty() && !rest.contains('/') {
-                    out.push(DirEntry {
-                        name: String::from(rest),
-                        is_dir: true,
-                        size: 0,
-                    });
+                    out.push(DirEntry { name: String::from(rest), is_dir: true, size: 0 });
                 }
             }
         }
         for (f, data) in &g.files {
             if let Some(rest) = f.strip_prefix(&prefix) {
                 if !rest.is_empty() && !rest.contains('/') {
-                    out.push(DirEntry {
-                        name: String::from(rest),
-                        is_dir: false,
-                        size: data.len() as u64,
-                    });
+                    out.push(DirEntry { name: String::from(rest), is_dir: false, size: data.len() as u64 });
                 }
             }
         }
