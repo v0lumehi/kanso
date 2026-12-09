@@ -217,7 +217,7 @@ fn release_checksum(agent: &ureq::Agent, spec: &PackageSpec, assets: &[(String, 
 }
 
 /// The checksum of `file` in a `SHA256SUMS` text (`<64 hex digits>  <name>` lines, `*` before a binary name).
-fn sha256_of(sums: &str, file: &str) -> Option<String> {
+pub(crate) fn sha256_of(sums: &str, file: &str) -> Option<String> {
     sums.lines().find_map(|line| {
         let (hash, name) = line.split_once(char::is_whitespace)?;
         let name = name.trim_start().trim_start_matches('*');

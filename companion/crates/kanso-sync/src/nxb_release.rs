@@ -17,7 +17,7 @@ use base64::Engine;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::registry::{fetch_newest_release, normalize_version, release_check_agent};
+use crate::registry::{fetch_newest_release, normalize_version, release_check_agent, sha256_of};
 use crate::updater::is_newer_version;
 
 /// The GitHub repository that publishes nxb.
@@ -157,23 +157,13 @@ pub fn verify_sums_signature(sums: &[u8], sig_b64: &str, key_b64: &str) -> Resul
         .map_err(|_| format!("{SIG_NAME} does not match {SUMS_NAME} and the nxkit release key"))
 }
 
-/// The SHA-256 (lower-case hex) that `SHA256SUMS` lists for `name`. Lines are `HEX  NAME` or `HEX *NAME`.
-pub fn expected_sha256(sums: &str, name: &str) -> Option<String> {
-    sums.lines().find_map(|line| {
-        let (hex, rest) = line.trim().split_once(char::is_whitespace)?;
-        let file = rest.trim_start().trim_start_matches('*');
-        (file == name && hex.len() == 64 && hex.bytes().all(|b| b.is_ascii_hexdigit()))
-            .then(|| hex.to_ascii_lowercase())
-    })
-}
-
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
 /// Checks the SHA-256 of `data` against the value that `SHA256SUMS` lists for `name`.
 pub fn check_sha256(sums: &str, name: &str, data: &[u8]) -> Result<(), String> {
-    let want = expected_sha256(sums, name).ok_or_else(|| format!("{SUMS_NAME} has no checksum for {name}"))?;
+    let want = sha256_of(sums, name).ok_or_else(|| format!("{SUMS_NAME} has no checksum for {name}"))?;
     let have = hex(&Sha256::digest(data));
     if have == want { Ok(()) } else { Err(format!("Checksum of {name} is {have}, {SUMS_NAME} says {want}")) }
 }
@@ -217,7 +207,7 @@ pub fn unpack_release(
             ent.read_to_end(&mut data).map_err(|e| format!("Read {}: {e}", ent.name()))?;
             let listed = format!("{top}/{inner_name}");
             let is_program = PROGRAMS.iter().any(|p| exe_name(p) == inner_name);
-            if is_program || expected_sha256(sums, &listed).is_some() {
+            if is_program || sha256_of(sums, &listed).is_some() {
                 check_sha256(sums, &listed, &data)?;
             }
             let out = staging.join(&inner_name);
@@ -321,8 +311,7 @@ pub fn install_nxb_release(
     let sig = String::from_utf8(sig).map_err(|_| format!("{SIG_NAME} is not text"))?;
     verify_sums_signature(&sums, &sig, NXKIT_RELEASE_KEY)?;
     let sums = String::from_utf8(sums).map_err(|_| format!("{SUMS_NAME} is not text"))?;
-    expected_sha256(&sums, &rel.asset_name)
-        .ok_or_else(|| format!("{SUMS_NAME} has no checksum for {}", rel.asset_name))?;
+    sha256_of(&sums, &rel.asset_name).ok_or_else(|| format!("{SUMS_NAME} has no checksum for {}", rel.asset_name))?;
     let zip = download(&agent, &rel.zip_url, 512 * 1024 * 1024, on_progress)?;
     check_sha256(&sums, &rel.asset_name, &zip)?;
     unpack_release(&zip, &sums, &rel.tag, &rel.asset_name, root)
@@ -379,7 +368,7 @@ b6ca4c8e9a56f6564652b09dfb1818bb484c1e4fc2cc72372b01930e679875b5  nxb-v0.18.1-ma
         let changed = sums.replacen("b132", "b133", 1);
         assert!(verify_sums_signature(changed.as_bytes(), sig, NXKIT_RELEASE_KEY).is_err());
         assert_eq!(
-            expected_sha256(sums, "nxb-v0.18.1-macos-arm64/nxb").as_deref(),
+            sha256_of(sums, "nxb-v0.18.1-macos-arm64/nxb").as_deref(),
             Some("0b387b7abf5c4b6e78b6a3d3720ff5c9f6b1400c5639b9974bd871c20120959f")
         );
     }
@@ -404,7 +393,7 @@ b6ca4c8e9a56f6564652b09dfb1818bb484c1e4fc2cc72372b01930e679875b5  nxb-v0.18.1-ma
         check_sha256(&sums, "dir/b", data).unwrap();
         assert!(check_sha256(&sums, "a.zip", b"hellO").is_err());
         assert!(check_sha256(&sums, "missing", data).is_err());
-        assert_eq!(expected_sha256("zz  a.zip\n", "a.zip"), None);
+        assert_eq!(sha256_of("zz  a.zip\n", "a.zip"), None);
     }
 
     #[test]
