@@ -632,3 +632,80 @@ fn unpacks_many_small_and_multimeg_files_with_buffered_io_and_reused_zstd() {
         (vec![String::from("DirA"), String::from("DirB"), String::from("DirC")], vec![String::from("huge.bin")])
     );
 }
+
+/// The base game with two add-on packages of its family (index 1 in two versions, index 2) and one add-on of an
+/// other game. The add-on IDs keep the Switch 1 top byte, as Super Mario Bros. Wonder's do.
+fn sample_with_add_ons() -> Vec<u8> {
+    let dirs = vec![
+        Dir { name: "", kids: vec![Child::D(1), Child::D(2)] }, // 0 base root
+        Dir { name: "exefs", kids: vec![Child::F(0), Child::F(1)] }, // 1
+        Dir { name: "romfs", kids: vec![Child::F(2)] },         // 2
+        Dir { name: "", kids: vec![Child::D(4)] },              // 3 add-on 1, version 0
+        Dir { name: "romfs", kids: vec![Child::F(3)] },         // 4
+        Dir { name: "", kids: vec![Child::D(6)] },              // 5 add-on 1, version 65536
+        Dir { name: "romfs", kids: vec![Child::D(7)] },         // 6
+        Dir { name: "Stage", kids: vec![Child::F(4), Child::F(5)] }, // 7
+        Dir { name: "", kids: vec![Child::D(9)] },              // 8 add-on 2
+        Dir { name: "romfs", kids: vec![Child::F(6)] },         // 9
+        Dir { name: "", kids: vec![Child::D(11)] },             // 10 add-on of another game
+        Dir { name: "romfs", kids: vec![Child::F(7)] },         // 11
+    ];
+    let files = vec![
+        file("main", b"base main code", false),      // 0
+        file("main.npdm", &npdm(PROGRAM_ID), false), // 1
+        file("top.txt", b"top", false),              // 2
+        file("old.bin", b"old", false),              // 3
+        file("w1.bin", b"world one", true),          // 4
+        file("w2.bin", b"world two", false),         // 5
+        file("two.bin", b"two", false),              // 6
+        file("other.bin", b"other", false),          // 7
+    ];
+    let aoc = |tid: u64, root: u32, romfs: u32, version: u32| Pkg {
+        tid,
+        root,
+        exefs: NO_DIR,
+        romfs,
+        version,
+        kind: 2,
+        meta: Vec::new(),
+    };
+    let family_aoc = (PROGRAM_ID & 0x00FF_FFFF_FFFF_F000) + 0x1000 | 0x0100_0000_0000_0000;
+    let pkgs = vec![
+        Pkg { tid: PROGRAM_ID, root: 0, exefs: 1, romfs: 2, version: 0, kind: 0, meta: vec![(2, b"nacp".to_vec())] },
+        aoc(family_aoc | 1, 3, 4, 0),
+        aoc(family_aoc | 1, 5, 6, 65536),
+        aoc(family_aoc | 2, 8, 9, 0),
+        aoc((family_aoc + 0x2000) | 1, 10, 11, 0),
+    ];
+    build_nup(&pkgs, &dirs, &files)
+}
+
+#[test]
+fn add_on_content_of_the_game_is_unpacked_into_one_romfs_each() {
+    let (fs, r, prog) = unpack(sample_with_add_ons());
+    r.expect("NUP unpack must succeed");
+    assert_eq!(prog.bytes_done, prog.bytes_total);
+    let out = "/games/switch2/Pokopia";
+    let base = fs.read_file(&format!("{out}/romfs.bin")).unwrap();
+    assert_eq!(romfs_lookup_hashed(&base, "top.txt").unwrap(), b"top");
+    assert!(romfs_lookup_hashed(&base, "Stage/w1.bin").is_none(), "add-on files stay out of the game's RomFS");
+
+    let one = fs.read_file(&format!("{out}/aoc/0001.romfs")).unwrap();
+    assert_eq!(romfs_lookup_hashed(&one, "Stage/w1.bin").unwrap(), b"world one");
+    assert_eq!(romfs_lookup_hashed(&one, "Stage/w2.bin").unwrap(), b"world two");
+    assert!(romfs_lookup_hashed(&one, "old.bin").is_none(), "the newer version of an add-on wins");
+    let two = fs.read_file(&format!("{out}/aoc/0002.romfs")).unwrap();
+    assert_eq!(romfs_lookup_hashed(&two, "two.bin").unwrap(), b"two");
+    assert!(fs.read_file(&format!("{out}/aoc/0003.romfs")).is_none());
+    let info = String::from_utf8(fs.read_file(&format!("{out}/info.txt")).unwrap()).unwrap();
+    assert!(info.contains("aoc=1,2\n"), "{info}");
+}
+
+#[test]
+fn a_game_without_add_on_content_gets_no_aoc_folder() {
+    let (fs, r, _) = unpack(sample(true, false));
+    r.expect("NUP unpack must succeed");
+    assert!(fs.read_file("/games/switch2/Pokopia/aoc/0001.romfs").is_none());
+    let info = String::from_utf8(fs.read_file("/games/switch2/Pokopia/info.txt").unwrap()).unwrap();
+    assert!(!info.contains("aoc="), "{info}");
+}

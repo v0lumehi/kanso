@@ -132,6 +132,25 @@ impl<P: ProgressSink> JobState<'_, P> {
 }
 
 impl<F: UnpackFs, Z: ZstdCodec, P: ProgressSink> Job<'_, F, Z, P> {
+    /// Writes the RomFS image `layout` to `path`: header, each file's data at its offset, then the tables.
+    fn write_romfs(&mut self, fs: &F, path: &str, layout: &RomFsLayout, wbuf: &mut Vec<u8>) -> Result<(), UnpackError> {
+        let rom = fs.open(path, OpenMode::WriteTruncate)?;
+        let mut out_rom = BufOut::new(rom, wbuf, IO_BUF);
+        out_rom.write_slice(&layout.header, self.state.progress, &mut self.state.t.write)?;
+        let mut pos = layout.header.len() as u64;
+        for placed in &layout.files {
+            out_rom.write_zeros(placed.offset.saturating_sub(pos), self.state.progress, &mut self.state.t.write)?;
+            self.copy_file(placed.source, &mut out_rom)?;
+            pos = placed.offset + placed.size;
+        }
+        out_rom.write_zeros(layout.tables_offset.saturating_sub(pos), self.state.progress, &mut self.state.t.write)?;
+        out_rom.write_slice(&layout.tables, self.state.progress, &mut self.state.t.write)?;
+        out_rom.finish(self.state.progress, &mut self.state.t.write)?;
+        self.state.flush_progress();
+        self.state.note();
+        Ok(())
+    }
+
     /// Writes container file `i` to `out` (decompressed), checking its size and SHA-256.
     fn copy_file<W: UnpackFile>(&mut self, i: usize, out: &mut BufOut<'_, W>) -> Result<(), UnpackError> {
         let f = self
@@ -303,13 +322,24 @@ fn unpack_inner<F: UnpackFs, Z: ZstdCodec, P: ProgressSink>(
     }
     let layout =
         RomFsLayout::build_with_data_order(&dirs, &files, |src_idx| nup.files.get(src_idx).map_or(0, |f| f.off))?;
+    let mut add_ons: Vec<(u32, RomFsLayout)> = Vec::new();
+    for (index, dir) in nup.add_ons(choice.base_title_id) {
+        let mut a_dirs = vec![TreeDir::default()];
+        let mut a_files = Vec::new();
+        add_tree(&nup, dir, &mut a_dirs, &mut a_files, 0, 0)?;
+        let a_layout = RomFsLayout::build_with_data_order(&a_dirs, &a_files, |src_idx| {
+            nup.files.get(src_idx).map_or(0, |f| f.off)
+        })?;
+        add_ons.push((index, a_layout));
+    }
     let meta = nup.meta(&mut src, choice.package)?;
 
     prog.bytes_total = exefs
         .iter()
         .map(|(_, i)| nup.files.get(*i).map_or(0, |f| f.size))
         .sum::<u64>()
-        .saturating_add(layout.files.iter().map(|p| p.size).sum::<u64>());
+        .saturating_add(layout.files.iter().map(|p| p.size).sum::<u64>())
+        .saturating_add(add_ons.iter().flat_map(|(_, l)| l.files.iter()).map(|p| p.size).sum::<u64>());
     prog.bytes_done = 0;
     fs.create_dir_all(out)?;
     let exefs_dir = join_path(out, "exefs");
@@ -342,20 +372,19 @@ fn unpack_inner<F: UnpackFs, Z: ZstdCodec, P: ProgressSink>(
 
     job.state.prog.phase = String::from("Extracting RomFS");
     job.state.progress.on_progress(job.state.prog);
-    let rom = fs.open(&join_path(out, "romfs.bin"), OpenMode::WriteTruncate)?;
-    let mut out_rom = BufOut::new(rom, &mut wbuf, IO_BUF);
-    out_rom.write_slice(&layout.header, job.state.progress, &mut job.state.t.write)?;
-    let mut pos = layout.header.len() as u64;
-    for placed in &layout.files {
-        out_rom.write_zeros(placed.offset.saturating_sub(pos), job.state.progress, &mut job.state.t.write)?;
-        job.copy_file(placed.source, &mut out_rom)?;
-        pos = placed.offset + placed.size;
+    job.write_romfs(fs, &join_path(out, "romfs.bin"), &layout, &mut wbuf)?;
+
+    // Add-on content: one RomFS image each, `aoc/<index>.romfs` (index in four decimal digits).
+    let aoc_dir = join_path(out, "aoc");
+    let _ = fs.remove_dir_all(&aoc_dir);
+    if !add_ons.is_empty() {
+        fs.create_dir_all(&aoc_dir)?;
     }
-    out_rom.write_zeros(layout.tables_offset.saturating_sub(pos), job.state.progress, &mut job.state.t.write)?;
-    out_rom.write_slice(&layout.tables, job.state.progress, &mut job.state.t.write)?;
-    out_rom.finish(job.state.progress, &mut job.state.t.write)?;
-    job.state.flush_progress();
-    job.state.note();
+    for (index, aoc_layout) in &add_ons {
+        job.state.prog.phase = format!("Extracting add-on content {index}");
+        job.state.progress.on_progress(job.state.prog);
+        job.write_romfs(fs, &join_path(&aoc_dir, &format!("{index:04}.romfs")), aoc_layout, &mut wbuf)?;
+    }
 
     let progress = job.state.progress;
     let prog = job.state.prog;
@@ -369,7 +398,11 @@ fn unpack_inner<F: UnpackFs, Z: ZstdCodec, P: ProgressSink>(
             }
         }
     }
-    let info = format!("title_id={:016x}\nkind=2\nsource=nup\nnup_version={}\n", choice.program_id, choice.version);
+    let mut info = format!("title_id={:016x}\nkind=2\nsource=nup\nnup_version={}\n", choice.program_id, choice.version);
+    if !add_ons.is_empty() {
+        let list: Vec<String> = add_ons.iter().map(|(i, _)| format!("{i}")).collect();
+        info.push_str(&format!("aoc={}\n", list.join(",")));
+    }
     write_small(fs, &join_path(out, "info.txt"), info.as_bytes())
 }
 

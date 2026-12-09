@@ -18,6 +18,11 @@ use crate::traits::{read_exact_at, UnpackFile, ZstdCodec};
 pub const NO_DIR: u32 = 0xFFFF_FFFF;
 const BASE: u8 = 0;
 const UPDATE: u8 = 1;
+/// Package kind of add-on content (DLC, and the extra content of a Switch 2 Edition).
+const ADD_ON: u8 = 2;
+/// The title ID bits that an application, its update and its add-on content share (the top byte differs between a
+/// Switch 1 application and its Switch 2 Edition program, the low 12 bits are the kind and index).
+const FAMILY_BITS: u64 = 0x00FF_FFFF_FFFF_F000;
 const STANDALONE: u8 = 1;
 /// Meta record types.
 pub const T_NACP: u16 = 2;
@@ -91,6 +96,9 @@ pub struct Choice {
     pub program_id: u64,
     /// Version of the chosen package (0 for the base game).
     pub version: u32,
+    /// Title ID of the base game package (of the chosen package when there is no base game): the family of its
+    /// add-on content ([`Nup::add_ons`]).
+    pub base_title_id: u64,
 }
 
 impl Nup {
@@ -255,6 +263,30 @@ impl Nup {
         out
     }
 
+    /// The add-on content of the game whose base package has title ID `base_tid`: (index, RomFS folder) for each
+    /// add-on package with a RomFS, lowest index first; of two packages with one index the newer version.
+    ///
+    /// An add-on content ID is the application ID's family plus 0x1000, with the index in the low 12 bits. A
+    /// Switch 2 Edition keeps the add-on IDs of its Switch 1 application (Super Mario Bros. Wonder: program
+    /// 0x040015100B514001, add-on 0x010015100B515001), so the top byte is not compared.
+    pub fn add_ons(&self, base_tid: u64) -> Vec<(u32, u32)> {
+        let family = base_tid & FAMILY_BITS;
+        let mut best: BTreeMap<u32, (u32, u32)> = BTreeMap::new();
+        for k in &self.packages {
+            if k.kind != ADD_ON || k.romfs == NO_DIR {
+                continue;
+            }
+            if (k.title_id & FAMILY_BITS).wrapping_sub(0x1000) != family {
+                continue;
+            }
+            let index = (k.title_id & 0xFFF) as u32;
+            if best.get(&index).is_none_or(|&(v, _)| k.version > v) {
+                best.insert(index, (k.version, k.romfs));
+            }
+        }
+        best.into_iter().map(|(i, (_, d))| (i, d)).collect()
+    }
+
     /// The file `name` directly in folder `d`.
     pub fn child_file(&self, d: u32, name: &[u8]) -> Option<usize> {
         self.children(d).into_iter().find(|(n, isdir, _)| n == name && !isdir).map(|x| x.2)
@@ -345,7 +377,8 @@ impl Nup {
         if romfs == NO_DIR {
             return Err(bad("no romfs/ in this NUP"));
         }
-        Ok(Choice { package: chosen, romfs, program_id, version: k.version })
+        let base_title_id = base.map_or(k.title_id, |b| self.packages[b].title_id);
+        Ok(Choice { package: chosen, romfs, program_id, version: k.version, base_title_id })
     }
 }
 
