@@ -406,7 +406,8 @@ unsafe extern "C" fn ovk_nvnTexInitialize(tex_obj: *mut c_void, b: *const NvnTex
         entry
     };
 
-    core::ptr::write_bytes(tex_obj, 0, 16);
+    // The object holds the state of the texture, and a game may copy it: the mark leads a copy to this record.
+    core::ptr::write_unaligned(tex_obj as *mut [u64; 2], super::texture_mark(key));
     crate::trace!(
         Channel::Texture,
         "init key=0x{:x} fmt=0x{:x} {}x{}x{} lv={} tgt={} flags=0x{:x} stride={} pool=0x{:x} off=0x{:x} packaged={}",

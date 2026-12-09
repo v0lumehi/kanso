@@ -216,7 +216,9 @@ pub(crate) unsafe fn ovk_find_texture(key: *const c_void) -> *mut OunceTexture {
     let k = key as usize as u64;
     let mut tbl = NVN_TABLES.lock();
     crate::ovk_vk::progress::textures(tbl.textures.len());
-    match texture_record_at(&tbl.textures, k) {
+    // The key is a texture object of the game. Host tests use made-up keys with no memory behind them.
+    let mark = || if cfg!(test) { [0; 2] } else { core::ptr::read_unaligned(key as *const [u64; 2]) };
+    match texture_record_for(&tbl.textures, k, mark) {
         Some(at) => &mut *tbl.textures[at] as *mut OunceTexture,
         None => null_mut(),
     }
@@ -236,6 +238,33 @@ pub(crate) fn texture_record_at(textures: &[alloc::boxed::Box<OunceTexture>], k:
     TEXTURE_INDEX
         .find(textures, k, |t| t.in_use && !t.finalized && t.key_obj == k)
         .or_else(|| textures.iter().position(|t| t.in_use && t.finalized && t.key_obj == k))
+}
+
+/// What `nvnTextureInitialize` writes into the first 16 bytes of the game's texture object ("KANSOTEX").
+const TEXTURE_MARK: u64 = 0x5845_544f_534e_414b;
+
+/// The mark of the texture object at `key`.
+pub(crate) fn texture_mark(key: u64) -> [u64; 2] {
+    [TEXTURE_MARK, key]
+}
+
+/// The place in `textures` of the record for the texture object at `k`, also when the object is a copy.
+///
+/// On the console a texture object holds the state of the texture, so a byte copy of it is the same texture.
+/// Pokémon Brilliant Diamond (Unity) copies the window texture it acquires into an object of its own and renders
+/// to the copy (runs 2026-12-09-bdsp16/17): that object was never initialized, and nothing came to the screen.
+/// `mark` reads the first 16 bytes of the object; it is only read when no record has the address `k`.
+///
+/// The caller holds `NVN_TABLES`.
+pub(crate) fn texture_record_for(
+    textures: &[alloc::boxed::Box<OunceTexture>],
+    k: u64,
+    mark: impl FnOnce() -> [u64; 2],
+) -> Option<usize> {
+    texture_record_at(textures, k).or_else(|| match mark() {
+        [TEXTURE_MARK, original] if original != k => texture_record_at(textures, original),
+        _ => None,
+    })
 }
 
 pub(crate) unsafe fn ovk_find_window(key: *const c_void) -> *mut OunceWindow {
@@ -344,6 +373,21 @@ pub(crate) unsafe fn ovk_cpu_ptr_range(gpu_addr: u64, out_avail: *mut usize) -> 
 mod tests {
     use super::*;
     use core::ffi::CStr;
+
+    #[test]
+    fn a_copy_of_a_texture_object_is_the_same_texture() {
+        let window = 0xec5_9968u64;
+        let record = OunceTexture { in_use: true, key_obj: window, width: 1920, ..OunceTexture::default() };
+        let textures = alloc::vec![alloc::boxed::Box::new(OunceTexture::default()), alloc::boxed::Box::new(record)];
+        let copy = 0x45_00c5_6bc8u64;
+
+        assert_eq!(texture_record_for(&textures, window, || unreachable!()), Some(1));
+        assert_eq!(texture_record_for(&textures, copy, || texture_mark(window)), Some(1));
+        // An object with no mark, a mark of itself, and a mark of an object that has no record.
+        assert_eq!(texture_record_for(&textures, copy, || [0, 0]), None);
+        assert_eq!(texture_record_for(&textures, copy, || texture_mark(copy)), None);
+        assert_eq!(texture_record_for(&textures, copy, || texture_mark(0x1234)), None);
+    }
 
     #[test]
     fn nvn_proc_table_contains_octopath_and_compute_procs() {
