@@ -7,7 +7,7 @@ use kanso_svc::{
     PreselectedState, StoodOutcome, StoodTable, SM_FAMILY_SUFFIXES, TLS_MSG_SIZE,
 };
 
-use crate::ffi_switch::{r_succeeded, svcCloseHandle, svcSendSyncRequest, svcSleepThread};
+use crate::ffi_switch::{r_succeeded, svcSendSyncRequest, svcSleepThread};
 use crate::prof::SpinLock;
 use crate::shims::core::kanso_shims_log;
 
@@ -120,7 +120,15 @@ unsafe fn family_given(
         }
         let got = first_answer_handle(m);
         if got != 0 {
-            let _ = svcCloseHandle(got);
+            // The answer in `m` hands `got` to the game: it must stay open. Closing it here gave Tears of the
+            // Kingdom a dead handle for 'bsd:s', and its next request on it aborted with InvalidHandle
+            // 0xE401 (run 2026-12-09-totk17).
+            let len = cand.iter().position(|&b| b == 0).unwrap_or(8);
+            let given = core::str::from_utf8(&cand[..len]).unwrap_or("");
+            session_set(got, given, None, None);
+            crate::shims::core::log_rust(format_args!(
+                "[svc] sm: '{name}' refused, gave '{given}' instead (h=0x{got:x})"
+            ));
             return true;
         }
     }
@@ -182,3 +190,22 @@ pub(crate) unsafe fn stood_handle_refused_sm(
 
 #[allow(dead_code)]
 fn _cchar_marker(_: *const c_char) {}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_sibling_service_handle_given_to_the_game_stays_open() {
+        let src = include_str!("stood.rs");
+        let body = src
+            .split("unsafe fn family_given(")
+            .nth(1)
+            .and_then(|rest| rest.split("\n}\n").next())
+            .unwrap_or("");
+        assert!(body.contains("first_answer_handle(m)"), "family_given not found");
+        assert!(
+            !body.contains(concat!("svcClose", "Handle(got)")),
+            "the handle in the answer to the game must not be closed"
+        );
+        assert!(body.contains("session_set(got"));
+    }
+}
