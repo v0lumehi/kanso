@@ -921,6 +921,7 @@ unsafe fn run_main(argc: c_int, argv: *const *const c_char) -> c_int {
     if svc_trace {
         log_rust(format_args!("[trace] on: every game SVC and IPC message is logged before it runs"));
     }
+    crate::svc::stand_in::load();
     let no_audio = crate::nso_loader::file_exists_non_dir("sdmc:/kanso/no_audio");
     crate::svc::ipc::AUDIO_OFF.store(no_audio, core::sync::atomic::Ordering::Release);
     if no_audio {

@@ -182,6 +182,18 @@ pub(crate) unsafe fn stood_handle_refused_sm(
     }
 }
 
+/// Answers a `GetService` for `name` with a Kanso session (the `stood` table) in place of the one `sm` gave,
+/// for the debug switch [`super::stand_in`]. The caller closes `sm`'s handle. Returns false when the table is full.
+pub(crate) unsafe fn stand_in(m: &mut [u8; TLS_MSG_SIZE], name: &str, has_sfci: bool) -> bool {
+    let Some((idx, mine)) = STOOD.lock().register_stood(name) else {
+        return false;
+    };
+    bind_stood_handle(mine, 0, idx, name);
+    StoodTable::encode_sm_stood_reply(m, mine, has_sfci);
+    crate::shims::core::log_rust(format_args!("[svc] sm: stand_in: Kanso answers '{name}' (0x{mine:x})"));
+    true
+}
+
 #[allow(dead_code)]
 fn _cchar_marker(_: *const c_char) {}
 

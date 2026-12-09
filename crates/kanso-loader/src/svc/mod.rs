@@ -22,6 +22,7 @@ pub mod entry_asm;
 pub(crate) mod events;
 pub mod ipc;
 pub(crate) mod last_svc;
+pub(crate) mod stand_in;
 pub mod stood;
 pub(crate) mod wait_trace;
 

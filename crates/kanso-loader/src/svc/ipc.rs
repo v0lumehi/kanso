@@ -520,6 +520,14 @@ pub(crate) unsafe fn handle_sync_request(r: *mut u64, verbose_on: bool) -> c_int
         return 1;
     }
 
+    if asks_service && rc == 0 && result == 0 && got != 0 && super::stand_in::wanted(&text_buf) {
+        let _ = crate::ffi_switch::svcCloseHandle(got);
+        if super::stood::stand_in(m, text_str, sfci_off.is_some()) {
+            *r = 0;
+            return 1;
+        }
+    }
+
     if asks_service && rc == 0 && got == 0 && result == 0x1015 {
         let audu_kind = if !is_switch2 && !AUDIO_OFF.load(Ordering::Relaxed) {
             if text_str.starts_with("audin:u") {
