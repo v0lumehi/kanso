@@ -634,6 +634,15 @@ unsafe extern "C" {
         cpuid: c_int,
     ) -> ResultCode;
     pub fn appletGetServiceSession_Proxy() -> *mut Service;
+    pub fn swkbdCreate(c: *mut c_void, max_dictwords: i32) -> ResultCode;
+    pub fn swkbdClose(c: *mut c_void);
+    pub fn swkbdConfigMakePresetDefault(c: *mut c_void);
+    pub fn swkbdConfigSetOkText(c: *mut c_void, s: *const c_char);
+    pub fn swkbdConfigSetHeaderText(c: *mut c_void, s: *const c_char);
+    pub fn swkbdConfigSetSubText(c: *mut c_void, s: *const c_char);
+    pub fn swkbdConfigSetGuideText(c: *mut c_void, s: *const c_char);
+    pub fn swkbdConfigSetInitialText(c: *mut c_void, s: *const c_char);
+    pub fn swkbdShow(c: *mut c_void, out_string: *mut c_char, out_string_size: usize) -> ResultCode;
 
     pub fn svcQueryMemory(meminfo_ptr: *mut MemoryInfo, pageinfo: *mut u32, addr: u64) -> ResultCode;
     pub fn svcSetHeapSize(out_addr: *mut *mut c_void, size: u64) -> ResultCode;
@@ -903,6 +912,19 @@ mod host_stubs {
     }
     pub unsafe fn appletGetServiceSession_Proxy() -> *mut Service {
         core::ptr::null_mut()
+    }
+    pub unsafe fn swkbdCreate(_c: *mut c_void, _max_dictwords: i32) -> ResultCode {
+        1
+    }
+    pub unsafe fn swkbdClose(_c: *mut c_void) {}
+    pub unsafe fn swkbdConfigMakePresetDefault(_c: *mut c_void) {}
+    pub unsafe fn swkbdConfigSetOkText(_c: *mut c_void, _s: *const c_char) {}
+    pub unsafe fn swkbdConfigSetHeaderText(_c: *mut c_void, _s: *const c_char) {}
+    pub unsafe fn swkbdConfigSetSubText(_c: *mut c_void, _s: *const c_char) {}
+    pub unsafe fn swkbdConfigSetGuideText(_c: *mut c_void, _s: *const c_char) {}
+    pub unsafe fn swkbdConfigSetInitialText(_c: *mut c_void, _s: *const c_char) {}
+    pub unsafe fn swkbdShow(_c: *mut c_void, _out_string: *mut c_char, _out_string_size: usize) -> ResultCode {
+        1
     }
 
     pub unsafe fn svcQueryMemory(_meminfo_ptr: *mut MemoryInfo, _pageinfo: *mut u32, _addr: u64) -> ResultCode {

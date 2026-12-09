@@ -9,6 +9,7 @@ pub mod fs;
 pub mod fs_dir;
 pub mod online;
 pub mod run_logs;
+pub mod swkbd;
 pub mod sys;
 pub mod thread_tags;
 
@@ -546,6 +547,9 @@ pub fn register_all(linker: &mut Linker, is_switch2: bool) {
     online::register_online(linker);
     account::register_account(linker);
     err::register_err(linker);
+    if !is_switch2 && !is_switch2_mode() {
+        swkbd::register_swkbd(linker);
+    }
 
     if !is_switch2 {
         linker.register_shim("_ZN2nn2os17SetMemoryHeapSizeEm", shim_os_SetMemoryHeapSize as *const () as usize);
