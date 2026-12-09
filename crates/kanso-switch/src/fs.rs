@@ -27,6 +27,12 @@ pub fn cstr_from_bytes(buf: &[u8]) -> &str {
     core::str::from_utf8(&buf[..end]).unwrap_or("")
 }
 
+/// Total and free bytes from `statvfs` block counts. libnx reports 1-byte blocks for `sdmc:`.
+pub fn space_from_blocks(frsize: u64, bsize: u64, blocks: u64, bavail: u64) -> kanso_core::platform::DiskSpace {
+    let unit = if frsize != 0 { frsize } else { bsize.max(1) };
+    kanso_core::platform::DiskSpace { total: blocks.saturating_mul(unit), free: bavail.saturating_mul(unit) }
+}
+
 /// User text for a failed `unlink` / `rmdir`. These errno values are the same in newlib and Linux.
 pub fn errno_reason(code: i32) -> String {
     match code {
@@ -43,9 +49,9 @@ pub fn errno_reason(code: i32) -> String {
 mod imp {
     use super::*;
     use crate::ffi::{
-        close, closedir, errno, fstat, lseek, mkdir, open, opendir, read, readdir, rename, rmdir, stat, unlink, write,
-        CStat, DT_DIR, DT_LNK, DT_REG, EEXIST, O_CREAT, O_RDONLY, O_TRUNC, O_WRONLY, SEEK_END, SEEK_SET, S_IFDIR,
-        S_IFMT,
+        close, closedir, errno, fstat, lseek, mkdir, open, opendir, read, readdir, rename, rmdir, stat, statvfs,
+        unlink, write, CStat, CStatVfs, DT_DIR, DT_LNK, DT_REG, EEXIST, O_CREAT, O_RDONLY, O_TRUNC, O_WRONLY, SEEK_END,
+        SEEK_SET, S_IFDIR, S_IFMT,
     };
     use alloc::vec;
     use core::ffi::{c_char, c_void, CStr};
@@ -68,6 +74,15 @@ mod imp {
     pub fn sd_is_dir(path: &str) -> bool {
         let sd = to_cstr(&to_sd_path(path));
         unsafe { stat_sd(&sd).is_some_and(|st| (st.st_mode & S_IFMT) == S_IFDIR) }
+    }
+
+    pub fn sd_disk_space(path: &str) -> Option<kanso_core::platform::DiskSpace> {
+        let sd = to_cstr(&to_sd_path(path));
+        let mut sv = CStatVfs::default();
+        if unsafe { statvfs(sd.as_ptr() as *const c_char, &mut sv) } != 0 {
+            return None;
+        }
+        Some(space_from_blocks(sv.f_frsize, sv.f_bsize, sv.f_blocks, sv.f_bavail))
     }
 
     pub fn sd_read_dir(path: &str) -> Vec<DirEntry> {
@@ -370,6 +385,10 @@ impl kanso_core::platform::PlatformFs for SwitchFs {
         sd_delete_file(path)
     }
 
+    fn disk_space(&self, path: &str) -> Option<kanso_core::platform::DiskSpace> {
+        sd_disk_space(path)
+    }
+
     fn delete_empty_dir(&self, path: &str) -> Result<(), String> {
         sd_delete_empty_dir(path)
     }
@@ -377,7 +396,20 @@ impl kanso_core::platform::PlatformFs for SwitchFs {
 
 #[cfg(test)]
 mod tests {
-    use super::errno_reason;
+    use super::{errno_reason, space_from_blocks};
+    use kanso_core::platform::DiskSpace;
+
+    #[test]
+    fn space_from_blocks_uses_the_fragment_size_then_the_block_size() {
+        // libnx: 1-byte blocks, counts are bytes.
+        assert_eq!(space_from_blocks(1, 1, 1000, 400), DiskSpace { total: 1000, free: 400 });
+        // f_frsize 0 falls back to f_bsize.
+        assert_eq!(space_from_blocks(0, 4096, 10, 3), DiskSpace { total: 40960, free: 12288 });
+        // Both 0 does not zero the result.
+        assert_eq!(space_from_blocks(0, 0, 10, 3), DiskSpace { total: 10, free: 3 });
+        // No overflow.
+        assert_eq!(space_from_blocks(u64::MAX, 1, 2, 1).total, u64::MAX);
+    }
 
     #[test]
     fn errno_reason_names_common_failures() {

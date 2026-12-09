@@ -114,6 +114,7 @@ extern "C" {
     pub fn fsync(fd: c_int) -> c_int;
     pub fn stat(path: *const c_char, buf: *mut CStat) -> c_int;
     pub fn fstat(fd: c_int, buf: *mut CStat) -> c_int;
+    pub fn statvfs(path: *const c_char, buf: *mut CStatVfs) -> c_int;
     pub fn opendir(name: *const c_char) -> *mut c_void;
     pub fn readdir(dirp: *mut c_void) -> *mut CDirent;
     pub fn closedir(dirp: *mut c_void) -> c_int;

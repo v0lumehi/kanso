@@ -61,6 +61,28 @@ pub struct DirEntry {
     pub size: u64,
 }
 
+/// Size and free space of a file system, in bytes.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub struct DiskSpace {
+    pub total: u64,
+    pub free: u64,
+}
+
+impl DiskSpace {
+    /// Bytes in use. Never more than `total`.
+    pub fn used(&self) -> u64 {
+        self.total.saturating_sub(self.free)
+    }
+
+    /// Share in use, from 0.0 to 1.0. 0.0 for an empty or unknown size.
+    pub fn used_fraction(&self) -> f32 {
+        if self.total == 0 {
+            return 0.0;
+        }
+        (self.used() as f64 / self.total as f64).clamp(0.0, 1.0) as f32
+    }
+}
+
 pub trait PlatformFs {
     fn exists(&self, path: &str) -> bool;
     fn is_dir(&self, path: &str) -> bool;
@@ -84,6 +106,10 @@ pub trait PlatformFs {
     /// `read_dir` may leave `size` at 0 to stay fast; the file browser needs real sizes.
     fn read_dir_sized(&self, path: &str) -> Vec<DirEntry> {
         self.read_dir(path)
+    }
+    /// Size and free space of the file system that holds `path`. `None` if the host cannot tell.
+    fn disk_space(&self, _path: &str) -> Option<DiskSpace> {
+        None
     }
     /// Removes one file. The error text says why it failed.
     fn delete_file(&self, path: &str) -> Result<(), String> {

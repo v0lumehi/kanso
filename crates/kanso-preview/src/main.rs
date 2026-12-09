@@ -7,7 +7,7 @@ use std::path::Path;
 use std::time::Instant;
 
 use kanso_core::app::{KansoApp, Screen};
-use kanso_core::platform::{DirEntry, FrameInput, InputAction, PlatformFs, PlatformSys};
+use kanso_core::platform::{DirEntry, DiskSpace, FrameInput, InputAction, PlatformFs, PlatformSys};
 use kanso_core::views::common::HomeMode;
 use kanso_gl::gl_api::GlApi;
 use kanso_gl::renderer::GlRenderer;
@@ -52,6 +52,13 @@ impl PlatformFs for HostFs {
     }
     fn rename(&self, _from: &str, _to: &str) -> bool {
         false
+    }
+    /// A sample 256 GB card, so the file browser shows its space card. `KANSO_PREVIEW_SD_FREE_GB` sets the free space.
+    fn disk_space(&self, _path: &str) -> Option<DiskSpace> {
+        const GB: u64 = 1024 * 1024 * 1024;
+        let free_gb: u64 = std::env::var("KANSO_PREVIEW_SD_FREE_GB").ok().and_then(|v| v.parse().ok()).unwrap_or(120);
+        let total = 238 * GB + GB / 5;
+        Some(DiskSpace { total, free: (free_gb * GB).min(total) })
     }
 }
 

@@ -300,6 +300,24 @@ pub struct CStat {
     pub st_spare4: [i64; 2],
 }
 
+/// newlib `struct statvfs`. libnx fills it for `sdmc:` from `fsFsGetTotalSpace` / `fsFsGetFreeSpace`.
+#[repr(C)]
+#[derive(Copy, Clone, Default)]
+pub struct CStatVfs {
+    pub f_bsize: u64,
+    pub f_frsize: u64,
+    pub f_blocks: u64,
+    pub f_bfree: u64,
+    pub f_bavail: u64,
+    pub f_files: u32,
+    pub f_ffree: u32,
+    pub f_favail: u32,
+    pub _pad: u32,
+    pub f_fsid: u64,
+    pub f_flag: u64,
+    pub f_namemax: u64,
+}
+
 #[repr(C)]
 #[derive(Copy, Clone)]
 pub struct CDirent {

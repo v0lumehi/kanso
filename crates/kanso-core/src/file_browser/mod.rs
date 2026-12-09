@@ -5,7 +5,7 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use crate::platform::{DirEntry, InputAction, PlatformFs};
+use crate::platform::{DirEntry, DiskSpace, InputAction, PlatformFs};
 
 #[cfg(test)]
 mod tests;
@@ -147,6 +147,22 @@ pub fn format_size(bytes: u64) -> String {
     } else {
         format!("{bytes} B")
     }
+}
+
+/// Share of the SD card in use above which the space bar is drawn as a warning.
+pub const SPACE_WARN_FRACTION: f32 = 0.9;
+
+/// The two lines under "SD Card": used of total, and free.
+pub fn space_text(space: &DiskSpace) -> (String, String) {
+    (
+        format!("{} of {} used", format_size(space.used()), format_size(space.total)),
+        format!("{} free", format_size(space.free)),
+    )
+}
+
+/// True if the SD card is almost full.
+pub fn space_is_low(space: &DiskSpace) -> bool {
+    space.total > 0 && space.used_fraction() >= SPACE_WARN_FRACTION
 }
 
 /// Checks if the browser may offer delete for `path`. The error is for the user.
@@ -357,6 +373,8 @@ pub struct FileBrowser {
     /// Set while the browser picks a folder for the game named here (the save import) instead of deleting.
     /// Y then picks the folder the user is in; nothing can be deleted.
     pub pick_for: Option<String>,
+    /// Size and free space of the SD card. Read on open and after a delete, not on every folder change.
+    pub space: Option<DiskSpace>,
     job: Option<DeleteJob>,
 }
 
@@ -377,6 +395,7 @@ impl FileBrowser {
             changed: false,
             protected: Vec::new(),
             pick_for: None,
+            space: None,
             job: None,
         }
     }
@@ -386,6 +405,7 @@ impl FileBrowser {
         *self = Self::new();
         self.protected = protected;
         self.reload(fs);
+        self.refresh_space(fs);
     }
 
     /// Opens the browser to pick a folder for `game` (a title for the page), at `start` if it is a folder, else at the
@@ -404,6 +424,7 @@ impl FileBrowser {
             is_error: false,
         });
         self.reload(fs);
+        self.refresh_space(fs);
     }
 
     pub fn is_picking(&self) -> bool {
@@ -418,6 +439,11 @@ impl FileBrowser {
     pub fn reload(&mut self, fs: &dyn PlatformFs) {
         self.entries = list_dir(fs, &self.dir);
         self.focused = self.focused.min(self.entries.len().saturating_sub(1));
+    }
+
+    /// Reads the SD card size and free space again. A card with size 0 counts as unknown.
+    pub fn refresh_space(&mut self, fs: &dyn PlatformFs) {
+        self.space = fs.disk_space(SD_ROOT).filter(|s| s.total > 0);
     }
 
     pub fn focused_entry(&self) -> Option<&DirEntry> {
@@ -564,6 +590,9 @@ impl FileBrowser {
         }
         self.dialog = None;
         self.reload(fs);
+        if job.report.removed > 0 {
+            self.refresh_space(fs);
+        }
         self.status = Some(FilesStatus { text: text.clone(), is_error });
         Some(text)
     }

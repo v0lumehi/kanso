@@ -6,12 +6,24 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use crate::draw::{DrawCmd, DrawList, Rect, TextAlign, TextureId};
-use crate::file_browser::{display_path, format_size, is_protected, join_path, parent_path, FileBrowser, FilesDialog};
+use crate::file_browser::{
+    display_path, format_size, is_protected, join_path, parent_path, space_is_low, space_text, FileBrowser, FilesDialog,
+};
 use crate::font::FontAtlas;
-use crate::tokens::{color, console, space};
+use crate::platform::DiskSpace;
+use crate::tokens::{color, console, radius, space};
 use crate::views::common::{
     draw_grouped_row_with_tone, draw_hint_bar, draw_modal_dialog, draw_stats_card, HintItem, ModalHits, RowTone,
 };
+
+/// Height of the SD card space card at the bottom of the left column.
+pub const SPACE_CARD_HEIGHT: f32 = 104.0;
+/// Gap between the space card and the hint bar.
+const SPACE_CARD_GAP: f32 = 24.0;
+/// Top of the status line in the left column.
+const STATUS_Y: f32 = 496.0;
+/// Line height of the status text (callout size).
+const STATUS_LINE_H: f32 = 22.0;
 
 pub struct FilesHits {
     /// List rows as (entry index, rect).
@@ -122,13 +134,33 @@ pub fn draw_files_page(
         2,
         TextAlign::Left,
     );
-    if let Some(st) = &browser.status {
-        let col = if st.is_error { color::STATUS_ERROR } else { color::STATUS_READY };
-        dl.text_box(st.text.as_str(), gutter, 496.0, console::CALLOUT_SIZE, 0.0, col, card_w, 4, TextAlign::Left);
-    }
-
     // Right column list
     let hint_y = h - 76.0;
+
+    // SD card space at the bottom of the left column. The status line gets the room above it.
+    let mut status_lines = 4u16;
+    if let Some(sd) = &browser.space {
+        let card_y = hint_y - SPACE_CARD_GAP - SPACE_CARD_HEIGHT;
+        let room = (card_y - space::M - STATUS_Y) / STATUS_LINE_H;
+        // The cast drops the part of a line that does not fit.
+        status_lines = room.clamp(1.0, 4.0) as u16;
+        draw_space_card(dl, Rect::new(gutter, card_y, card_w, SPACE_CARD_HEIGHT), sd);
+    }
+    if let Some(st) = &browser.status {
+        let col = if st.is_error { color::STATUS_ERROR } else { color::STATUS_READY };
+        dl.text_box(
+            st.text.as_str(),
+            gutter,
+            STATUS_Y,
+            console::CALLOUT_SIZE,
+            0.0,
+            col,
+            card_w,
+            status_lines,
+            TextAlign::Left,
+        );
+    }
+
     let row_h = if compact { console::ROW_HEIGHT_COMPACT } else { console::ROW_HEIGHT };
     let row_gap = if compact { 6.0 } else { 8.0 };
     let mut cy = if compact { 68.0 } else { 88.0 };
@@ -207,6 +239,59 @@ pub fn draw_files_page(
 
     let dialog = draw_files_dialog(dl, fonts, browser);
     FilesHits { rows, dialog }
+}
+
+/// The "SD Card" card: used of total, free space, and a bar for the used share.
+fn draw_space_card(dl: &mut DrawList, card: Rect, sd: &DiskSpace) {
+    dl.stroked_rect(card, radius::CONSOLE_CARD, color::SURFACE, color::SEPARATOR, 1.0);
+    let pad = space::L;
+    let inner_w = card.w - pad * 2.0;
+    let (used_line, free_line) = space_text(sd);
+    let low = space_is_low(sd);
+
+    dl.text_box(
+        "SD Card",
+        card.x + pad,
+        card.y + 18.0,
+        console::FOOTNOTE_SIZE,
+        0.0,
+        color::TEXT_SECONDARY,
+        inner_w,
+        1,
+        TextAlign::Left,
+    );
+    let free_col = if low { color::STATUS_WARNING } else { color::TEXT_SECONDARY };
+    dl.text_box(
+        free_line,
+        card.x + pad,
+        card.y + 18.0,
+        console::FOOTNOTE_SIZE,
+        0.0,
+        free_col,
+        inner_w,
+        1,
+        TextAlign::Right,
+    );
+    dl.text_box(
+        used_line,
+        card.x + pad,
+        card.y + 42.0,
+        console::BODY_SIZE,
+        0.0,
+        color::TEXT_PRIMARY,
+        inner_w,
+        1,
+        TextAlign::Left,
+    );
+
+    let bar_h = 8.0;
+    let track = Rect::new(card.x + pad, card.y + card.h - 18.0 - bar_h, inner_w, bar_h);
+    dl.rect(track, bar_h * 0.5, color::SEPARATOR);
+    let frac = sd.used_fraction();
+    if frac > 0.0 {
+        let fill = if low { color::STATUS_WARNING } else { color::ACCENT };
+        dl.rect(Rect::new(track.x, track.y, (inner_w * frac).max(bar_h), bar_h), bar_h * 0.5, fill);
+    }
 }
 
 fn draw_files_dialog(dl: &mut DrawList, fonts: &mut FontAtlas, browser: &FileBrowser) -> Option<ModalHits> {

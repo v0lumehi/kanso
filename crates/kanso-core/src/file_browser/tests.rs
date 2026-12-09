@@ -7,11 +7,13 @@ use core::cell::RefCell;
 struct FakeFs {
     nodes: RefCell<BTreeMap<String, Option<u64>>>,
     locked: Vec<String>,
+    /// Card size for `disk_space`. Free space is this minus all file sizes. `None`: the host cannot tell.
+    card_size: Option<u64>,
 }
 
 impl FakeFs {
     fn new() -> Self {
-        Self { nodes: RefCell::new(BTreeMap::new()), locked: Vec::new() }
+        Self { nodes: RefCell::new(BTreeMap::new()), locked: Vec::new(), card_size: None }
     }
 
     fn dir(&self, path: &str) {
@@ -83,6 +85,11 @@ impl PlatformFs for FakeFs {
             Some(_) => Ok(()),
             None => Err(String::from("not found")),
         }
+    }
+    fn disk_space(&self, _path: &str) -> Option<DiskSpace> {
+        let total = self.card_size?;
+        let used: u64 = self.nodes.borrow().values().map(|v| v.unwrap_or(0)).sum();
+        Some(DiskSpace { total, free: total.saturating_sub(used) })
     }
     fn delete_empty_dir(&self, path: &str) -> Result<(), String> {
         if !self.children(path).is_empty() {
@@ -639,4 +646,113 @@ fn pick_mode_starts_in_the_given_folder_and_y_picks_the_folder_the_user_is_in() 
     // Opening the browser from Settings leaves pick mode.
     b.open(&fs, protected_paths());
     assert!(!b.is_picking());
+}
+
+#[test]
+fn space_text_shows_used_of_total_and_free() {
+    const GB: u64 = 1024 * 1024 * 1024;
+    let space = DiskSpace { total: 238 * GB + GB / 5, free: 119 * GB + GB * 4 / 5 };
+    assert_eq!(space.used(), 118 * GB + GB * 2 / 5);
+    assert_eq!(space_text(&space), (String::from("118.4 GB of 238.2 GB used"), String::from("119.8 GB free")));
+    assert!(!space_is_low(&space));
+
+    // A card that reports more free than total does not wrap around.
+    let odd = DiskSpace { total: 10, free: 20 };
+    assert_eq!(odd.used(), 0);
+    assert_eq!(odd.used_fraction(), 0.0);
+    assert_eq!(DiskSpace::default().used_fraction(), 0.0);
+
+    let full = DiskSpace { total: 100 * GB, free: 5 * GB };
+    assert!((full.used_fraction() - 0.95).abs() < 1e-4);
+    assert!(space_is_low(&full));
+    assert!(!space_is_low(&DiskSpace::default()));
+}
+
+#[test]
+fn space_is_read_on_open_and_again_after_a_delete() {
+    let mut fs = sample_fs();
+    let mut b = FileBrowser::new();
+
+    // A host that cannot tell the size: nothing to show.
+    b.open(&fs, protected_paths());
+    assert_eq!(b.space, None);
+
+    // A card that reports size 0 counts as unknown too.
+    fs.card_size = Some(0);
+    b.open(&fs, protected_paths());
+    assert_eq!(b.space, None);
+
+    let total = 64 * 1024 * 1024;
+    fs.card_size = Some(total);
+    b.open(&fs, protected_paths());
+    let before = b.space.expect("space is read on open");
+    assert_eq!(before.total, total);
+
+    // Folder changes do not read it again.
+    focus(&mut b, "games");
+    b.handle_action(InputAction::Activate, &fs);
+    fs.file("/games/new.bin", 1024);
+    b.handle_action(InputAction::Back, &fs);
+    assert_eq!(b.space, Some(before));
+
+    // A delete that removed something reads it again.
+    b.dir = String::from("/games/switch1");
+    b.reload(&fs);
+    focus(&mut b, "Junk");
+    b.handle_action(InputAction::Options, &fs);
+    b.handle_action(InputAction::Left, &fs);
+    b.handle_action(InputAction::Activate, &fs);
+    run_job(&mut b, &fs);
+    let after = b.space.expect("space is read after a delete");
+    assert_eq!(after.free, before.free - 1024 + 4096 + 10 * 1024 * 1024);
+
+    // Pick mode shows it as well.
+    b.open_pick(&fs, "/games", "Junk");
+    assert_eq!(b.space, Some(after));
+}
+
+/// The texts the files page drew, as (text, y, max_lines).
+fn drawn_texts(dl: &crate::draw::DrawList) -> Vec<(String, f32, u16)> {
+    dl.cmds
+        .iter()
+        .filter_map(|c| match c {
+            crate::draw::DrawCmd::Text { text, y, max_lines, .. } => Some((text.clone(), *y, *max_lines)),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn files_page_draws_the_sd_card_space_above_the_hint_bar() {
+    use crate::views::files::{draw_files_page, SPACE_CARD_HEIGHT};
+    const GB: u64 = 1024 * 1024 * 1024;
+    let fs = sample_fs();
+    let mut b = FileBrowser::new();
+    b.open(&fs, protected_paths());
+    let mut fonts = crate::font::FontAtlas::new();
+    let mut dl = crate::draw::DrawList::default();
+
+    // Without a size, nothing about the SD card is drawn.
+    dl.clear(1920.0, 1080.0);
+    draw_files_page(&mut dl, &mut fonts, None, &b);
+    assert!(!drawn_texts(&dl).iter().any(|(t, _, _)| t == "SD Card"));
+
+    b.space = Some(DiskSpace { total: 238 * GB + GB / 5, free: 119 * GB + GB * 4 / 5 });
+    b.set_status(String::from("A long status line"), false);
+    // The canvases the app draws on: docked and handheld.
+    for handheld in [false, true] {
+        let (w, h) = crate::app::virtual_canvas(1920.0, 1080.0, handheld);
+        dl.clear(w, h);
+        draw_files_page(&mut dl, &mut fonts, None, &b);
+        let texts = drawn_texts(&dl);
+        let label_y = texts.iter().find(|(t, _, _)| t == "SD Card").map(|(_, y, _)| *y).expect("label");
+        assert!(texts.iter().any(|(t, _, _)| t == "118.4 GB of 238.2 GB used"), "h={h}");
+        assert!(texts.iter().any(|(t, _, _)| t == "119.8 GB free"), "h={h}");
+        let card_y = label_y - 18.0;
+        assert!(card_y + SPACE_CARD_HEIGHT <= h - 76.0, "card must end above the hint bar, h={h}");
+        // The status keeps at least one line and ends above the card.
+        let (_, st_y, st_lines) = texts.iter().find(|(t, _, _)| t == "A long status line").cloned().expect("status");
+        assert!(st_lines >= 1, "h={h}");
+        assert!(st_y + f32::from(st_lines) * 22.0 <= card_y, "status must end above the card, h={h}");
+    }
 }
