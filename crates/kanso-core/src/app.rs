@@ -187,6 +187,11 @@ pub enum ModalState {
         game_idx: usize,
         focused: usize,
     },
+    /// "Delete Game" on the game page: the game folder and its shader files go, the save stays.
+    DeleteGameConfirm {
+        game_idx: usize,
+        focused: usize,
+    },
     /// Kanso has a save for the game; the user picked another one in the file browser.
     ReplaceSaveConfirm {
         game_idx: usize,
@@ -1398,6 +1403,23 @@ impl KansoApp {
                     *focused,
                 ))
             }
+            ModalState::DeleteGameConfirm { game_idx, focused } => {
+                let game = self.games.get(*game_idx)?;
+                let body = format!(
+                    "Deletes the game folder {} and its shader files (shader pack and caches in {}/). The save and mods stay.",
+                    crate::file_browser::display_path(&game.path),
+                    crate::game_delete::title_dir(game.title_id)
+                );
+                Some(draw_modal_dialog(
+                    &mut self.draw_list,
+                    &mut self.fonts,
+                    "Delete Game?",
+                    game.title.as_str(),
+                    body.as_str(),
+                    &[("Delete", false, true), ("Cancel", true, false)],
+                    *focused,
+                ))
+            }
             ModalState::ReplaceSaveConfirm { game_idx, title_id, from, focused } => {
                 let game = self.games.get(*game_idx)?;
                 let sub = crate::file_browser::display_path(from);
@@ -1444,6 +1466,7 @@ impl KansoApp {
             }
             ModalState::UnpackError { .. } => 1,
             ModalState::DeletePackagesConfirm { .. } => 2,
+            ModalState::DeleteGameConfirm { .. } => 2,
             ModalState::ReplaceSaveConfirm { .. } => 2,
             ModalState::UnpackProgress { .. } => 1,
         };
@@ -1499,6 +1522,7 @@ impl KansoApp {
                         ModalState::DefaultLauncherPrompt { focused }
                         | ModalState::UnpackComplete { focused, .. }
                         | ModalState::DeletePackagesConfirm { focused, .. }
+                        | ModalState::DeleteGameConfirm { focused, .. }
                         | ModalState::ReplaceSaveConfirm { focused, .. } => Some(focused),
                         _ => None,
                     };
@@ -1513,6 +1537,7 @@ impl KansoApp {
                         ModalState::DefaultLauncherPrompt { focused }
                         | ModalState::UnpackComplete { focused, .. }
                         | ModalState::DeletePackagesConfirm { focused, .. }
+                        | ModalState::DeleteGameConfirm { focused, .. }
                         | ModalState::ReplaceSaveConfirm { focused, .. } => Some(focused),
                         _ => None,
                     };
@@ -1533,6 +1558,7 @@ impl KansoApp {
                     ModalState::DefaultLauncherPrompt { focused }
                     | ModalState::UnpackComplete { focused, .. }
                     | ModalState::DeletePackagesConfirm { focused, .. }
+                    | ModalState::DeleteGameConfirm { focused, .. }
                     | ModalState::ReplaceSaveConfirm { focused, .. } => *focused,
                     _ => 0,
                 };
@@ -1620,6 +1646,13 @@ impl KansoApp {
                         let removed = remove_redundant_packages(fs, &self.games_root, &game.redundant_packages);
                         self.rescan(fs, self.sample_fallback);
                         self.set_toast(format!("Deleted {removed} redundant package file(s)"));
+                    }
+                }
+            }
+            ModalState::DeleteGameConfirm { game_idx, .. } => {
+                if btn_idx == 0 {
+                    if let Some(game) = self.games.get(game_idx).cloned() {
+                        self.delete_game(fs, &game);
                     }
                 }
             }
@@ -2413,6 +2446,22 @@ impl KansoApp {
             LaunchRow::DeletePackages => {
                 self.modal = Some(ModalState::DeletePackagesConfirm { game_idx: self.selected, focused: 1 });
             }
+            LaunchRow::DeleteGame => {
+                self.modal = Some(ModalState::DeleteGameConfirm { game_idx: self.selected, focused: 1 });
+            }
+        }
+    }
+
+    /// Deletes a game folder and its shader files, scans the library again and goes back to it.
+    fn delete_game(&mut self, fs: &dyn PlatformFs, game: &GameEntry) {
+        let result = crate::game_delete::delete_game(fs, game);
+        self.rescan(fs, self.sample_fallback);
+        self.navigate_to(Screen::Home);
+        match result {
+            Ok(deleted) => {
+                self.set_toast(format!("Deleted {} and {} shader file(s)", game.title, deleted.shader_files.len()))
+            }
+            Err(err) => self.set_toast(err),
         }
     }
 

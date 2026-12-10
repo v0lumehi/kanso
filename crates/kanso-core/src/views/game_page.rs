@@ -84,9 +84,12 @@ pub enum LaunchRow {
     Display,
     ImportSave,
     DeletePackages,
+    /// Deletes the game folder and its shader files; the save stays.
+    DeleteGame,
 }
 
-/// The rows of the Launch tab, top to bottom. The runtime rows and "Import Save" are for Switch 1 game folders.
+/// The rows of the Launch tab, top to bottom. The runtime rows and "Import Save" are for Switch 1 game folders;
+/// "Delete Game" is for game folders in `/games/switch1/` and `/games/switch2/`.
 pub fn launch_rows(game: &GameEntry) -> Vec<LaunchRow> {
     let mut rows = Vec::new();
     if game.format == GameFormat::Rom {
@@ -103,6 +106,9 @@ pub fn launch_rows(game: &GameEntry) -> Vec<LaunchRow> {
     }
     if !game.redundant_packages.is_empty() {
         rows.push(LaunchRow::DeletePackages);
+    }
+    if crate::game_delete::can_delete_game(game) {
+        rows.push(LaunchRow::DeleteGame);
     }
     rows
 }
@@ -444,6 +450,12 @@ pub fn draw_game_page(
                             game.redundant_packages.len()
                         ),
                         val: String::from("Free Space"),
+                        tone: RowTone::Destructive,
+                    },
+                    LaunchRow::DeleteGame => RowView {
+                        title: "Delete Game",
+                        sub: String::from("Deletes the game folder and its shader files · the save stays"),
+                        val: String::from("Delete"),
                         tone: RowTone::Destructive,
                     },
                 });
