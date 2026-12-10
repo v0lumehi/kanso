@@ -135,6 +135,7 @@ jobs:
           </plist>
           EOF
 
+          codesign --force --deep --sign - "dist/Kanso Companion.app"
           ditto -c -k --sequesterRsrc --keepParent "dist/Kanso Companion.app" "dist/${{ matrix.artifact }}"
 
       - name: Package Windows zip

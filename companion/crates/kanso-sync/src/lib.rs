@@ -9,6 +9,7 @@ pub mod recomp;
 pub mod registry;
 pub mod report;
 pub mod storage;
+mod storage_wpd;
 pub mod testrun;
 pub mod updater;
 

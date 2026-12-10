@@ -52,6 +52,16 @@
 
 Download `kanso-switch2.zip` (the menu `kanso.nro` and the loader `kanso-loader.nro`, unpacked to the SD card root) and **Kanso Companion** for macOS (Apple Silicon), Windows (x86_64), and Linux (x86_64) from [GitHub Releases](https://github.com/v0lumehi/kanso/releases). The Companion installs and updates both files together.
 
+## Setup & Troubleshooting
+
+- **Bootstrapping a new microSD card:** Open **Kanso Companion**, click **Setup New Switch**, insert your microSD card into a PC/Mac reader, and pick its root folder via **Select microSD…**. Companion installs `kaiHEN`, `kanso.nro` + `kanso-loader.nro`, `libouncevk.so.1`, folder structure, and optional emulators. You only need to supply `/switch/prod.keys` (for NSP/NSZ/NUP unpacking & shader packs) and an entrypoint title to launch `kaiHEN`.
+- **USB 3.0 MTP:** Kanso has USB 3.0 MTP built into the menu (no separate Kai-MTP needed). Companion connects natively on **Windows** (via Windows Portable Devices / WPD — no Zadig driver swap needed), **macOS**, and **Linux**.
+- **macOS "App is damaged" warning:** Because release builds are not Apple-notarized yet, run once in Terminal after unzipping:
+
+  ```sh
+  xattr -cr "/Applications/Kanso Companion.app"
+  ```
+
 ---
 
 ## Controls

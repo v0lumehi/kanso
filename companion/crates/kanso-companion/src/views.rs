@@ -118,6 +118,7 @@ pub struct CompanionState {
     pub sync_covers: bool,
     pub target: DeviceTarget,
     pub device_label: String,
+    pub usb_error: Option<String>,
     pub available_sds: Vec<PathBuf>,
     pub preflight: PreflightStatus,
     pub queue: Vec<TransferItem>,
@@ -500,12 +501,18 @@ fn build_setup_wizard(s: &CompanionState, wiz: &SetupWizardState, k: &Kit) -> El
                                         )
                                         .child(
                                             text(if connected {
-                                                "Ready. Continue to choose your system and emulator packages."
+                                                String::from("Ready. Continue to choose your system and emulator packages.")
+                                            } else if let Some(err) = &s.usb_error {
+                                                format!("USB device found, but connection failed: {err}")
                                             } else {
-                                                "You can also plug in via USB at any point before installing."
+                                                String::from("You can also plug in via USB at any point before installing.")
                                             })
                                             .font(CAPTION)
-                                            .color(c.text_weak)
+                                            .color(if !connected && s.usb_error.is_some() {
+                                                c.danger.fg
+                                            } else {
+                                                c.text_weak
+                                            })
                                             .wrap(),
                                         ),
                                 ),

@@ -65,6 +65,7 @@ pub enum WorkerMsg {
         device_label: String,
         preflight: PreflightStatus,
         available_sds: Vec<PathBuf>,
+        usb_error: Option<String>,
     },
     RegistryUpdated(PackageRegistry),
     CompanionUpdateAvailable(CompanionUpdateInfo),
@@ -327,6 +328,7 @@ fn detect_best_target(forced_sd: Option<PathBuf>, live_usb: &mut Option<UsbMtpBa
                 device_label: label,
                 preflight,
                 available_sds,
+                usb_error: None,
             };
         }
     }
@@ -340,20 +342,28 @@ fn detect_best_target(forced_sd: Option<PathBuf>, live_usb: &mut Option<UsbMtpBa
                 device_label: label,
                 preflight,
                 available_sds,
+                usb_error: None,
             };
         }
     }
+    let mut usb_error = None;
     if is_usb_mtp_available() {
-        if let Ok(mut b) = UsbMtpBackend::open() {
-            let preflight = inspect_preflight(&mut b);
-            let label = b.device_label();
-            *live_usb = Some(b);
-            return WorkerMsg::Scanned {
-                target: DeviceTarget::UsbSwitch2,
-                device_label: label,
-                preflight,
-                available_sds,
-            };
+        match UsbMtpBackend::open() {
+            Ok(mut b) => {
+                let preflight = inspect_preflight(&mut b);
+                let label = b.device_label();
+                *live_usb = Some(b);
+                return WorkerMsg::Scanned {
+                    target: DeviceTarget::UsbSwitch2,
+                    device_label: label,
+                    preflight,
+                    available_sds,
+                    usb_error: None,
+                };
+            }
+            Err(err) => {
+                usb_error = Some(err);
+            }
         }
     }
     if let Some(first_sd) = available_sds.first().cloned() {
@@ -365,6 +375,7 @@ fn detect_best_target(forced_sd: Option<PathBuf>, live_usb: &mut Option<UsbMtpBa
                 device_label: label,
                 preflight,
                 available_sds,
+                usb_error: None,
             };
         }
     }
@@ -373,6 +384,7 @@ fn detect_best_target(forced_sd: Option<PathBuf>, live_usb: &mut Option<UsbMtpBa
         device_label: String::from("No Switch 2 or SD detected"),
         preflight: PreflightStatus::default(),
         available_sds,
+        usb_error,
     }
 }
 

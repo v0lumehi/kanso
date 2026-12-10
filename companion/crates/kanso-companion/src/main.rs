@@ -38,6 +38,7 @@ fn init_state() -> CompanionState {
         sync_covers: true,
         target: DeviceTarget::None,
         device_label: String::from("Scanning USB / SD..."),
+        usb_error: None,
         available_sds: Vec::new(),
         preflight: PreflightStatus::default(),
         queue: Vec::new(),
@@ -100,10 +101,11 @@ fn merge_batch_banner(s: &mut CompanionState, earlier: Option<(CalloutVariant, S
 
 fn apply_worker_msg(s: &mut CompanionState, msg: WorkerMsg) {
     match msg {
-        WorkerMsg::Scanned { target, device_label, preflight, available_sds } => {
+        WorkerMsg::Scanned { target, device_label, preflight, available_sds, usb_error } => {
             let became_connected = s.target == DeviceTarget::None && target != DeviceTarget::None;
             s.target = target;
             s.device_label = device_label;
+            s.usb_error = usb_error;
             s.preflight = preflight;
             s.available_sds = available_sds;
             if became_connected {

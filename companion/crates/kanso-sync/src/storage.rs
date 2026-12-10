@@ -371,13 +371,170 @@ macro_rules! next_complete_within {
     }};
 }
 
-pub fn is_usb_mtp_available() -> bool {
+fn is_nusb_mtp_available() -> bool {
     nusb::list_devices()
         .map(|devs| devs.into_iter().any(|d| d.vendor_id() == SWITCH_MTP_VID && d.product_id() == SWITCH_MTP_PID))
         .unwrap_or(false)
 }
 
+pub fn is_usb_mtp_available() -> bool {
+    #[cfg(target_os = "windows")]
+    if crate::storage_wpd::is_wpd_switch_available() {
+        return true;
+    }
+    is_nusb_mtp_available()
+}
+
 pub struct UsbMtpBackend {
+    inner: UsbMtpInner,
+}
+
+enum UsbMtpInner {
+    Nusb(NusbMtpBackend),
+    #[cfg(target_os = "windows")]
+    Wpd(crate::storage_wpd::WpdMtpBackend),
+}
+
+impl UsbMtpBackend {
+    pub fn open() -> Result<Self, String> {
+        #[cfg(target_os = "windows")]
+        {
+            match crate::storage_wpd::WpdMtpBackend::open() {
+                Ok(wpd) => return Ok(Self { inner: UsbMtpInner::Wpd(wpd) }),
+                Err(wpd_err) => {
+                    if is_nusb_mtp_available() {
+                        return NusbMtpBackend::open()
+                            .map(|nusb| Self { inner: UsbMtpInner::Nusb(nusb) })
+                            .map_err(|nusb_err| format!("{wpd_err}; WinUSB fallback failed: {nusb_err}"));
+                    }
+                    return Err(wpd_err);
+                }
+            }
+        }
+        #[cfg(not(target_os = "windows"))]
+        NusbMtpBackend::open().map(|nusb| Self { inner: UsbMtpInner::Nusb(nusb) })
+    }
+
+    pub fn open_without_reset() -> Result<Self, String> {
+        #[cfg(target_os = "windows")]
+        {
+            if let Ok(wpd) = crate::storage_wpd::WpdMtpBackend::open() {
+                return Ok(Self { inner: UsbMtpInner::Wpd(wpd) });
+            }
+        }
+        NusbMtpBackend::open_without_reset().map(|nusb| Self { inner: UsbMtpInner::Nusb(nusb) })
+    }
+
+    pub fn ping(&mut self) -> bool {
+        match &mut self.inner {
+            UsbMtpInner::Nusb(b) => b.ping(),
+            #[cfg(target_os = "windows")]
+            UsbMtpInner::Wpd(b) => b.ping(),
+        }
+    }
+
+    pub fn remove_file(&mut self, sd_path: &str) -> Result<bool, String> {
+        match &mut self.inner {
+            UsbMtpInner::Nusb(b) => b.remove_file(sd_path),
+            #[cfg(target_os = "windows")]
+            UsbMtpInner::Wpd(b) => b.remove_file(sd_path),
+        }
+    }
+
+    pub fn remove_dir_all(&mut self, sd_path: &str) -> Result<bool, String> {
+        match &mut self.inner {
+            UsbMtpInner::Nusb(b) => b.remove_dir_all(sd_path),
+            #[cfg(target_os = "windows")]
+            UsbMtpInner::Wpd(b) => b.remove_dir_all(sd_path),
+        }
+    }
+}
+
+impl StorageBackend for UsbMtpBackend {
+    fn device_label(&self) -> String {
+        match &self.inner {
+            UsbMtpInner::Nusb(b) => b.device_label(),
+            #[cfg(target_os = "windows")]
+            UsbMtpInner::Wpd(b) => b.device_label(),
+        }
+    }
+
+    fn is_usb(&self) -> bool {
+        true
+    }
+
+    fn exists(&mut self, sd_path: &str) -> bool {
+        match &mut self.inner {
+            UsbMtpInner::Nusb(b) => b.exists(sd_path),
+            #[cfg(target_os = "windows")]
+            UsbMtpInner::Wpd(b) => b.exists(sd_path),
+        }
+    }
+
+    fn file_size(&mut self, sd_path: &str) -> Option<u64> {
+        match &mut self.inner {
+            UsbMtpInner::Nusb(b) => b.file_size(sd_path),
+            #[cfg(target_os = "windows")]
+            UsbMtpInner::Wpd(b) => b.file_size(sd_path),
+        }
+    }
+
+    fn read_file(&mut self, sd_path: &str) -> Result<Vec<u8>, String> {
+        match &mut self.inner {
+            UsbMtpInner::Nusb(b) => b.read_file(sd_path),
+            #[cfg(target_os = "windows")]
+            UsbMtpInner::Wpd(b) => b.read_file(sd_path),
+        }
+    }
+
+    fn read_range(&mut self, sd_path: &str, offset: u64, len: usize) -> Result<Vec<u8>, String> {
+        match &mut self.inner {
+            UsbMtpInner::Nusb(b) => b.read_range(sd_path, offset, len),
+            #[cfg(target_os = "windows")]
+            UsbMtpInner::Wpd(b) => b.read_range(sd_path, offset, len),
+        }
+    }
+
+    fn mkdir_all(&mut self, sd_path: &str) -> Result<(), String> {
+        match &mut self.inner {
+            UsbMtpInner::Nusb(b) => b.mkdir_all(sd_path),
+            #[cfg(target_os = "windows")]
+            UsbMtpInner::Wpd(b) => b.mkdir_all(sd_path),
+        }
+    }
+
+    fn list_dir(&mut self, sd_path: &str) -> Result<Vec<DirEntryInfo>, String> {
+        match &mut self.inner {
+            UsbMtpInner::Nusb(b) => b.list_dir(sd_path),
+            #[cfg(target_os = "windows")]
+            UsbMtpInner::Wpd(b) => b.list_dir(sd_path),
+        }
+    }
+
+    fn write_file_bytes(&mut self, sd_path: &str, data: &[u8]) -> Result<(), String> {
+        match &mut self.inner {
+            UsbMtpInner::Nusb(b) => b.write_file_bytes(sd_path, data),
+            #[cfg(target_os = "windows")]
+            UsbMtpInner::Wpd(b) => b.write_file_bytes(sd_path, data),
+        }
+    }
+
+    fn write_file_from_reader(
+        &mut self,
+        sd_path: &str,
+        size: u64,
+        reader: &mut dyn Read,
+        on_progress: &mut dyn FnMut(u64, u64),
+    ) -> Result<(), String> {
+        match &mut self.inner {
+            UsbMtpInner::Nusb(b) => b.write_file_from_reader(sd_path, size, reader, on_progress),
+            #[cfg(target_os = "windows")]
+            UsbMtpInner::Wpd(b) => b.write_file_from_reader(sd_path, size, reader, on_progress),
+        }
+    }
+}
+
+struct NusbMtpBackend {
     intf: Interface,
     ep_out: u8,
     ep_in: u8,
@@ -393,7 +550,7 @@ pub struct UsbMtpBackend {
     session_ok: std::sync::atomic::AtomicBool,
 }
 
-impl UsbMtpBackend {
+impl NusbMtpBackend {
     pub fn open() -> Result<Self, String> {
         match Self::open_once() {
             Ok(client) => Ok(client),
@@ -847,7 +1004,7 @@ impl UsbMtpBackend {
     }
 }
 
-impl Drop for UsbMtpBackend {
+impl Drop for NusbMtpBackend {
     fn drop(&mut self) {
         // `cmd` sends nothing when the session never opened or a transfer timed out: a
         // `CloseSession` there would only wait for the idle limit again, twice.
@@ -857,7 +1014,7 @@ impl Drop for UsbMtpBackend {
     }
 }
 
-impl StorageBackend for UsbMtpBackend {
+impl StorageBackend for NusbMtpBackend {
     fn device_label(&self) -> String {
         format!("Switch 2 ({} MTP)", self.speed_label)
     }
@@ -1016,7 +1173,7 @@ fn _assert_seekable<T: Seek>(_: &mut T, _: SeekFrom) {}
 
 #[cfg(test)]
 mod tests {
-    use super::UsbMtpBackend;
+    use super::NusbMtpBackend as UsbMtpBackend;
 
     #[test]
     fn build_obj_info_matches_mtp_52_byte_header_layout() {
