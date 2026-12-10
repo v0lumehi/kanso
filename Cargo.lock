@@ -115,18 +115,18 @@ dependencies = [
 
 [[package]]
 name = "kanso-abi"
-version = "0.2.0"
+version = "0.2.1"
 
 [[package]]
 name = "kanso-cap"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "kanso-vk",
 ]
 
 [[package]]
 name = "kanso-core"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "fontdue",
  "libm",
@@ -136,14 +136,14 @@ dependencies = [
 
 [[package]]
 name = "kanso-gl"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "kanso-core",
 ]
 
 [[package]]
 name = "kanso-loader"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "kanso-abi",
  "kanso-core",
@@ -158,25 +158,25 @@ dependencies = [
 
 [[package]]
 name = "kanso-mtp"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "kanso-abi",
 ]
 
 [[package]]
 name = "kanso-nvdrv"
-version = "0.2.0"
+version = "0.2.1"
 
 [[package]]
 name = "kanso-nvn"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "kanso-abi",
 ]
 
 [[package]]
 name = "kanso-preview"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "cc",
  "kanso-core",
@@ -186,14 +186,14 @@ dependencies = [
 
 [[package]]
 name = "kanso-svc"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "kanso-abi",
 ]
 
 [[package]]
 name = "kanso-switch"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "kanso-core",
  "kanso-gl",
@@ -204,25 +204,25 @@ dependencies = [
 
 [[package]]
 name = "kanso-titles"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "kanso-abi",
 ]
 
 [[package]]
 name = "kanso-unpack"
-version = "0.2.0"
+version = "0.2.1"
 
 [[package]]
 name = "kanso-usbmtp"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "kanso-mtp",
 ]
 
 [[package]]
 name = "kanso-vk"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "kanso-abi",
 ]
@@ -289,7 +289,7 @@ dependencies = [
 
 [[package]]
 name = "xtask"
-version = "0.2.0"
+version = "0.2.1"
 
 [[package]]
 name = "zlib-rs"
