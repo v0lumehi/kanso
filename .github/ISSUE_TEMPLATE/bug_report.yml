@@ -1,0 +1,81 @@
+name: Bug report
+description: A crash, freeze, wrong picture or other fault in Kanso, its loader or Kanso Companion.
+title: "[Bug] "
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for the report. Without logs a fault can usually not be found, so please attach the log bundle.
+
+        **How to get the log bundle:** connect the Switch 2 over USB (the Kanso menu serves USB MTP), open Kanso Companion and press **Report Issue**. Companion writes `kanso-bug-report-<time>.zip` and shows it in your file manager. It contains the loader's logs of the last run, the console's error reports and your Kanso versions. User names in paths are replaced with `<USER>`.
+
+        Do not attach game files, keys or save data.
+  - type: input
+    id: game
+    attributes:
+      label: Game
+      description: Name and title ID, if the bug happens in a game. Leave empty for a menu or Companion bug.
+      placeholder: "Super Smash Bros. Ultimate (01006a800016e000)"
+  - type: dropdown
+    id: area
+    attributes:
+      label: Where does it happen?
+      options:
+        - In a game (loader)
+        - In the Kanso menu
+        - In Kanso Companion
+        - Unpacking a game (.nsp / .nsz / .nup)
+        - USB transfer (MTP)
+        - Other
+    validations:
+      required: true
+  - type: dropdown
+    id: kind
+    attributes:
+      label: What happens?
+      options:
+        - The console shows an error and closes the game (crash)
+        - The picture stops and nothing reacts (freeze)
+        - Wrong or missing graphics
+        - Too slow
+        - No sound or wrong sound
+        - Something else
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps
+      description: What did you do before it happened? How long after the start? Does it happen every time?
+      placeholder: |
+        1. Start the game from the Kanso menu.
+        2. Choose a fight in Smash mode.
+        3. About 2 seconds after the fight loads, the console shows error 2168-0002.
+    validations:
+      required: true
+  - type: input
+    id: error
+    attributes:
+      label: Console error code
+      description: The code the console showed, if any (for example 2168-0002). The bundle has the console's report too.
+  - type: input
+    id: versions
+    attributes:
+      label: Kanso version
+      description: Kanso menu version (Settings) and Kanso Companion version.
+      placeholder: "Kanso 0.2.0, Companion 0.2.0"
+    validations:
+      required: true
+  - type: input
+    id: firmware
+    attributes:
+      label: Switch 2 firmware
+      placeholder: "21.0.0"
+  - type: textarea
+    id: logs
+    attributes:
+      label: Log bundle
+      description: Drag the `kanso-bug-report-*.zip` file into this box. Screenshots or a video help with graphics bugs.
+    validations:
+      required: true

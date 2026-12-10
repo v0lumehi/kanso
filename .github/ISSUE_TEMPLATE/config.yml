@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Compatibility list
+    url: https://github.com/v0lumehi/kanso/blob/main/docs/compatibility.md
+    about: Check how far a game gets before you report it.
+  - name: Bring-up guide
+    url: https://github.com/v0lumehi/kanso/blob/main/docs/bring-up.md
+    about: How to find out why a game crashes, freezes or renders wrong, and how to help fix it.

@@ -5,7 +5,14 @@
 <h1 align="center">Kanso (簡素)</h1>
 
 <p align="center">
-  A minimalist, GPU-rendered Nintendo Switch 2 homebrew game launcher written in Rust (<code>#![no_std]</code> + <code>alloc</code>).
+  A minimalist, GPU-rendered Nintendo Switch 2 homebrew launcher and a runtime that starts Switch 1 and Switch 2 games, written in Rust (<code>#![no_std]</code> + <code>alloc</code>).
+</p>
+
+<p align="center">
+  <a href="docs/compatibility.md">Compatibility</a> ·
+  <a href="docs/architecture.md">Architecture</a> ·
+  <a href="docs/bring-up.md">Bring-up guide</a> ·
+  <a href="CONTRIBUTING.md">Contributing</a>
 </p>
 
 ---
@@ -32,8 +39,10 @@
 
 - **Console Home & 3D Cover Flow:** Switch cleanly (`L`/`R`/`ZL`/`ZR`) between the hero shelf and 3D perspective carousel with GPU-blurred backdrops and smooth cubic-out transitions.
 - **Instant Startup & Background Cover Decode:** Shows the splash immediately on Frame 0 while a dedicated worker thread decodes covers off the render loop.
-- **On-Console Unpacker (`kanso_unpack`):** Streams `.nsp`, `.nsz` (`NCZBLOCK` + Solid Zstd), and Base + Update BKTR merges on Switch 2 using `/switch/prod.keys` with live progress, safe cancel rollback, and optional source cleanup.
-- **kaiHEN LayeredFS & Mod Manager:** Auto-selects compatible donors (`01...` / `04...`), stages `romfs`, `exefs/subsdk*`, and direct `.ips`/`.ips32` NSO patches with per-mod ON/OFF toggles, friendly `mods.ini` names, and automatic restore on startup.
+- **On-Console Unpacker (`kanso_unpack`):** Streams `.nup`, `.nsp`, `.nsz` (`NCZBLOCK` + Solid Zstd), and Base + Update BKTR merges on Switch 2 using `/switch/prod.keys` with live progress, safe cancel rollback, and optional source cleanup.
+- **Game Runtime (`kanso-loader`):** Starts unpacked Switch 1 and Switch 2 games directly, the way Proton starts Windows games: the game's own SDK runs unchanged, Kanso answers at the kernel (SVC) and service (IPC) boundary and translates the Switch 1 GPU API NVN to Vulkan on the console's Mesa/NVK driver. Video playback uses the Switch 2 hardware video decoder. See the [compatibility list](docs/compatibility.md).
+- **Shader Packs & Driver:** Kanso Companion installs `nxb` from [nxkit](https://github.com/v0lumehi/nxkit) to build a game's shader pack, and installs Kanso's Vulkan driver (an OunceVK fork with the cooperative-matrix patch that the tensor upscaler needs).
+- **Mods:** The loader mounts `sdmc:/kanso/<title id>/mods/romfs` over the game's RomFS and loads `mods/exefs`; the game page lists them under *Mods & Patches*.
 - **Unified Library & Touch UI:** Scans `.nup`, `.nsp`, `.nsz`, extracted folders, `.gba`/`.gbc`/`.gb`/`.nds`/`.psp` ROMs, GameCube images (`.iso`/`.gcm`/`.rvz`/`.gcz`), and `/switch/*.nro` tools (`mGBA`, `melonDS`, `PPSSPP`, `Dolphin`, `RetroArch`, `hbmenu`). Full gamepad + native swipe/drag touch gestures, SDF + RCAS up-to-4K rendering, built-in **USB 3.0 SuperSpeed MTP**, and optional `/hbmenu.nro` default-launcher sync.
 - **Kanso Companion (macOS, Windows & Linux):** Native Rust desktop companion with a guided **Setup New Switch** wizard, live USB 3.0 MTP transfers with HD cover syncing, NACP version & GitHub update detection, and arbitrary `.nro` homebrew installation.
 
@@ -91,11 +100,15 @@ cargo run --manifest-path companion/Cargo.toml --release --bin kanso-sync-covers
 cargo run -p xtask -- kanso-release
 gh release upload v<version> build/kanso-switch2.zip build/SHA256SUMS
 
-# Run Rust tests, C unpacker tests (ASan+UBSan), or macOS preview
-cargo test -p kanso-core
-clang -std=c11 -O2 -DKANSO_UNPACK_TEST -fsanitize=address,undefined -Iplatform/common platform/common/kanso_unpack.c tests/test_unpack.c -lzstd -o /tmp/test_unpack && /tmp/test_unpack
+# Check the repository rules, run the tests, or start the macOS preview of the menu
+cargo run -p xtask -- check
+cargo test -p kanso-core -p kanso-loader --lib
 cargo run -p kanso-preview
 ```
+
+## Contributing
+
+Game reports, bug reports with logs, and pull requests are welcome. Start with [CONTRIBUTING.md](CONTRIBUTING.md) and the [bring-up guide](docs/bring-up.md).
 
 ## License
 

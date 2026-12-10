@@ -1,0 +1,46 @@
+# Game compatibility
+
+This list shows the games that were started with Kanso on a Switch 2, and how far they get. It is written by hand from
+test runs. A game that is not in the list was not tested. To add a game or change a status, open a
+[game report](https://github.com/v0lumehi/kanso/issues/new?template=game_report.yml).
+
+Last update: Kanso 0.2.0, 2026-12-10.
+
+## Status levels
+
+| Status | Meaning |
+|---|---|
+| **Playable** | Starts and reaches gameplay. You can play it without large problems. |
+| **In-game** | Reaches gameplay, but has problems with graphics, sound, speed or stability. |
+| **Menus** | Reaches menus or an intro, but not gameplay (or stops at the start of gameplay). |
+| **Boots** | The game starts, but shows no picture or stops before its first menu. |
+| **Not tested** | The game is on a test card, but there is no result for the current version. |
+
+## Switch 1 games
+
+| Game | Title ID | Status | Notes |
+|---|---|---|---|
+| Celeste | `01002b30028f6000` | Playable | 60 fps. |
+| Pokémon Brilliant Diamond | `0100000011d90000` | Playable | |
+| Super Mario Galaxy | `010099c022b96000` | Playable | Vulkan title. Its videos use the Switch 2 hardware video decoder. |
+| Octopath Traveler II | `0100a3501946e000` | In-game | Up to 30 fps. |
+| Super Smash Bros. Ultimate | `01006a800016e000` | Menus | Menus and the character select run at about 50 fps. The game ends 1–3 s after a fight loads (console error 2168-0002, data abort). Under investigation. |
+| Pokémon Scarlet | `0100a3d008c5c000` | Not tested | The shader pack builds completely with nxkit main (after 0.18.1); the fix is not in an nxkit release yet. |
+| Hades | `0100535012974000` | Not tested | |
+| Octopath Traveler | `010057d006492000` | Not tested | |
+| Super Mario Galaxy 2 | `0100fd8022daa000` | Not tested | |
+
+## Switch 2 games
+
+| Game | Title ID | Status | Notes |
+|---|---|---|---|
+| Mario Kart World | `0400c3f00006e000` | Boots | No picture yet. |
+| Super Mario Bros. Wonder – Nintendo Switch 2 Edition | `040015100b514001` | Boots | Ends during its start. |
+| The Legend of Zelda: Tears of the Kingdom – Nintendo Switch 2 Edition | `0400f2c0115b6001` | Boots | No picture yet. |
+| Fire Emblem: Fortune's Weave | `04007ef01f8ae000` | Boots | No picture after 5 minutes. |
+
+## What you need for each game
+
+- Your own dump of the game, unpacked on the SD card in `sdmc:/games/` (the menu unpacks `.nsp`, `.nsz` and `.nup`).
+- For Switch 1 games: a shader pack built with nxkit (`nxb`). Kanso Companion installs `nxb` and builds the pack.
+- The Kanso Vulkan driver (the OunceVK fork). Kanso Companion installs it.

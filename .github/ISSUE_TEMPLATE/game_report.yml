@@ -1,0 +1,69 @@
+name: Game report
+description: Tell us how far a game gets with Kanso, so the compatibility list stays correct.
+title: "[Game] "
+labels: [game-report]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        One report per game and Kanso version. The current list is in [docs/compatibility.md](https://github.com/v0lumehi/kanso/blob/main/docs/compatibility.md).
+        If the game crashes or freezes, please also attach the log bundle: Kanso Companion → **Report Issue**.
+  - type: input
+    id: game
+    attributes:
+      label: Game
+      placeholder: "Celeste"
+    validations:
+      required: true
+  - type: input
+    id: title_id
+    attributes:
+      label: Title ID
+      description: Kanso shows it on the game page. Switch 1 IDs start with 01, Switch 2 IDs with 04.
+      placeholder: "01002b30028f6000"
+    validations:
+      required: true
+  - type: input
+    id: game_version
+    attributes:
+      label: Game version and update
+      placeholder: "1.0.4, no DLC"
+  - type: dropdown
+    id: status
+    attributes:
+      label: Status
+      description: See the status levels in docs/compatibility.md.
+      options:
+        - Playable (gameplay without large problems)
+        - In-game (gameplay with problems)
+        - Menus (menus or intro, no gameplay)
+        - Boots (starts, but no picture or no menu)
+        - Nothing (error before anything shows)
+    validations:
+      required: true
+  - type: textarea
+    id: notes
+    attributes:
+      label: What works and what does not
+      description: Frame rate, graphics faults, sound, where it stops, how long you played.
+    validations:
+      required: true
+  - type: input
+    id: versions
+    attributes:
+      label: Kanso version
+      placeholder: "Kanso 0.2.0"
+    validations:
+      required: true
+  - type: checkboxes
+    id: setup
+    attributes:
+      label: Setup
+      options:
+        - label: The game was started from the Kanso menu (not hbmenu).
+        - label: For a Switch 1 game, the shader pack was built with nxkit (Companion does this).
+  - type: textarea
+    id: logs
+    attributes:
+      label: Log bundle or screenshots
+      description: Optional for Playable, needed for a crash or freeze.
