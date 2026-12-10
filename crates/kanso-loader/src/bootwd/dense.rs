@@ -21,6 +21,8 @@
 //! The third line can be a number: the slice in microseconds (default 20). With some milliseconds the game runs
 //! at about half its speed, so the phase can start seconds before the end.
 //!
+//! The fourth line can be a number: the most steps of the phase (default 400,000).
+//!
 //! The second line can be a text too: from the first line of `loader.log` after the start of the phase that has
 //! it, the watchdog does not sleep between two steps, and each line has all general registers. The slices are
 //! then only as long as one step takes to stop and read the threads. Pokémon Brilliant Diamond ended in every
@@ -31,7 +33,7 @@
 //! thread can be the one that holds it. The `mapped ...` lines of `loader.log` give the module bases.
 
 use core::fmt::Write as _;
-use core::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 
 use super::{frame_chain, get_thread_context3, set_thread_activity, ThreadContext, MAX_THREADS};
 use crate::ffi_switch::{
@@ -43,8 +45,12 @@ use crate::shims::core::log_rust;
 
 /// Kernel result `InvalidHandle`.
 const INVALID_HANDLE: u32 = 0xe401;
-/// Samples at most. A game that does not die gets its normal speed back after these.
+/// Samples at most, unless the switch file gives another count. A game that does not die gets its normal speed
+/// back after these.
 const STEPS: u32 = 400_000;
+/// The step count from the fourth line of the switch file. Without sleeps, 400,000 steps were only 18 ms of
+/// Minecraft for Nintendo Switch, which died about a second later (run 2026-12-10-minecraft3).
+static STEPS_MAX: AtomicU32 = AtomicU32::new(STEPS);
 /// Lines at most, and the longest time the phase runs.
 const MAX_LINES: u32 = 150_000;
 const MAX_MS: u64 = 120_000;
@@ -84,6 +90,13 @@ static FINE_TRIGGER_LEN: AtomicUsize = AtomicUsize::new(0);
 static FINE: AtomicBool = AtomicBool::new(false);
 
 /// The slice in nanoseconds from line 2 of the switch file (microseconds, 1 to 1_000_000), if it has one.
+/// The fourth line of the switch file: the most steps of the phase.
+fn steps(file: &[u8]) -> Option<u32> {
+    let line = file.split(|&b| b == b'\n').nth(3)?.trim_ascii();
+    let n = core::str::from_utf8(line).ok()?.parse::<u32>().ok()?;
+    (1..=1_000_000_000).contains(&n).then_some(n)
+}
+
 fn slice_ns(file: &[u8]) -> Option<u64> {
     let line = file.split(|&b| b == b'\n').nth(2)?.trim_ascii();
     let us = core::str::from_utf8(line).ok()?.parse::<u64>().ok()?;
@@ -132,6 +145,10 @@ pub unsafe fn arm_from_file() {
         let dst = &mut *core::ptr::addr_of_mut!(FINE_TRIGGER);
         dst[..fine.len()].copy_from_slice(fine);
         FINE_TRIGGER_LEN.store(fine.len(), Ordering::Release);
+        if let Some(n) = steps(file) {
+            STEPS_MAX.store(n, Ordering::Relaxed);
+            log_rust(format_args!("[boot-wd] dense: {n} steps at most"));
+        }
         if let Some(ns) = slice_ns(file) {
             SLICE.store(ns, Ordering::Relaxed);
             log_rust(format_args!("[boot-wd] dense: slice {} us", ns / 1000));
@@ -416,7 +433,7 @@ pub unsafe fn run(main: u32) {
     let mut steps = 0u32;
     let mut fine = false;
     let mut main_refusals = 0u32;
-    for _ in 0..STEPS {
+    for _ in 0..STEPS_MAX.load(Ordering::Relaxed) {
         steps += 1;
         let ms = (arm_get_system_tick() - t0) * 1000 / freq;
         if written >= MAX_LINES || ms >= MAX_MS {
@@ -536,7 +553,7 @@ pub unsafe fn run(main: u32) {
 
 #[cfg(test)]
 mod tests {
-    use super::{contains, main_first, may_be_data_address, slice_ns, switch_line};
+    use super::{contains, main_first, may_be_data_address, slice_ns, steps, switch_line};
 
     #[test]
     fn the_main_thread_is_stopped_first() {
@@ -544,6 +561,14 @@ mod tests {
         assert_eq!(order, [2, 0, 1, 3]);
         let order: Vec<usize> = main_first(3, |_| false).collect();
         assert_eq!(order, [0, 1, 2]);
+    }
+
+    #[test]
+    fn the_fourth_line_of_the_switch_file_gives_the_steps() {
+        assert_eq!(steps(b"[init] 3/3\ncall_initializator done\n-\n20000000\n"), Some(20_000_000));
+        assert_eq!(steps(b"a\nb\n-\n"), None);
+        assert_eq!(steps(b"a\nb\n-\n0\n"), None);
+        assert_eq!(steps(b"a\nb\n-\nmany\n"), None);
     }
 
     #[test]
