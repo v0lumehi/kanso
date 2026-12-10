@@ -43,6 +43,29 @@ pub(crate) static GAME_HEAP_NOW: AtomicU64 = AtomicU64::new(0);
 pub(crate) static GAME_PHYS_MAPPED: AtomicU64 = AtomicU64::new(0);
 
 static UNMAP_LOGS: AtomicU32 = AtomicU32::new(0);
+/// Unmaps of the game that ended memory of a live NVN pool (see [`crate::ovk_nvn::pool_unmap`]).
+static UNMAPS_UNDER_POOL: AtomicU32 = AtomicU32::new(0);
+
+/// Measurement: logs an unmap of the game that ends memory of a live NVN pool, before it goes to the kernel.
+fn log_unmap_under_live_pool(addr: u64, size: u64) {
+    let (n, first) = crate::ovk_nvn::pool_unmap::live_pools_in_tables(addr, size);
+    let Some(h) = first else {
+        return;
+    };
+    let idx = UNMAPS_UNDER_POOL.fetch_add(1, Ordering::Relaxed);
+    if idx < 32 {
+        crate::shims::core::log_rust(format_args!(
+            "[svc] UnmapPhysicalMemory(addr=0x{addr:x} size=0x{size:x}) ends memory of {n} live NVN pool(s), \
+             unmap #{}: first key=0x{:x} cpu=0x{:x} size=0x{:x} gpu=0x{:x} flags=0x{:x}",
+            idx + 1,
+            h.key,
+            h.cpu,
+            h.size,
+            h.gpu,
+            h.flags
+        ));
+    }
+}
 
 /// Kernel result `LimitReached`: the process has no memory left for the call.
 const KERNEL_LIMIT_REACHED: u32 = 0x10801;
@@ -740,6 +763,7 @@ unsafe fn dispatch_arms(r: *mut u64, n: u32, is_switch2: bool, verbose_on: bool)
                 }
                 rc
             } else {
+                log_unmap_under_live_pool(addr, size);
                 svcUnmapPhysicalMemory(addr as *mut c_void, size)
             };
             if rc == 0 {
@@ -788,7 +812,7 @@ unsafe fn dispatch_arms(r: *mut u64, n: u32, is_switch2: bool, verbose_on: bool)
             }
             let idx = MAP_LOGS.fetch_add(1, Ordering::Relaxed);
             // Unmaps are few; each can end memory a finalizer or the GPU still uses (run 2026-12-09-ssbu05).
-            let unmap_logged = !is_map && UNMAP_LOGS.fetch_add(1, Ordering::Relaxed) < 64;
+            let unmap_logged = !is_map && UNMAP_LOGS.fetch_add(1, Ordering::Relaxed) < 1024;
             if rc != 0 || idx < 8 || unmap_logged {
                 let tag = if is_map { c"MapPhysicalMemory" } else { c"UnmapPhysicalMemory" };
                 kanso_shims_log(

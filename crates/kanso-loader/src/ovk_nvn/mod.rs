@@ -9,6 +9,7 @@ pub mod device;
 pub mod dispatch;
 pub mod fin_trace;
 pub mod lookup;
+pub(crate) mod pool_unmap;
 pub mod tex;
 
 use alloc::collections::BTreeMap;
