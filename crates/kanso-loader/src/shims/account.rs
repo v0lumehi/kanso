@@ -22,6 +22,7 @@
 
 use alloc::vec::Vec;
 use core::ffi::{c_char, c_int, c_void};
+use core::sync::atomic::{AtomicI32, AtomicI64, Ordering};
 
 use crate::elf_link::Linker;
 use crate::ffi_switch::{AccountUid, RES_FS_INVALID_ARG, RES_OK};
@@ -37,6 +38,27 @@ const RES_ACCOUNT_CANCELLED: u32 = 124 | 1 << 9;
 
 /// Size Kanso reports for free space, save data and cache storage: the SD directory has no limit of its own.
 const STORAGE_SIZE: i64 = 256 << 20;
+
+/// `CacheStorageDataAndJournalSizeMax` (s64) and `CacheStorageIndexMax` (u16) in the game's NACP.
+const NACP_CACHE_SIZE_MAX: usize = 0x3180;
+const NACP_CACHE_INDEX_MAX: usize = 0x3188;
+/// The cache storage limits of the game's NACP, for `GetCacheStorageMax` (0 without a NACP).
+static CACHE_INDEX_MAX: AtomicI32 = AtomicI32::new(0);
+static CACHE_SIZE_MAX: AtomicI64 = AtomicI64::new(0);
+
+/// Takes the cache storage limits from the game's `control.nacp`. A NACP that is too short leaves them at 0.
+pub fn set_cache_storage_max(nacp: &[u8]) {
+    let size = nacp
+        .get(NACP_CACHE_SIZE_MAX..NACP_CACHE_SIZE_MAX + 8)
+        .and_then(|b| b.try_into().ok())
+        .map_or(0, i64::from_le_bytes);
+    let index = nacp
+        .get(NACP_CACHE_INDEX_MAX..NACP_CACHE_INDEX_MAX + 2)
+        .and_then(|b| b.try_into().ok())
+        .map_or(0, u16::from_le_bytes);
+    CACHE_SIZE_MAX.store(size, Ordering::Relaxed);
+    CACHE_INDEX_MAX.store(i32::from(index), Ordering::Relaxed);
+}
 
 /// Imports of these libraries that stay native on purpose: the SDK constructors only write the vtable
 /// and zero the fields (no service); a no-op shim would leave the vtable unset for the virtual destructor.
@@ -418,6 +440,20 @@ unsafe extern "C" fn shim_fs_GetCacheStorageSize(size: *mut i64, journal: *mut i
     RES_OK
 }
 
+/// `GetCacheStorageMax(int*, long*)`: the largest cache storage index and the largest data and journal size, from
+/// the game's NACP, as the system's application functions answer. The SDK's own function asks
+/// `nn::am::GetApplicationFunctions()`, which is null under Kanso: Minecraft for Nintendo Switch read through that
+/// null right at the start of `nnMain` (data abort, runs 2026-12-10-minecraft1 to minecraft6).
+unsafe extern "C" fn shim_fs_GetCacheStorageMax(index_max: *mut c_int, size_max: *mut i64) -> u32 {
+    if !index_max.is_null() {
+        *index_max = CACHE_INDEX_MAX.load(Ordering::Relaxed);
+    }
+    if !size_max.is_null() {
+        *size_max = CACHE_SIZE_MAX.load(Ordering::Relaxed);
+    }
+    RES_OK
+}
+
 /// `IsMounted(char const*)`: whether `fs.rs` currently answers paths of that mount (see `is_mounted_in`).
 unsafe extern "C" fn shim_fs_IsMounted(name: *const c_char) -> bool {
     if name.is_null() {
@@ -426,6 +462,46 @@ unsafe extern "C" fn shim_fs_IsMounted(name: *const c_char) -> bool {
     let n = cstr_bytes(name, 64);
     let n = n.strip_suffix(b":").unwrap_or(n);
     is_mounted_in(&MOUNTS.lock(), n)
+}
+
+/// `IsPathMounted(char const*)`: whether the mount name of `path` (the text before its `:`) is mounted, as
+/// `IsMounted` answers. A path without a mount name is not. The SDK's own reads the SDK's mount table, which
+/// knows none of Kanso's mounts: its POSIX layer (`open` under `fopen`) then refuses every path. Minecraft for
+/// Nintendo Switch reads `rom:/bootstrap.json` with `fopen` and aborts when that fails (run
+/// 2026-12-10-minecraft9).
+unsafe extern "C" fn shim_fs_IsPathMounted(path: *const c_char) -> bool {
+    if path.is_null() {
+        return false;
+    }
+    match crate::shims::fs::split_vfs_path(cstr_bytes(path, 768)) {
+        Some((mount, _)) => is_mounted_in(&MOUNTS.lock(), mount),
+        None => false,
+    }
+}
+
+/// The longest path and entry name Kanso's mounts take: 0x300 bytes, as nxkit answers (`NAME_MAX`).
+const PATH_LENGTH_MAX: u64 = 0x300;
+
+/// `GetPathLengthMax(unsigned long*, char const*)` and `GetEntryNameLengthMax(unsigned long*, char const*)`:
+/// [`PATH_LENGTH_MAX`] for every mount. The SDK's own asks the file system of the mount through the SDK's mount
+/// table, as `IsPathMounted` does.
+unsafe extern "C" fn shim_fs_GetPathLengthMax(out: *mut u64, _path: *const c_char) -> u32 {
+    if out.is_null() {
+        return RES_FS_INVALID_ARG;
+    }
+    *out = PATH_LENGTH_MAX;
+    RES_OK
+}
+
+/// `GetUtf16PathLengthMax(bool*, unsigned long*, char const*)` and `GetUtf16EntryNameLengthMax(...)`: no UTF-16
+/// limit of its own (`false`), and [`PATH_LENGTH_MAX`].
+unsafe extern "C" fn shim_fs_GetUtf16PathLengthMax(limited: *mut bool, out: *mut u64, _path: *const c_char) -> u32 {
+    if limited.is_null() || out.is_null() {
+        return RES_FS_INVALID_ARG;
+    }
+    *limited = false;
+    *out = PATH_LENGTH_MAX;
+    RES_OK
 }
 
 /// `GetFileOpenMode(FileHandle)`: the mode the game opened a Kanso file handle with, 0 for a handle
@@ -479,8 +555,14 @@ fn shim_table() -> Vec<(&'static str, usize)> {
         ("_ZN2nn2fs14ExtendSaveDataERKNS_7account3UidEll", shim_fs_ExtendSaveData as *const () as usize),
         ("_ZN2nn2fs16GetFreeSpaceSizeEPlPKc", shim_fs_GetFreeSpaceSize as *const () as usize),
         ("_ZN2nn2fs19GetCacheStorageSizeEPlS1_i", shim_fs_GetCacheStorageSize as *const () as usize),
+        ("_ZN2nn2fs18GetCacheStorageMaxEPiPl", shim_fs_GetCacheStorageMax as *const () as usize),
         ("_ZN2nn2fs15GetSaveDataSizeEPlS1_RKNS_7account3UidE", shim_fs_GetSaveDataSize as *const () as usize),
         ("_ZN2nn2fs9IsMountedEPKc", shim_fs_IsMounted as *const () as usize),
+        ("_ZN2nn2fs13IsPathMountedEPKc", shim_fs_IsPathMounted as *const () as usize),
+        ("_ZN2nn2fs16GetPathLengthMaxEPmPKc", shim_fs_GetPathLengthMax as *const () as usize),
+        ("_ZN2nn2fs21GetEntryNameLengthMaxEPmPKc", shim_fs_GetPathLengthMax as *const () as usize),
+        ("_ZN2nn2fs21GetUtf16PathLengthMaxEPbPmPKc", shim_fs_GetUtf16PathLengthMax as *const () as usize),
+        ("_ZN2nn2fs26GetUtf16EntryNameLengthMaxEPbPmPKc", shim_fs_GetUtf16PathLengthMax as *const () as usize),
         ("_ZN2nn2fs15GetFileOpenModeENS0_10FileHandleE", shim_fs_GetFileOpenMode as *const () as usize),
     ]
 }
@@ -510,7 +592,13 @@ mod tests {
         "_ZN2nn2fs14ExtendSaveDataERKNS_7account3UidEll",
         "_ZN2nn2fs15GetFileOpenModeENS0_10FileHandleE",
         "_ZN2nn2fs19GetCacheStorageSizeEPlS1_i",
+        "_ZN2nn2fs18GetCacheStorageMaxEPiPl",
         "_ZN2nn2fs9IsMountedEPKc",
+        "_ZN2nn2fs13IsPathMountedEPKc",
+        "_ZN2nn2fs16GetPathLengthMaxEPmPKc",
+        "_ZN2nn2fs21GetEntryNameLengthMaxEPmPKc",
+        "_ZN2nn2fs21GetUtf16PathLengthMaxEPbPmPKc",
+        "_ZN2nn2fs26GetUtf16EntryNameLengthMaxEPbPmPKc",
         "_ZN2nn3aoc25ShowAddOnContentLostErrorEPKii",
         "_ZN2nn7account12AsyncContext6CancelEv",
         "_ZN2nn7account12AsyncContext7HasDoneEPb",
@@ -749,6 +837,26 @@ mod tests {
         assert_eq!((size, journal), (STORAGE_SIZE, STORAGE_SIZE));
     }
 
+    /// Minecraft for Nintendo Switch faulted in the SDK's `GetCacheStorageMax` (it reads through the null
+    /// application functions of `nn::am`). The shim answers from the NACP: index 1 and 0x10800000 bytes there.
+    #[test]
+    fn the_cache_storage_max_comes_from_the_nacp() {
+        let mut l = Linker::new();
+        register_account(&mut l);
+        assert!(l.resolve_symbol("_ZN2nn2fs18GetCacheStorageMaxEPiPl").1);
+        let mut nacp = vec![0u8; 0x4000];
+        nacp[NACP_CACHE_SIZE_MAX..NACP_CACHE_SIZE_MAX + 8].copy_from_slice(&0x1080_0000i64.to_le_bytes());
+        nacp[NACP_CACHE_INDEX_MAX..NACP_CACHE_INDEX_MAX + 2].copy_from_slice(&1u16.to_le_bytes());
+        set_cache_storage_max(&nacp);
+        let (mut index, mut size) = (-1, -1i64);
+        assert_eq!(unsafe { shim_fs_GetCacheStorageMax(&mut index, &mut size) }, RES_OK);
+        assert_eq!((index, size), (1, 0x1080_0000));
+        assert_eq!(unsafe { shim_fs_GetCacheStorageMax(core::ptr::null_mut(), core::ptr::null_mut()) }, RES_OK);
+        set_cache_storage_max(&nacp[..0x100]);
+        assert_eq!(unsafe { shim_fs_GetCacheStorageMax(&mut index, &mut size) }, RES_OK);
+        assert_eq!((index, size), (0, 0));
+    }
+
     #[test]
     fn mount_table_answers_is_mounted() {
         let mut temp_mount_name = [0u8; 64];
@@ -786,6 +894,35 @@ mod tests {
         assert!(is_mounted_in(&m, b"Content"));
         assert!(!is_mounted_in(&m, b"data"), "an unknown name follows the save data");
         assert!(!unsafe { shim_fs_IsMounted(core::ptr::null()) });
+    }
+
+    /// The SDK's POSIX layer asks these before it opens a path (Minecraft for Nintendo Switch: `fopen` of
+    /// `rom:/bootstrap.json`). They must answer from Kanso's mounts, not from the SDK's empty mount table.
+    #[test]
+    fn the_posix_layer_queries_answer_from_kanso_mounts() {
+        let mut l = Linker::new();
+        register_account(&mut l);
+        for sym in [
+            "_ZN2nn2fs13IsPathMountedEPKc",
+            "_ZN2nn2fs16GetPathLengthMaxEPmPKc",
+            "_ZN2nn2fs21GetEntryNameLengthMaxEPmPKc",
+            "_ZN2nn2fs21GetUtf16PathLengthMaxEPbPmPKc",
+            "_ZN2nn2fs26GetUtf16EntryNameLengthMaxEPbPmPKc",
+        ] {
+            assert!(l.resolve_symbol(sym).1, "{sym}");
+        }
+        unsafe {
+            assert!(shim_fs_IsPathMounted(c"sdmc:/kanso/x".as_ptr()));
+            assert!(!shim_fs_IsPathMounted(c"bootstrap.json".as_ptr()));
+            assert!(!shim_fs_IsPathMounted(core::ptr::null()));
+            let mut n = 0u64;
+            assert_eq!(shim_fs_GetPathLengthMax(&mut n, c"rom:/a".as_ptr()), RES_OK);
+            assert_eq!(n, PATH_LENGTH_MAX);
+            assert_eq!(shim_fs_GetPathLengthMax(core::ptr::null_mut(), c"rom:/a".as_ptr()), RES_FS_INVALID_ARG);
+            let mut limited = true;
+            assert_eq!(shim_fs_GetUtf16PathLengthMax(&mut limited, &mut n, c"rom:/a".as_ptr()), RES_OK);
+            assert!(!limited);
+        }
     }
 
     #[test]

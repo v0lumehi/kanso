@@ -608,6 +608,7 @@ unsafe fn run_main(argc: c_int, argv: *const *const c_char) -> c_int {
 
     let nacp_path = format!("{}/control.nacp", game_dir_s);
     if let Some(nacp_raw) = read_file_bytes(&nacp_path) {
+        crate::shims::account::set_cache_storage_max(&nacp_raw);
         if let Some(parsed) = kanso_core::library::parse_nacp(&nacp_raw) {
             let ver = parsed.version.trim();
             if !ver.is_empty() {
