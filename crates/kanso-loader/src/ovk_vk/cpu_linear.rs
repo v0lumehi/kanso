@@ -26,6 +26,12 @@ use crate::shims::core::log_rust_locked;
 /// The parts the storage of a texture is checked in, one per frame.
 pub(crate) const PARTS: usize = 16;
 
+/// Experiment switch (`sdmc:/kanso/no_cpu_linear`): no check and no new upload of CPU-written linear textures.
+/// New glyphs then do not show. Super Smash Bros. Ultimate ends 1.5 to 3.5 s after the glyph cache changed at the
+/// start of each fight (runs 2026-12-10-ssbu32 to ssbu37); a fight with the switch tells whether this path is
+/// part of the crash.
+pub(crate) static OFF: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
 static TIMED: AtomicU32 = AtomicU32::new(0);
 static CHANGES_LOGGED: AtomicU32 = AtomicU32::new(0);
 static FIRST_UPLOADS_LOGGED: AtomicU32 = AtomicU32::new(0);
@@ -60,7 +66,7 @@ fn part(bytes: &[u8], i: usize) -> &[u8] {
 /// `t` must point at a live texture whose pool, when not null, is live.
 pub(crate) unsafe fn mark_if_cpu_changed_locked(t: *mut OunceTexture, frame: u32) -> bool {
     let tex = &mut *t;
-    if tex.content_dirty || tex.cpu_sum_frame == Some(frame) {
+    if OFF.load(Ordering::Relaxed) || tex.content_dirty || tex.cpu_sum_frame == Some(frame) {
         return false;
     }
     let Some(bytes) = cpu_storage(tex) else {
@@ -103,6 +109,9 @@ pub(crate) unsafe fn mark_if_cpu_changed_locked(t: *mut OunceTexture, frame: u32
 /// # Safety
 /// As [`mark_if_cpu_changed_locked`].
 pub(crate) unsafe fn note_upload_locked(t: *mut OunceTexture, frame: u32) {
+    if OFF.load(Ordering::Relaxed) {
+        return;
+    }
     let tex = &mut *t;
     if let Some(bytes) = cpu_storage(tex) {
         if tex.cpu_sums.is_none() && FIRST_UPLOADS_LOGGED.fetch_add(1, Ordering::Relaxed) < 16 {
