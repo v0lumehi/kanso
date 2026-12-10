@@ -64,6 +64,15 @@ fn game_view_free_for(free: u64, total: u64, view: u64) -> u64 {
     free.saturating_sub(total.saturating_sub(view))
 }
 
+/// Page table memory the game asks for (`SystemResourceSize` of its `main.npdm`) and the donor title does not
+/// give. The process maps the game's memory with page tables from the donor's system resource, and the loader
+/// cannot make it larger. Super Smash Bros. Ultimate asks for 16 MiB; a donor with 2 MiB had it used up after
+/// 1418 MiB of the game's maps, and MapPhysicalMemory failed with 0xce01 (OutOfResource, run ssbu46); a donor with
+/// 24 MiB runs it (run ssbu39). `0` when the game asks for none or the donor gives enough.
+pub fn page_tables_short(donor: u64, game: u64) -> u64 {
+    game.saturating_sub(donor)
+}
+
 /// The fit of this run, kept for the log (the heap is set up before the log is open): loader heap planned and
 /// fitted, view, kernel heap, missing bytes, process total.
 static FIT: [AtomicU64; 6] = [const { AtomicU64::new(0) }; 6];
@@ -222,6 +231,14 @@ mod tests {
         assert_eq!(game_view_free(100 * MIB, 3000 * MIB), 100 * MIB);
         // More in use than the game's part: nothing is free for the game, and the count does not wrap.
         assert_eq!(game_view_free(2000 * MIB, total), 0);
+    }
+
+    #[test]
+    fn a_donor_with_fewer_page_tables_than_the_game_asks_for_is_too_small() {
+        // Smash asks for 16 MiB: the donor of run ssbu46 gave 2 MiB, the one of run ssbu39 24 MiB.
+        assert_eq!(page_tables_short(2 * MIB, 16 * MIB), 14 * MIB);
+        assert_eq!(page_tables_short(24 * MIB, 16 * MIB), 0);
+        assert_eq!(page_tables_short(2 * MIB, 0), 0);
     }
 
     #[test]

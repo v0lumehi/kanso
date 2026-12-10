@@ -17,8 +17,8 @@ use crate::ffi_switch::{
     nwindowReleaseVi2Layer, open, r_description, r_failed, r_module, r_succeeded, svcExitProcess, svcGetInfo,
     svcSetHeapSize, svcSetThreadCoreMask, timeExit, write, KansoGameRuntimeConfig, CUR_PROCESS_HANDLE,
     CUR_THREAD_HANDLE, INFO_TYPE_CORE_MASK, INFO_TYPE_HEAP_REGION_ADDRESS, INFO_TYPE_HEAP_REGION_SIZE,
-    INFO_TYPE_TOTAL_MEMORY_SIZE, INFO_TYPE_USED_MEMORY_SIZE, LIBNX_ERROR_HEAP_ALLOC_FAILED, MODULE_LIBNX, O_APPEND,
-    O_CREAT, O_TRUNC, O_WRONLY,
+    INFO_TYPE_SYSTEM_RESOURCE_SIZE_TOTAL, INFO_TYPE_TOTAL_MEMORY_SIZE, INFO_TYPE_USED_MEMORY_SIZE,
+    LIBNX_ERROR_HEAP_ALLOC_FAILED, MODULE_LIBNX, O_APPEND, O_CREAT, O_TRUNC, O_WRONLY,
 };
 use crate::nso_loader::{
     file_exists_non_dir, flush_caches, format_addr_c, format_addr_to_buf, load_single_nso, mod_count, peek_nso_header,
@@ -598,9 +598,11 @@ unsafe fn run_main(argc: c_int, argv: *const *const c_char) -> c_int {
     }
 
     let npdm_path = format!("{}/exefs/main.npdm", game_dir_s);
+    let mut game_page_tables = 0u64;
     if let Some(npdm_raw) = read_file_bytes(&npdm_path) {
         if let Some(info) = parse_npdm_info(&npdm_raw) {
             cfg.title_id = info.title_id;
+            game_page_tables = u64::from(info.system_resource_size);
         }
     }
 
@@ -696,6 +698,28 @@ unsafe fn run_main(argc: c_int, argv: *const *const c_char) -> c_int {
              Start it with a donor title that has more memory."
         );
         show_fatal_error("Not enough memory for this game", &detail);
+        kanso_shims_shutdown();
+        return 1;
+    }
+
+    let mut donor_page_tables = 0u64;
+    let _ = svcGetInfo(&mut donor_page_tables, INFO_TYPE_SYSTEM_RESOURCE_SIZE_TOTAL, CUR_PROCESS_HANDLE, 0);
+    let page_tables_short = crate::heap_plan::page_tables_short(donor_page_tables, game_page_tables);
+    if page_tables_short > 0 {
+        kanso_shims_init(&cfg);
+        log_rust(format_args!(
+            "page tables: the game asks for {} KiB, the donor title gives {} KiB: stopped before the game",
+            game_page_tables >> 10,
+            donor_page_tables >> 10
+        ));
+        let detail = format!(
+            "This game asks for {} MiB of memory for page tables; the donor title gives {} MiB. \
+             Start it with a donor title that gives at least {} MiB (most large games do).",
+            game_page_tables.div_ceil(1 << 20),
+            donor_page_tables >> 20,
+            game_page_tables.div_ceil(1 << 20)
+        );
+        show_fatal_error("The donor title is too small for this game", &detail);
         kanso_shims_shutdown();
         return 1;
     }

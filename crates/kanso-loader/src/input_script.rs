@@ -243,7 +243,8 @@ unsafe fn inject(states: *mut u8, count: usize, id: *const u32) {
     }
     let id = *id;
     let buttons = BUTTONS.load(Ordering::Relaxed);
-    let sticks = [0, 1].map(|i| STICK_ON[i].load(Ordering::Relaxed).then(|| unpack_stick(STICK[i].load(Ordering::Relaxed))));
+    let sticks =
+        [0, 1].map(|i| STICK_ON[i].load(Ordering::Relaxed).then(|| unpack_stick(STICK[i].load(Ordering::Relaxed))));
     for k in 0..count {
         let state = core::slice::from_raw_parts_mut(states.add(k * STATE_SIZE), STATE_SIZE);
         if k == 0 && id < 64 && state[OFF_ATTRIBUTES] & ATTR_CONNECTED as u8 != 0 {
@@ -307,9 +308,21 @@ fn wrappers() -> [(&'static str, usize, &'static AtomicUsize); 9] {
         ("_ZN2nn3hid12GetNpadStateEPNS0_16NpadJoyLeftStateERKj", get_joy_left as *const () as usize, &ORIG_JOY_LEFT),
         ("_ZN2nn3hid12GetNpadStateEPNS0_17NpadJoyRightStateERKj", get_joy_right as *const () as usize, &ORIG_JOY_RIGHT),
         ("_ZN2nn3hid12GetNpadStateEPNS0_11NpadGcStateERKj", get_gc as *const () as usize, &ORIG_GC),
-        ("_ZN2nn3hid13GetNpadStatesEPNS0_16NpadFullKeyStateEiRKj", get_full_key_n as *const () as usize, &ORIG_FULL_KEY_N),
-        ("_ZN2nn3hid13GetNpadStatesEPNS0_17NpadHandheldStateEiRKj", get_handheld_n as *const () as usize, &ORIG_HANDHELD_N),
-        ("_ZN2nn3hid13GetNpadStatesEPNS0_16NpadJoyDualStateEiRKj", get_joy_dual_n as *const () as usize, &ORIG_JOY_DUAL_N),
+        (
+            "_ZN2nn3hid13GetNpadStatesEPNS0_16NpadFullKeyStateEiRKj",
+            get_full_key_n as *const () as usize,
+            &ORIG_FULL_KEY_N,
+        ),
+        (
+            "_ZN2nn3hid13GetNpadStatesEPNS0_17NpadHandheldStateEiRKj",
+            get_handheld_n as *const () as usize,
+            &ORIG_HANDHELD_N,
+        ),
+        (
+            "_ZN2nn3hid13GetNpadStatesEPNS0_16NpadJoyDualStateEiRKj",
+            get_joy_dual_n as *const () as usize,
+            &ORIG_JOY_DUAL_N,
+        ),
     ]
 }
 
