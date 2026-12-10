@@ -448,6 +448,19 @@ pub(crate) unsafe fn handle_sync_request(r: *mut u64, verbose_on: bool) -> c_int
         asked.copy_from_slice(m);
     }
 
+    // The NVIDIA driver service: a Switch 2 has none for the game, the loader answers it (`crate::nvdrv`). It is
+    // answered without asking sm: sm refuses it to a donor title whose access list lacks it (run ssbu39), but
+    // makes a donor whose list has it wait for a service that is never registered, and the game's start stops
+    // there (donor 0100c3601518c000, run ssbu45, 2026-12-10).
+    if asks_service {
+        let tl = text_buf.iter().position(|&b| b == 0).unwrap_or(8);
+        let name = core::str::from_utf8(&text_buf[..tl]).unwrap_or("");
+        if crate::nvdrv::serves(name) && crate::nvdrv::open_from_sm(m, sfci_off.is_some(), name) {
+            *r = 0;
+            return 1;
+        }
+    }
+
     let rc = svcSendSyncRequest(h);
     let a_off = if sfci_off.is_some() { find_magic(m, *b"SFCO") } else { None };
     let result = match a_off {
@@ -508,17 +521,6 @@ pub(crate) unsafe fn handle_sync_request(r: *mut u64, verbose_on: bool) -> c_int
 
     let text_len = text_buf.iter().position(|&b| b == 0).unwrap_or(8);
     let text_str = core::str::from_utf8(&text_buf[..text_len]).unwrap_or("");
-
-    // The NVIDIA driver service: the system refuses it on a Switch 2, the loader answers it (`crate::nvdrv`).
-    if asks_service
-        && got == 0
-        && (rc != 0 || result != 0)
-        && crate::nvdrv::serves(text_str)
-        && crate::nvdrv::open_from_sm(m, sfci_off.is_some(), text_str, rc, result)
-    {
-        *r = 0;
-        return 1;
-    }
 
     if asks_service && rc == 0 && result == 0 && got != 0 && super::stand_in::wanted(&text_buf) {
         let _ = crate::ffi_switch::svcCloseHandle(got);

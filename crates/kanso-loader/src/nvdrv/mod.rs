@@ -6,7 +6,7 @@
 //! So the loader gives the game a stood-in session (`0x4xxx_xxxx`) for `nvdrv` (also `nvdrv:a`, `nvdrv:s`,
 //! `nvdrv:t`) and answers its messages with [`kanso_nvdrv::service::NvDrv`]: one service for all sessions.
 //!
-//! - Routing: `svc::ipc` sends `sm:GetService("nvdrv")` (refused by the system) to [`open_from_sm`] and the
+//! - Routing: `svc::ipc` sends `sm:GetService("nvdrv")` to [`open_from_sm`] without asking sm, and the
 //!   messages of a session ([`is_session`]) to [`answer`]; `svc` sends `svcSendSyncRequestWithUserBuffer` of
 //!   a session to [`answer`] too, and `svcCloseHandle` to [`on_handle_closed`].
 //! - [`wire`]: the HIPC/CMIF message (auto-select buffers, handles, pid) and the encoded answer.
@@ -117,7 +117,13 @@ pub(crate) fn emulation_on() -> bool {
 
 /// `true` for the names of the service that the loader answers (when the emulation is on).
 pub(crate) fn serves(name: &str) -> bool {
-    matches!(name, "nvdrv" | "nvdrv:a" | "nvdrv:s" | "nvdrv:t") && emulation_on()
+    answered_without_sm(name, emulation_on())
+}
+
+/// Whether `sm:GetService(name)` is answered by the loader before sm is asked. sm would make a donor title whose
+/// access list names `nvdrv` wait for ever, since a Switch 2 registers no `nvdrv` for the game (run ssbu45).
+fn answered_without_sm(name: &str, emulation: bool) -> bool {
+    emulation && matches!(name, "nvdrv" | "nvdrv:a" | "nvdrv:s" | "nvdrv:t")
 }
 
 /// `true` when `h` is an open session of the emulated service.
@@ -147,21 +153,15 @@ fn remove_session(h: u32) -> bool {
     }
 }
 
-/// Answers `sm:GetService(name)` that the system refused, with a new session of the emulated service in
-/// `m` (the message buffer). `false` when no session could be made (the caller keeps the refusal).
+/// Answers `sm:GetService(name)` with a new session of the emulated service in `m` (the message buffer).
+/// `false` when no session could be made (the caller then asks sm).
 ///
 /// # Safety
 /// `m` is the TLS message of the calling thread. Shim lock not held.
-pub(crate) unsafe fn open_from_sm(
-    m: &mut [u8; TLS_MSG_SIZE],
-    has_sfci: bool,
-    name: &str,
-    rc: u32,
-    result: u32,
-) -> bool {
+pub(crate) unsafe fn open_from_sm(m: &mut [u8; TLS_MSG_SIZE], has_sfci: bool, name: &str) -> bool {
     if !STARTED.swap(true, Ordering::AcqRel) {
         log_rust(format_args!(
-            "[nvdrv] service started: the loader answers '{name}' (the system gave rc=0x{rc:x} res=0x{result:x}); off with {OFF_FLAG}"
+            "[nvdrv] service started: the loader answers '{name}' (sm is not asked); off with {OFF_FLAG}"
         ));
     }
     let h = crate::svc::stood::stood_alloc_handle();
@@ -487,6 +487,17 @@ unsafe fn log_stack_depth() {}
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn the_driver_service_is_answered_before_sm_is_asked() {
+        for name in ["nvdrv", "nvdrv:a", "nvdrv:s", "nvdrv:t"] {
+            assert!(answered_without_sm(name, true), "{name}");
+            assert!(!answered_without_sm(name, false), "{name} with sdmc:/kanso/nvdrv_off");
+        }
+        assert!(!answered_without_sm("nvdrv:x", true));
+        assert!(!answered_without_sm("hid", true));
+    }
+
     use super::*;
     use kanso_svc::hipc::{find_magic, first_answer_handle, SFCI_MAGIC};
 
