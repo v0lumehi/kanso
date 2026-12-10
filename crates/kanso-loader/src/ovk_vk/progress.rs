@@ -164,7 +164,16 @@ pub fn log_memory(sink: &mut dyn FnMut(core::fmt::Arguments<'_>)) {
             0,
         );
     }
-    sink(format_args!("[mem] used={} of {} MiB", used >> 20, total >> 20));
+    // SAFETY: reads the allocator's counters.
+    let (heap_free, heap_total) =
+        unsafe { (crate::ffi_switch::heapGetFreeSize(), crate::ffi_switch::heapGetTotalSize()) };
+    sink(format_args!(
+        "[mem] used={} of {} MiB; loader heap free={} of {} MiB",
+        used >> 20,
+        total >> 20,
+        heap_free >> 20,
+        heap_total >> 20
+    ));
 }
 
 /// Milliseconds since boot.

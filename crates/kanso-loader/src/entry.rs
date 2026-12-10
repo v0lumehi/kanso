@@ -210,7 +210,6 @@ pub unsafe fn initheap_impl() {
         if msz > crate::heap_plan::S1_HOST_HEAP_MAX {
             msz = crate::heap_plan::S1_HOST_HEAP_MAX;
         }
-        malloc_sz = msz;
         let mut hr = 0u64;
         let mut hrs = 0u64;
         if from_override
@@ -221,15 +220,30 @@ pub unsafe fn initheap_impl() {
             && live_base + total_size <= hr + hrs
         {
             let pfx = live_base - hr;
-            let nk = ((pfx + malloc_sz + nso_res + (64u64 << 20)) + 0x1F_FFFFu64) & !0x1F_FFFFu64;
-            let mut shrunk: *mut c_void = null_mut();
-            if nk + (256u64 << 20) < pfx + total_size
-                && r_succeeded(svcSetHeapSize(&mut shrunk, nk))
-                && (shrunk as usize as u64) == hr
-            {
-                live_sz = nk - pfx;
+            let kernel_now = pfx + total_size;
+            // What the process has free now decides how large the heap may stay (heap_plan::s1_fit).
+            let mut mem_total = 0u64;
+            let mut mem_used = 0u64;
+            let _ = svcGetInfo(&mut mem_total, INFO_TYPE_TOTAL_MEMORY_SIZE, CUR_PROCESS_HANDLE, 0);
+            let _ = svcGetInfo(&mut mem_used, INFO_TYPE_USED_MEMORY_SIZE, CUR_PROCESS_HANDLE, 0);
+            let fit = crate::heap_plan::s1_fit(msz, pfx, kernel_now, nso_res, mem_total.saturating_sub(mem_used));
+            crate::heap_plan::note_s1_fit(&fit, msz, mem_total);
+            if fit.short == 0 {
+                let cut = fit.malloc < msz;
+                msz = fit.malloc;
+                crate::heap_plan::set_game_view(fit.view);
+                let nk = fit.kernel_heap;
+                let mut shrunk: *mut c_void = null_mut();
+                if (cut || nk + (256u64 << 20) < kernel_now)
+                    && nk < kernel_now
+                    && r_succeeded(svcSetHeapSize(&mut shrunk, nk))
+                    && (shrunk as usize as u64) == hr
+                {
+                    live_sz = nk - pfx;
+                }
             }
         }
+        malloc_sz = msz;
         game_heap_max = 0;
         exact_split = true;
     } else {
@@ -674,6 +688,18 @@ unsafe fn run_main(argc: c_int, argv: *const *const c_char) -> c_int {
         return 0;
     }
 
+    if let Some((total_mib, short_mib)) = crate::heap_plan::s1_too_small() {
+        kanso_shims_init(&cfg);
+        log_rust(format_args!("{}", crate::heap_plan::s1_fit_line()));
+        let detail = format!(
+            "The donor title gives this game {total_mib} MiB of memory; it needs about {short_mib} MiB more. \
+             Start it with a donor title that has more memory."
+        );
+        show_fatal_error("Not enough memory for this game", &detail);
+        kanso_shims_shutdown();
+        return 1;
+    }
+
     write_early_breadcrumb("STAGE1: pre-linker\n", false);
     let boot_freq = arm_get_system_tick_freq().max(1);
     let t_boot0 = arm_get_system_tick();
@@ -702,6 +728,7 @@ unsafe fn run_main(argc: c_int, argv: *const *const c_char) -> c_int {
     if nso_exact_split {
         let mut mem_used = 0u64;
         let _ = svcGetInfo(&mut mem_used, INFO_TYPE_USED_MEMORY_SIZE, CUR_PROCESS_HANDLE, 0);
+        log_rust(format_args!("{}", crate::heap_plan::s1_fit_line()));
         log_rust(format_args!(
             "unified split: malloc+vk={} MiB (free={} MiB) nso_arena={} MiB (need={} MiB) phys_used={}/{} MiB total={} MiB",
             malloc_host >> 20,

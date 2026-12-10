@@ -10,6 +10,8 @@
 //! The heap is thus larger than what the game is told. The part above [`S1_GAME_VIEW`] is the host's own:
 //! the game never hears of it. Nothing here is per title.
 
+use core::sync::atomic::{AtomicU64, Ordering};
+
 const MIB: u64 = 1 << 20;
 const ALIGN_2M: u64 = 0x1F_FFFF;
 
@@ -28,10 +30,106 @@ pub fn s1_total_size(avail: u64, nso_res: u64) -> u64 {
     before.max(grown) & !ALIGN_2M
 }
 
+/// Process memory that stays free outside the heap for the game's own physical memory (`MapPhysicalMemory`):
+/// Super Smash Bros. Ultimate mapped 1831 MiB above what was in use after the heap split (run ssbu39,
+/// 6474 -> 8305 of 9120 MiB). With a donor of 6869 MiB the heap took all but 4 MiB, and Smash stopped at its
+/// first large map (run ssbu43, 2026-12-10).
+pub const S1_GAME_OUTSIDE_RESERVE: u64 = 2048 * MIB;
+/// The host's part of the heap (driver, shader pack) that a smaller heap keeps before the game's view shrinks.
+/// Not measured yet: the `[mem]` line logs the free host heap for it.
+pub const S1_HOST_MIN: u64 = 1024 * MIB;
+/// The smallest heap the game is told about before the loader gives up.
+pub const S1_GAME_VIEW_MIN: u64 = 2048 * MIB;
+/// The kernel heap holds the loader's heap, the game's modules, and this much more.
+const S1_HEAP_SLACK: u64 = 64 * MIB;
+
+/// The heap the game is told about now: [`S1_GAME_VIEW`], or less when the process is small ([`s1_fit`]).
+static GAME_VIEW: AtomicU64 = AtomicU64::new(S1_GAME_VIEW);
+
+pub fn set_game_view(view: u64) {
+    GAME_VIEW.store(view, Ordering::Relaxed);
+}
+
+pub fn game_view() -> u64 {
+    GAME_VIEW.load(Ordering::Relaxed)
+}
+
 /// The free heap the game is told, for a heap of `total` bytes with `free` bytes free: as if the heap had
-/// [`S1_GAME_VIEW`] bytes. The host's part counts as in use.
+/// [`game_view`] bytes. The host's part counts as in use.
 pub fn game_view_free(free: u64, total: u64) -> u64 {
-    free.saturating_sub(total.saturating_sub(S1_GAME_VIEW))
+    game_view_free_for(free, total, game_view())
+}
+
+fn game_view_free_for(free: u64, total: u64, view: u64) -> u64 {
+    free.saturating_sub(total.saturating_sub(view))
+}
+
+/// The fit of this run, kept for the log (the heap is set up before the log is open): loader heap planned and
+/// fitted, view, kernel heap, missing bytes, process total.
+static FIT: [AtomicU64; 6] = [const { AtomicU64::new(0) }; 6];
+static FIT_SET: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
+/// Keeps the fit of this run for [`s1_fit_line`] and [`s1_too_small`].
+pub fn note_s1_fit(fit: &S1Fit, planned: u64, process_total: u64) {
+    for (slot, v) in FIT.iter().zip([planned, fit.malloc, fit.view, fit.kernel_heap, fit.short, process_total]) {
+        slot.store(v, Ordering::Relaxed);
+    }
+    FIT_SET.store(true, Ordering::Release);
+}
+
+/// `(process total, missing)` in MiB when the title does not fit the process.
+pub fn s1_too_small() -> Option<(u64, u64)> {
+    if !FIT_SET.load(Ordering::Acquire) {
+        return None;
+    }
+    let short = FIT[4].load(Ordering::Relaxed);
+    (short > 0).then(|| (FIT[5].load(Ordering::Relaxed) / MIB, short.div_ceil(MIB)))
+}
+
+/// The log line of the fit.
+pub fn s1_fit_line() -> alloc::string::String {
+    if !FIT_SET.load(Ordering::Acquire) {
+        return alloc::string::String::from("heap fit: not measured (no heap from hbloader)");
+    }
+    let m = |i: usize| FIT[i].load(Ordering::Relaxed) / MIB;
+    alloc::format!(
+        "heap fit: process {} MiB; loader heap {} -> {} MiB, game told {} MiB, kernel heap {} MiB, {} MiB kept free for the game's own maps; missing {} MiB",
+        m(5),
+        m(0),
+        m(1),
+        m(2),
+        m(3),
+        S1_GAME_OUTSIDE_RESERVE / MIB,
+        m(4)
+    )
+}
+
+/// How a Switch 1 title's heap fits the process.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct S1Fit {
+    /// The loader's heap (malloc and driver).
+    pub malloc: u64,
+    /// The part of it the game is told about.
+    pub view: u64,
+    /// The kernel heap: the part below the live heap, the loader's heap, the modules and some slack.
+    pub kernel_heap: u64,
+    /// Process memory missing for [`S1_GAME_VIEW_MIN`]; 0 when the title fits.
+    pub short: u64,
+}
+
+/// Fits the heap of a Switch 1 title to the process. `malloc` is the loader's heap as planned, `pfx` the part
+/// of the heap region below the live heap, `kernel_now` the kernel heap now, `nso_res` the game's modules, and
+/// `spare_now` the process memory free now. The loader's heap shrinks until [`S1_GAME_OUTSIDE_RESERVE`] stays
+/// free; the game's view keeps [`S1_HOST_MIN`] for the host.
+pub fn s1_fit(malloc: u64, pfx: u64, kernel_now: u64, nso_res: u64, spare_now: u64) -> S1Fit {
+    let fixed = pfx + nso_res + S1_HEAP_SLACK;
+    // Memory free outside the heap with a kernel heap of `fixed + m` (it can only give back what it holds).
+    let room = (spare_now + kernel_now).saturating_sub(S1_GAME_OUTSIDE_RESERVE + fixed);
+    // The kernel heap is rounded up to 2 MiB: keep that much more back.
+    let malloc = malloc.min(room.saturating_sub(ALIGN_2M)) & !ALIGN_2M;
+    let kernel_heap = ((fixed + malloc + ALIGN_2M) & !ALIGN_2M).min(kernel_now);
+    let view = S1_GAME_VIEW.min(malloc.saturating_sub(S1_HOST_MIN));
+    S1Fit { malloc, view, kernel_heap, short: S1_GAME_VIEW_MIN.saturating_sub(view) }
 }
 
 /// The kernel heap size for a Switch 2 game heap of `req` bytes. The kernel heap starts at the heap region
@@ -124,6 +222,44 @@ mod tests {
         assert_eq!(game_view_free(100 * MIB, 3000 * MIB), 100 * MIB);
         // More in use than the game's part: nothing is free for the game, and the count does not wrap.
         assert_eq!(game_view_free(2000 * MIB, total), 0);
+    }
+
+    #[test]
+    fn a_small_donor_leaves_the_game_room_outside_the_heap() {
+        // Run ssbu43: 6869 MiB process; hbloader's heap 6111 MiB, 4 MiB free, 155 MiB of modules.
+        let f = s1_fit(5956 * MIB, 0, 6111 * MIB, 155 * MIB, 4 * MIB);
+        let spare_after = 4 * MIB + (6111 * MIB - f.kernel_heap);
+        assert!(spare_after >= S1_GAME_OUTSIDE_RESERVE, "the game's maps fit: {} MiB", spare_after / MIB);
+        assert_eq!(f.malloc & ALIGN_2M, 0);
+        assert_eq!(f.view, f.malloc - S1_HOST_MIN);
+        assert!(f.view < S1_GAME_VIEW && f.view >= S1_GAME_VIEW_MIN);
+        assert_eq!(f.short, 0);
+    }
+
+    #[test]
+    fn a_large_donor_keeps_the_plan() {
+        // Run ssbu39: 9120 MiB process; hbloader's heap 9005 MiB, a 6144 MiB loader heap, 219 MiB of modules.
+        let f = s1_fit(6144 * MIB, 0, 9005 * MIB, 219 * MIB, 4 * MIB);
+        assert_eq!(f.malloc, 6144 * MIB);
+        assert_eq!(f.view, S1_GAME_VIEW);
+        assert_eq!(f.short, 0);
+        assert!(f.kernel_heap < 9005 * MIB);
+    }
+
+    #[test]
+    fn a_donor_too_small_is_named_with_what_is_missing() {
+        let f = s1_fit(3000 * MIB, 0, 3500 * MIB, 155 * MIB, 4 * MIB);
+        assert!(f.short > 0);
+        assert_eq!(f.view + f.short, S1_GAME_VIEW_MIN);
+        // Nothing wraps when the process has less than the reserve.
+        let f = s1_fit(3000 * MIB, 0, 1000 * MIB, 155 * MIB, 0);
+        assert_eq!((f.malloc, f.view, f.short), (0, 0, S1_GAME_VIEW_MIN));
+    }
+
+    #[test]
+    fn a_smaller_view_is_what_the_game_hears() {
+        assert_eq!(game_view_free_for(4000 * MIB, 4000 * MIB, 2800 * MIB), 2800 * MIB);
+        assert_eq!(game_view_free_for(3000 * MIB, 4000 * MIB, 2800 * MIB), 1800 * MIB);
     }
 
     #[test]
