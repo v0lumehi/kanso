@@ -34,10 +34,10 @@ Last update: Kanso 0.2.0, 2026-12-10.
 
 | Game | Title ID | Status | Notes |
 |---|---|---|---|
-| Mario Kart World | `0400c3f00006e000` | Boots | No picture yet. |
-| Super Mario Bros. Wonder – Nintendo Switch 2 Edition | `040015100b514001` | Boots | Ends during its start. |
-| The Legend of Zelda: Tears of the Kingdom – Nintendo Switch 2 Edition | `0400f2c0115b6001` | Boots | No picture yet. |
-| Fire Emblem: Fortune's Weave | `04007ef01f8ae000` | Boots | No picture after 5 minutes. |
+| Mario Kart World | `0400c3f00006e000` | Playable | |
+| Super Mario Bros. Wonder – Nintendo Switch 2 Edition | `040015100b514001` | Playable | |
+| The Legend of Zelda: Tears of the Kingdom – Nintendo Switch 2 Edition | `0400f2c0115b6001` | Playable | |
+| Fire Emblem: Fortune's Weave | `04007ef01f8ae000` | Playable | |
 
 ## What you need for each game
 
