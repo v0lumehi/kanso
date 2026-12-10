@@ -10,6 +10,7 @@ pub mod fs_dir;
 pub mod online;
 pub mod pl;
 pub mod run_logs;
+pub mod shop;
 pub mod swkbd;
 pub mod sys;
 pub mod thread_tags;
@@ -546,6 +547,7 @@ pub fn register_all(linker: &mut Linker, is_switch2: bool) {
     fs::register_fs(linker);
     sys::register_sys(linker, is_switch2);
     online::register_online(linker);
+    shop::register_shop(linker);
     account::register_account(linker);
     err::register_err(linker);
     if !is_switch2 && !is_switch2_mode() {
