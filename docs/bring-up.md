@@ -26,7 +26,7 @@ Where this guide says "unclear from the code", the code does not settle the poin
 - A Nintendo Switch 2 that runs homebrew, with Kanso installed. The Kanso Companion installs and updates both files together (see [README.md](../README.md#downloads)).
 - A USB cable from the console to your computer. Kanso's menu serves USB MTP while it runs. Every `kanso-sd` command below needs the menu to be running and the console to be on USB.
 - The game, as an extracted folder, a `.nsp`/`.nsz`, or a `.nup`. Put it under `sdmc:/games/`. The menu unpacks `.nsp`, `.nsz` and `.nup` itself (`/switch/prod.keys` is needed for `.nsp` and `.nsz`; a `.nup` is not encrypted).
-- For a Switch 2 game (title id starting `0400`): an nxkit shader pack, see [Shader packs](#shader-packs-for-switch-2-games).
+- For a Switch 1 NVN game (title id starting `0100`): an nxkit shader pack, see [Shader packs](#shader-packs-for-switch-1-games).
 
 ### SD card layout
 
@@ -95,15 +95,15 @@ kanso-sd verify build/kanso-loader.nro /switch/kanso/kanso-loader.nro
 
 Then start the game with `kanso-sd launch /games/<folder>`, or from the menu with the controller.
 
-### Shader packs for Switch 2 games
+### Shader packs for Switch 1 games
 
-A Switch 2 game needs a shader pack that `nxb` builds from the game's files. The loader looks for these files:
+A Switch 1 NVN game needs a shader pack that `nxb` builds from the game's files (`switch2` in the folder path names the target console). The loader looks for these files:
 
 - `sdmc:/kanso/<title id>/switch2/switch2_pack.json` and `shaders.spvpack` (the older place, `sdmc:/kanso/<title id>/`, is tried second).
 
 The log says `[ouncevk] no shaders.spvpack found for <title id>` when the pack is missing. A pack with zero shaders is ignored on purpose (native Vulkan passthrough).
 
-`nxb` comes from the nxkit repository (the Companion can also download a release; see the Apps tab). A build looks like this:
+`nxb` (`nxbuild`) comes from the nxkit repository. Kanso only uses the cross-platform `nxb` CLI (not the macOS-only `nxkit-host` runtime); the Companion downloads prebuilt `nxb` releases automatically on macOS, Windows, and Linux (see the Apps tab). A build looks like this:
 
 ```sh
 nxb build "<game folder>" --platform switch2 -o <out> -k ~/.switch/prod.keys
@@ -500,7 +500,7 @@ Open a GitHub issue at <https://github.com/v0lumehi/kanso/issues> (the repositor
 3. **Files of the run**, pulled from `/kanso/logs/<title id>/`: `loader.log`, `crash.log` (when it exists), `mesa.log`, `run.result`. Add the `prev/` copy if the run before was different.
 4. **The console's reports**: `/kanso/reports/reports.txt` for a death with no `crash.log`.
 5. **Flag files and their output** that you used, with the exact content of each flag file: `wd_dense.log`, `wd_frozen.log`, the trace channel list.
-6. **Shader pack info** for a Switch 2 game: the `nxb` version, and the content of `switch2_pack.json`.
+6. **Shader pack info** for a Switch 1 NVN game: the `nxb` version, and the content of `switch2_pack.json`.
 7. **What you saw**: the symptom in one sentence, the point where it happens (loading, menu, in game, after how many seconds), and a `frame.bmp` for a rendering problem.
 8. **What you tried**: each run, with its one change and its result. Name the first line in the log that is wrong.
 9. **Which flags were on**. Say when the run with `svc_trace` or another slow flag was the only one that failed; a slow flag can cause the stall.

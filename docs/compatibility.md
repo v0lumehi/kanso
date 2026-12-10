@@ -25,7 +25,7 @@ Last update: Kanso 0.2.0, 2026-12-10.
 | Super Mario Galaxy | `010099c022b96000` | Playable | Vulkan title. Its videos use the Switch 2 hardware video decoder. |
 | Octopath Traveler II | `0100a3501946e000` | In-game | Up to 30 fps. |
 | Super Smash Bros. Ultimate | `01006a800016e000` | Menus | Menus and the character select run at about 50 fps. The game ends 1–3 s after a fight loads (console error 2168-0002, data abort). Under investigation. |
-| Pokémon Scarlet | `0100a3d008c5c000` | Not tested | The shader pack builds completely with nxkit main (after 0.18.1); the fix is not in an nxkit release yet. |
+| Pokémon Scarlet | `0100a3d008c5c000` | Not tested | The shader pack builds completely with nxkit 0.18.2. |
 | Hades | `0100535012974000` | Not tested | |
 | Octopath Traveler | `010057d006492000` | Not tested | |
 | Super Mario Galaxy 2 | `0100fd8022daa000` | Not tested | |
@@ -42,5 +42,5 @@ Last update: Kanso 0.2.0, 2026-12-10.
 ## What you need for each game
 
 - Your own dump of the game, unpacked on the SD card in `sdmc:/games/` (the menu unpacks `.nsp`, `.nsz` and `.nup`).
-- For Switch 1 games: a shader pack built with nxkit (`nxb`). Kanso Companion installs `nxb` and builds the pack.
+- For Switch 1 NVN games: a shader pack built with `nxb` (`nxbuild`) from [nxkit](https://github.com/v0lumehi/nxkit). Kanso only uses the cross-platform `nxb` CLI (not the macOS-only `nxkit-host` runtime). Kanso Companion downloads prebuilt `nxb` releases automatically on macOS (`macos-arm64`), Windows (`windows-x86_64`), and Linux (`linux-x86_64`), and builds the pack.
 - The Kanso Vulkan driver (the OunceVK fork). Kanso Companion installs it.

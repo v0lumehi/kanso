@@ -47,7 +47,7 @@ pub struct NxbRelease {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum NxbReleaseStatus {
     Available(NxbRelease),
-    /// The newest release has no nxb for this platform (today only macOS arm64 is published).
+    /// The newest release has no nxb for this platform.
     NoBuildForPlatform {
         version: String,
         platform: String,
@@ -494,5 +494,33 @@ b6ca4c8e9a56f6564652b09dfb1818bb484c1e4fc2cc72372b01930e679875b5  nxb-v0.18.1-ma
         assert_eq!(release_to_offer(Some("0.19.0"), &latest), None);
         let none = NxbReleaseStatus::NoBuildForPlatform { version: String::from("0.18.2"), platform: String::new() };
         assert_eq!(release_to_offer(None, &none), None);
+    }
+
+    #[test]
+    fn an_nxb_only_release_unpacks_without_nxkit_host() {
+        let root = temp_root("nxb-only");
+        let top = "nxb-v0.18.2-linux-x86_64";
+        let asset = "nxb-v0.18.2-linux-x86_64.zip";
+        let bin = exe_name("nxb");
+        let files = vec![
+            (format!("{top}/{bin}"), b"nxb cli".to_vec()),
+            (format!("{top}/MANIFEST.json"), b"{\"format\": 1}".to_vec()),
+            (format!("{top}/LICENSE"), b"MIT".to_vec()),
+            (format!("{top}/THIRD_PARTY.md"), b"third party".to_vec()),
+        ];
+        let zip = make_zip(&as_refs(&files));
+        let sums = sums_for(&as_refs(&files[..2]));
+
+        let rec = unpack_release(&zip, &sums, "v0.18.2", asset, &root).unwrap();
+        assert_eq!(rec.version, "0.18.2");
+        assert_eq!(fs::read(&rec.nxb).unwrap(), b"nxb cli");
+        assert_eq!(installed_release(&root), Some(rec));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(root.join("v0.18.2").join(&bin)).unwrap().permissions().mode();
+            assert_eq!(mode & 0o111, 0o111, "nxb must be executable");
+        }
+        let _ = fs::remove_dir_all(&root);
     }
 }

@@ -489,10 +489,11 @@ nxkit's `nxb` translator (`nxb build <game> --platform switch2 …`,
 - `switch2_pack.json`: runtime settings of the pack (parsed without a DOM);
 - `skipped.json`: shaders the builder could not translate.
 
-`nxb` comes from nxkit's GitHub releases. The Companion accepts a release only when its `SHA256SUMS` carries a valid
-Ed25519 signature and every checksum matches
-([`companion/crates/kanso-sync/src/nxb_release.rs`](../companion/crates/kanso-sync/src/nxb_release.rs)). For a game
-that is not NVN, `nxb` refuses the build, and the Companion explains why
+`nxb` comes from nxkit's GitHub releases (`macos-arm64`, `linux-x86_64`, and `windows-x86_64`). The Companion accepts a
+release only when its `SHA256SUMS` carries a valid Ed25519 signature and every checksum matches
+([`companion/crates/kanso-sync/src/nxb_release.rs`](../companion/crates/kanso-sync/src/nxb_release.rs)). Kanso only
+uses the cross-platform `nxb` CLI (`nxbuild`), not the macOS-only `nxkit-host` runtime. For a game that is not NVN, `nxb` refuses the build, and
+the Companion explains why
 ([`companion/crates/kanso-sync/src/graphics.rs`](../companion/crates/kanso-sync/src/graphics.rs)).
 
 nxkit is a data source, not a dependency: `cargo run -p xtask -- gen-titles` reads nxkit's title modules at one
