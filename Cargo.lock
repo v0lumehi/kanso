@@ -129,6 +129,7 @@ name = "kanso-core"
 version = "0.2.1"
 dependencies = [
  "fontdue",
+ "kanso-titles",
  "libm",
  "miniz_oxide 0.8.9",
  "zune-jpeg",

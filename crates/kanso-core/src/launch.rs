@@ -60,6 +60,16 @@ pub fn has_shader_pack(fs: &dyn PlatformFs, program_id: u64) -> bool {
     fs.exists(&format!("{dir}/switch2/shaders.spvpack")) || fs.exists(&format!("{dir}/shaders.spvpack"))
 }
 
+/// Whether a Switch 1 game needs a shader pack: one on NVN, and one whose graphics API Kanso does not know. A game
+/// on Vulkan or OpenGL brings shaders the driver takes as they are (Minecraft for Nintendo Switch is on Vulkan), and
+/// nxb refuses to build a pack for it. The same rule as Companion's `needs_shader_pack`.
+pub fn needs_shader_pack(program_id: u64) -> bool {
+    matches!(
+        kanso_titles::graphics_api(program_id),
+        kanso_titles::GraphicsApi::Nvn | kanso_titles::GraphicsApi::Unknown
+    )
+}
+
 /// The message the menu shows when a Switch 1 game has no shader pack.
 pub const MISSING_SHADER_PACK: &str = "No shader pack for this game: build it with Kanso Companion (Switch 2 Pack)";
 
@@ -170,7 +180,7 @@ pub fn launch_game(
     // program id of main.npdm, so that id is the one looked up.
     let save_tid = crate::save_import::save_title_id(fs, &game.path, game.title_id);
     // The loader looks the pack up by the same program id.
-    if game.kind == GameKind::Switch1 && !has_shader_pack(fs, save_tid) {
+    if game.kind == GameKind::Switch1 && needs_shader_pack(save_tid) && !has_shader_pack(fs, save_tid) {
         return Err(String::from(MISSING_SHADER_PACK));
     }
     if let Some(import) = crate::save_import::import_foreign_save(fs, save_tid)? {
@@ -449,8 +459,14 @@ mod tests {
         }
 
         // A native Switch 2 game brings its own shaders.
-        let native = GameEntry { title_id: 0x0400a3a01ee4c000, kind: GameKind::Switch2, ..entry };
+        let native = GameEntry { title_id: 0x0400a3a01ee4c000, kind: GameKind::Switch2, ..entry.clone() };
         launch_game(&none, &sys, &native, RomEmulator::default()).unwrap();
+        sys.0.borrow_mut().take();
+
+        // A Switch 1 game on Vulkan needs no pack, and nxb builds none for it (Minecraft for Nintendo Switch).
+        let vulkan = GameEntry { title_id: 0x0100d71004694000, ..entry };
+        launch_game(&none, &sys, &vulkan, RomEmulator::default()).unwrap();
+        assert_eq!(sys.0.borrow_mut().take().as_deref(), Some("/switch/kanso/kanso-loader.nro"));
     }
 
     /// A .nup is unpacked first: it is never started through nx2-flow's nx2-game.nro, even when that is on the card.
