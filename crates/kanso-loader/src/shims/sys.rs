@@ -763,6 +763,46 @@ unsafe extern "C" fn shim_ro_LookupSymbol(out_addr: *mut u64, name: *const c_cha
     }
 }
 
+/// `LookupModuleSymbol(unsigned long*, Module const*, char const*)`: the address of `name` in the module that
+/// [`shim_ro_LoadModuleEx`] loaded into `module`. The SDK's own reads the hash tables through the fields of its own
+/// `Module` struct, which Kanso's `LoadModule` does not fill (only the first word holds the load address). It read
+/// a bloom filter word from an unmapped address and the process died: Minecraft for Nintendo Switch looks up the
+/// entry points of `MediaDecoders.NN.nro` right after loading it (run 2026-12-10-minecraft14).
+unsafe extern "C" fn shim_ro_LookupModuleSymbol(out_addr: *mut u64, module: *const c_void, name: *const c_char) -> u32 {
+    if out_addr.is_null() || module.is_null() || name.is_null() {
+        return RES_RO_INVALID_ARG;
+    }
+    *out_addr = 0;
+    let Ok(sym) = core::str::from_utf8(cstr_bytes(name, 256)) else {
+        return RES_RO_INVALID_ARG;
+    };
+    let span = RO_LIST
+        .lock()
+        .iter()
+        .find(|e| e.module_struct == module as usize)
+        .map(|e| (e.loaded_addr as usize, e.total_span));
+    let Some((base, len)) = span else {
+        log_rust(format_args!("nn::ro::LookupModuleSymbol({sym}): a module Kanso did not load"));
+        return RES_RO_INVALID_ARG;
+    };
+    let found = active_linker_with_mut(|l| {
+        l.modules()
+            .iter()
+            .find(|m| m.game_base >= base && m.game_base < base + len)
+            .and_then(|m| m.find_defined_symbol(sym))
+            .map(|(addr, _)| addr)
+    })
+    .flatten();
+    log_rust(format_args!("nn::ro::LookupModuleSymbol({sym}) -> 0x{:x}", found.unwrap_or(0)));
+    match found {
+        Some(addr) => {
+            *out_addr = addr as u64;
+            RES_OK
+        }
+        None => RES_RO_INVALID_ARG,
+    }
+}
+
 unsafe extern "C" fn shim_ro_ProtectRelro(
     _a: *const c_void,
     _b: *const c_void,
@@ -1018,6 +1058,7 @@ pub fn register_sys(linker: &mut Linker, is_switch2: bool) {
     reg("_ZN2nn2ro10LoadModuleEPNS0_6ModuleEPKvPvmib", shim_ro_LoadModuleEx as *const () as usize);
     reg("_ZN2nn2ro12UnloadModuleEPNS0_6ModuleE", shim_ro_UnloadModule as *const () as usize);
     reg("_ZN2nn2ro12LookupSymbolEPmPKc", shim_ro_LookupSymbol as *const () as usize);
+    reg("_ZN2nn2ro18LookupModuleSymbolEPmPKNS0_6ModuleEPKc", shim_ro_LookupModuleSymbol as *const () as usize);
     reg("_ZN2nn2ro12ProtectRelroEPKvS2_S2_S2_S2_", shim_ro_ProtectRelro as *const () as usize);
 }
 
@@ -1032,6 +1073,24 @@ mod tests {
         assert_eq!(scale_tick_to_19_2mhz(0, 0), 0);
         assert_eq!(tick_to_timespan_ns(19_200_000), 1_000_000_000);
         assert_eq!(timespan_ns_to_tick(1_000_000_000), 19_200_000);
+    }
+
+    /// The SDK's own `LookupModuleSymbol` reads a `Module` struct that Kanso's `LoadModule` does not fill and dies
+    /// (Minecraft for Nintendo Switch, run 2026-12-10-minecraft14). Kanso must answer it.
+    #[test]
+    fn module_symbols_are_looked_up_by_kanso() {
+        let mut linker = Linker::new();
+        register_sys(&mut linker, false);
+        assert!(linker.resolve_symbol("_ZN2nn2ro18LookupModuleSymbolEPmPKNS0_6ModuleEPKc").1);
+        unsafe {
+            let mut out = 7u64;
+            let module = [0u64; 8];
+            let rc = shim_ro_LookupModuleSymbol(&mut out, module.as_ptr().cast(), c"nnMain".as_ptr());
+            assert_eq!(rc, RES_RO_INVALID_ARG, "a module Kanso did not load has no symbols");
+            assert_eq!(out, 0);
+            let rc = shim_ro_LookupModuleSymbol(core::ptr::null_mut(), module.as_ptr().cast(), c"nnMain".as_ptr());
+            assert_eq!(rc, RES_RO_INVALID_ARG);
+        }
     }
 
     #[test]
