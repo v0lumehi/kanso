@@ -60,6 +60,9 @@ pub(crate) unsafe fn wanted_locked(present: u32) -> Option<u32> {
     if crate::autotest::take_capture_request() {
         return Some(0);
     }
+    if let Some(k) = crate::input_script::take_capture() {
+        return Some(k);
+    }
     if present.is_multiple_of(60) {
         let mut st = CStat::default();
         if stat(FLAG_FILE.as_ptr().cast::<c_char>(), &mut st) == 0 {

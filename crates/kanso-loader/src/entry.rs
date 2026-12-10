@@ -996,6 +996,7 @@ unsafe fn run_main(argc: c_int, argv: *const *const c_char) -> c_int {
     }
     crate::bootwd::start(main_thread);
     crate::autotest::start();
+    crate::input_script::start();
     if debug && crate::nso_loader::read_file_bytes("sdmc:/kanso/debug").is_some_and(|b| b.starts_with(b"selftest")) {
         // Proves the crash path end to end: this read faults, the report lands in crash.log and
         // the main thread is parked with the USB server still up.
