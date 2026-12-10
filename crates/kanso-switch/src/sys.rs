@@ -261,6 +261,9 @@ mod imp {
     }
 
     pub fn read_donor_npdm_impl(donor_tid: u64) -> Option<Vec<u8>> {
+        if donor_tid < 0x0100_0000_0001_0000 {
+            return None;
+        }
         let (nca_path, storage) = resolve_program_path(donor_tid)?;
         if !r_succeeded(unsafe { fsldrInitialize() }) {
             return None;
@@ -278,8 +281,8 @@ mod imp {
                 &mut code_fs,
             )
         };
-        unsafe { fsldrExit() };
         if !r_succeeded(rc) {
+            unsafe { fsldrExit() };
             return None;
         }
 
@@ -287,14 +290,17 @@ mod imp {
         let npdm_c = c"/main.npdm";
         let open_rc = unsafe { fsFsOpenFile(&mut code_fs, npdm_c.as_ptr(), FS_OPEN_MODE_READ, &mut file) };
         if !r_succeeded(open_rc) {
-            unsafe { fsFsClose(&mut code_fs) };
+            unsafe {
+                fsFsClose(&mut code_fs);
+                fsldrExit();
+            }
             return None;
         }
 
         let mut size: i64 = 0;
         let size_rc = unsafe { fsFileGetSize(&mut file, &mut size) };
         let mut out = None;
-        if r_succeeded(size_rc) && size > 0 && size <= 1024 * 1024 {
+        if r_succeeded(size_rc) && (0x80..=1024 * 1024).contains(&size) {
             let cap = size as usize;
             let mut buf = alloc::vec![0u8; cap];
             let mut bytes_read: u64 = 0;
@@ -308,20 +314,23 @@ mod imp {
                     &mut bytes_read,
                 )
             };
-            if r_succeeded(read_rc) && bytes_read == cap as u64 {
+            let got = bytes_read as usize;
+            if r_succeeded(read_rc) && got >= 0x80 && got <= cap && &buf[..4] == b"META" {
+                buf.truncate(got);
                 out = Some(buf);
             }
         }
         unsafe {
             fsFileClose(&mut file);
             fsFsClose(&mut code_fs);
+            fsldrExit();
         }
         out
     }
 
     pub fn pick_switch2_donor_tid_impl() -> Option<u64> {
         let host = current_program_id_impl();
-        if host != 0 && is_switch2_tid(host) && read_donor_npdm_impl(host).is_some() {
+        if host >= 0x0100_0000_0001_0000 && is_switch2_tid(host) {
             return Some(host);
         }
 
@@ -330,25 +339,30 @@ mod imp {
         }
         let mut chosen: Option<u64> = None;
         let mut offset: i32 = 0;
+        let mut scanned: usize = 0;
         let mut records = [NsApplicationRecord::default(); 64];
-        loop {
+        while scanned < 512 && chosen.is_none() {
             let mut count: i32 = 0;
             let rc = unsafe { nsListApplicationRecord(records.as_mut_ptr(), 64, offset, &mut count) };
             if !r_succeeded(rc) || count <= 0 {
                 break;
             }
             for rec in records.iter().take(count as usize) {
-                if !is_switch2_tid(rec.application_id) {
+                if scanned >= 512 {
+                    break;
+                }
+                scanned += 1;
+                if rec.application_id < 0x0100_0000_0001_0000 || !is_switch2_tid(rec.application_id) {
                     continue;
                 }
-                let mut metas = [NsApplicationContentMetaStatus::default(); 8];
+                let mut metas = [NsApplicationContentMetaStatus::default(); 16];
                 let mut meta_count: i32 = 0;
                 let mrc = unsafe {
                     nsListApplicationContentMetaStatus(
                         rec.application_id,
                         0,
                         metas.as_mut_ptr(),
-                        8,
+                        16,
                         &mut meta_count,
                     )
                 };
@@ -359,7 +373,7 @@ mod imp {
                                 || m.storage_id == NCM_STORAGE_ID_BUILT_IN_USER
                                 || m.storage_id == NCM_STORAGE_ID_GAME_CARD)
                     });
-                if has_installed_app && read_donor_npdm_impl(rec.application_id).is_some() {
+                if has_installed_app {
                     chosen = Some(rec.application_id);
                     break;
                 }
