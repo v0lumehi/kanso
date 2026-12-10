@@ -173,6 +173,13 @@ pub fn launch_game(
     if !fs.is_dir(&format!("{}/exefs", game.path)) {
         return Err(String::from("Game folder has no exefs/ folder"));
     }
+    if game.kind == GameKind::Switch2
+        && game.title_id != 0
+        && crate::game_settings::load_switch2_launch_mode(fs, &game.title_id_hex())
+            == crate::game_settings::Switch2LaunchMode::LayeredFs
+    {
+        return crate::layered_s2::launch_switch2_layeredfs(fs, sys, game);
+    }
     let Some(loader) = find_kanso_loader(fs) else {
         return Err(String::from(MISSING_LOADER));
     };
@@ -617,5 +624,180 @@ mod tests {
         let package = GameEntry { format: GameFormat::Nsp, status: GameStatus::NeedsExtract, ..entry };
         assert!(launch_game(&NoLoaderFs, &sys, &package, RomEmulator::default()).is_err());
         assert!(!*sys.0.borrow(), "nothing may be started for a package");
+    }
+
+    #[test]
+    fn switch2_defaults_to_direct_and_only_uses_layeredfs_when_selected() {
+        use alloc::vec;
+        use core::cell::RefCell;
+
+        struct DualFs {
+            layered: RefCell<bool>,
+            files: RefCell<Vec<(String, Vec<u8>)>>,
+            dirs: RefCell<Vec<String>>,
+        }
+        impl DualFs {
+            fn new() -> Self {
+                Self {
+                    layered: RefCell::new(false),
+                    files: RefCell::new(vec![
+                        (String::from("/switch/kanso/kanso-loader.nro"), vec![1, 2, 3]),
+                        (String::from("/games/switch2/DK/exefs/main.npdm"), vec![b'M', b'E', b'T', b'A']),
+                        (String::from("/games/switch1/BotW/exefs/main.npdm"), vec![b'M', b'E', b'T', b'A']),
+                        (String::from("/kanso/01007ef00011e000/switch2/shaders.spvpack"), vec![0u8; 4]),
+                    ]),
+                    dirs: RefCell::new(vec![
+                        String::from("/games"),
+                        String::from("/games/switch2"),
+                        String::from("/games/switch2/DK"),
+                        String::from("/games/switch2/DK/exefs"),
+                        String::from("/games/switch1"),
+                        String::from("/games/switch1/BotW"),
+                        String::from("/games/switch1/BotW/exefs"),
+                    ]),
+                }
+            }
+        }
+        impl PlatformFs for DualFs {
+            fn exists(&self, path: &str) -> bool {
+                self.files.borrow().iter().any(|(p, _)| p == path) || self.is_dir(path)
+            }
+            fn is_dir(&self, path: &str) -> bool {
+                self.dirs.borrow().iter().any(|d| d == path)
+            }
+            fn read_dir(&self, _: &str) -> Vec<crate::platform::DirEntry> {
+                Vec::new()
+            }
+            fn read_file(&self, path: &str) -> Option<Vec<u8>> {
+                self.files.borrow().iter().find(|(p, _)| p == path).map(|(_, d)| d.clone())
+            }
+            fn write_file(&self, path: &str, data: &[u8]) -> bool {
+                if path == "/kanso/.layered" {
+                    *self.layered.borrow_mut() = true;
+                }
+                let mut files = self.files.borrow_mut();
+                if let Some((_, existing)) = files.iter_mut().find(|(p, _)| p == path) {
+                    *existing = data.to_vec();
+                } else {
+                    files.push((String::from(path), data.to_vec()));
+                }
+                true
+            }
+            fn create_dir_all(&self, path: &str) -> bool {
+                let mut cur = String::new();
+                for seg in path.split('/').filter(|s| !s.is_empty()) {
+                    cur.push('/');
+                    cur.push_str(seg);
+                    let mut dirs = self.dirs.borrow_mut();
+                    if !dirs.iter().any(|d| d == &cur) {
+                        dirs.push(cur.clone());
+                    }
+                }
+                true
+            }
+            fn remove_file(&self, path: &str) -> bool {
+                let mut files = self.files.borrow_mut();
+                let before = files.len();
+                files.retain(|(p, _)| p != path);
+                files.len() != before
+            }
+            fn remove_dir_all(&self, path: &str) -> bool {
+                let prefix = format!("{path}/");
+                self.files.borrow_mut().retain(|(p, _)| p != path && !p.starts_with(&prefix));
+                self.dirs.borrow_mut().retain(|d| d != path && !d.starts_with(&prefix));
+                true
+            }
+            fn rename(&self, from: &str, to: &str) -> bool {
+                let prefix = format!("{from}/");
+                for d in self.dirs.borrow_mut().iter_mut() {
+                    if d == from {
+                        *d = String::from(to);
+                    } else if let Some(rest) = d.strip_prefix(&prefix) {
+                        *d = format!("{to}/{rest}");
+                    }
+                }
+                for (p, _) in self.files.borrow_mut().iter_mut() {
+                    if let Some(rest) = p.strip_prefix(&prefix) {
+                        *p = format!("{to}/{rest}");
+                    }
+                }
+                true
+            }
+        }
+
+        struct TrackSys {
+            app_tid: RefCell<Option<u64>>,
+            hb_path: RefCell<Option<String>>,
+        }
+        impl PlatformSys for TrackSys {
+            fn log(&self, _: &str) {}
+            fn pick_switch2_donor_tid(&self) -> Option<u64> {
+                Some(0x0400c3f00006e000)
+            }
+            fn launch_application(&self, tid: u64) -> Result<(), String> {
+                *self.app_tid.borrow_mut() = Some(tid);
+                Ok(())
+            }
+            fn launch_homebrew(&self, path: &str, _: &str) -> Result<(), String> {
+                *self.hb_path.borrow_mut() = Some(String::from(path));
+                Ok(())
+            }
+            fn request_exit(&self) {}
+        }
+
+        let s2 = GameEntry {
+            id: String::from("dk"),
+            title_id: 0x0400a3a01ee4c000,
+            title: String::from("DK"),
+            publisher: String::new(),
+            version: String::new(),
+            kind: GameKind::Switch2,
+            format: GameFormat::GameFolder,
+            status: GameStatus::Ready,
+            path: String::from("/games/switch2/DK"),
+            update_path: None,
+            dlc_count: 0,
+            redundant_packages: Vec::new(),
+            cover_path: None,
+            embedded_icon: None,
+            mods: None,
+            last_played: String::new(),
+            play_time: String::new(),
+        };
+
+        // 1. Switch 2 defaults to Kanso Direct
+        let fs = DualFs::new();
+        let sys = TrackSys { app_tid: RefCell::new(None), hb_path: RefCell::new(None) };
+        launch_game(&fs, &sys, &s2, RomEmulator::default()).unwrap();
+        assert_eq!(sys.hb_path.borrow().as_deref(), Some("/switch/kanso/kanso-loader.nro"));
+        assert_eq!(*sys.app_tid.borrow(), None);
+
+        // 2. Switch 2 with LayeredFs configured launches donor via launch_application
+        assert!(crate::game_settings::save_switch2_launch_mode(
+            &fs,
+            &s2.title_id_hex(),
+            crate::game_settings::Switch2LaunchMode::LayeredFs,
+        ));
+        let sys2 = TrackSys { app_tid: RefCell::new(None), hb_path: RefCell::new(None) };
+        launch_game(&fs, &sys2, &s2, RomEmulator::default()).unwrap();
+        assert_eq!(*sys2.app_tid.borrow(), Some(0x0400c3f00006e000));
+        assert_eq!(sys2.hb_path.borrow().as_deref(), None);
+
+        // 3. Switch 1 always starts via Kanso Direct even if launch_mode=layeredfs is written
+        let s1 = GameEntry {
+            title_id: 0x01007ef00011e000,
+            kind: GameKind::Switch1,
+            path: String::from("/games/switch1/BotW"),
+            ..s2
+        };
+        assert!(crate::game_settings::save_switch2_launch_mode(
+            &fs,
+            &s1.title_id_hex(),
+            crate::game_settings::Switch2LaunchMode::LayeredFs,
+        ));
+        let sys1 = TrackSys { app_tid: RefCell::new(None), hb_path: RefCell::new(None) };
+        launch_game(&fs, &sys1, &s1, RomEmulator::default()).unwrap();
+        assert_eq!(sys1.hb_path.borrow().as_deref(), Some("/switch/kanso/kanso-loader.nro"));
+        assert_eq!(*sys1.app_tid.borrow(), None);
     }
 }

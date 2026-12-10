@@ -10,8 +10,9 @@ use crate::file_browser::{protected_paths, FileBrowser, FilesDialog, FilesOutcom
 use crate::font::FontAtlas;
 use crate::game_settings::{
     load_game_display_mode, load_game_fps_caps, load_game_fps_mode, load_game_graphics_preset, load_game_upscaler,
-    save_game_display_mode, save_game_fps_mode, save_game_graphics_preset, save_game_upscaler, GameDisplayMode,
-    GameFpsCaps, GameFpsMode, GameGraphicsPreset, GameUpscaler,
+    load_switch2_launch_mode, save_game_display_mode, save_game_fps_mode, save_game_graphics_preset,
+    save_game_upscaler, save_switch2_launch_mode, GameDisplayMode, GameFpsCaps, GameFpsMode, GameGraphicsPreset,
+    GameUpscaler, Switch2LaunchMode,
 };
 use crate::image::RgbaImage;
 use crate::launch::{find_emulator_for_rom, launch_game, RomEmulator};
@@ -255,6 +256,7 @@ pub struct KansoApp {
     pub game_display_mode: GameDisplayMode,
     pub game_graphics_preset: GameGraphicsPreset,
     pub game_upscaler: GameUpscaler,
+    pub switch2_launch_mode: Switch2LaunchMode,
     pub games_root: String,
     pub show_fps: bool,
     pub show_log: bool,
@@ -357,6 +359,7 @@ impl KansoApp {
             game_display_mode: GameDisplayMode::Docked,
             game_graphics_preset: GameGraphicsPreset::Auto,
             game_upscaler: GameUpscaler::Auto,
+            switch2_launch_mode: Switch2LaunchMode::Direct,
             games_root,
             show_fps: settings.show_fps,
             show_log: settings.show_log,
@@ -429,6 +432,7 @@ impl KansoApp {
             game_display_mode: GameDisplayMode::Docked,
             game_graphics_preset: GameGraphicsPreset::Auto,
             game_upscaler: GameUpscaler::Auto,
+            switch2_launch_mode: Switch2LaunchMode::Direct,
             games_root,
             show_fps: false,
             show_log: false,
@@ -1229,6 +1233,7 @@ impl KansoApp {
                         self.game_display_mode,
                         self.game_graphics_preset,
                         self.game_upscaler,
+                        self.switch2_launch_mode,
                     ));
                 }
             }
@@ -2361,6 +2366,7 @@ impl KansoApp {
         self.game_graphics_preset =
             tid.as_deref().map(|t| load_game_graphics_preset(fs, t)).unwrap_or(GameGraphicsPreset::Auto);
         self.game_upscaler = tid.as_deref().map(|t| load_game_upscaler(fs, t)).unwrap_or(GameUpscaler::Auto);
+        self.switch2_launch_mode = tid.as_deref().map(|t| load_switch2_launch_mode(fs, t)).unwrap_or(Switch2LaunchMode::Direct);
     }
 
     fn activate_game_page_row(&mut self, fs: &dyn PlatformFs, sys: &dyn PlatformSys) {
@@ -2400,6 +2406,14 @@ impl KansoApp {
     fn activate_launch_row(&mut self, fs: &dyn PlatformFs, row: LaunchRow) {
         match row {
             LaunchRow::Emulator => self.toggle_rom_emulator(fs),
+            LaunchRow::Switch2LaunchMode => {
+                let next = self.switch2_launch_mode.toggle();
+                self.switch2_launch_mode = next;
+                if let Some(tid) = self.selected_title_id_hex() {
+                    save_switch2_launch_mode(fs, &tid, next);
+                }
+                self.set_toast(format!("Launch mode: {}", next.label()));
+            }
             LaunchRow::FrameRate => {
                 let next = self.game_fps_caps.next_mode(self.game_fps_mode);
                 if next == self.game_fps_mode {

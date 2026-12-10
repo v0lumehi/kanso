@@ -12,6 +12,7 @@ pub mod game_delete;
 pub mod game_settings;
 pub mod image;
 pub mod launch;
+pub mod layered_s2;
 pub mod legacy_staging;
 pub mod library;
 pub mod logo_glyphs;

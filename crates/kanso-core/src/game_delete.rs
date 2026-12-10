@@ -382,7 +382,9 @@ mod tests {
     fn delete_game_is_on_the_overview_tab_and_not_on_the_launch_tab() {
         use crate::draw::{DrawCmd, DrawList};
         use crate::font::FontAtlas;
-        use crate::game_settings::{GameDisplayMode, GameFpsCaps, GameFpsMode, GameGraphicsPreset, GameUpscaler};
+        use crate::game_settings::{
+            GameDisplayMode, GameFpsCaps, GameFpsMode, GameGraphicsPreset, GameUpscaler, Switch2LaunchMode,
+        };
         use crate::launch::RomEmulator;
         use crate::views::game_page::draw_game_page;
 
@@ -416,6 +418,7 @@ mod tests {
                 GameDisplayMode::Docked,
                 GameGraphicsPreset::Auto,
                 GameUpscaler::Auto,
+                Switch2LaunchMode::Direct,
             );
             dl.cmds.iter().any(|c| matches!(c, DrawCmd::Text { text, .. } if text == "Delete Game"))
         };

@@ -449,6 +449,19 @@ pub fn save_game_runtime_config(
     preset: GameGraphicsPreset,
     upscaler: GameUpscaler,
 ) -> bool {
+    let launch_mode = load_switch2_launch_mode(fs, tid_hex);
+    save_runtime_ini(fs, tid_hex, fps, display, preset, upscaler, launch_mode)
+}
+
+fn save_runtime_ini(
+    fs: &dyn PlatformFs,
+    tid_hex: &str,
+    fps: GameFpsMode,
+    display: GameDisplayMode,
+    preset: GameGraphicsPreset,
+    upscaler: GameUpscaler,
+    launch_mode: Switch2LaunchMode,
+) -> bool {
     let tid = tid_hex.trim().trim_start_matches("0x").trim_start_matches("0X").to_ascii_lowercase();
     if tid.is_empty() {
         return false;
@@ -467,7 +480,75 @@ pub fn save_game_runtime_config(
     if upscaler != GameUpscaler::Auto {
         text.push_str(&format!("upscaler={}\n", upscaler.as_ini_value()));
     }
+    if launch_mode == Switch2LaunchMode::LayeredFs {
+        text.push_str(&format!("launch_mode={}\n", launch_mode.as_ini_value()));
+    }
     fs.write_file(&path, text.as_bytes())
+}
+
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub enum Switch2LaunchMode {
+    #[default]
+    Direct,
+    LayeredFs,
+}
+
+impl Switch2LaunchMode {
+    pub fn label(self) -> &'static str {
+        match self {
+            Switch2LaunchMode::Direct => "Kanso Direct",
+            Switch2LaunchMode::LayeredFs => "LayeredFS (Donor)",
+        }
+    }
+
+    pub fn toggle(self) -> Self {
+        match self {
+            Switch2LaunchMode::Direct => Switch2LaunchMode::LayeredFs,
+            Switch2LaunchMode::LayeredFs => Switch2LaunchMode::Direct,
+        }
+    }
+
+    pub fn as_ini_value(self) -> &'static str {
+        match self {
+            Switch2LaunchMode::Direct => "direct",
+            Switch2LaunchMode::LayeredFs => "layeredfs",
+        }
+    }
+
+    pub fn from_ini_value(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "layeredfs" | "layered" | "donor" => Switch2LaunchMode::LayeredFs,
+            _ => Switch2LaunchMode::Direct,
+        }
+    }
+}
+
+pub fn load_switch2_launch_mode(fs: &dyn PlatformFs, tid_hex: &str) -> Switch2LaunchMode {
+    let Some(path) = runtime_ini_path(tid_hex) else {
+        return Switch2LaunchMode::Direct;
+    };
+    let Some(bytes) = fs.read_file(&path) else {
+        return Switch2LaunchMode::Direct;
+    };
+    let Ok(text) = core::str::from_utf8(&bytes) else {
+        return Switch2LaunchMode::Direct;
+    };
+    for line in text.lines() {
+        if let Some((key, val)) = line.trim().split_once('=') {
+            if key.trim() == "launch_mode" {
+                return Switch2LaunchMode::from_ini_value(val);
+            }
+        }
+    }
+    Switch2LaunchMode::Direct
+}
+
+pub fn save_switch2_launch_mode(fs: &dyn PlatformFs, tid_hex: &str, mode: Switch2LaunchMode) -> bool {
+    let fps = load_game_fps_mode(fs, tid_hex);
+    let display = load_game_display_mode(fs, tid_hex);
+    let preset = load_game_graphics_preset(fs, tid_hex);
+    let upscaler = load_game_upscaler(fs, tid_hex);
+    save_runtime_ini(fs, tid_hex, fps, display, preset, upscaler, mode)
 }
 
 pub fn save_game_display_mode(fs: &dyn PlatformFs, tid_hex: &str, display: GameDisplayMode) -> bool {
@@ -650,5 +731,16 @@ mod tests {
         assert!(save_game_graphics_preset(&fs, "01002B30028F6000", GameGraphicsPreset::Quality));
         assert_eq!(load_game_graphics_preset(&fs, "01002B30028F6000"), GameGraphicsPreset::Quality);
         assert_eq!(load_game_upscaler(&fs, "01002B30028F6000"), GameUpscaler::Fsr1);
+
+        assert_eq!(load_switch2_launch_mode(&fs, "0400a3a01ee4c000"), Switch2LaunchMode::Direct);
+        assert!(save_switch2_launch_mode(&fs, "0400a3a01ee4c000", Switch2LaunchMode::LayeredFs));
+        assert_eq!(load_switch2_launch_mode(&fs, "0400a3a01ee4c000"), Switch2LaunchMode::LayeredFs);
+        assert!(save_game_fps_mode(&fs, "0400a3a01ee4c000", GameFpsMode::Stock));
+        assert!(save_game_display_mode(&fs, "0400a3a01ee4c000", GameDisplayMode::Handheld));
+        assert!(save_game_graphics_preset(&fs, "0400a3a01ee4c000", GameGraphicsPreset::Performance));
+        assert!(save_game_upscaler(&fs, "0400a3a01ee4c000", GameUpscaler::Fsr1));
+        assert_eq!(load_switch2_launch_mode(&fs, "0400a3a01ee4c000"), Switch2LaunchMode::LayeredFs);
+        assert!(save_switch2_launch_mode(&fs, "0400a3a01ee4c000", Switch2LaunchMode::Direct));
+        assert_eq!(load_switch2_launch_mode(&fs, "0400a3a01ee4c000"), Switch2LaunchMode::Direct);
     }
 }

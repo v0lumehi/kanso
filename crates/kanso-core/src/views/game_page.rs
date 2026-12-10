@@ -6,9 +6,11 @@ use alloc::vec::Vec;
 
 use crate::draw::{DrawCmd, DrawList, Rect, TextAlign, TextureId};
 use crate::font::{FontAtlas, FontWeight};
-use crate::game_settings::{GameDisplayMode, GameFpsCaps, GameFpsMode, GameGraphicsPreset, GameUpscaler};
+use crate::game_settings::{
+    GameDisplayMode, GameFpsCaps, GameFpsMode, GameGraphicsPreset, GameUpscaler, Switch2LaunchMode,
+};
 use crate::launch::RomEmulator;
-use crate::library::{GameEntry, GameFormat, GameStatus};
+use crate::library::{GameEntry, GameFormat, GameKind, GameStatus};
 use crate::tokens::{color, console, radius, space, Color};
 use crate::views::common::{
     draw_grouped_row, draw_grouped_row_with_tone, draw_hint_bar, draw_stats_card, draw_tag_pill, HintItem, RowTone,
@@ -90,6 +92,7 @@ pub fn overview_row_index(game: &GameEntry, row: OverviewRow) -> Option<usize> {
 pub enum LaunchRow {
     /// The emulator preference of a ROM.
     Emulator,
+    Switch2LaunchMode,
     FrameRate,
     Graphics,
     Upscaler,
@@ -98,11 +101,15 @@ pub enum LaunchRow {
     DeletePackages,
 }
 
-/// The rows of the Launch tab, top to bottom. The runtime rows and "Import Save" are for Switch 1 game folders.
+/// The rows of the Launch tab, top to bottom. Switch 2 game folders offer the optional LayeredFS
+/// donor fallback; Switch 1 game folders show the runtime rows and "Import Save".
 pub fn launch_rows(game: &GameEntry) -> Vec<LaunchRow> {
     let mut rows = Vec::new();
     if game.format == GameFormat::Rom {
         rows.push(LaunchRow::Emulator);
+    }
+    if game.kind == GameKind::Switch2 && game.format == GameFormat::GameFolder {
+        rows.push(LaunchRow::Switch2LaunchMode);
     }
     if launch_tab_shows_fps(game) {
         rows.extend([
@@ -151,6 +158,7 @@ pub fn draw_game_page(
     game_display_mode: GameDisplayMode,
     game_graphics_preset: GameGraphicsPreset,
     game_upscaler: GameUpscaler,
+    switch2_launch_mode: Switch2LaunchMode,
 ) -> GamePageHits {
     let w = dl.width;
     let h = dl.height;
@@ -304,7 +312,12 @@ pub fn draw_game_page(
             } else if game.format == GameFormat::Rom {
                 ("Play ROM", game.last_played.as_str())
             } else if game.format == GameFormat::GameFolder {
-                ("Play Game", "Starts the game folder with Kanso Direct")
+                let sub = if game.kind == GameKind::Switch2 && switch2_launch_mode == Switch2LaunchMode::LayeredFs {
+                    "Starts via kaiHEN LayeredFS using an installed Switch 2 donor"
+                } else {
+                    "Starts the game folder with Kanso Direct"
+                };
+                ("Play Game", sub)
             } else {
                 ("Play Game", "Direct homebrew / package action")
             };
@@ -424,6 +437,12 @@ pub fn draw_game_page(
                         val: String::from(rom_emulator.label()),
                         tone: RowTone::Normal,
                     },
+                    LaunchRow::Switch2LaunchMode => RowView {
+                        title: "Launch Mode",
+                        sub: String::from("Kanso Direct (default) · LayeredFS (Donor) fallback via kaiHEN"),
+                        val: String::from(switch2_launch_mode.label()),
+                        tone: RowTone::Normal,
+                    },
                     LaunchRow::FrameRate => RowView {
                         title: "Frame Rate Target",
                         sub: String::from(game_fps_caps.subtitle()),
@@ -538,6 +557,7 @@ mod tests {
             GameDisplayMode::Docked,
             preset,
             upscaler,
+            Switch2LaunchMode::Direct,
         );
         dl
     }
@@ -549,36 +569,46 @@ mod tests {
         })
     }
 
-    /// The launch through a donor title is gone: no tab of any game offers a launch mode or names a donor.
+    /// Only Switch 2 unpacked game folders offer the optional LayeredFS (Donor) launch mode;
+    /// Switch 1 titles, ROMs, NROs, and packages never offer a launch mode or donor.
     #[test]
-    fn no_tab_offers_a_launch_mode_or_a_donor() {
+    fn only_switch2_folders_offer_launch_mode_fallback() {
         let mut fonts = FontAtlas::new();
         for game in &preview_sample_library() {
-            for tab in GameTab::ALL {
-                let mut dl = DrawList::default();
-                dl.clear(1920.0, 1080.0);
-                draw_game_page(
-                    &mut dl,
-                    &mut fonts,
-                    game,
-                    None,
-                    tab,
-                    0,
-                    RomEmulator::default(),
-                    GameFpsMode::Fps60,
-                    GameFpsCaps::default(),
-                    GameDisplayMode::Docked,
-                    GameGraphicsPreset::Auto,
-                    GameUpscaler::Auto,
-                );
-                for cmd in &dl.cmds {
-                    if let DrawCmd::Text { text, .. } = cmd {
-                        let lower = text.to_ascii_lowercase();
-                        assert!(
-                            !lower.contains("donor") && !lower.contains("layeredfs") && !lower.contains("launch mode"),
-                            "{}: {text}",
-                            game.title
-                        );
+            let is_s2_folder = game.kind == GameKind::Switch2 && game.format == GameFormat::GameFolder;
+            let launch_mode_rows = launch_rows(game).iter().filter(|r| **r == LaunchRow::Switch2LaunchMode).count();
+            assert_eq!(launch_mode_rows, usize::from(is_s2_folder), "{}", game.title);
+
+            if !is_s2_folder {
+                for tab in GameTab::ALL {
+                    let mut dl = DrawList::default();
+                    dl.clear(1920.0, 1080.0);
+                    draw_game_page(
+                        &mut dl,
+                        &mut fonts,
+                        game,
+                        None,
+                        tab,
+                        0,
+                        RomEmulator::default(),
+                        GameFpsMode::Fps60,
+                        GameFpsCaps::default(),
+                        GameDisplayMode::Docked,
+                        GameGraphicsPreset::Auto,
+                        GameUpscaler::Auto,
+                        Switch2LaunchMode::LayeredFs,
+                    );
+                    for cmd in &dl.cmds {
+                        if let DrawCmd::Text { text, .. } = cmd {
+                            let lower = text.to_ascii_lowercase();
+                            assert!(
+                                !lower.contains("donor")
+                                    && !lower.contains("layeredfs")
+                                    && !lower.contains("launch mode"),
+                                "{}: {text}",
+                                game.title
+                            );
+                        }
                     }
                 }
             }

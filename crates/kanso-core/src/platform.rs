@@ -194,6 +194,15 @@ pub trait PlatformSys {
     fn launch_application(&self, title_id: u64) -> Result<(), String>;
     fn launch_homebrew(&self, path: &str, argv: &str) -> Result<(), String>;
     fn request_exit(&self);
+    /// Picks an installed Switch 2 application title ID (preferring the current
+    /// host title, then SD/NAND/GameCard Switch 2 titles) to act as a LayeredFS donor.
+    fn pick_switch2_donor_tid(&self) -> Option<u64> {
+        None
+    }
+    /// Reads the donor title's `main.npdm` from its installed code filesystem.
+    fn read_donor_npdm(&self, _donor_tid: u64) -> Option<Vec<u8>> {
+        None
+    }
     fn start_unpack(&self, _base_path: &str, _update_path: Option<&str>, _out_dir: &str) -> Result<(), String> {
         Err(String::from("On-console unpacker is only available on Switch 2"))
     }
