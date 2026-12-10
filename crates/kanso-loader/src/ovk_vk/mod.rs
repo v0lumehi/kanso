@@ -10,6 +10,7 @@ pub mod draw;
 pub mod hang_batch;
 pub mod init;
 pub mod mem;
+pub mod pack_file;
 pub mod pass;
 pub mod pass_capture;
 pub mod pass_cmds;

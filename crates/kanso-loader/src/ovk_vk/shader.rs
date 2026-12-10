@@ -65,14 +65,18 @@ pub(crate) unsafe fn get_or_create_shader(_code_cpu: &[u8], hash: [u8; 8], _stag
         if vk.dev.is_null() {
             return null_mut();
         }
-        let res = vk.spv_pack.as_ref().and_then(|p| {
-            p.lookup(hash).map(|v| {
-                let mut words = Vec::with_capacity(v.spv_word_count as usize);
-                for chunk in v.spv_bytes.as_chunks::<4>().0 {
-                    words.push(u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]));
-                }
-                (v.stage, v.binding_count as usize, v.bindings_bytes.to_vec(), v.push_const_count, words)
-            })
+        // A lazy pack reads the code from the SD card here, once per shader: the shader is kept in NVN_TABLES.
+        let res = vk.spv_pack.as_mut().and_then(|p| {
+            let (stage, bcnt, bbytes, push_cnt, code) = {
+                let v = p.lookup(hash)?;
+                (v.stage, v.binding_count as usize, v.bindings_bytes.to_vec(), v.push_const_count, v.code)
+            };
+            let mut bytes = Vec::with_capacity(code.len);
+            if !p.read_spv(code, &mut bytes) {
+                return None;
+            }
+            let words: Vec<u32> = bytes.as_chunks::<4>().0.iter().map(|c| u32::from_le_bytes(*c)).collect();
+            Some((stage, bcnt, bbytes, push_cnt, words))
         });
         if res.is_none() && !vk.missing_keys.contains(&hash) {
             vk.missing_keys.push(hash);

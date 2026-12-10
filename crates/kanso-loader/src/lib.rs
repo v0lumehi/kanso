@@ -850,7 +850,12 @@ pub unsafe extern "C" fn kanso_spvpack_lookup(
     }
     let mut key = [0u8; 8];
     core::ptr::copy_nonoverlapping(hash, key.as_mut_ptr(), 8);
-    let Some(view) = (&*pack).lookup(key) else {
+    let pack = &*pack;
+    let Some(view) = pack.lookup(key) else {
+        return false;
+    };
+    // kanso_spvpack_open always makes a whole pack.
+    let Some(spv) = pack.whole_code(view.code) else {
         return false;
     };
     let mut res = CSpvLookupResult {
@@ -860,7 +865,7 @@ pub unsafe extern "C" fn kanso_spvpack_lookup(
         push_const_count: view.push_const_count,
         _pad: 0,
         spv_word_count: view.spv_word_count,
-        spv_words: view.spv_bytes.as_ptr() as *const u32,
+        spv_words: spv.as_ptr() as *const u32,
         bindings_ptr: view.bindings_bytes.as_ptr(),
         push_consts_ptr: view.push_consts_bytes.as_ptr(),
         builtin_in_mask: view.builtin_in_mask,

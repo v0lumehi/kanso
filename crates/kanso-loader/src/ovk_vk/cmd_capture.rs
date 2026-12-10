@@ -2173,19 +2173,19 @@ pub(crate) unsafe fn write_capture<S: ByteSink + ?Sized>(
 /// The byte length of a shader's SPIR-V in the shader pack, 0 if it is not there.
 unsafe fn spirv_len(hash: [u8; 8]) -> usize {
     let vk = OVK_VK.lock();
-    vk.spv_pack.as_ref().and_then(|p| p.lookup(hash)).map_or(0, |v| v.spv_bytes.len())
+    vk.spv_pack.as_ref().and_then(|p| p.lookup(hash)).map_or(0, |v| v.code.len)
 }
 
 /// Copies a shader's SPIR-V into `code`, which must have the capacity for it: OVK_VK is held, so this must not
 /// allocate.
 unsafe fn spirv_copy(hash: [u8; 8], code: &mut Vec<u8>) -> bool {
-    let vk = OVK_VK.lock();
-    match vk.spv_pack.as_ref().and_then(|p| p.lookup(hash)) {
-        Some(v) if v.spv_bytes.len() <= code.capacity() - code.len() => {
-            code.extend_from_slice(v.spv_bytes);
-            true
-        }
-        _ => false,
+    let mut vk = OVK_VK.lock();
+    let Some(pack) = vk.spv_pack.as_mut() else {
+        return false;
+    };
+    match pack.lookup(hash).map(|v| v.code) {
+        Some(at) => pack.read_spv(at, code),
+        None => false,
     }
 }
 

@@ -167,12 +167,18 @@ pub fn log_memory(sink: &mut dyn FnMut(core::fmt::Arguments<'_>)) {
     // SAFETY: reads the allocator's counters.
     let (heap_free, heap_total) =
         unsafe { (crate::ffi_switch::heapGetFreeSize(), crate::ffi_switch::heapGetTotalSize()) };
+    let (reads, bytes, ticks, failed) = crate::ovk_vk::pack_file::read_stats();
+    let ms = ticks * 1000 / crate::ffi_switch::arm_get_system_tick_freq().max(1);
     sink(format_args!(
-        "[mem] used={} of {} MiB; loader heap free={} of {} MiB",
+        "[mem] used={} of {} MiB; loader heap free={} of {} MiB; shader code reads={} ({} KiB, {} ms, failed {})",
         used >> 20,
         total >> 20,
         heap_free >> 20,
-        heap_total >> 20
+        heap_total >> 20,
+        reads,
+        bytes >> 10,
+        ms,
+        failed
     ));
 }
 

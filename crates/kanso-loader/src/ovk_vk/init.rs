@@ -24,7 +24,7 @@ use crate::ovk_vk::core::{get_cmd_pool, set_cmd_pool};
 use crate::ovk_vk::pipe_record::{write_file_atomic_locked, LAST_CREATE_TICK, TOTALS};
 use crate::prof::SpinLock;
 use crate::shims::core::{kanso_shims_tls_enter, kanso_shims_tls_exit, log_rust, log_rust_locked};
-use crate::spvpack::{parse_switch2_pack_meta, SpvPack};
+use crate::spvpack::parse_switch2_pack_meta;
 use crate::vk_ffi::{
     vkAcquireNextImageKHR, vkAllocateCommandBuffers, vkCreateCommandPool, vkCreateFence, vkCreateImageView,
     vkCreateInstance, vkCreatePipelineCache, vkCreateSemaphore, vkCreateSwapchainKHR, vkCreateViSurfaceNN,
@@ -181,13 +181,13 @@ pub(crate) unsafe fn init(tid_hex: &str) -> bool {
     let freq = arm_get_system_tick_freq().max(1);
     let t_spv0 = arm_get_system_tick();
     let mut spv_path = format!("sdmc:/kanso/{}/switch2/shaders.spvpack", tid_hex);
-    let mut spv_raw = read_file_bytes(&spv_path);
-    if spv_raw.is_none() {
+    let mut spv_open = crate::ovk_vk::pack_file::open_pack(&spv_path);
+    if spv_open.is_none() {
         spv_path = format!("sdmc:/kanso/{}/shaders.spvpack", tid_hex);
-        spv_raw = read_file_bytes(&spv_path);
+        spv_open = crate::ovk_vk::pack_file::open_pack(&spv_path);
     }
-    if let Some(raw) = spv_raw {
-        match SpvPack::parse(raw) {
+    if let Some(opened) = spv_open {
+        match opened {
             Ok(pack) => {
                 let spv_ms = (arm_get_system_tick().wrapping_sub(t_spv0) * 1000) / freq;
                 if pack.entry_count() == 0 {
@@ -197,10 +197,12 @@ pub(crate) unsafe fn init(tid_hex: &str) -> bool {
                     ));
                 } else {
                     log_rust_locked(format_args!(
-                        "[ouncevk] loaded {} ({} shaders, {} bytes, {} ms)",
+                        "[ouncevk] loaded {} ({} shaders, {} bytes, {} MiB in memory, the code read when a shader is made: {}, {} ms)",
                         spv_path,
                         pack.entry_count(),
                         pack.total_size(),
+                        pack.resident_size() >> 20,
+                        if pack.resident_size() < pack.total_size() { "yes" } else { "no" },
                         spv_ms
                     ));
                     OVK_VK.lock().spv_pack = Some(pack);
