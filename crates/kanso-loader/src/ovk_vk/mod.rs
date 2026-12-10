@@ -16,6 +16,7 @@ pub mod pass_cmds;
 pub mod pass_present;
 pub mod pipe;
 pub mod pipe_record;
+pub(crate) mod pool_retire;
 pub mod present;
 pub mod progress;
 pub mod replay;

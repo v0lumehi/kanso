@@ -483,12 +483,38 @@ pub(crate) unsafe fn ensure_pool_vk_buffer(pool: *mut OuncePool) {
 /// Bytes of the Vulkan buffers that mirror the game's memory pools (for the boot watchdog line).
 pub(crate) static POOL_VK_BYTES: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
 
+/// Hands the Vulkan buffer and memory of `pool` to the frame slot submitted last, when a frame is in flight
+/// (see [`crate::ovk_vk::pool_retire`]). `true`: they are handed over and will be destroyed with that slot.
+/// Vulkan unmaps the memory when it is freed.
+unsafe fn defer_pool_vk_buffer(pool: *mut OuncePool) -> bool {
+    let (buf, mem) = ((*pool).vk_buf, (*pool).vk_mem);
+    if buf == VK_NULL_HANDLE && mem == VK_NULL_HANDLE {
+        return false;
+    }
+    let mut vk = OVK_VK.lock();
+    let Some(slot) = crate::ovk_vk::pool_retire::wait_slot(vk.slots.iter().map(|s| (s.submitted, s.seq))) else {
+        return false;
+    };
+    let (seq, last_completed) = (vk.slots[slot].seq, vk.last_completed_seq);
+    if buf != VK_NULL_HANDLE {
+        vk.slots[slot].cleanup_bufs.push(buf);
+    }
+    if mem != VK_NULL_HANDLE {
+        vk.slots[slot].cleanup_mems.push(mem);
+    }
+    drop(vk);
+    crate::ovk_vk::pool_retire::note_deferred((*pool).vk_sz, (*pool).gpu_base, slot, seq, last_completed);
+    true
+}
+
 pub(crate) unsafe fn destroy_pool_vk_buffer(pool: *mut OuncePool) {
     if pool.is_null() {
         return;
     }
     let dev = OVK_VK.lock().dev;
-    if !dev.is_null() {
+    if !dev.is_null() && defer_pool_vk_buffer(pool) {
+        POOL_VK_BYTES.fetch_sub(((*pool).vk_sz as u64).min(POOL_VK_BYTES.load(Ordering::Relaxed)), Ordering::Relaxed);
+    } else if !dev.is_null() {
         if (*pool).vk_mem != VK_NULL_HANDLE && !(*pool).mapped.is_null() {
             vkUnmapMemory(dev, (*pool).vk_mem);
         }
