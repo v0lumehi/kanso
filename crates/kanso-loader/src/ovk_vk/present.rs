@@ -323,7 +323,8 @@ pub(crate) unsafe fn present_frame(win: *mut OunceWindow, tex_idx: i32) {
     }
 
     let gpu_sync = crate::ovk_vk::core::GPU_SYNC.load(Ordering::Relaxed);
-    if gpu_sync {
+    let gpu_sync_lines = gpu_sync && !crate::ovk_vk::core::GPU_SYNC_QUIET.load(Ordering::Relaxed);
+    if gpu_sync_lines {
         log_rust(format_args!("[gpu-sync] present enter idx={tex_idx}"));
     }
     let mut img_idx = 0u32;
@@ -549,7 +550,9 @@ pub(crate) unsafe fn present_frame(win: *mut OunceWindow, tex_idx: i32) {
     vkResetFences(dev, 1, &pfence);
     let sub_rc = vkQueueSubmit(q, 1, &si, pfence);
     if gpu_sync {
-        log_rust(format_args!("[gpu-sync] present acq={acq} img={img_idx} sub={sub_rc}"));
+        if gpu_sync_lines {
+            log_rust(format_args!("[gpu-sync] present acq={acq} img={img_idx} sub={sub_rc}"));
+        }
         if sub_rc == VK_SUCCESS {
             crate::ovk_vk::core::gpu_sync_wait_log(dev, pfence, "present-blit");
         }
@@ -565,7 +568,7 @@ pub(crate) unsafe fn present_frame(win: *mut OunceWindow, tex_idx: i32) {
         pResults: null_mut(),
     };
     let pres_rc = vkQueuePresentKHR(q, &pi);
-    if gpu_sync {
+    if gpu_sync_lines {
         log_rust(format_args!("[gpu-sync] present pres={pres_rc}"));
     }
     if sub_rc == VK_ERROR_DEVICE_LOST || pres_rc == VK_ERROR_DEVICE_LOST {

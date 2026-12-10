@@ -67,6 +67,11 @@ pub(crate) static GPU_SYNC: AtomicBool = AtomicBool::new(false);
 /// `GPU_SYNC` with `draw` in the file: each draw is given to the GPU and awaited on its own, so that the log names
 /// the draw that the GPU does not finish (`hang_batch`). Much slower; for one measurement.
 pub(crate) static GPU_SYNC_EACH_DRAW: AtomicBool = AtomicBool::new(false);
+/// `quiet` in `sdmc:/kanso/gpu_sync`: each submit is still awaited, but only a failed or slow wait (over
+/// [`GPU_SYNC_QUIET_SLOW_US`]) is logged. Two log lines with fsync for each submit slowed Super Smash Bros.
+/// Ultimate so much that the run measured the logging, not the game.
+pub(crate) static GPU_SYNC_QUIET: AtomicBool = AtomicBool::new(false);
+const GPU_SYNC_QUIET_SLOW_US: u64 = 50_000;
 /// With `keyboard` in the file as well: each draw on its own only after the game showed the console keyboard
 /// (`shims::swkbd`), so the scenes before it run at normal speed.
 pub(crate) static GPU_SYNC_AFTER_KEYBOARD: AtomicBool = AtomicBool::new(false);
@@ -86,12 +91,17 @@ pub(crate) unsafe fn gpu_sync_wait_log(dev: VkDevice, fence: crate::vk_ffi::VkFe
         return;
     }
     let n = GPU_SYNC_SEQ.fetch_add(1, Ordering::Relaxed);
-    log_rust_locked(format_args!("[gpu-sync] submit #{n} {kind} queued"));
+    let quiet = GPU_SYNC_QUIET.load(Ordering::Relaxed);
+    if !quiet {
+        log_rust_locked(format_args!("[gpu-sync] submit #{n} {kind} queued"));
+    }
     let t0 = arm_get_system_tick();
     let rc = vkWaitForFences(dev, 1, &fence, VK_TRUE, 2_000_000_000);
     let f = crate::ffi_switch::arm_get_system_tick_freq().max(1);
     let us = (arm_get_system_tick() - t0) * 1_000_000 / f;
-    log_rust_locked(format_args!("[gpu-sync] submit #{n} {kind} done rc={rc} ~{us}us"));
+    if !quiet || rc != VK_SUCCESS || us > GPU_SYNC_QUIET_SLOW_US {
+        log_rust_locked(format_args!("[gpu-sync] submit #{n} {kind} done rc={rc} ~{us}us"));
+    }
     if rc == VK_SUCCESS {
         crate::ovk_vk::hang_batch::clear();
     } else {
