@@ -347,6 +347,18 @@ unsafe fn lookup_pass_fn(name: *const c_char) -> PFN_vkVoidFunction {
     None
 }
 
+/// The driver's function `f` for `name` as the game gets it: behind a jump point that takes the shim lock (see
+/// `guard_thunk`). Callers hold the shim lock.
+unsafe fn guarded(name: *const c_char, f: PFN_vkVoidFunction) -> PFN_vkVoidFunction {
+    let addr = f.map_or(0, |p| p as usize);
+    let g = crate::ovk_vk::guard_thunk::guard(cstr_bytes(name, 128), addr);
+    if g == 0 {
+        None
+    } else {
+        Some(core::mem::transmute::<usize, unsafe extern "C" fn()>(g))
+    }
+}
+
 unsafe extern "C" fn pass_vkGetInstanceProcAddr(inst: VkInstance, name: *const c_char) -> PFN_vkVoidFunction {
     if let Some(f) = lookup_pass_fn(name) {
         return Some(f);
@@ -355,7 +367,7 @@ unsafe extern "C" fn pass_vkGetInstanceProcAddr(inst: VkInstance, name: *const c
         return None;
     }
     let g = kanso_shims_tls_enter();
-    let f = vkGetInstanceProcAddr(inst, name);
+    let f = guarded(name, vkGetInstanceProcAddr(inst, name));
     kanso_shims_tls_exit(g);
     f
 }
@@ -368,7 +380,7 @@ unsafe extern "C" fn pass_vkGetDeviceProcAddr(dev: VkDevice, name: *const c_char
         return None;
     }
     let g = kanso_shims_tls_enter();
-    let f = vkGetDeviceProcAddr(dev, name);
+    let f = guarded(name, vkGetDeviceProcAddr(dev, name));
     kanso_shims_tls_exit(g);
     f
 }

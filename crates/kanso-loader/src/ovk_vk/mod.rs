@@ -7,6 +7,7 @@ pub mod cpu_linear;
 pub mod depth_bounds;
 pub mod diag_frame;
 pub mod draw;
+pub mod guard_thunk;
 pub mod hang_batch;
 pub mod init;
 pub mod mem;
