@@ -138,7 +138,7 @@ fn name_from_game_folder_goes_into_title_body_and_summary() {
     fx.game_folder("Super Test Game");
     let (b, files) = fx.run();
     assert_eq!(url_part(&b.issue_url, "title"), format!("[Bug] Super Test Game ({TID}): "));
-    let body = url_part(&b.issue_url, "body");
+    let body = url_part(&b.issue_url, "logs");
     assert!(body.contains("**Game:** Super Test Game"));
     assert!(body.contains(&format!("**Title ID:** `{TID}`")));
     let summary = text(&files, "summary.txt");
@@ -155,7 +155,7 @@ fn no_name_found_keeps_the_old_title() {
     let (b, files) = fx.run();
     assert_eq!(url_part(&b.issue_url, "title"), format!("[Bug] {TID}: "));
     assert!(!text(&files, "summary.txt").contains("Game:"));
-    assert!(url_part(&b.issue_url, "body").contains("**Game:** unknown"));
+    assert!(url_part(&b.issue_url, "logs").contains("**Game:** unknown"));
 }
 
 #[test]
@@ -251,7 +251,7 @@ fn new_files_are_in_the_zip_and_the_body_when_present() {
     assert!(!summary.contains("key=0009"), "only the first 10 lines");
     assert!(summary.contains("frame.bmp: included"));
     assert!(summary.contains("Missing NVN functions: nvnA, nvnB, nvnC (+5)"), "{summary}");
-    let body = url_part(&b.issue_url, "body");
+    let body = url_part(&b.issue_url, "logs");
     assert!(body.contains("**Run result:** frozen"), "{body}");
     assert!(body.contains("14 shader keys missing from the pack"));
     assert!(body.contains("**Missing NVN functions:** nvnA, nvnB, nvnC (+5)"));
@@ -268,7 +268,7 @@ fn new_files_absent_are_skipped_without_error() {
     let summary = text(&files, "summary.txt");
     assert!(!summary.contains("Run result:"));
     assert!(!summary.contains("frame.bmp"));
-    let body = url_part(&b.issue_url, "body");
+    let body = url_part(&b.issue_url, "logs");
     assert!(!body.contains("Run result"));
     assert!(!body.contains("shader keys"));
     assert!(!body.contains("Missing NVN"));
@@ -319,7 +319,7 @@ fn body_ends_with_the_attach_line_and_stays_short() {
     fx.write("kanso/run.result", format!("status=fatal\nreason={}\n", "long reason ".repeat(60)));
     let (b, _) = fx.run();
     assert!(b.issue_url.len() <= body::MAX_URL_LEN, "{}", b.issue_url.len());
-    let body = url_part(&b.issue_url, "body");
+    let body = url_part(&b.issue_url, "logs");
     let last = body.trim_end().lines().last().unwrap();
     assert!(last.starts_with("Please attach `kanso-bug-report-"), "{last}");
     assert!(last.contains("cannot be worked on without it"));
@@ -343,7 +343,7 @@ fn url_falls_back_to_the_short_body_when_the_facts_are_huge() {
     };
     let url = body::issue_url("[Bug] t: ", &facts);
     assert!(url.len() <= body::MAX_URL_LEN);
-    let body = url_part(&url, "body");
+    let body = url_part(&url, "logs");
     assert!(body.contains(TID));
     assert!(body.trim_end().ends_with("cannot be worked on without it."));
 }
@@ -417,4 +417,17 @@ fn late_breadcrumbs_in_kanso_do_not_hide_the_run_folder() {
     let (_, files) = fx.run();
     assert!(text(&files, "kanso/loader.log").contains("the whole run"));
     assert!(text(&files, "kanso/run.result").contains("presents=9000"));
+}
+
+#[test]
+fn bundle_has_the_consoles_error_reports_and_the_url_opens_the_bug_form() {
+    let fx = Fixture::new("reports");
+    fx.loader_log();
+    fx.write(
+        "kanso/reports/reports.txt",
+        "1796903080 2168-0002 memory read or written where there is none (data abort) e868\n",
+    );
+    let (b, files) = fx.run();
+    assert!(text(&files, "kanso/reports.txt").contains("2168-0002"));
+    assert!(b.issue_url.contains("?template=bug_report.yml&"), "{}", b.issue_url);
 }

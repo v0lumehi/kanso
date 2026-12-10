@@ -79,8 +79,14 @@ pub(super) fn attach_line(zip_name: &str) -> String {
     )
 }
 
+/// The issue form `bug_report.yml` takes no `body`: the facts go into its `logs` field, where the reader
+/// attaches the zip too.
 fn url_for(title: &str, body: &str) -> String {
-    format!("{GITHUB_NEW_ISSUE_URL}?title={}&body={}", percent_encode(title), percent_encode(body))
+    format!(
+        "{GITHUB_NEW_ISSUE_URL}?template=bug_report.yml&title={}&logs={}",
+        percent_encode(title),
+        percent_encode(body)
+    )
 }
 
 /// Builds the URL. When it is too long the log lines are cut (half, then none) and last the

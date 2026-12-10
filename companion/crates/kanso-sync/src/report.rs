@@ -225,6 +225,9 @@ pub fn collect_and_export_issue_report_to_dir(
         (String::from("/kanso/launch.log"), "kanso/launch.log", 256 * 1024),
         (in_run("crash.log"), "kanso/crash.log", 256 * 1024),
         (in_run("run.result"), "kanso/run.result", 16 * 1024),
+        // The menu copies the console's own error reports here (time, code, meaning): on Switch 2 a game's fault
+        // does not reach the loader's crash handler, so this is often the only record of it.
+        (String::from("/kanso/reports/reports.txt"), "kanso/reports.txt", 64 * 1024),
     ]
     .into_iter()
     .enumerate()
