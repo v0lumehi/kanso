@@ -684,6 +684,7 @@ unsafe fn run_main(argc: c_int, argv: *const *const c_char) -> c_int {
     set_addr_formatter(Some(format_addr_c));
     register_all(&mut linker, is_switch2);
     crate::movie_trace::register(&mut linker);
+    crate::input_script::register(&mut linker);
 
     let mut total_mem_bytes = 0u64;
     let _ = svcGetInfo(&mut total_mem_bytes, INFO_TYPE_TOTAL_MEMORY_SIZE, CUR_PROCESS_HANDLE, 0);

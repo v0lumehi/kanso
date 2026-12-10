@@ -5,6 +5,7 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::ffi::CStr;
+use core::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::nso::{align_up, rd32, rd64, wr32};
 
@@ -506,6 +507,32 @@ unsafe extern "C" fn optional_import_noop_stub() -> usize {
 pub struct Linker {
     modules: Vec<ElfModule>,
     shims: BTreeMap<String, usize>,
+    /// Wrappers: a symbol, the wrapper bound to the imports of other modules, and the slot that gets the
+    /// game's own function. See [`Linker::register_wrapper`].
+    wrappers: BTreeMap<String, (usize, &'static AtomicUsize)>,
+}
+
+/// What one symbol relocation binds to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Binding {
+    /// A shim of the loader.
+    Shim(usize),
+    /// A wrapper of the loader; the game's own function goes into the wrapper's slot.
+    Wrapper { wrapper: usize, original: usize },
+    /// A game export, or nothing.
+    Export(Option<usize>),
+}
+
+/// The binding of a relocation to symbol `name`: a shim first; a wrapper only for an import (`is_import`: the
+/// module does not define the symbol) of a symbol another module exports; else the export.
+pub(crate) fn bind(shim: Option<usize>, wrapper: Option<usize>, export: Option<usize>, is_import: bool) -> Binding {
+    if let Some(addr) = shim {
+        return Binding::Shim(addr);
+    }
+    match (wrapper, export) {
+        (Some(w), Some(original)) if is_import => Binding::Wrapper { wrapper: w, original },
+        _ => Binding::Export(export),
+    }
 }
 
 impl Default for Linker {
@@ -516,7 +543,7 @@ impl Default for Linker {
 
 impl Linker {
     pub fn new() -> Self {
-        Self { modules: Vec::new(), shims: BTreeMap::new() }
+        Self { modules: Vec::new(), shims: BTreeMap::new(), wrappers: BTreeMap::new() }
     }
 
     pub fn add_module(&mut self, m: ElfModule) {
@@ -530,6 +557,15 @@ impl Linker {
 
     pub fn register_shim(&mut self, symbol: &str, addr: usize) {
         self.shims.insert(String::from(symbol), addr);
+    }
+
+    /// Binds the imports of `symbol` in the modules that do not define it to `wrapper`, and stores the
+    /// address of the game's own function in `original` at the link, for the wrapper to call. Unlike a shim,
+    /// the defining module is not changed: no branch over its first instruction (`movie_trace.rs`), so its
+    /// own calls and the wrapper's call reach the real function. Without a module that exports the symbol,
+    /// nothing is bound to the wrapper.
+    pub fn register_wrapper(&mut self, symbol: &str, wrapper: usize, original: &'static AtomicUsize) {
+        self.wrappers.insert(String::from(symbol), (wrapper, original));
     }
 
     pub fn modules(&self) -> &[ElfModule] {
@@ -721,10 +757,22 @@ impl Linker {
                             } else if let Some((st_name, st_info, st_shndx, st_val)) = m.sym_entry(sym_idx) {
                                 let name_opt = m.sym_name(st_name);
                                 if let Some(name) = name_opt {
-                                    let (sym_addr, is_shim) = if let Some(&addr) = self.shims.get(name) {
-                                        (Some(addr), true)
-                                    } else {
-                                        (exports.get(name).map(|&(addr, _)| addr), false)
+                                    let wrapper = self.wrappers.get(name);
+                                    let binding = bind(
+                                        self.shims.get(name).copied(),
+                                        wrapper.map(|&(w, _)| w),
+                                        exports.get(name).map(|&(addr, _)| addr),
+                                        st_shndx == 0,
+                                    );
+                                    let (sym_addr, is_shim) = match binding {
+                                        Binding::Shim(addr) => (Some(addr), true),
+                                        Binding::Wrapper { wrapper: w, original } => {
+                                            if let Some(&(_, slot)) = wrapper {
+                                                slot.store(original, Ordering::Release);
+                                            }
+                                            (Some(w), true)
+                                        }
+                                        Binding::Export(addr) => (addr, false),
                                     };
                                     if let Some(addr) = sym_addr {
                                         Some((addr, is_shim))
@@ -958,6 +1006,19 @@ impl Linker {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_wrapper_binds_only_imports_of_an_exported_symbol() {
+        // An import of another module's function: the wrapper, with the real function for it.
+        assert_eq!(bind(None, Some(0x100), Some(0x900), true), Binding::Wrapper { wrapper: 0x100, original: 0x900 });
+        // The defining module's own reference stays on the real function.
+        assert_eq!(bind(None, Some(0x100), Some(0x900), false), Binding::Export(Some(0x900)));
+        // No module exports it: nothing to wrap.
+        assert_eq!(bind(None, Some(0x100), None, true), Binding::Export(None));
+        // A shim wins over a wrapper.
+        assert_eq!(bind(Some(0x50), Some(0x100), Some(0x900), true), Binding::Shim(0x50));
+        assert_eq!(bind(None, None, Some(0x900), true), Binding::Export(Some(0x900)));
+    }
 
     fn build_dyn_module_bytes(sym_name: &str, import_name: Option<&str>) -> alloc::vec::Vec<u8> {
         let mut buf = alloc::vec![0u8; 0x2000];

@@ -1,10 +1,14 @@
 //! Scripted controller input for runs without hands on the console.
 //!
-//! With the file `sdmc:/kanso/input_script` the loader attaches a virtual Pro Controller through the system's
-//! `hid:dbg` service (HDLS, as `hiddbgAttachHdlsVirtualDevice` in libounce) and plays the steps of the file on
-//! it. The game sees an ordinary controller: nothing in the game or its SDK is changed. A run can so reach a
-//! place deep in a game (Super Smash Bros. Ultimate ends 1.5 s into a fight, after the rules menu and the
-//! character select) while the Mac runs the loop and the Pico watchdog brings the console back after a crash.
+//! With the file `sdmc:/kanso/input_script` the loader binds the game's controller reads
+//! (`nn::hid::GetNpadState(s)`, imported from the SDK module) to wrappers: each calls the game's own function and
+//! then adds the buttons and sticks the script holds now, for player 1 or handheld when that controller is
+//! connected. A run so reaches a place deep in a game (Super Smash Bros. Ultimate crashes when it enters Smash
+//! mode) with no hands on the menus.
+//!
+//! Everything stays in the game process. The first version attached a virtual controller through the system's
+//! `hid:dbg` service; after a crash of the game with that controller attached, the console froze at the next
+//! start of Kanso (runs ssbu41, ssbu42, 2026-12-10): the system kept a controller whose process was gone.
 //!
 //! The file has one step per line; `#` starts a comment. Times are in milliseconds.
 //!
@@ -26,7 +30,7 @@
 
 use alloc::string::String;
 use alloc::vec::Vec;
-use core::sync::atomic::{AtomicU32, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 
 /// The script file. Missing file: no virtual controller.
 pub const SCRIPT_PATH: &str = "sdmc:/kanso/input_script";
@@ -168,144 +172,193 @@ pub fn take_capture() -> Option<u32> {
     }
 }
 
+// ---------------------------------------------------------------------------
+// Input into the game's own controller reads
+// ---------------------------------------------------------------------------
+
+/// Buttons the script holds now (`HidNpadButton` bits).
+static BUTTONS: AtomicU64 = AtomicU64::new(0);
+/// Stick values the script sets: x in the low 32 bits, y in the high 32 bits; used while the flag is set.
+static STICK: [AtomicU64; 2] = [AtomicU64::new(0), AtomicU64::new(0)];
+static STICK_ON: [AtomicBool; 2] = [AtomicBool::new(false), AtomicBool::new(false)];
+/// Wrapper calls, states changed, and the npad ids seen connected (bit = id, Handheld 0x20 = bit 32).
+static READS: AtomicU32 = AtomicU32::new(0);
+static CHANGED: AtomicU32 = AtomicU32::new(0);
+static IDS_SEEN: AtomicU64 = AtomicU64::new(0);
+
+/// `NpadIdType::No1` and `NpadIdType::Handheld`: the script plays player 1.
+const NPAD_NO1: u32 = 0;
+const NPAD_HANDHELD: u32 = 0x20;
+/// `nn::hid::NpadBaseState`: sampling number (8), buttons (8), stick L (8), stick R (8), attributes (4), pad.
+const STATE_SIZE: usize = 0x28;
+const OFF_BUTTONS: usize = 8;
+const OFF_STICK: [usize; 2] = [16, 24];
+const OFF_ATTRIBUTES: usize = 32;
+/// `NpadAttribute::IsConnected`.
+const ATTR_CONNECTED: u32 = 1;
+
+fn pack_stick(x: i32, y: i32) -> u64 {
+    u64::from(x as u32) | (u64::from(y as u32) << 32)
+}
+
+fn unpack_stick(v: u64) -> (i32, i32) {
+    (v as u32 as i32, (v >> 32) as u32 as i32)
+}
+
+/// Puts the script's input into one controller state the game read (`state`, at least [`STATE_SIZE`]
+/// bytes) for npad `id`. Only player 1 and handheld, and only a connected controller, so the script never
+/// adds a controller the game does not have. Returns whether it changed the state.
+pub(crate) fn apply(state: &mut [u8], id: u32, buttons: u64, sticks: [Option<(i32, i32)>; 2]) -> bool {
+    if state.len() < STATE_SIZE || (id != NPAD_NO1 && id != NPAD_HANDHELD) {
+        return false;
+    }
+    let attrs = u32::from_le_bytes([
+        state[OFF_ATTRIBUTES],
+        state[OFF_ATTRIBUTES + 1],
+        state[OFF_ATTRIBUTES + 2],
+        state[OFF_ATTRIBUTES + 3],
+    ]);
+    if attrs & ATTR_CONNECTED == 0 || (buttons == 0 && sticks.iter().all(Option::is_none)) {
+        return false;
+    }
+    let mut b = [0u8; 8];
+    b.copy_from_slice(&state[OFF_BUTTONS..OFF_BUTTONS + 8]);
+    let held = u64::from_le_bytes(b) | buttons;
+    state[OFF_BUTTONS..OFF_BUTTONS + 8].copy_from_slice(&held.to_le_bytes());
+    for (i, stick) in sticks.iter().enumerate() {
+        if let Some((x, y)) = stick {
+            let o = OFF_STICK[i];
+            state[o..o + 4].copy_from_slice(&x.to_le_bytes());
+            state[o + 4..o + 8].copy_from_slice(&y.to_le_bytes());
+        }
+    }
+    true
+}
+
+/// Runs on the game's thread, outside the shim lock: atomics only, no log, no allocation (`movie_trace.rs`).
+unsafe fn inject(states: *mut u8, count: usize, id: *const u32) {
+    READS.fetch_add(1, Ordering::Relaxed);
+    if states.is_null() || id.is_null() {
+        return;
+    }
+    let id = *id;
+    let buttons = BUTTONS.load(Ordering::Relaxed);
+    let sticks = [0, 1].map(|i| STICK_ON[i].load(Ordering::Relaxed).then(|| unpack_stick(STICK[i].load(Ordering::Relaxed))));
+    for k in 0..count {
+        let state = core::slice::from_raw_parts_mut(states.add(k * STATE_SIZE), STATE_SIZE);
+        if k == 0 && id < 64 && state[OFF_ATTRIBUTES] & ATTR_CONNECTED as u8 != 0 {
+            IDS_SEEN.fetch_or(1 << id, Ordering::Relaxed);
+        }
+        if apply(state, id, buttons, sticks) {
+            CHANGED.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+}
+
+/// A wrapper of `nn::hid::GetNpadState(State*, NpadIdType const&)`: the game's own function, then the script.
+macro_rules! one_state {
+    ($name:ident, $slot:ident) => {
+        static $slot: AtomicUsize = AtomicUsize::new(0);
+        unsafe extern "C" fn $name(out: *mut u8, id: *const u32) {
+            let f = $slot.load(Ordering::Acquire);
+            if f != 0 {
+                let real: unsafe extern "C" fn(*mut u8, *const u32) = core::mem::transmute(f);
+                real(out, id);
+            }
+            inject(out, 1, id);
+        }
+    };
+}
+
+/// A wrapper of `nn::hid::GetNpadStates(State*, int, NpadIdType const&) -> int` for the states of
+/// [`STATE_SIZE`] bytes.
+macro_rules! many_states {
+    ($name:ident, $slot:ident) => {
+        static $slot: AtomicUsize = AtomicUsize::new(0);
+        unsafe extern "C" fn $name(out: *mut u8, count: i32, id: *const u32) -> i32 {
+            let f = $slot.load(Ordering::Acquire);
+            if f == 0 {
+                return 0;
+            }
+            let real: unsafe extern "C" fn(*mut u8, i32, *const u32) -> i32 = core::mem::transmute(f);
+            let got = real(out, count, id);
+            inject(out, got.clamp(0, count.max(0)) as usize, id);
+            got
+        }
+    };
+}
+
+one_state!(get_full_key, ORIG_FULL_KEY);
+one_state!(get_handheld, ORIG_HANDHELD);
+one_state!(get_joy_dual, ORIG_JOY_DUAL);
+one_state!(get_joy_left, ORIG_JOY_LEFT);
+one_state!(get_joy_right, ORIG_JOY_RIGHT);
+one_state!(get_gc, ORIG_GC);
+many_states!(get_full_key_n, ORIG_FULL_KEY_N);
+many_states!(get_handheld_n, ORIG_HANDHELD_N);
+many_states!(get_joy_dual_n, ORIG_JOY_DUAL_N);
+
+/// The game's controller reads and their wrappers.
+fn wrappers() -> [(&'static str, usize, &'static AtomicUsize); 9] {
+    [
+        ("_ZN2nn3hid12GetNpadStateEPNS0_16NpadFullKeyStateERKj", get_full_key as *const () as usize, &ORIG_FULL_KEY),
+        ("_ZN2nn3hid12GetNpadStateEPNS0_17NpadHandheldStateERKj", get_handheld as *const () as usize, &ORIG_HANDHELD),
+        ("_ZN2nn3hid12GetNpadStateEPNS0_16NpadJoyDualStateERKj", get_joy_dual as *const () as usize, &ORIG_JOY_DUAL),
+        ("_ZN2nn3hid12GetNpadStateEPNS0_16NpadJoyLeftStateERKj", get_joy_left as *const () as usize, &ORIG_JOY_LEFT),
+        ("_ZN2nn3hid12GetNpadStateEPNS0_17NpadJoyRightStateERKj", get_joy_right as *const () as usize, &ORIG_JOY_RIGHT),
+        ("_ZN2nn3hid12GetNpadStateEPNS0_11NpadGcStateERKj", get_gc as *const () as usize, &ORIG_GC),
+        ("_ZN2nn3hid13GetNpadStatesEPNS0_16NpadFullKeyStateEiRKj", get_full_key_n as *const () as usize, &ORIG_FULL_KEY_N),
+        ("_ZN2nn3hid13GetNpadStatesEPNS0_17NpadHandheldStateEiRKj", get_handheld_n as *const () as usize, &ORIG_HANDHELD_N),
+        ("_ZN2nn3hid13GetNpadStatesEPNS0_16NpadJoyDualStateEiRKj", get_joy_dual_n as *const () as usize, &ORIG_JOY_DUAL_N),
+    ]
+}
+
+/// The steps read at the link; the script thread reads them after the link only.
+static mut STEPS: Vec<Step> = Vec::new();
+
+/// Reads `sdmc:/kanso/input_script` and, when it parses, binds the game's controller reads to the wrappers.
+/// Called before the link.
+///
+/// # Safety
+/// Call once, on the loader's main thread, before the modules are linked.
+pub unsafe fn register(linker: &mut crate::elf_link::Linker) {
+    let Some(raw) = crate::nso_loader::read_file_bytes(SCRIPT_PATH) else {
+        return;
+    };
+    let text = core::str::from_utf8(&raw).unwrap_or("");
+    let steps = match parse(text) {
+        Ok(s) => s,
+        Err(e) => {
+            crate::shims::core::log_raw(format_args!("[input] {SCRIPT_PATH}: {e}; the script does not run"));
+            return;
+        }
+    };
+    crate::shims::core::log_raw(format_args!("[input] script with {} steps; controller reads wrapped", steps.len()));
+    *core::ptr::addr_of_mut!(STEPS) = steps;
+    for (name, wrapper, original) in wrappers() {
+        linker.register_wrapper(name, wrapper, original);
+    }
+}
+
 #[cfg(target_os = "none")]
 mod device {
-    //! The virtual controller and the thread that plays the script.
+    //! The thread that plays the script.
 
     use core::ffi::c_void;
     use core::sync::atomic::{AtomicU32, Ordering};
 
-    use super::{Step, CAPTURE};
+    use super::{pack_stick, Step, BUTTONS, CAPTURE, CHANGED, IDS_SEEN, READS, STEPS, STICK, STICK_ON};
     use crate::ffi_switch::{svcSleepThread, threadCreate, threadStart, Thread};
     use crate::shims::core::log_rust;
-
-    #[repr(C)]
-    #[derive(Default)]
-    struct HdlsSessionId {
-        id: u64,
-    }
-
-    #[repr(C)]
-    #[derive(Default, Clone, Copy)]
-    struct HdlsHandle {
-        handle: u64,
-    }
-
-    /// `HiddbgHdlsDeviceInfo` (9.0.0+).
-    #[repr(C)]
-    struct HdlsDeviceInfo {
-        device_type: u8,
-        npad_interface_type: u8,
-        pad: [u8; 2],
-        single_color_body: u32,
-        single_color_buttons: u32,
-        color_left_grip: u32,
-        color_right_grip: u32,
-    }
-
-    #[repr(C)]
-    #[derive(Default, Clone, Copy)]
-    struct AnalogStick {
-        x: i32,
-        y: i32,
-    }
-
-    /// `HiddbgHdlsState` (12.0.0+).
-    #[repr(C)]
-    #[derive(Default, Clone, Copy)]
-    struct HdlsState {
-        battery_level: u32,
-        flags: u32,
-        buttons: u64,
-        stick_l: AnalogStick,
-        stick_r: AnalogStick,
-        accel: [f32; 3],
-        angle: [f32; 3],
-        attribute: u32,
-        indicator: u8,
-        pad: [u8; 3],
-    }
-
-    const _: () = assert!(core::mem::size_of::<HdlsDeviceInfo>() == 20);
-    const _: () = assert!(core::mem::size_of::<HdlsState>() == 64);
-
-    unsafe extern "C" {
-        fn hiddbgInitialize() -> u32;
-        fn hiddbgAttachHdlsWorkBuffer(session: *mut HdlsSessionId, buffer: *mut c_void, size: usize) -> u32;
-        fn hiddbgAttachHdlsVirtualDevice(handle: *mut HdlsHandle, info: *const HdlsDeviceInfo) -> u32;
-        fn hiddbgSetHdlsState(handle: HdlsHandle, state: *const HdlsState) -> u32;
-    }
-
-    /// `HidDeviceType_FullKey3`: a Pro Controller.
-    const DEVICE_FULL_KEY: u8 = 3;
-    /// `HidNpadInterfaceType_Bluetooth`: a controller of its own, not merged with another.
-    const INTERFACE_BLUETOOTH: u8 = 1;
-    const WORK_SIZE: usize = 0x1000;
-
-    #[repr(C, align(4096))]
-    struct WorkBuffer([u8; WORK_SIZE]);
-    static mut WORK: WorkBuffer = WorkBuffer([0; WORK_SIZE]);
 
     static mut THREAD: Thread = unsafe { core::mem::zeroed() };
     #[repr(C, align(16))]
     struct Stack([u8; 0x8000]);
     static mut STACK: Stack = Stack([0; 0x8000]);
-    /// The steps, made on the main thread before the script thread starts; read by that thread only.
-    static mut STEPS: alloc::vec::Vec<Step> = alloc::vec::Vec::new();
     static NEXT_PICTURE: AtomicU32 = AtomicU32::new(1);
 
     fn sleep_ms(ms: u32) {
         unsafe { svcSleepThread(i64::from(ms) * 1_000_000) };
-    }
-
-    struct Pad {
-        handle: HdlsHandle,
-        state: HdlsState,
-    }
-
-    impl Pad {
-        fn send(&self) -> u32 {
-            unsafe { hiddbgSetHdlsState(self.handle, &self.state) }
-        }
-    }
-
-    fn attach() -> Option<Pad> {
-        unsafe {
-            let rc = hiddbgInitialize();
-            if rc != 0 {
-                log_rust(format_args!("[input] hid:dbg refused: rc=0x{rc:x}; no virtual controller"));
-                return None;
-            }
-            let mut session = HdlsSessionId::default();
-            let work = core::ptr::addr_of_mut!(WORK).cast::<c_void>();
-            let rc = hiddbgAttachHdlsWorkBuffer(&mut session, work, WORK_SIZE);
-            if rc != 0 {
-                log_rust(format_args!("[input] AttachHdlsWorkBuffer failed: rc=0x{rc:x}"));
-                return None;
-            }
-            let info = HdlsDeviceInfo {
-                device_type: DEVICE_FULL_KEY,
-                npad_interface_type: INTERFACE_BLUETOOTH,
-                pad: [0; 2],
-                single_color_body: 0xFF32_3232,
-                single_color_buttons: 0xFFE6_E6E6,
-                color_left_grip: 0xFF32_3232,
-                color_right_grip: 0xFF32_3232,
-            };
-            let mut handle = HdlsHandle::default();
-            let rc = hiddbgAttachHdlsVirtualDevice(&mut handle, &info);
-            if rc != 0 {
-                log_rust(format_args!("[input] AttachHdlsVirtualDevice failed: rc=0x{rc:x}"));
-                return None;
-            }
-            let pad = Pad { handle, state: HdlsState { battery_level: 4, flags: 1, ..HdlsState::default() } };
-            let rc = pad.send();
-            log_rust(format_args!(
-                "[input] virtual Pro Controller attached: session=0x{:x} handle=0x{:x} first state rc=0x{rc:x}",
-                session.id, handle.handle
-            ));
-            Some(pad)
-        }
     }
 
     /// Frames shown so far: NVN titles count in `present`, Vulkan titles in `pass_present`.
@@ -313,56 +366,52 @@ mod device {
         crate::ovk_vk::present::present_count().wrapping_add(crate::ovk_vk::pass_present::pass_present_count())
     }
 
+    fn set_stick(i: usize, x: i32, y: i32, on: bool) {
+        STICK[i].store(pack_stick(x, y), Ordering::Relaxed);
+        STICK_ON[i].store(on, Ordering::Relaxed);
+    }
+
     unsafe extern "C" fn run(_: *mut c_void) {
-        // The game first: the virtual controller comes when the game shows its first frame, or after 30 s.
+        // The game first: the script starts when the game shows its first frame, or after 30 s.
         let mut waited = 0;
         while present_count() == 0 && waited < 30_000 {
             sleep_ms(100);
             waited += 100;
         }
-        let Some(mut pad) = attach() else {
-            return;
-        };
-        // Give the system and the game a moment to see the new controller.
-        sleep_ms(1000);
         let steps = &*core::ptr::addr_of!(STEPS);
         for (i, step) in steps.iter().enumerate() {
-            log_rust(format_args!("[input] step {}/{}: {step:?} (frame {})", i + 1, steps.len(), present_count()));
+            log_rust(format_args!(
+                "[input] step {}/{}: {step:?} (frame {}, reads {} changed {} ids 0x{:x})",
+                i + 1,
+                steps.len(),
+                present_count(),
+                READS.load(Ordering::Relaxed),
+                CHANGED.load(Ordering::Relaxed),
+                IDS_SEEN.load(Ordering::Relaxed)
+            ));
             match step {
                 Step::Wait(ms) => sleep_ms(*ms),
                 Step::Frames(n) => {
-                    let until = present_count().wrapping_add(*n);
-                    while present_count().wrapping_sub(until) as i32 <= 0 && present_count() != until {
+                    let start = present_count();
+                    while present_count().wrapping_sub(start) < *n {
                         sleep_ms(5);
                     }
                 }
                 Step::Press { buttons, ms } => {
-                    pad.state.buttons |= buttons;
-                    pad.send();
+                    BUTTONS.fetch_or(*buttons, Ordering::Relaxed);
                     sleep_ms(*ms);
-                    pad.state.buttons &= !buttons;
-                    pad.send();
+                    BUTTONS.fetch_and(!*buttons, Ordering::Relaxed);
                 }
                 Step::Hold(buttons) => {
-                    pad.state.buttons |= buttons;
-                    pad.send();
+                    BUTTONS.fetch_or(*buttons, Ordering::Relaxed);
                 }
-                Step::Release => {
-                    pad.state.buttons = 0;
-                    pad.send();
-                }
+                Step::Release => BUTTONS.store(0, Ordering::Relaxed),
                 Step::Stick { right, x, y, ms } => {
-                    let set = |pad: &mut Pad, x: i32, y: i32| {
-                        let s = if *right { &mut pad.state.stick_r } else { &mut pad.state.stick_l };
-                        s.x = x;
-                        s.y = y;
-                    };
-                    set(&mut pad, *x, *y);
-                    pad.send();
+                    let i = usize::from(*right);
+                    set_stick(i, *x, *y, true);
                     if let Some(ms) = ms {
                         sleep_ms(*ms);
-                        set(&mut pad, 0, 0);
-                        pad.send();
+                        set_stick(i, 0, 0, false);
                     }
                 }
                 Step::Capture => {
@@ -374,24 +423,23 @@ mod device {
                 Step::Log(text) => log_rust(format_args!("[input] {text}")),
             }
         }
-        log_rust(format_args!("[input] script done at frame {}", present_count()));
+        BUTTONS.store(0, Ordering::Relaxed);
+        set_stick(0, 0, 0, false);
+        set_stick(1, 0, 0, false);
+        log_rust(format_args!(
+            "[input] script done at frame {} (reads {} changed {} ids 0x{:x})",
+            present_count(),
+            READS.load(Ordering::Relaxed),
+            CHANGED.load(Ordering::Relaxed),
+            IDS_SEEN.load(Ordering::Relaxed)
+        ));
     }
 
-    /// Reads the script and starts its thread. Called once on the loader's main thread.
+    /// Starts the script thread, if [`super::register`] read a script.
     pub unsafe fn start() {
-        let Some(raw) = crate::nso_loader::read_file_bytes(super::SCRIPT_PATH) else {
+        if (*core::ptr::addr_of!(STEPS)).is_empty() {
             return;
-        };
-        let text = core::str::from_utf8(&raw).unwrap_or("");
-        let steps = match super::parse(text) {
-            Ok(s) => s,
-            Err(e) => {
-                log_rust(format_args!("[input] {}: {e}; the script does not run", super::SCRIPT_PATH));
-                return;
-            }
-        };
-        log_rust(format_args!("[input] script with {} steps", steps.len()));
-        *core::ptr::addr_of_mut!(STEPS) = steps;
+        }
         let stack = core::ptr::addr_of_mut!(STACK).cast::<c_void>();
         let rc = threadCreate(core::ptr::addr_of_mut!(THREAD), run, core::ptr::null_mut(), stack, 0x8000, 0x2C, -2);
         let rc = if rc == 0 { threadStart(core::ptr::addr_of_mut!(THREAD)) } else { rc };
@@ -401,10 +449,10 @@ mod device {
     }
 }
 
-/// Reads `sdmc:/kanso/input_script` and starts the virtual controller, if the file is there.
+/// Starts the script thread, if [`register`] read a script.
 ///
 /// # Safety
-/// Call once, on the loader's main thread, after the log is open.
+/// Call once, on the loader's main thread, after the log is open and the modules are linked.
 pub unsafe fn start() {
     #[cfg(target_os = "none")]
     device::start();
@@ -442,6 +490,49 @@ mod tests {
         assert_eq!(parse("stick L 0 40000\n").unwrap_err(), "line 1: y 40000 is outside -32767..32767");
         assert_eq!(parse("jump\n").unwrap_err(), "line 1: unknown step 'jump'");
         assert_eq!(parse("wait 10 20\n").unwrap_err(), "line 1: '20' is too much");
+    }
+
+    fn state(id_connected: bool, buttons: u64) -> [u8; STATE_SIZE] {
+        let mut s = [0u8; STATE_SIZE];
+        s[OFF_BUTTONS..OFF_BUTTONS + 8].copy_from_slice(&buttons.to_le_bytes());
+        s[OFF_STICK[0]..OFF_STICK[0] + 4].copy_from_slice(&100i32.to_le_bytes());
+        if id_connected {
+            s[OFF_ATTRIBUTES] = 1;
+        }
+        s
+    }
+
+    #[test]
+    fn script_input_joins_the_players_own_input() {
+        let mut s = state(true, 1 << 1);
+        assert!(apply(&mut s, NPAD_NO1, 1, [None, Some((5, -7))]));
+        assert_eq!(u64::from_le_bytes(s[8..16].try_into().unwrap()), 0b11);
+        // The left stick keeps the player's value, the right one takes the script's.
+        assert_eq!(i32::from_le_bytes(s[16..20].try_into().unwrap()), 100);
+        assert_eq!(i32::from_le_bytes(s[24..28].try_into().unwrap()), 5);
+        assert_eq!(i32::from_le_bytes(s[28..32].try_into().unwrap()), -7);
+        let mut h = state(true, 0);
+        assert!(apply(&mut h, NPAD_HANDHELD, 1 << 7, [None, None]));
+        assert_eq!(u64::from_le_bytes(h[8..16].try_into().unwrap()), 1 << 7);
+    }
+
+    #[test]
+    fn no_input_for_other_players_or_absent_controllers() {
+        let mut s = state(true, 0);
+        assert!(!apply(&mut s, 1, 1, [None, None]), "player 2");
+        let mut s = state(false, 0);
+        assert!(!apply(&mut s, NPAD_NO1, 1, [None, None]), "not connected");
+        assert_eq!(s, state(false, 0));
+        let mut s = state(true, 0);
+        assert!(!apply(&mut s, NPAD_NO1, 0, [None, None]), "nothing to add");
+        assert!(!apply(&mut [0u8; 8], NPAD_NO1, 1, [None, None]), "short state");
+    }
+
+    #[test]
+    fn stick_values_pack_and_unpack() {
+        for (x, y) in [(0, 0), (32767, -32767), (-1, 1)] {
+            assert_eq!(unpack_stick(pack_stick(x, y)), (x, y));
+        }
     }
 
     #[test]
