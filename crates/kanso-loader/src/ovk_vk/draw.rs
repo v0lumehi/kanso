@@ -11,7 +11,7 @@ use crate::ovk_vk::shader_writes;
 use kanso_vk::bitpack::ovk_unpack32;
 use kanso_vk::cmd_ir::{
     map_nvn_stage_slot, OvkCmd, OvkReplayState, OVK_MAX_COLOR_TARGETS, OVK_MAX_IMG_BINDS, OVK_MAX_SEP_SAMP,
-    OVK_MAX_SSBOS, OVK_MAX_TEX_BINDS, OVK_MAX_UBOS, OVK_MAX_VTX_ATTRIBS, OVK_MAX_VTX_STREAMS,
+    OVK_MAX_SSBOS, OVK_MAX_TEX_BINDS, OVK_MAX_UBOS, OVK_MAX_VTX_ATTRIBS, OVK_MAX_VTX_STREAMS, OVK_UPLOAD_CAP,
 };
 use kanso_vk::origin::{
     compute_scissor, compute_viewport, console_rows, plan_3d_slice_draws, scissor_origin, select_3d_rt_view_type,
@@ -793,15 +793,17 @@ unsafe fn bind_shader_descriptor_set_locked(
 
             if b.kind == 0 && b.nvn_slot == 1 && !prog.is_null() && !(*prog).c1_data[prog_idx].is_empty() {
                 let c1 = &(*prog).c1_data[prog_idx];
-                let min_sz = (b.size_bytes as usize).max(256);
+                let declared = b.size_bytes as usize;
+                let reserve = crate::ovk_vk::uniform_space::reserve(c1.len(), declared);
                 if let Some(off) =
                     crate::ovk_vk::upload_stats::with_source(crate::ovk_vk::upload_stats::Source::Const, 0, 0, || {
-                        alloc_upload_sc_locked(Some(sc), c1.len(), min_sz, c1.as_ptr())
+                        alloc_upload_sc_locked(Some(sc), c1.len(), reserve, c1.as_ptr())
                     })
                 {
                     binfos[n_writes].buffer = up_buf;
                     binfos[n_writes].offset = off as u64;
-                    binfos[n_writes].range = align_u32(c1.len().max(min_sz) as u32, 256) as u64;
+                    binfos[n_writes].range =
+                        crate::ovk_vk::uniform_space::range(c1.len(), declared, off, OVK_UPLOAD_CAP);
                 }
             } else if b.kind == 0 && b.nvn_slot < 0 && b.binding == 0 && support_buf != VK_NULL_HANDLE {
                 binfos[n_writes].buffer = support_buf;
@@ -950,15 +952,25 @@ unsafe fn bind_shader_descriptor_set_locked(
                     }
                     if !bound_persistent_ssbo {
                         let min_sz = (b.size_bytes as usize).max(256);
-                        let site = if b.kind == 1 {
-                            crate::ovk_vk::upload_stats::Source::Ssbo
+                        // A uniform buffer takes its data and the zeros behind it (uniform_space); a storage buffer
+                        // keeps its whole declared size, since a shader can write it.
+                        let (site, reserve, cache_align) = if b.kind == 1 {
+                            (crate::ovk_vk::upload_stats::Source::Ssbo, min_sz, min_sz)
                         } else {
-                            crate::ovk_vk::upload_stats::Source::Ubo
+                            (
+                                crate::ovk_vk::upload_stats::Source::Ubo,
+                                crate::ovk_vk::uniform_space::reserve(usz, b.size_bytes as usize),
+                                256,
+                            )
                         };
-                        if let Some(off) = upload_slice_cached_locked(Some(sc), addr, usz, min_sz, site) {
+                        if let Some(off) = upload_slice_cached_locked(Some(sc), addr, usz, reserve, cache_align, site) {
                             binfos[n_writes].buffer = up_buf;
                             binfos[n_writes].offset = off as u64;
-                            binfos[n_writes].range = align_u32(usz.max(min_sz) as u32, 256) as u64;
+                            binfos[n_writes].range = if b.kind == 1 {
+                                align_u32(usz.max(min_sz) as u32, 256) as u64
+                            } else {
+                                crate::ovk_vk::uniform_space::range(usz, b.size_bytes as usize, off, OVK_UPLOAD_CAP)
+                            };
                             let mut avail = 0usize;
                             let guest = ovk_cpu_ptr_range(addr, &mut avail);
                             crate::ovk_vk::cmd_capture::watch_input(
@@ -1407,6 +1419,7 @@ unsafe fn bind_and_draw_one_locked(
                 st.vb_addr[s],
                 st.vb_size[s] as usize,
                 256,
+                256,
                 crate::ovk_vk::upload_stats::Source::Vertex,
             );
             if !sc.rp_active {
@@ -1525,6 +1538,7 @@ unsafe fn bind_and_draw_one_locked(
                 index_addr,
                 (count as usize) * elem_sz,
                 256,
+                256,
                 crate::ovk_vk::upload_stats::Source::Index,
             ) else {
                 return false;
@@ -1611,6 +1625,7 @@ pub(crate) unsafe fn draw_arrays_or_elements_locked(
     }
 
     if current_upload_remaining() < 8 * 1024 * 1024 {
+        crate::ovk_vk::upload_stats::STATS.ring_flush();
         flush_work_cmd_locked(sc, false);
     }
     let dt_ptr = ovk_find_texture(st.depth as usize as *const c_void);
@@ -1789,6 +1804,7 @@ pub(crate) unsafe fn dispatch_compute_locked(sc: &mut OvkSubmitCtx, st: &OvkRepl
         return;
     }
     if current_upload_remaining() < 4 * 1024 * 1024 {
+        crate::ovk_vk::upload_stats::STATS.ring_flush();
         flush_work_cmd_locked(sc, false);
     }
     end_rp_locked(sc);

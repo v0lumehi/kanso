@@ -25,6 +25,7 @@ pub mod tensor;
 pub mod tex;
 pub mod toast;
 pub mod trace;
+pub mod uniform_space;
 pub mod upload_stats;
 pub mod upscale;
 

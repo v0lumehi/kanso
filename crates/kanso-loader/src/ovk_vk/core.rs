@@ -1040,7 +1040,7 @@ pub(crate) unsafe fn alloc_upload_sc_locked(
             crate::ovk_vk::upload_stats::STATS.copied(size as u64);
         }
         if real_sz > size {
-            let zlen = (real_sz - size).min(4096);
+            let zlen = (real_sz - size).min(crate::ovk_vk::uniform_space::ZERO_TAIL);
             core::ptr::write_bytes(ws.upload_ptr.add(off + size), 0, zlen);
             crate::ovk_vk::upload_stats::STATS.copied(zlen as u64);
         }
@@ -1048,12 +1048,15 @@ pub(crate) unsafe fn alloc_upload_sc_locked(
     Some(off)
 }
 
+/// Copies `size` bytes at `gpu_addr` into the upload buffer, taking at least `min_alloc` bytes, or gives the offset
+/// of the copy made earlier in this slot. `cache_align` is the alignment a copy made earlier must have to be used.
 /// `site` names what the draw reads the slice as (`upload_stats`).
 pub(crate) unsafe fn upload_slice_cached_locked(
     sc: Option<&mut OvkSubmitCtx>,
     gpu_addr: u64,
     size: usize,
-    align: usize,
+    min_alloc: usize,
+    cache_align: usize,
     site: crate::ovk_vk::upload_stats::Source,
 ) -> Option<usize> {
     let mut avail = 0usize;
@@ -1065,11 +1068,11 @@ pub(crate) unsafe fn upload_slice_cached_locked(
     if copy_sz > (8 * 1024 * 1024) {
         copy_sz = 8 * 1024 * 1024;
     }
-    if let Some(off) = WORK_STATE.lock().slices.get(gpu_addr, copy_sz, align) {
+    if let Some(off) = WORK_STATE.lock().slices.get(gpu_addr, copy_sz, cache_align) {
         return Some(off);
     }
     let off = crate::ovk_vk::upload_stats::with_source(site, 0, gpu_addr, || {
-        alloc_upload_sc_locked(sc, copy_sz, align, src)
+        alloc_upload_sc_locked(sc, copy_sz, min_alloc, src)
     })?;
     WORK_STATE.lock().slices.insert(gpu_addr, copy_sz, off);
     Some(off)
