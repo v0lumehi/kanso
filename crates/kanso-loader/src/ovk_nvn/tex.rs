@@ -1363,8 +1363,9 @@ unsafe extern "C" fn ovk_nvnProgInitialize(prog: *mut c_void, _dev: *mut c_void)
     if prog.is_null() {
         return 0;
     }
-    core::ptr::write_bytes(prog, 0, 16);
     let key = prog as usize as u64;
+    // Kanso's mark: a copy of this object leads back to the record (see `copied_program_key`).
+    core::ptr::write_unaligned(prog.cast::<[u64; 2]>(), [crate::ovk_nvn::PROGRAM_MAGIC, key]);
     let guard = kanso_shims_tls_enter();
     {
         let mut tbl = NVN_TABLES.lock();
@@ -1396,6 +1397,7 @@ unsafe extern "C" fn ovk_nvnProgFinalize(prog: *mut c_void) {
         (*rec).modules[s] = VK_NULL_HANDLE;
     }
     (*rec).in_use = false;
+    core::ptr::write_bytes(prog, 0, 16);
 }
 
 unsafe fn set_shaders_common(prog: *mut c_void, count: i32, raw: *const u8, stride: usize) -> i32 {

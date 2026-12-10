@@ -431,8 +431,24 @@ unsafe extern "C" fn ovk_nvnCbClearTexi(
     );
 }
 
+static PROGRAM_COPIES_LOGGED: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+
 unsafe extern "C" fn ovk_nvnCbBindProgram(cb: *mut c_void, prog: *const c_void, stages: i32) {
-    cb_push_cmd(cb, OvkCmd::BindProgram { prog: prog as usize as u64, stages });
+    let mut key = prog as usize as u64;
+    // A copy of a program object binds as the program it was copied from (see `copied_program_key`). The object is
+    // valid here, while the game binds it; later Kanso only has the address.
+    if !prog.is_null() {
+        let head = core::ptr::read_unaligned(prog.cast::<[u64; 2]>());
+        if let Some(orig) = crate::ovk_nvn::copied_program_key(head, key) {
+            if PROGRAM_COPIES_LOGGED.fetch_add(1, core::sync::atomic::Ordering::Relaxed) < 8 {
+                crate::shims::core::log_rust(format_args!(
+                    "[ouncevk] program 0x{key:x} is a copy of program 0x{orig:x}"
+                ));
+            }
+            key = orig;
+        }
+    }
+    cb_push_cmd(cb, OvkCmd::BindProgram { prog: key, stages });
 }
 
 unsafe extern "C" fn ovk_nvnCbBindBlendState(cb: *mut c_void, st: *const u64) {

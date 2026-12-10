@@ -331,6 +331,17 @@ pub(crate) unsafe fn ovk_find_samp_pool(key: *const c_void) -> *mut OunceDescPoo
         .unwrap_or(null_mut())
 }
 
+/// Marks an `NVNprogram` that Kanso initialized: its first word is this magic, its second the address it was
+/// initialized at. Kanso keys its program records by that address.
+pub(crate) const PROGRAM_MAGIC: u64 = u64::from_le_bytes(*b"KnsoPrg\0");
+
+/// The address a program object was initialized at, when `head` (its first two words) holds Kanso's mark and that
+/// address is not `key`: the game copied the object. NVN allows a copy; Unity copies its programs (Ori and the Will
+/// of the Wisps bound 27132 draws to programs Kanso had never seen, run 2026-12-11-ori1).
+pub(crate) fn copied_program_key(head: [u64; 2], key: u64) -> Option<u64> {
+    (head[0] == PROGRAM_MAGIC && head[1] != 0 && head[1] != key).then_some(head[1])
+}
+
 pub(crate) unsafe fn ovk_find_program(key: *const c_void) -> *mut OunceProgram {
     if key.is_null() {
         return null_mut();
@@ -421,6 +432,16 @@ pub(crate) unsafe fn ovk_cpu_ptr_range(gpu_addr: u64, out_avail: *mut usize) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Unity copies its `NVNprogram` objects: a copy must lead to the record of the original (Ori and the Will of
+    /// the Wisps, run 2026-12-11-ori1).
+    #[test]
+    fn a_copied_program_object_names_its_original() {
+        assert_eq!(copied_program_key([PROGRAM_MAGIC, 0x1000], 0x2000), Some(0x1000));
+        assert_eq!(copied_program_key([PROGRAM_MAGIC, 0x1000], 0x1000), None, "the original itself");
+        assert_eq!(copied_program_key([0, 0], 0x2000), None, "not initialized by Kanso");
+        assert_eq!(copied_program_key([PROGRAM_MAGIC, 0], 0x2000), None);
+    }
     use core::ffi::CStr;
 
     #[test]

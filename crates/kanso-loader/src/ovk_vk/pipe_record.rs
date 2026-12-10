@@ -74,6 +74,53 @@ pub(crate) fn note_rp_drop() {
 pub(crate) unsafe fn note_stage_missing(prog_u64: u64, stage: u8, ev: GapEvent) {
     let prog = if prog_u64 != 0 { ovk_find_program(prog_u64 as usize as *const c_void) } else { core::ptr::null_mut() };
     note_unresolved_in(prog, stage, ev);
+    if ev == GapEvent::Dropped {
+        log_drop_reason(prog_u64, prog, stage);
+    }
+}
+
+/// How many dropped draws or dispatches the log names with their reason.
+const DROP_LOG_MAX: u32 = 12;
+static DROPS_LOGGED: AtomicU32 = AtomicU32::new(0);
+
+/// Why a draw that needed `stage` found no shader for it. `prog` is the program found for the key `prog_u64`.
+pub(crate) fn drop_reason(prog_u64: u64, prog: Option<&OunceProgram>, stage: u8) -> &'static str {
+    let Some(p) = prog else {
+        return if prog_u64 == 0 { "no program bound" } else { "program not known to Kanso" };
+    };
+    let cnt = (p.stage_count as usize).min(6);
+    match p.stage_types[..cnt].iter().position(|&t| t == stage) {
+        None => "the program has no such stage",
+        Some(i) if p.shaders[i].is_null() && p.hashes[i] == [0u8; 8] => "the stage has no shader and no pack key",
+        Some(i) if p.shaders[i].is_null() => "the stage's shader is not in the pack",
+        Some(_) => "the stage's shader module was not made",
+    }
+}
+
+/// Logs the reason of the first [`DROP_LOG_MAX`] dropped draws or dispatches: `shader_gaps.txt` counts drops
+/// that no pack key explains (`no_stage_drops`) without saying why. Ori and the Will of the Wisps dropped 27132
+/// draws that way and showed one colour (run 2026-12-10-ori0).
+///
+/// # Safety
+/// `prog` is null or points to a live program entry. Caller holds the SHIM lock.
+unsafe fn log_drop_reason(prog_u64: u64, prog: *const OunceProgram, stage: u8) {
+    if DROPS_LOGGED.fetch_add(1, Ordering::Relaxed) >= DROP_LOG_MAX {
+        return;
+    }
+    let p = prog.as_ref();
+    let (cnt, types) = p.map_or((0, [0u8; 6]), |p| (p.stage_count, p.stage_types));
+    // The object's first words: Kanso's mark (see `copied_program_key`), zeros or the game's own data.
+    let head = if prog_u64 != 0 { core::ptr::read_unaligned(prog_u64 as usize as *const [u64; 2]) } else { [0; 2] };
+    log_rust_locked(format_args!(
+        "[ouncevk] draw dropped: stage {} of program 0x{:x}: {} (stages={} types={:?} head=[0x{:x} 0x{:x}])",
+        stage,
+        prog_u64,
+        drop_reason(prog_u64, p, stage),
+        cnt,
+        types,
+        head[0],
+        head[1]
+    ));
 }
 
 /// Like [`note_stage_missing`] for a program the caller already looked up (no lock taken).
@@ -279,6 +326,19 @@ unsafe fn snapshot_with(force: bool) -> SnapshotResult {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_dropped_draw_names_its_reason() {
+        assert_eq!(drop_reason(0, None, 0), "no program bound");
+        assert_eq!(drop_reason(0x1234, None, 0), "program not known to Kanso");
+        let mut p = OunceProgram { stage_count: 1, ..Default::default() };
+        p.stage_types[0] = 1;
+        assert_eq!(drop_reason(0x1234, Some(&p), 0), "the program has no such stage");
+        p.stage_types[0] = 0;
+        assert_eq!(drop_reason(0x1234, Some(&p), 0), "the stage has no shader and no pack key");
+        p.hashes[0] = [1; 8];
+        assert_eq!(drop_reason(0x1234, Some(&p), 0), "the stage's shader is not in the pack");
+    }
 
     #[test]
     fn unresolved_program_slots_are_charged_to_the_needed_stage() {
