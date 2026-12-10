@@ -1,5 +1,6 @@
 #![allow(dead_code, non_snake_case)]
 
+mod cb_index;
 pub mod cmdbuf;
 pub mod coverage;
 #[cfg(test)]
@@ -32,6 +33,28 @@ pub static NVN_TABLES: SpinLock<OvkNvnTables> = SpinLock::new_ranked(OvkNvnTable
 /// Where a texture and a program were found last. Read and written with `NVN_TABLES` held.
 static TEXTURE_INDEX: lookup::KeyIndex = lookup::KeyIndex::new();
 static PROGRAM_INDEX: lookup::KeyIndex = lookup::KeyIndex::new();
+/// Where a command buffer was found last. Read without a lock, written with `NVN_TABLES` held.
+static CB_INDEX: cb_index::CbIndex = cb_index::CbIndex::new();
+
+/// The command buffer of `key` from [`CB_INDEX`], without a lock. Null if the index has no confirmed answer.
+///
+/// The entries are boxes in `OvkNvnTables::cmdbufs` that are reused but never freed, so the address is always
+/// readable. `in_use` and `key_obj` are read without the lock; an entry that changes at the same moment is a
+/// command buffer the game ends while it records into it.
+pub(crate) fn cb_from_index(key: u64) -> *mut OunceCmdBuf {
+    CB_INDEX
+        .get(key, |at| unsafe {
+            let c = at as *const OunceCmdBuf;
+            core::ptr::read_volatile(core::ptr::addr_of!((*c).in_use))
+                && core::ptr::read_volatile(core::ptr::addr_of!((*c).key_obj)) == key
+        })
+        .map_or(null_mut(), |at| at as *mut OunceCmdBuf)
+}
+
+/// Enters command buffer `c` for `key` in [`CB_INDEX`]. Call it with `NVN_TABLES` held.
+pub(crate) fn cb_to_index(key: u64, c: *mut OunceCmdBuf) {
+    CB_INDEX.put(key, c as usize);
+}
 static PROC_TABLE: SpinLock<Option<BTreeMap<&'static str, usize>>> = SpinLock::new_ranked(None, "PROC_TABLE", 35);
 static UNIMPL_PROCS: SpinLock<alloc::vec::Vec<String>> =
     SpinLock::new_ranked(alloc::vec::Vec::new(), "UNIMPL_PROCS", 35);
@@ -325,12 +348,17 @@ pub(crate) unsafe fn ovk_find_cb(key: *const c_void) -> *mut OunceCmdBuf {
         return null_mut();
     }
     let k = key as usize as u64;
+    let hit = cb_from_index(k);
+    if !hit.is_null() {
+        return hit;
+    }
     let mut tbl = NVN_TABLES.lock();
-    tbl.cmdbufs
-        .iter_mut()
-        .find(|c| c.in_use && c.key_obj == k)
-        .map(|c| &mut **c as *mut OunceCmdBuf)
-        .unwrap_or(null_mut())
+    let found =
+        tbl.cmdbufs.iter_mut().find(|c| c.in_use && c.key_obj == k).map_or(null_mut(), |c| &mut **c as *mut OunceCmdBuf);
+    if !found.is_null() {
+        cb_to_index(k, found);
+    }
+    found
 }
 
 static LAST_CPU_POOL_IDX: AtomicUsize = AtomicUsize::new(0);

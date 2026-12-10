@@ -15,7 +15,7 @@ use kanso_vk::nvn_shadow::{NvnCopyRegion, NvnTexViewShadow, OVK_VIEW_HAS_LAYERS,
 use kanso_vk::origin::align_cmd_block_4_to_8;
 use kanso_vk::target_layers::recorded_target_layer;
 
-use crate::ovk_nvn::{ovk_find_cb, ovk_find_samp_pool, ovk_find_tex_pool, NVN_TABLES};
+use crate::ovk_nvn::{cb_from_index, cb_to_index, ovk_find_cb, ovk_find_samp_pool, ovk_find_tex_pool, NVN_TABLES};
 use crate::ovk_types::{free_batches_in_chunk, CmdMemChunk, OunceCmdBuf, RecordedCmdBatch};
 use crate::shims::core::log_rust;
 
@@ -28,16 +28,22 @@ struct NvnBufRange {
 
 unsafe fn find_or_alloc_cb(cb_obj: *mut c_void) -> *mut OunceCmdBuf {
     let key = cb_obj as usize as u64;
+    let hit = cb_from_index(key);
+    if !hit.is_null() {
+        return hit;
+    }
     {
         let mut tbl = NVN_TABLES.lock();
         if let Some(c) = tbl.cmdbufs.iter_mut().find(|c| c.in_use && c.key_obj == key) {
-            return &mut **c as *mut OunceCmdBuf;
+            let c = &mut **c as *mut OunceCmdBuf;
+            cb_to_index(key, c);
+            return c;
         }
     }
     let guard = crate::shims::core::kanso_shims_tls_enter();
     let ptr = {
         let mut tbl = NVN_TABLES.lock();
-        if let Some(c) = tbl.cmdbufs.iter_mut().find(|c| c.in_use && c.key_obj == key) {
+        let ptr = if let Some(c) = tbl.cmdbufs.iter_mut().find(|c| c.in_use && c.key_obj == key) {
             &mut **c as *mut OunceCmdBuf
         } else if let Some(free_slot) = tbl.cmdbufs.iter_mut().find(|c| !c.in_use) {
             *free_slot.as_mut() = OunceCmdBuf::default();
@@ -51,7 +57,9 @@ unsafe fn find_or_alloc_cb(cb_obj: *mut c_void) -> *mut OunceCmdBuf {
             let ptr = &mut *boxed as *mut OunceCmdBuf;
             tbl.cmdbufs.push(boxed);
             ptr
-        }
+        };
+        cb_to_index(key, ptr);
+        ptr
     };
     crate::shims::core::kanso_shims_tls_exit(guard);
     ptr
@@ -1162,6 +1170,30 @@ pub fn register_cmdbuf_procs(table: &mut BTreeMap<&'static str, usize>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Recording into a known command buffer must not wait for `NVN_TABLES`: the replay holds it often, and three
+    /// recording threads waiting for it held Super Smash Bros. Ultimate at about 21 fps (run 2026-12-10-ssbu33).
+    #[test]
+    fn recording_into_a_known_command_buffer_does_not_wait_for_the_table_lock() {
+        let cb_obj = Box::leak(Box::new([0u8; 64]));
+        let cb = cb_obj.as_mut_ptr() as *mut c_void;
+        let key = cb as usize;
+        let first = unsafe { find_or_alloc_cb(cb) } as usize;
+        assert_ne!(first, 0);
+        let (tx, rx) = std::sync::mpsc::channel();
+        let tbl = NVN_TABLES.lock();
+        std::thread::spawn(move || {
+            let again = unsafe { find_or_alloc_cb(key as *mut c_void) } as usize;
+            let found = unsafe { ovk_find_cb(key as *const c_void) } as usize;
+            let _ = tx.send((again, found));
+        });
+        let got = rx.recv_timeout(std::time::Duration::from_secs(5));
+        drop(tbl);
+        assert_eq!(got, Ok((first, first)), "the lookup waited for NVN_TABLES");
+        unsafe { ovk_nvnCbFinalize(cb) };
+        // An ended command buffer is not found through the index any more.
+        assert!(unsafe { ovk_find_cb(cb) }.is_null());
+    }
 
     #[test]
     fn cmdbuf_add_memory_4byte_alignment_and_deferred_ir_recording() {
