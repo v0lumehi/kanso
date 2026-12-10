@@ -105,7 +105,7 @@ mod tests {
     use crate::app::{KansoApp, ModalState, Screen};
     use crate::library::{GameKind, GameStatus};
     use crate::platform::{DirEntry, FrameInput, InputAction, PlatformSys};
-    use crate::views::game_page::{launch_row_index, launch_rows, GameTab, LaunchRow};
+    use crate::views::game_page::{launch_rows, overview_row_index, overview_rows, GameTab, LaunchRow, OverviewRow};
     use alloc::collections::{BTreeMap, BTreeSet};
     use alloc::string::ToString;
     use alloc::vec;
@@ -259,8 +259,8 @@ mod tests {
         app.games = vec![game(GAME_DIR)];
         app.selected = 0;
         app.screen = Screen::GamePage;
-        app.game_tab = GameTab::Launch;
-        app.game_row = launch_row_index(&app.games[0], LaunchRow::DeleteGame).expect("delete row");
+        app.game_tab = GameTab::Overview;
+        app.game_row = overview_row_index(&app.games[0], OverviewRow::DeleteGame).expect("delete row");
         app
     }
 
@@ -319,7 +319,7 @@ mod tests {
         let mut nsp = game("/games/switch1/Smash.nsp");
         nsp.format = GameFormat::Nsp;
         assert!(!can_delete_game(&nsp));
-        assert!(!launch_rows(&nsp).contains(&LaunchRow::DeleteGame));
+        assert!(!overview_rows(&nsp).contains(&OverviewRow::DeleteGame));
 
         let fs = card();
         assert!(delete_game(&fs, &game("/games/switch1")).is_err());
@@ -375,5 +375,51 @@ mod tests {
         assert!(app.toast_msg.contains("Deleted Super Smash Bros. Ultimate"), "{}", app.toast_msg);
         // The library was scanned again: the deleted game is not in it.
         assert!(app.games.iter().all(|g| g.path != GAME_DIR));
+    }
+
+    /// "Delete Game" is the last row of the Overview tab; the Launch tab does not have it.
+    #[test]
+    fn delete_game_is_on_the_overview_tab_and_not_on_the_launch_tab() {
+        use crate::draw::{DrawCmd, DrawList};
+        use crate::font::FontAtlas;
+        use crate::game_settings::{GameDisplayMode, GameFpsCaps, GameFpsMode, GameGraphicsPreset, GameUpscaler};
+        use crate::launch::RomEmulator;
+        use crate::views::game_page::draw_game_page;
+
+        let g = game(GAME_DIR);
+        assert_eq!(overview_rows(&g).last(), Some(&OverviewRow::DeleteGame));
+        assert_eq!(
+            launch_rows(&g),
+            vec![
+                LaunchRow::FrameRate,
+                LaunchRow::Graphics,
+                LaunchRow::Upscaler,
+                LaunchRow::Display,
+                LaunchRow::ImportSave,
+            ]
+        );
+
+        let mut fonts = FontAtlas::new();
+        let shows_delete = |tab: GameTab, fonts: &mut FontAtlas| {
+            let mut dl = DrawList::default();
+            dl.clear(1920.0, 1080.0);
+            draw_game_page(
+                &mut dl,
+                fonts,
+                &g,
+                None,
+                tab,
+                0,
+                RomEmulator::default(),
+                GameFpsMode::Fps60,
+                GameFpsCaps::default(),
+                GameDisplayMode::Docked,
+                GameGraphicsPreset::Auto,
+                GameUpscaler::Auto,
+            );
+            dl.cmds.iter().any(|c| matches!(c, DrawCmd::Text { text, .. } if text == "Delete Game"))
+        };
+        assert!(shows_delete(GameTab::Overview, &mut fonts));
+        assert!(!shows_delete(GameTab::Launch, &mut fonts));
     }
 }

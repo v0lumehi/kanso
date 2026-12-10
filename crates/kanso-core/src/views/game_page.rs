@@ -62,15 +62,27 @@ pub enum OverviewRow {
     /// The emulator preference of a ROM.
     Emulator,
     Mods,
+    /// Deletes the game folder and its shader files; the save stays.
+    DeleteGame,
 }
 
-/// The rows of the Overview tab, top to bottom.
-pub fn overview_rows(game: &GameEntry) -> &'static [OverviewRow] {
+/// The rows of the Overview tab, top to bottom. "Delete Game" is for game folders in `/games/switch1/` and
+/// `/games/switch2/`.
+pub fn overview_rows(game: &GameEntry) -> Vec<OverviewRow> {
+    let mut rows = alloc::vec![OverviewRow::Play];
     if game.format == GameFormat::Rom {
-        &[OverviewRow::Play, OverviewRow::Emulator, OverviewRow::Mods]
-    } else {
-        &[OverviewRow::Play, OverviewRow::Mods]
+        rows.push(OverviewRow::Emulator);
     }
+    rows.push(OverviewRow::Mods);
+    if crate::game_delete::can_delete_game(game) {
+        rows.push(OverviewRow::DeleteGame);
+    }
+    rows
+}
+
+/// Where a row is on the Overview tab of a game, if the game has it.
+pub fn overview_row_index(game: &GameEntry, row: OverviewRow) -> Option<usize> {
+    overview_rows(game).iter().position(|r| *r == row)
 }
 
 /// A row of the Launch tab.
@@ -84,12 +96,9 @@ pub enum LaunchRow {
     Display,
     ImportSave,
     DeletePackages,
-    /// Deletes the game folder and its shader files; the save stays.
-    DeleteGame,
 }
 
-/// The rows of the Launch tab, top to bottom. The runtime rows and "Import Save" are for Switch 1 game folders;
-/// "Delete Game" is for game folders in `/games/switch1/` and `/games/switch2/`.
+/// The rows of the Launch tab, top to bottom. The runtime rows and "Import Save" are for Switch 1 game folders.
 pub fn launch_rows(game: &GameEntry) -> Vec<LaunchRow> {
     let mut rows = Vec::new();
     if game.format == GameFormat::Rom {
@@ -106,9 +115,6 @@ pub fn launch_rows(game: &GameEntry) -> Vec<LaunchRow> {
     }
     if !game.redundant_packages.is_empty() {
         rows.push(LaunchRow::DeletePackages);
-    }
-    if crate::game_delete::can_delete_game(game) {
-        rows.push(LaunchRow::DeleteGame);
     }
     rows
 }
@@ -317,6 +323,9 @@ pub fn draw_game_page(
                         game.mods.as_ref().map(|m| m.mod_dir.as_str()).unwrap_or("Place mods in /kanso/<tid>/mods/"),
                         mod_summary.as_str(),
                     ),
+                    OverviewRow::DeleteGame => {
+                        ("Delete Game", "Deletes the game folder and its shader files · the save stays", "Delete")
+                    }
                 };
                 row_hits.push((
                     row_idx,
@@ -328,7 +337,7 @@ pub fn draw_game_page(
                         sub,
                         Some(val),
                         focused_row == row_idx,
-                        false,
+                        *row == OverviewRow::DeleteGame,
                     ),
                 ));
                 cy += console::ROW_HEIGHT + space::S;
@@ -450,12 +459,6 @@ pub fn draw_game_page(
                             game.redundant_packages.len()
                         ),
                         val: String::from("Free Space"),
-                        tone: RowTone::Destructive,
-                    },
-                    LaunchRow::DeleteGame => RowView {
-                        title: "Delete Game",
-                        sub: String::from("Deletes the game folder and its shader files · the save stays"),
-                        val: String::from("Delete"),
                         tone: RowTone::Destructive,
                     },
                 });

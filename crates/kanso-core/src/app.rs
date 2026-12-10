@@ -2368,12 +2368,15 @@ impl KansoApp {
             return;
         };
         match self.game_tab {
-            GameTab::Overview => match overview_rows(game).get(self.game_row) {
+            GameTab::Overview => match overview_rows(game).get(self.game_row).copied() {
                 Some(OverviewRow::Play) => self.trigger_primary(fs, sys),
                 Some(OverviewRow::Emulator) => self.toggle_rom_emulator(fs),
                 Some(OverviewRow::Mods) => {
                     self.game_tab = GameTab::Mods;
                     self.game_row = 0;
+                }
+                Some(OverviewRow::DeleteGame) => {
+                    self.modal = Some(ModalState::DeleteGameConfirm { game_idx: self.selected, focused: 1 });
                 }
                 None => {}
             },
@@ -2445,9 +2448,6 @@ impl KansoApp {
             LaunchRow::ImportSave => self.open_save_picker(fs),
             LaunchRow::DeletePackages => {
                 self.modal = Some(ModalState::DeletePackagesConfirm { game_idx: self.selected, focused: 1 });
-            }
-            LaunchRow::DeleteGame => {
-                self.modal = Some(ModalState::DeleteGameConfirm { game_idx: self.selected, focused: 1 });
             }
         }
     }
