@@ -144,6 +144,11 @@ pub fn textures(entries: usize) {
     TEXTURES.store(entries as u32, Ordering::Relaxed);
 }
 
+/// Milliseconds since boot.
+pub fn now_ms() -> u64 {
+    ticks_to_ms(arm_get_system_tick())
+}
+
 fn ticks_to_ms(ticks: u64) -> u64 {
     let freq = arm_get_system_tick_freq().max(1);
     ticks.saturating_mul(1000) / freq

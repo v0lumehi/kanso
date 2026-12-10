@@ -567,6 +567,12 @@ unsafe extern "C" fn heartbeat(_arg: *mut c_void) {
                 ));
             }
         }
+        // A window of 256 MiB of uploads is written now: in Smash the 150 MiB per frame before a crash came after the
+        // last perf line (upload_stats).
+        if crate::ovk_vk::upload_stats::STATS.due() {
+            crate::ovk_vk::upload_stats::STATS
+                .report_and_reset(crate::ovk_vk::progress::now_ms(), &mut |a| crate::shims::core::log_raw(a));
+        }
         if tick >= 480 && tick % 8 != 0 {
             continue;
         }

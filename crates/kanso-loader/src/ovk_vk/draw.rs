@@ -794,7 +794,11 @@ unsafe fn bind_shader_descriptor_set_locked(
             if b.kind == 0 && b.nvn_slot == 1 && !prog.is_null() && !(*prog).c1_data[prog_idx].is_empty() {
                 let c1 = &(*prog).c1_data[prog_idx];
                 let min_sz = (b.size_bytes as usize).max(256);
-                if let Some(off) = alloc_upload_sc_locked(Some(sc), c1.len(), min_sz, c1.as_ptr()) {
+                if let Some(off) =
+                    crate::ovk_vk::upload_stats::with_source(crate::ovk_vk::upload_stats::Source::Const, 0, 0, || {
+                        alloc_upload_sc_locked(Some(sc), c1.len(), min_sz, c1.as_ptr())
+                    })
+                {
                     binfos[n_writes].buffer = up_buf;
                     binfos[n_writes].offset = off as u64;
                     binfos[n_writes].range = align_u32(c1.len().max(min_sz) as u32, 256) as u64;
@@ -946,7 +950,12 @@ unsafe fn bind_shader_descriptor_set_locked(
                     }
                     if !bound_persistent_ssbo {
                         let min_sz = (b.size_bytes as usize).max(256);
-                        if let Some(off) = upload_slice_cached_locked(Some(sc), addr, usz, min_sz) {
+                        let site = if b.kind == 1 {
+                            crate::ovk_vk::upload_stats::Source::Ssbo
+                        } else {
+                            crate::ovk_vk::upload_stats::Source::Ubo
+                        };
+                        if let Some(off) = upload_slice_cached_locked(Some(sc), addr, usz, min_sz, site) {
                             binfos[n_writes].buffer = up_buf;
                             binfos[n_writes].offset = off as u64;
                             binfos[n_writes].range = align_u32(usz.max(min_sz) as u32, 256) as u64;
@@ -1393,7 +1402,13 @@ unsafe fn bind_and_draw_one_locked(
                     VTX_OLD_GPU_DATA.fetch_add(1, Ordering::Relaxed);
                 }
             }
-            let uoff = upload_slice_cached_locked(Some(sc), st.vb_addr[s], st.vb_size[s] as usize, 256);
+            let uoff = upload_slice_cached_locked(
+                Some(sc),
+                st.vb_addr[s],
+                st.vb_size[s] as usize,
+                256,
+                crate::ovk_vk::upload_stats::Source::Vertex,
+            );
             if !sc.rp_active {
                 return false;
             }
@@ -1460,7 +1475,10 @@ unsafe fn bind_and_draw_one_locked(
                 }
             }
         };
-        let Some(out_off) = alloc_upload_sc_locked(Some(sc), expanded.len() * 4, 256, expanded.as_ptr() as *const u8)
+        let Some(out_off) =
+            crate::ovk_vk::upload_stats::with_source(crate::ovk_vk::upload_stats::Source::QuadIndex, 0, 0, || {
+                alloc_upload_sc_locked(Some(sc), expanded.len() * 4, 256, expanded.as_ptr() as *const u8)
+            })
         else {
             return false;
         };
@@ -1483,7 +1501,11 @@ unsafe fn bind_and_draw_one_locked(
             return false;
         }
         if elem_sz == 1 {
-            let Some(out_off) = alloc_upload_sc_locked(Some(sc), (count as usize) * 2, 256, null()) else {
+            let Some(out_off) =
+                crate::ovk_vk::upload_stats::with_source(crate::ovk_vk::upload_stats::Source::ByteIndex, 0, 0, || {
+                    alloc_upload_sc_locked(Some(sc), (count as usize) * 2, 256, null())
+                })
+            else {
                 return false;
             };
             if !sc.rp_active {
@@ -1498,8 +1520,13 @@ unsafe fn bind_and_draw_one_locked(
             }
             vkCmdBindIndexBuffer(sc.cmd, up_buf, out_off as u64, VK_INDEX_TYPE_UINT16);
         } else {
-            let Some(out_off) = upload_slice_cached_locked(Some(sc), index_addr, (count as usize) * elem_sz, 256)
-            else {
+            let Some(out_off) = upload_slice_cached_locked(
+                Some(sc),
+                index_addr,
+                (count as usize) * elem_sz,
+                256,
+                crate::ovk_vk::upload_stats::Source::Index,
+            ) else {
                 return false;
             };
             if !sc.rp_active {

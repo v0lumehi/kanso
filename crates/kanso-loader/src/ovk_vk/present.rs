@@ -736,7 +736,8 @@ pub(crate) unsafe fn present_frame(win: *mut OunceWindow, tex_idx: i32) {
                 "[ouncevk] perf: fps={:.1} frames={} dt_max={:.1}ms exec={:.2}ms pres={:.2}ms acq={:.2}ms total={}",
                 fps, n, max_ms, ex_ms, pr_ms, aq_ms, hb_count
             ));
-            crate::ovk_vk::upload_stats::STATS.report_and_reset(&mut |a| log_rust(a));
+            crate::ovk_vk::upload_stats::STATS
+                .report_and_reset(crate::ovk_vk::progress::now_ms(), &mut |a| log_rust(a));
         }
     }
 }

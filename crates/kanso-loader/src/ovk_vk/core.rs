@@ -1025,6 +1025,7 @@ pub(crate) unsafe fn alloc_upload_sc_locked(
     };
     if need_flush {
         let sc_ref = sc?;
+        crate::ovk_vk::upload_stats::STATS.ring_flush();
         flush_work_cmd_locked(sc_ref, false);
     }
     crate::ovk_vk::progress::uploaded(aligned);
@@ -1043,11 +1044,13 @@ pub(crate) unsafe fn alloc_upload_sc_locked(
     Some(off)
 }
 
+/// `site` names what the draw reads the slice as (`upload_stats`).
 pub(crate) unsafe fn upload_slice_cached_locked(
     sc: Option<&mut OvkSubmitCtx>,
     gpu_addr: u64,
     size: usize,
     align: usize,
+    site: crate::ovk_vk::upload_stats::Source,
 ) -> Option<usize> {
     let mut avail = 0usize;
     let src = ovk_cpu_ptr_range(gpu_addr, &mut avail);
@@ -1061,7 +1064,7 @@ pub(crate) unsafe fn upload_slice_cached_locked(
     if let Some(off) = WORK_STATE.lock().slices.get(gpu_addr, copy_sz, align) {
         return Some(off);
     }
-    let off = crate::ovk_vk::upload_stats::with_source(crate::ovk_vk::upload_stats::Source::Slice, 0, 0, || {
+    let off = crate::ovk_vk::upload_stats::with_source(site, 0, gpu_addr, || {
         alloc_upload_sc_locked(sc, copy_sz, align, src)
     })?;
     WORK_STATE.lock().slices.insert(gpu_addr, copy_sz, off);

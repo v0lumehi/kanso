@@ -415,7 +415,9 @@ unsafe fn copy_buf_to_tex_locked(
         return;
     }
 
-    let Some(off) = alloc_upload_sc_locked(Some(sc), total, 256, null()) else {
+    let Some(off) = crate::ovk_vk::upload_stats::with_source(crate::ovk_vk::upload_stats::Source::Replay, 0, 0, || {
+        alloc_upload_sc_locked(Some(sc), total, 256, null())
+    }) else {
         return;
     };
     let up = upload_ptr_base();

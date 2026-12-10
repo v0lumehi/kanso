@@ -6,7 +6,14 @@
 //!
 //! The upload code names its source in [`Source`] while it fills the buffer ([`with_source`]); a texture names
 //! the reason it is dirty ([`Reason`], `OunceTexture::dirty_by`). Each perf line of the present thread is followed
-//! by one `[upload]` line with the MiB of each source since the line before and the textures that took the most.
+//! by one `[upload]` line with the MiB of each source since the line before and the textures and slices that took
+//! the most.
+//!
+//! Run 2026-12-10-ssbu29 showed that buffer slices and the uploads without a texture made almost all of it (about
+//! 1400 and 740 MiB in 267 frames), and that the 750 MiB per 270 ms before the crash came after the last perf line.
+//! So the slices are named by what the draw reads them as and the other uploads by their site, the line also counts
+//! the flushes of a full upload buffer, and the heartbeat writes the line early once a window has 256 MiB
+//! ([`STATS`]`.due()`).
 //!
 //! Always on: a few relaxed atomics per upload.
 
@@ -37,19 +44,41 @@ const REASONS: [&str; 6] = ["new", "pool-flush", "map-virtual", "watch", "flush-
 #[repr(u8)]
 pub enum Source {
     Other = 0,
-    /// A slice of pool memory that a draw reads as a buffer.
-    Slice = 1,
+    /// A slice of pool memory that a draw reads as a vertex buffer.
+    Vertex = 1,
+    /// A slice of pool memory that a draw reads as an index buffer.
+    Index = 2,
+    /// A slice of pool memory bound as a storage buffer.
+    Ssbo = 3,
+    /// A slice of pool memory bound as a uniform buffer.
+    Ubo = 4,
+    /// The constant buffer of a program (`c1`).
+    Const = 5,
+    /// Quad indices expanded to triangles.
+    QuadIndex = 6,
+    /// 8-bit indices widened to 16 bits.
+    ByteIndex = 7,
+    /// A buffer or texture copy of the replay.
+    Replay = 8,
     /// A texture; the reason is added to this value.
-    Texture = 2,
+    Texture = 9,
 }
 
-const BUCKETS: usize = 2 + REASONS.len();
-const SLOTS: usize = 8;
+const SITES: [&str; 9] = ["other", "vertex", "index", "ssbo", "ubo", "const", "quad-index", "byte-index", "replay"];
+
+/// Bytes in one window that make the heartbeat write the line early.
+pub const EARLY_BYTES: u64 = 256 << 20;
+
+const BUCKETS: usize = Source::Texture as usize + REASONS.len();
+const SLOTS: usize = 12;
 
 /// The counters of one window.
 pub struct UploadStats {
     current: AtomicU8,
     current_tex: AtomicU64,
+    window: AtomicU64,
+    ring_flushes: AtomicU32,
+    since_ms: AtomicU64,
     bytes: [AtomicU64; BUCKETS],
     tex_key: [AtomicU64; SLOTS],
     tex_bytes: [AtomicU64; SLOTS],
@@ -68,6 +97,9 @@ impl UploadStats {
         Self {
             current: AtomicU8::new(0),
             current_tex: AtomicU64::new(0),
+            window: AtomicU64::new(0),
+            ring_flushes: AtomicU32::new(0),
+            since_ms: AtomicU64::new(0),
             bytes: [const { AtomicU64::new(0) }; BUCKETS],
             tex_key: [const { AtomicU64::new(0) }; SLOTS],
             tex_bytes: [const { AtomicU64::new(0) }; SLOTS],
@@ -76,23 +108,35 @@ impl UploadStats {
         }
     }
 
-    /// Sets the source of the uploads that follow; `tex` is the texture's key for [`Source::Texture`].
-    pub fn set(&self, source: Source, reason: u8, tex: u64) {
+    /// Sets the source of the uploads that follow. `key` names the item in the list of the biggest: the texture's key
+    /// for [`Source::Texture`], the pool address for a slice, 0 for none.
+    pub fn set(&self, source: Source, reason: u8, key: u64) {
         let bucket = match source {
             Source::Texture => Source::Texture as u8 + reason.min(REASONS.len() as u8 - 1),
             s => s as u8,
         };
         self.current.store(bucket, Ordering::Relaxed);
-        self.current_tex.store(if source == Source::Texture { tex } else { 0 }, Ordering::Relaxed);
-        if source == Source::Texture {
-            self.count_texture(tex, reason);
+        self.current_tex.store(key, Ordering::Relaxed);
+        if key != 0 {
+            self.count_item(key, bucket);
         }
+    }
+
+    /// A full upload buffer was flushed to make room.
+    pub fn ring_flush(&self) {
+        self.ring_flushes.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// Whether the window has [`EARLY_BYTES`], so that the heartbeat writes the line before the next perf line.
+    pub fn due(&self) -> bool {
+        self.window.load(Ordering::Relaxed) >= EARLY_BYTES
     }
 
     /// Bytes copied into the upload buffer for the current source.
     pub fn add(&self, bytes: u64) {
         let bucket = usize::from(self.current.load(Ordering::Relaxed)).min(BUCKETS - 1);
         self.bytes[bucket].fetch_add(bytes, Ordering::Relaxed);
+        self.window.fetch_add(bytes, Ordering::Relaxed);
         let key = self.current_tex.load(Ordering::Relaxed);
         if key != 0 {
             if let Some(i) = self.tex_key.iter().position(|k| k.load(Ordering::Relaxed) == key) {
@@ -101,7 +145,7 @@ impl UploadStats {
         }
     }
 
-    fn count_texture(&self, key: u64, reason: u8) {
+    fn count_item(&self, key: u64, bucket: u8) {
         let i = match self.tex_key.iter().position(|k| k.load(Ordering::Relaxed) == key) {
             Some(i) => i,
             None => {
@@ -114,7 +158,7 @@ impl UploadStats {
             }
         };
         self.tex_count[i].fetch_add(1, Ordering::Relaxed);
-        self.tex_reason[i].store(reason, Ordering::Relaxed);
+        self.tex_reason[i].store(bucket, Ordering::Relaxed);
     }
 
     /// Back to [`Source::Other`].
@@ -123,50 +167,55 @@ impl UploadStats {
         self.current_tex.store(0, Ordering::Relaxed);
     }
 
-    /// Writes the `[upload]` line of this window and starts the next one.
-    pub fn report_and_reset(&self, sink: &mut dyn FnMut(core::fmt::Arguments<'_>)) {
+    /// Writes the `[upload]` line of this window and starts the next one. `now_ms` is the time of the line, for the
+    /// length of the window.
+    pub fn report_and_reset(&self, now_ms: u64, sink: &mut dyn FnMut(core::fmt::Arguments<'_>)) {
         let mib = |i: usize| self.bytes[i].swap(0, Ordering::Relaxed) as f64 / (1024.0 * 1024.0);
-        let other = mib(Source::Other as usize);
-        let slice = mib(Source::Slice as usize);
-        let mut tex = [0f64; REASONS.len()];
-        for (r, v) in tex.iter_mut().enumerate() {
-            *v = mib(Source::Texture as usize + r);
+        self.window.store(0, Ordering::Relaxed);
+        let ms = now_ms.saturating_sub(self.since_ms.swap(now_ms, Ordering::Relaxed));
+        let flushes = self.ring_flushes.swap(0, Ordering::Relaxed);
+        let mut line = crate::prof::StackBuf::<1024>::new();
+        let mut put = |a: core::fmt::Arguments<'_>| {
+            let _ = core::fmt::Write::write_fmt(&mut line, a);
+        };
+        put(format_args!("[upload] MiB in {ms} ms:"));
+        for (i, name) in SITES.iter().enumerate() {
+            put(format_args!(" {name}={:.1}", mib(i)));
         }
+        put(format_args!(" | tex"));
+        for (r, name) in REASONS.iter().enumerate() {
+            put(format_args!(" {name}={:.1}", mib(Source::Texture as usize + r)));
+        }
+        put(format_args!(" | full-buffer flushes={flushes} | most:"));
         let mut order: [usize; SLOTS] = core::array::from_fn(|i| i);
         order.sort_by_key(|&i| core::cmp::Reverse(self.tex_bytes[i].load(Ordering::Relaxed)));
-        let mut top = crate::prof::StackBuf::<512>::new();
-        for &i in order.iter().take(4) {
+        for &i in order.iter().take(6) {
             let bytes = self.tex_bytes[i].load(Ordering::Relaxed);
             if bytes == 0 {
                 continue;
             }
-            let reason = REASONS.get(usize::from(self.tex_reason[i].load(Ordering::Relaxed))).copied().unwrap_or("?");
-            let _ = core::fmt::Write::write_fmt(
-                &mut top,
-                format_args!(
-                    " key=0x{:x}:{:.1}MiB/{}x/{}",
-                    self.tex_key[i].load(Ordering::Relaxed),
-                    bytes as f64 / (1024.0 * 1024.0),
-                    self.tex_count[i].load(Ordering::Relaxed),
-                    reason
-                ),
-            );
+            put(format_args!(
+                " 0x{:x}:{:.1}MiB/{}x/{}",
+                self.tex_key[i].load(Ordering::Relaxed),
+                bytes as f64 / (1024.0 * 1024.0),
+                self.tex_count[i].load(Ordering::Relaxed),
+                bucket_name(self.tex_reason[i].load(Ordering::Relaxed))
+            ));
         }
         for i in 0..SLOTS {
             self.tex_key[i].store(0, Ordering::Relaxed);
             self.tex_bytes[i].store(0, Ordering::Relaxed);
             self.tex_count[i].store(0, Ordering::Relaxed);
         }
-        sink(format_args!(
-            "[upload] MiB since the last line: slice={slice:.1} other={other:.1} tex new={:.1} pool-flush={:.1} map-virtual={:.1} watch={:.1} flush-texels={:.1} cpu-linear={:.1} | most:{}",
-            tex[0],
-            tex[1],
-            tex[2],
-            tex[3],
-            tex[4],
-            tex[5],
-            core::str::from_utf8(top.as_bytes()).unwrap_or("?")
-        ));
+        sink(format_args!("{}", core::str::from_utf8(line.as_bytes()).unwrap_or("[upload] ?")));
+    }
+}
+
+fn bucket_name(bucket: u8) -> &'static str {
+    let b = usize::from(bucket);
+    match SITES.get(b) {
+        Some(name) => name,
+        None => REASONS.get(b - SITES.len()).copied().unwrap_or("?"),
     }
 }
 
@@ -188,25 +237,44 @@ mod tests {
     use alloc::vec::Vec;
 
     #[test]
-    fn uploads_are_counted_by_source_and_reason_and_the_biggest_texture_is_named() {
+    fn uploads_are_counted_by_source_and_reason_and_the_biggest_items_are_named() {
         let s = UploadStats::new();
-        s.set(Source::Slice, 0, 0);
+        s.report_and_reset(1000, &mut |_| {});
+        s.set(Source::Vertex, 0, 0x2c00_0000);
         s.add(2 << 20);
         s.set(Source::Texture, Reason::PoolFlush as u8, 0xabc);
         s.add(8 << 20);
         s.set(Source::Texture, Reason::PoolFlush as u8, 0xabc);
         s.add(8 << 20);
-        s.set(Source::Texture, Reason::New as u8, 0xdef);
+        s.set(Source::Const, 0, 0);
         s.add(1 << 20);
         s.clear_source();
         s.add(1 << 20);
+        s.ring_flush();
         let mut lines: Vec<String> = Vec::new();
-        s.report_and_reset(&mut |a| lines.push(a.to_string()));
+        s.report_and_reset(1270, &mut |a| lines.push(a.to_string()));
         let l = &lines[0];
-        assert!(l.contains("slice=2.0 other=1.0 tex new=1.0 pool-flush=16.0 map-virtual=0.0"), "{l}");
-        assert!(l.contains("| most: key=0xabc:16.0MiB/2x/pool-flush key=0xdef:1.0MiB/1x/new"), "{l}");
+        assert!(l.starts_with("[upload] MiB in 270 ms: other=1.0 vertex=2.0 index=0.0"), "{l}");
+        assert!(l.contains(" const=1.0 "), "{l}");
+        assert!(l.contains("| tex new=0.0 pool-flush=16.0 map-virtual=0.0"), "{l}");
+        assert!(
+            l.contains("| full-buffer flushes=1 | most: 0xabc:16.0MiB/2x/pool-flush 0x2c000000:2.0MiB/1x/vertex"),
+            "{l}"
+        );
         let mut again: Vec<String> = Vec::new();
-        s.report_and_reset(&mut |a| again.push(a.to_string()));
-        assert!(again[0].contains("slice=0.0") && again[0].ends_with("most:"), "{}", again[0]);
+        s.report_and_reset(1300, &mut |a| again.push(a.to_string()));
+        assert!(again[0].contains("vertex=0.0") && again[0].ends_with("most:"), "{}", again[0]);
+    }
+
+    #[test]
+    fn a_window_is_due_early_at_256_mib() {
+        let s = UploadStats::new();
+        s.set(Source::Ssbo, 0, 0x1000);
+        s.add(EARLY_BYTES - 1);
+        assert!(!s.due());
+        s.add(1);
+        assert!(s.due());
+        s.report_and_reset(0, &mut |_| {});
+        assert!(!s.due());
     }
 }
