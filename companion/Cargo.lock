@@ -1703,11 +1703,11 @@ dependencies = [
 
 [[package]]
 name = "kanso-abi"
-version = "0.1.0"
+version = "0.2.0"
 
 [[package]]
 name = "kanso-companion"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "image",
  "kanso-sync",
@@ -1717,7 +1717,7 @@ dependencies = [
 
 [[package]]
 name = "kanso-sync"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "base64",
  "dirs",
@@ -1736,7 +1736,7 @@ dependencies = [
 
 [[package]]
 name = "kanso-titles"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "kanso-abi",
 ]

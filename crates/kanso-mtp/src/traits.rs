@@ -34,7 +34,7 @@ impl Default for MtpConfig {
             manufacturer: String::from("Nintendo"),
             model: String::from("Switch 2"),
             friendly_name: String::from("Kanso (Switch 2)"),
-            version: String::from("Kanso 0.1.1"),
+            version: String::from("Kanso 0.2.0"),
             serial: String::from("KANSO0000001"),
             buf_size: DEFAULT_BUF_SIZE,
         }

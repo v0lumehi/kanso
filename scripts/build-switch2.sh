@@ -127,7 +127,7 @@ docker run --rm \
       -L/opt/devkitpro/portlibs/switch/lib \
       -lEGL -lGLESv2 -lglapi -ldrm_nouveau -lzstd -lounce -lm \
       -o /work/target/switch2-link/kanso.elf
-    nacptool --create "Kanso" "Kanso Contributors" "0.1.1" /work/target/switch2-link/kanso.nacp
+    nacptool --create "Kanso" "Kanso Contributors" "0.2.0" /work/target/switch2-link/kanso.nacp
     elf2nro /work/target/switch2-link/kanso.elf /work/build/kanso.nro \
       --icon=/work/assets/icon.jpg --nacp=/work/target/switch2-link/kanso.nacp
 
@@ -147,7 +147,7 @@ docker run --rm \
       -L/opt/devkitpro/portlibs/switch/lib \
       -lvulkan -lzstd -lm \
       -o /work/target/switch2-link/kanso-loader.elf
-    nacptool --create "Kanso Loader" "Kanso Contributors" "0.1.1" /work/target/switch2-link/kanso-loader.nacp
+    nacptool --create "Kanso Loader" "Kanso Contributors" "0.2.0" /work/target/switch2-link/kanso-loader.nacp
     elf2nro /work/target/switch2-link/kanso-loader.elf /work/build/kanso-loader.nro \
       --icon=/work/assets/icon.jpg --nacp=/work/target/switch2-link/kanso-loader.nacp
   '

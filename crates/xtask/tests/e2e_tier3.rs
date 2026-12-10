@@ -416,7 +416,7 @@ fn tier3_nro_binary_and_runtime_guard_crosscheck() {
         assert_eq!(sw_nro.nacp_size, 0x4000, "kanso.nro NACP size");
         assert_eq!(sw_nro.title, "Kanso");
         assert_eq!(sw_nro.author, "Kanso Contributors");
-        assert_eq!(sw_nro.version, "0.1.1");
+        assert_eq!(sw_nro.version, "0.2.0");
         assert!(sw_nro.icon_size > 0);
     }
 
@@ -431,7 +431,7 @@ fn tier3_nro_binary_and_runtime_guard_crosscheck() {
         assert!(ld_nro.bss_size >= (3 << 20), "kanso-loader.nro .bss too small: {:#x}", ld_nro.bss_size);
         assert_eq!(ld_nro.title, "Kanso Loader");
         assert_eq!(ld_nro.author, "Kanso Contributors");
-        assert_eq!(ld_nro.version, "0.1.1");
+        assert_eq!(ld_nro.version, "0.2.0");
         assert!(ld_nro.icon_size > 0);
     }
 
