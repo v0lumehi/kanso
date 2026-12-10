@@ -111,11 +111,8 @@ mod tests {
     fn two_keys_of_one_pair_both_stay_and_a_third_drops_the_oldest() {
         let idx = CbIndex::new();
         let base = CbIndex::places(0x1000).0;
-        let same: Vec<u64> = (1u64..1_000_000)
-            .map(|k| k * 0x10)
-            .filter(|&k| CbIndex::places(k).0 == base)
-            .take(3)
-            .collect();
+        let same: Vec<u64> =
+            (1u64..1_000_000).map(|k| k * 0x10).filter(|&k| CbIndex::places(k).0 == base).take(3).collect();
         assert_eq!(same.len(), 3);
         idx.put(same[0], 0xA000);
         idx.put(same[1], 0xB000);

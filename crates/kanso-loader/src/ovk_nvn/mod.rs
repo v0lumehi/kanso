@@ -353,8 +353,11 @@ pub(crate) unsafe fn ovk_find_cb(key: *const c_void) -> *mut OunceCmdBuf {
         return hit;
     }
     let mut tbl = NVN_TABLES.lock();
-    let found =
-        tbl.cmdbufs.iter_mut().find(|c| c.in_use && c.key_obj == k).map_or(null_mut(), |c| &mut **c as *mut OunceCmdBuf);
+    let found = tbl
+        .cmdbufs
+        .iter_mut()
+        .find(|c| c.in_use && c.key_obj == k)
+        .map_or(null_mut(), |c| &mut **c as *mut OunceCmdBuf);
     if !found.is_null() {
         cb_to_index(k, found);
     }
