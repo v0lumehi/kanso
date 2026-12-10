@@ -488,6 +488,7 @@ mod tests {
                 encryption: enc,
                 upper,
                 raw: raw_hdr,
+                sparse: None,
             };
             NcaFile {
                 src,
@@ -499,6 +500,7 @@ mod tests {
                 enc_key_area: [[0; 16]; 4],
                 sections,
                 ctr_ctx: Some(Aes128Ctx::new(&[0x11u8; 16])),
+                sparse_maps: Default::default(),
             }
         };
         let mut raw = [0u8; 0x200];

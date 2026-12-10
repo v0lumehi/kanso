@@ -1,8 +1,9 @@
 mod common;
 
 use common::builders::{
-    build_pfs0, format_test_prod_keys, make_control_nca_ex, make_program_nca, nca_to_ncz_ex, w_u32le, w_u64le,
-    xts_encrypt_nintendo, TEST_CTR_KEY, TEST_HK, TEST_KAK, TEST_TK_KEK,
+    build_pfs0, format_test_prod_keys, make_bktr_update_nca_ex, make_control_nca_ex, make_program_nca,
+    make_sparse_program_nca, nca_to_ncz_ex, w_u32le, w_u64le, xts_encrypt_nintendo, TEST_CTR_KEY, TEST_HK, TEST_KAK,
+    TEST_TK_KEK,
 };
 use common::mem_fs::MemFs;
 use common::zstd_codec::TestZstdCodec;
@@ -278,6 +279,59 @@ fn test_base_plus_update_bktr_merge() {
     assert_eq!(fs.read_file("sdmc:/out_bktr/romfs.bin").as_deref(), Some(rom_expected.as_slice()));
     let info = String::from_utf8(fs.read_file("sdmc:/out_bktr/info.txt").unwrap()).unwrap();
     assert!(info.contains("version=1.2.0\n"));
+}
+
+// A sparse base (shipped next to its patch, e.g. Hollow Knight 0100633007D48000) has sections whose
+// virtual range ends past the end of the NCA file. Opening it must not fail on section bounds,
+// and the patch must read the kept base data through the sparse table.
+#[test]
+fn test_sparse_base_plus_update_bktr_merge() {
+    let fs = MemFs::new();
+    let zstd = TestZstdCodec;
+    fs.write_file("sdmc:/switch/prod.keys", format_test_prod_keys().as_bytes());
+
+    let tid = 0x0100_1234_5678_0000;
+    let kept: Vec<u8> = (0..0x4000usize).map(|i| ((i * 7 + 3) & 0xFF) as u8).collect();
+    let p_nca = make_sparse_program_nca(tid, 0x40000, 0x8000, &kept);
+    assert!(p_nca.len() < 0x40000, "sparse sections must reach past the file end");
+    let c_nca = make_control_nca_ex(tid, "Kanso Sparse Game", "1.0.0", false, None);
+    fs.write_file("sdmc:/game.nsp", &build_pfs0(&[("aaaa0000.nca", &p_nca), ("bbbb0000.nca", &c_nca)]));
+
+    // RomFS 0x10000: patch bytes, then the kept base bytes, then patch bytes again.
+    let rom_len = 0x10000u64;
+    let mut patch = vec![0x41u8; 0x8000];
+    patch.extend_from_slice(&[0x43u8; 0x4000]);
+    let relocs = [(0, 0, 1), (0x8000, 0x8000, 0), (0xC000, 0x8000, 1)];
+    let unca = make_bktr_update_nca_ex(&relocs, &[(0, 1, 0)], patch.len() as u64, &patch, rom_len);
+    let uc_nca = make_control_nca_ex(tid + 0x800, "Kanso Sparse Game", "1.1.0", false, None);
+    fs.write_file("sdmc:/upd.nsp", &build_pfs0(&[("cccc0000.nca", &unca), ("dddd0000.nca", &uc_nca)]));
+
+    let mut prog = UnpackProgress::default();
+    let cancel = CancelToken::new();
+    run_unpack("/game.nsp", Some("/upd.nsp"), "/out_sparse", None, "sdmc:", &fs, &zstd, &mut prog, &cancel)
+        .expect("sparse base + update unpack must succeed");
+
+    let mut rom_expected = vec![0x41u8; 0x8000];
+    rom_expected.extend_from_slice(&kept);
+    rom_expected.extend_from_slice(&[0x43u8; 0x4000]);
+    assert_eq!(prog.state, UnpackState::Done);
+    assert_eq!(fs.read_file("sdmc:/out_sparse/exefs/main").as_deref(), Some(b"UPD_MAIN".as_slice()));
+    assert_eq!(fs.read_file("sdmc:/out_sparse/romfs.bin").as_deref(), Some(rom_expected.as_slice()));
+}
+
+#[test]
+fn test_sparse_base_alone_is_rejected() {
+    let fs = MemFs::new();
+    let zstd = TestZstdCodec;
+    fs.write_file("sdmc:/switch/prod.keys", format_test_prod_keys().as_bytes());
+    let p_nca = make_sparse_program_nca(0x0100_1234_5678_0000, 0x40000, 0x8000, &[0x5A; 0x4000]);
+    fs.write_file("sdmc:/game.nsp", &build_pfs0(&[("aaaa0000.nca", &p_nca)]));
+
+    let mut prog = UnpackProgress::default();
+    let cancel = CancelToken::new();
+    let err = run_unpack("/game.nsp", None, "/out_sparse", None, "sdmc:", &fs, &zstd, &mut prog, &cancel).unwrap_err();
+    assert_eq!(err, UnpackError::InvalidInput("Sparse base package: unpack it together with its update"));
+    assert_eq!(prog.state, UnpackState::Failed);
 }
 
 #[test]

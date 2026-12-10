@@ -457,3 +457,89 @@ pub fn make_bktr_update_nca_ex(
     xts_encrypt_nintendo(&TEST_HK, &mut unca[..0xC00], 0x200, 0);
     unca
 }
+
+/// Writes a sparse layer (`NcaSparseInfo`) into the fs header at `fs_hdr` of a plain NCA header.
+fn write_sparse_info(nca: &mut [u8], fs_hdr: usize, meta_off: u64, meta_size: u64, count: u32, phys_off: u64) {
+    w_u64le(nca, fs_hdr + 0x148, meta_off);
+    w_u64le(nca, fs_hdr + 0x150, meta_size);
+    nca[fs_hdr + 0x158..fs_hdr + 0x15C].copy_from_slice(b"BKTR");
+    w_u32le(nca, fs_hdr + 0x15C, 1);
+    w_u32le(nca, fs_hdr + 0x160, count);
+    w_u64le(nca, fs_hdr + 0x168, phys_off);
+    nca[fs_hdr + 0x170..fs_hdr + 0x172].copy_from_slice(&1u16.to_le_bytes());
+}
+
+/// Builds a sparse base Program NCA, laid out like the ones shipped next to a patch.
+///
+/// The RomFS section spans `rom_virt_len` bytes, but only `kept` is stored, at virtual offset
+/// `kept_virt`; the rest reads as zeros. The ExeFS section has no stored data at all.
+/// Both sections end past the end of the file.
+pub fn make_sparse_program_nca(tid: u64, rom_virt_len: u64, kept_virt: u64, kept: &[u8]) -> Vec<u8> {
+    let sec1_start = 0x4000usize;
+    let kept_len = kept.len().div_ceil(0x200) * 0x200;
+    let meta_off = kept_len;
+    let mut entries = vec![(0u64, 0u64, 1u32), (kept_virt, 0, 0)];
+    if kept_virt + (kept_len as u64) < rom_virt_len {
+        entries.push((kept_virt + kept_len as u64, 0, 1));
+    }
+    if kept_virt == 0 {
+        entries.remove(0);
+    }
+    let meta_plain = make_bktr_reloc_tbl(&entries, rom_virt_len);
+    let file_len = sec1_start + meta_off + meta_plain.len();
+    let mut nca = vec![0u8; file_len];
+
+    nca[0x200..0x204].copy_from_slice(b"NCA3");
+    nca[0x206] = 1;
+    w_u64le(&mut nca, 0x210, tid);
+    let mut enc_key = TEST_CTR_KEY;
+    Aes128Ctx::new(&TEST_KAK).encrypt_block(&mut enc_key);
+    nca[0x320..0x330].copy_from_slice(&enc_key);
+
+    // ExeFS: virtual range past the file end, no stored data.
+    let sec0_start = (sec1_start as u64 + rom_virt_len).div_ceil(0x200) * 0x200;
+    w_u32le(&mut nca, 0x240, (sec0_start / 0x200) as u32);
+    w_u32le(&mut nca, 0x244, (sec0_start / 0x200 + 1) as u32);
+    nca[0x402] = 1;
+    nca[0x403] = 2;
+    nca[0x404] = 3;
+    w_u64le(&mut nca, 0x540, 0x0001_0000_0000_0001);
+    write_sparse_info(&mut nca, 0x400, 0, 0, 0, file_len as u64);
+
+    // RomFS: sparse, kept data and bucket tree stored from `sec1_start`.
+    w_u32le(&mut nca, 0x250, (sec1_start / 0x200) as u32);
+    w_u32le(&mut nca, 0x254, ((sec1_start as u64 + rom_virt_len) / 0x200) as u32);
+    nca[0x602] = 0;
+    nca[0x603] = 3;
+    nca[0x604] = 3;
+    nca[0x608..0x60C].copy_from_slice(b"IVFC");
+    w_u32le(&mut nca, 0x614, 2);
+    w_u64le(&mut nca, 0x620, rom_virt_len);
+    w_u64le(&mut nca, 0x740, 0x0002_0000_0000_0000);
+    write_sparse_info(
+        &mut nca,
+        0x600,
+        meta_off as u64,
+        meta_plain.len() as u64,
+        entries.len() as u32,
+        sec1_start as u64,
+    );
+
+    let ctr = Aes128Ctx::new(&TEST_CTR_KEY);
+    let mut upper1 = [0u8; 8];
+    for i in 0..8 {
+        upper1[i] = nca[0x600 + 0x147 - i];
+    }
+    // Kept data keeps the cipher stream of its virtual position.
+    nca[sec1_start..sec1_start + kept.len()].copy_from_slice(kept);
+    aes128_ctr_apply(&ctr, &upper1, sec1_start as u64 + kept_virt, &mut nca[sec1_start..sec1_start + kept_len]);
+    // The bucket tree uses the sparse generation (`1 << 16`) in the counter.
+    let mut meta_upper = upper1;
+    meta_upper[4..8].copy_from_slice(&(1u32 << 16).to_be_bytes());
+    let meta_abs = sec1_start + meta_off;
+    nca[meta_abs..meta_abs + meta_plain.len()].copy_from_slice(&meta_plain);
+    aes128_ctr_apply(&ctr, &meta_upper, meta_abs as u64, &mut nca[meta_abs..]);
+
+    xts_encrypt_nintendo(&TEST_HK, &mut nca[..0xC00], 0x200, 0);
+    nca
+}

@@ -224,6 +224,10 @@ fn run_unpack_inner<F: UnpackFs, Z: ZstdCodec, P: ProgressSink>(
     let upd_idx = upd_pkg.as_ref().and_then(|u| u.pick_index(0));
 
     let base_title_id = base_pkg.ncas.get(base_idx).map(|n| n.title_id).unwrap_or(0);
+    if upd_pkg.is_none() && base_pkg.ncas.get(base_idx).is_some_and(NcaFile::is_sparse) {
+        // A sparse base keeps only the data its patch still reads; alone it has no usable ExeFS or RomFS.
+        return Err(UnpackError::InvalidInput("Sparse base package: unpack it together with its update"));
+    }
 
     let mut streamed_direct = false;
     if upd_pkg.is_none() {

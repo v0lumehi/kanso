@@ -3,15 +3,61 @@
 use alloc::format;
 use alloc::rc::Rc;
 use alloc::string::String;
+use alloc::vec;
 use alloc::vec::Vec;
 use core::cell::RefCell;
 
+use crate::bktr::{bucket_parse_relocs, BktrReloc};
 use crate::crypto::{aes128_ctr_apply, xts_decrypt_nintendo, zeroize_bytes, Aes128Ctx};
 use crate::error::{CancelToken, ProgressSink, UnpackError, UnpackProgress};
 use crate::keystore::{make_sd_path, KeyStore, MAX_KEY_REVS};
 use crate::ncz::NcaDataSource;
 use crate::pfs0::{ends_with_ci, read_pfs0_entries, read_u32_le, read_u64_le, subslice};
 use crate::traits::{read_exact_at, OpenMode, UnpackFile, UnpackFs, ZstdCodec};
+
+/// Largest sparse bucket tree table read into memory.
+const SPARSE_MAX_TABLE_SIZE: u64 = 256 * 1024 * 1024;
+
+/// Sparse layer of an NCA3 section (`NcaSparseInfo` at fs header `0x148`).
+///
+/// A sparse section keeps only the parts of its data that a later patch still reads.
+/// Its `start..end` is the full virtual range, which can reach past the end of the NCA file.
+/// The kept data and the bucket tree that maps it live at `physical_offset`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct NcaSparseInfo {
+    /// Bucket tree table offset, relative to `physical_offset`.
+    pub meta_offset: u64,
+    pub meta_size: u64,
+    pub entry_count: u32,
+    /// Absolute NCA offset of the kept data.
+    pub physical_offset: u64,
+    pub generation: u16,
+}
+
+impl NcaSparseInfo {
+    /// Parses the sparse info of a decrypted fs header; `None` when the section has no sparse layer.
+    pub fn parse(raw: &[u8; 0x200]) -> Result<Option<Self>, UnpackError> {
+        let generation = u16::from_le_bytes([raw[0x170], raw[0x171]]);
+        if generation == 0 {
+            return Ok(None);
+        }
+        if raw.get(0x158..0x15C) != Some(b"BKTR".as_slice()) {
+            return Err(UnpackError::InvalidFormat(String::from("Sparse NCA section missing BKTR header")));
+        }
+        Ok(Some(Self {
+            meta_offset: read_u64_le(raw, 0x148)?,
+            meta_size: read_u64_le(raw, 0x150)?,
+            entry_count: read_u32_le(raw, 0x160)?,
+            physical_offset: read_u64_le(raw, 0x168)?,
+            generation,
+        }))
+    }
+
+    /// Absolute NCA end of the kept data and the bucket tree table.
+    pub fn physical_end(&self) -> Option<u64> {
+        self.physical_offset.checked_add(self.meta_offset)?.checked_add(self.meta_size)
+    }
+}
 
 /// Metadata for a single NCA3 section (`0..4`).
 #[derive(Clone)]
@@ -24,6 +70,7 @@ pub struct NcaSectionInfo {
     pub encryption: u8,
     pub upper: [u8; 8],
     pub raw: [u8; 0x200],
+    pub sparse: Option<NcaSparseInfo>,
 }
 
 impl Default for NcaSectionInfo {
@@ -37,6 +84,7 @@ impl Default for NcaSectionInfo {
             encryption: 0,
             upper: [0u8; 8],
             raw: [0u8; 0x200],
+            sparse: None,
         }
     }
 }
@@ -52,6 +100,8 @@ pub struct NcaFile<'a, F: UnpackFs> {
     pub enc_key_area: [[u8; 16]; 4],
     pub sections: [NcaSectionInfo; 4],
     pub ctr_ctx: Option<Aes128Ctx>,
+    /// Parsed sparse bucket trees, filled on the first read of a sparse section.
+    pub sparse_maps: [Option<Vec<BktrReloc>>; 4],
 }
 
 impl<F: UnpackFs> Drop for NcaFile<'_, F> {
@@ -127,18 +177,31 @@ impl<'a, F: UnpackFs> NcaFile<'a, F> {
             if st == 0 && en == 0 {
                 continue;
             }
-            if st == 0 || en <= st || en > src.virtual_size {
+            sec.raw.copy_from_slice(subslice(&h, 0x400 + 0x200 * i, 0x200)?);
+            let sparse = match NcaSparseInfo::parse(&sec.raw) {
+                Ok(sparse) => sparse,
+                Err(err) => {
+                    zeroize_bytes(&mut h);
+                    return Err(err);
+                }
+            };
+            // A sparse section's virtual range may pass the file end; only its kept data must fit.
+            let stored_end = match sparse {
+                Some(sp) => sp.physical_end(),
+                None => Some(en),
+            };
+            if st == 0 || en <= st || stored_end.is_none_or(|e| e > src.virtual_size) {
                 zeroize_bytes(&mut h);
                 return Err(UnpackError::InvalidFormat(String::from("Invalid NCA section bounds")));
             }
             sec.valid = true;
             sec.start = st;
             sec.end = en;
-            sec.raw.copy_from_slice(subslice(&h, 0x400 + 0x200 * i, 0x200)?);
             sec.fs_type = sec.raw[2];
             sec.hash_type = sec.raw[3];
             sec.encryption = sec.raw[4];
             sec.upper = read_u64_le(&sec.raw, 0x140)?.to_be_bytes();
+            sec.sparse = sparse;
         }
 
         zeroize_bytes(&mut h);
@@ -152,7 +215,129 @@ impl<'a, F: UnpackFs> NcaFile<'a, F> {
             enc_key_area,
             sections,
             ctr_ctx: None,
+            sparse_maps: Default::default(),
         })
+    }
+
+    /// True when any section of this NCA has a sparse layer (its data is only complete with its patch).
+    pub fn is_sparse(&self) -> bool {
+        self.sections.iter().any(|s| s.valid && s.sparse.is_some())
+    }
+
+    /// Reads and parses the sparse bucket tree of section `sec_idx` once.
+    fn load_sparse_map(&mut self, sec_idx: usize, ks: &KeyStore) -> Result<(), UnpackError> {
+        if self.sparse_maps.get(sec_idx).is_some_and(Option::is_some) {
+            return Ok(());
+        }
+        let (sp, sec_len, encryption, upper) = {
+            let s = self
+                .sections
+                .get(sec_idx)
+                .ok_or_else(|| UnpackError::InvalidFormat(String::from("Invalid section index")))?;
+            let sp = s.sparse.ok_or_else(|| UnpackError::InvalidFormat(String::from("Section is not sparse")))?;
+            (sp, s.end - s.start, s.encryption, s.upper)
+        };
+
+        let map = if sp.entry_count == 0 {
+            // No kept data: the whole section reads as zeros.
+            vec![BktrReloc { virt: 0, phys: 0, source: 1 }]
+        } else {
+            if sp.meta_size > SPARSE_MAX_TABLE_SIZE {
+                return Err(UnpackError::InvalidFormat(String::from("Sparse table exceeds 256 MiB limit")));
+            }
+            let meta_abs =
+                sp.physical_offset.checked_add(sp.meta_offset).ok_or(UnpackError::Overflow("sparse meta"))?;
+            let tbl_len = usize::try_from(sp.meta_size).map_err(|_| UnpackError::Overflow("sparse table size"))?;
+            let mut tbl = vec![0u8; tbl_len];
+            self.src.read_pkg_exact(meta_abs, &mut tbl)?;
+            if encryption == 3 || encryption == 4 {
+                // The table uses the section counter with the sparse generation in place of its own.
+                let mut meta_upper = upper;
+                meta_upper[4..8].copy_from_slice(&(u32::from(sp.generation) << 16).to_be_bytes());
+                let ctx = self.derive_ctr_key(ks)?;
+                aes128_ctr_apply(ctx, &meta_upper, meta_abs, &mut tbl);
+            } else if encryption != 1 {
+                return Err(UnpackError::UnsupportedVersion(format!("Unsupported section encryption {encryption}")));
+            }
+            let (map, end) = bucket_parse_relocs(&tbl, sp.entry_count, sec_len)?;
+            if end != sec_len || map.iter().any(|r| r.source > 1) {
+                return Err(UnpackError::InvalidFormat(String::from("Corrupt sparse table")));
+            }
+            map
+        };
+        let slot = self.sparse_maps.get_mut(sec_idx).ok_or(UnpackError::Overflow("sparse map slot"))?;
+        *slot = Some(map);
+        Ok(())
+    }
+
+    /// Reads decrypted bytes of a sparse section: kept ranges from the file, dropped ranges as zeros.
+    fn read_sparse_plain(
+        &mut self,
+        sec_idx: usize,
+        ks: &KeyStore,
+        rel_off: u64,
+        dst: &mut [u8],
+    ) -> Result<(), UnpackError> {
+        if self.src.is_ncz {
+            return Err(UnpackError::UnsupportedVersion(String::from(
+                "Sparse NCA sections inside NCZ are not supported",
+            )));
+        }
+        self.load_sparse_map(sec_idx, ks)?;
+        let (start, end, encryption, upper, sp) = {
+            let s = self
+                .sections
+                .get(sec_idx)
+                .ok_or_else(|| UnpackError::InvalidFormat(String::from("Invalid section index")))?;
+            let sp = s.sparse.ok_or_else(|| UnpackError::InvalidFormat(String::from("Section is not sparse")))?;
+            (s.start, s.end, s.encryption, s.upper, sp)
+        };
+        let sec_len = end - start;
+        let phys_size = sp.meta_offset.checked_add(sp.meta_size).ok_or(UnpackError::Overflow("sparse size"))?;
+        if encryption != 1 && encryption != 3 && encryption != 4 {
+            return Err(UnpackError::UnsupportedVersion(format!("Unsupported section encryption {encryption}")));
+        }
+
+        let mut pos = 0usize;
+        while pos < dst.len() {
+            let v = rel_off.checked_add(pos as u64).ok_or(UnpackError::Overflow("sparse virtual offset"))?;
+            let (seg, seg_end) = {
+                let map = self
+                    .sparse_maps
+                    .get(sec_idx)
+                    .and_then(Option::as_ref)
+                    .ok_or_else(|| UnpackError::Io(String::from("Sparse table unavailable")))?;
+                let lo = map.partition_point(|r| r.virt <= v).saturating_sub(1);
+                let seg = map
+                    .get(lo)
+                    .cloned()
+                    .ok_or_else(|| UnpackError::InvalidFormat(String::from("Missing sparse entry")))?;
+                let seg_end = map.get(lo + 1).map(|next| next.virt).unwrap_or(sec_len);
+                (seg, seg_end)
+            };
+            if v < seg.virt || v >= seg_end {
+                return Err(UnpackError::InvalidFormat(String::from("Sparse read outside table")));
+            }
+            let n = usize::try_from((seg_end - v).min((dst.len() - pos) as u64))
+                .map_err(|_| UnpackError::Overflow("sparse chunk"))?;
+            let slice = dst.get_mut(pos..pos + n).ok_or(UnpackError::Overflow("sparse dst slice"))?;
+            if seg.source == 1 {
+                slice.fill(0);
+            } else {
+                let phys = seg.phys.checked_add(v - seg.virt).ok_or(UnpackError::Overflow("sparse physical offset"))?;
+                if phys.checked_add(n as u64).is_none_or(|e| e > phys_size) {
+                    return Err(UnpackError::InvalidFormat(String::from("Sparse entry exceeds kept data")));
+                }
+                self.src.read_pkg_exact(sp.physical_offset + phys, slice)?;
+                if encryption != 1 {
+                    // Kept data is still encrypted for its virtual position in the full NCA.
+                    let ctx = self.derive_ctr_key(ks)?;
+                    aes128_ctr_apply(ctx, &upper, start + v, slice);
+                }
+            }
+            pos += n;
+        }
+        Ok(())
     }
 
     /// Derives and caches the AES-128-CTR context for this NCA if not yet derived.
@@ -214,17 +399,20 @@ impl<'a, F: UnpackFs> NcaFile<'a, F> {
         progress: &mut P,
         prog_state: &mut UnpackProgress,
     ) -> Result<(), UnpackError> {
-        let (valid, start, end, encryption, upper) = {
+        let (valid, start, end, encryption, upper, sparse) = {
             let s = self
                 .sections
                 .get(sec_idx)
                 .ok_or_else(|| UnpackError::InvalidFormat(String::from("Invalid section index")))?;
-            (s.valid, s.start, s.end, s.encryption, s.upper)
+            (s.valid, s.start, s.end, s.encryption, s.upper, s.sparse.is_some())
         };
         let len_u64 = u64::try_from(dst.len()).map_err(|_| UnpackError::Overflow("section read len"))?;
         let rel_end = rel_off.checked_add(len_u64).ok_or(UnpackError::Overflow("section read end"))?;
         if !valid || rel_end > (end - start) {
             return Err(UnpackError::InvalidFormat(String::from("Section read out of bounds")));
+        }
+        if sparse {
+            return self.read_sparse_plain(sec_idx, ks, rel_off, dst);
         }
         let abs_off = start.checked_add(rel_off).ok_or(UnpackError::Overflow("section abs_off"))?;
 
