@@ -313,9 +313,22 @@ unsafe extern "C" fn shim_diag_VAbortImpl_exc(
     svcExitProcess()
 }
 
+/// `AbortImpl()` has no text: the backtrace is the only way to the check that failed (Minecraft for Nintendo
+/// Switch ended here after its RomFS was mounted, run 2026-12-10-minecraft7).
 unsafe extern "C" fn shim_diag_AbortImpl_0() -> ! {
     kanso_shims_force_restore_tls();
-    force_log_rust(format_args!("SOFT-EXIT nn::diag::detail::AbortImpl()"));
+    #[cfg(all(target_arch = "aarch64", target_os = "none"))]
+    let fp: u64 = {
+        let out: u64;
+        core::arch::asm!("mov {}, x29", out(reg) out, options(nostack, nomem, preserves_flags));
+        out
+    };
+    #[cfg(not(all(target_arch = "aarch64", target_os = "none")))]
+    let fp: u64 = 0;
+    let mut bt = StackBuf::<512>::new();
+    walk_fp_backtrace(fp, 0, 8, &mut bt);
+    let bt_s = core::str::from_utf8(bt.as_bytes()).unwrap_or("");
+    force_log_rust(format_args!("SOFT-EXIT nn::diag::detail::AbortImpl() bt=[{}]", bt_s));
     svcExitProcess()
 }
 

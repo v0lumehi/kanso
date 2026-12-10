@@ -396,16 +396,36 @@ pub unsafe extern "C" fn __libnx_exception_handler(ctx: *mut crate::ffi_switch::
 /// # Safety
 /// Logs the fatal result and terminates the process; must only be invoked on unrecoverable abort.
 pub unsafe fn diag_abort_with_result_impl(res: u32, lr: usize) -> ! {
+    diag_abort_with_result_bt(res, lr, 0)
+}
+
+/// [`diag_abort_with_result_impl`] with the caller's frame pointer: the line then has the thread's TLS and a
+/// backtrace.
+/// A `LibnxError_BadReent` (0x1959) names only newlib's `__getreent` as `lr`. The backtrace shows the game thread
+/// that called the host's newlib without libnx thread data (Minecraft for Nintendo Switch after its first
+/// swapchain image, run 2026-12-10-minecraft10).
+unsafe fn diag_abort_with_result_bt(res: u32, lr: usize, fp: u64) -> ! {
     kanso_shims_force_restore_tls();
     let mut lbuf = [0u8; 64];
     let n = format_addr_to_buf(lr, &mut lbuf);
     let lr_s = core::str::from_utf8(&lbuf[..n]).unwrap_or("");
+    // The thread's TLS block names it (the heartbeat and the boot watchdog log TLS addresses too).
+    let mut tls: u64 = 0;
+    #[cfg(all(target_arch = "aarch64", target_os = "none"))]
+    core::arch::asm!("mrs {}, tpidrro_el0", out(reg) tls, options(nostack, nomem, preserves_flags));
+    let mut bt = StackBuf::<512>::new();
+    if fp != 0 {
+        crate::shims::diag::walk_fp_backtrace(fp, 0, 12, &mut bt);
+    }
+    let bt_s = core::str::from_utf8(bt.as_bytes()).unwrap_or("");
     force_log_rust(format_args!(
-        "SOFT-EXIT diagAbortWithResult(0x{:x} mod={} desc={}) lr={}",
+        "SOFT-EXIT diagAbortWithResult(0x{:x} mod={} desc={}) lr={} tls=0x{:x} bt=[{}]",
         res,
         r_module(res),
         r_description(res),
-        lr_s
+        lr_s,
+        tls,
+        bt_s
     ));
     svcExitProcess();
 }
@@ -415,10 +435,10 @@ pub unsafe fn diag_abort_with_result_impl(res: u32, lr: usize) -> ! {
 #[cfg(target_os = "none")]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn diagAbortWithResult(res: u32) -> ! {
-    let mut lr: u64 = 0;
+    let (mut lr, mut fp): (u64, u64) = (0, 0);
     #[cfg(target_arch = "aarch64")]
-    core::arch::asm!("mov {}, x30", out(reg) lr, options(nostack, nomem, preserves_flags));
-    diag_abort_with_result_impl(res, lr as usize)
+    core::arch::asm!("mov {}, x30", "mov {}, x29", out(reg) lr, out(reg) fp, options(nostack, nomem, preserves_flags));
+    diag_abort_with_result_bt(res, lr as usize, fp)
 }
 
 unsafe extern "C" fn on_exception_handler_ready() {
