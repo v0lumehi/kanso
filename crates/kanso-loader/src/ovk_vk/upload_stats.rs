@@ -15,6 +15,11 @@
 //! the flushes of a full upload buffer, and the heartbeat writes the line early once a window has 256 MiB
 //! ([`STATS`]`.due()`).
 //!
+//! Run 2026-12-10-ssbu30 named uniform buffers and program constants (about 470 and 240 MiB per 265 ms before the
+//! crash), each bind 64 KiB: the shader's declared size, while the bound ranges are 0x100 to 0x300 bytes apart. The
+//! counts are the space taken in the upload buffer, which is more than what is copied, so the line also gives the
+//! bytes copied, and the caller adds the memory in use.
+//!
 //! Always on: a few relaxed atomics per upload.
 
 use core::sync::atomic::{AtomicU32, AtomicU64, AtomicU8, Ordering};
@@ -78,6 +83,7 @@ pub struct UploadStats {
     current_tex: AtomicU64,
     window: AtomicU64,
     ring_flushes: AtomicU32,
+    copied: AtomicU64,
     since_ms: AtomicU64,
     bytes: [AtomicU64; BUCKETS],
     tex_key: [AtomicU64; SLOTS],
@@ -99,6 +105,7 @@ impl UploadStats {
             current_tex: AtomicU64::new(0),
             window: AtomicU64::new(0),
             ring_flushes: AtomicU32::new(0),
+            copied: AtomicU64::new(0),
             since_ms: AtomicU64::new(0),
             bytes: [const { AtomicU64::new(0) }; BUCKETS],
             tex_key: [const { AtomicU64::new(0) }; SLOTS],
@@ -120,6 +127,11 @@ impl UploadStats {
         if key != 0 {
             self.count_item(key, bucket);
         }
+    }
+
+    /// Bytes written into the upload buffer (data and zero fill), as against the space taken ([`Self::add`]).
+    pub fn copied(&self, bytes: u64) {
+        self.copied.fetch_add(bytes, Ordering::Relaxed);
     }
 
     /// A full upload buffer was flushed to make room.
@@ -174,11 +186,12 @@ impl UploadStats {
         self.window.store(0, Ordering::Relaxed);
         let ms = now_ms.saturating_sub(self.since_ms.swap(now_ms, Ordering::Relaxed));
         let flushes = self.ring_flushes.swap(0, Ordering::Relaxed);
+        let copied = self.copied.swap(0, Ordering::Relaxed) as f64 / (1024.0 * 1024.0);
         let mut line = crate::prof::StackBuf::<1024>::new();
         let mut put = |a: core::fmt::Arguments<'_>| {
             let _ = core::fmt::Write::write_fmt(&mut line, a);
         };
-        put(format_args!("[upload] MiB in {ms} ms:"));
+        put(format_args!("[upload] MiB taken in {ms} ms:"));
         for (i, name) in SITES.iter().enumerate() {
             put(format_args!(" {name}={:.1}", mib(i)));
         }
@@ -186,7 +199,7 @@ impl UploadStats {
         for (r, name) in REASONS.iter().enumerate() {
             put(format_args!(" {name}={:.1}", mib(Source::Texture as usize + r)));
         }
-        put(format_args!(" | full-buffer flushes={flushes} | most:"));
+        put(format_args!(" | copied={copied:.1} full-buffer flushes={flushes} | most:"));
         let mut order: [usize; SLOTS] = core::array::from_fn(|i| i);
         order.sort_by_key(|&i| core::cmp::Reverse(self.tex_bytes[i].load(Ordering::Relaxed)));
         for &i in order.iter().take(6) {
@@ -251,14 +264,17 @@ mod tests {
         s.clear_source();
         s.add(1 << 20);
         s.ring_flush();
+        s.copied(3 << 20);
         let mut lines: Vec<String> = Vec::new();
         s.report_and_reset(1270, &mut |a| lines.push(a.to_string()));
         let l = &lines[0];
-        assert!(l.starts_with("[upload] MiB in 270 ms: other=1.0 vertex=2.0 index=0.0"), "{l}");
+        assert!(l.starts_with("[upload] MiB taken in 270 ms: other=1.0 vertex=2.0 index=0.0"), "{l}");
         assert!(l.contains(" const=1.0 "), "{l}");
         assert!(l.contains("| tex new=0.0 pool-flush=16.0 map-virtual=0.0"), "{l}");
         assert!(
-            l.contains("| full-buffer flushes=1 | most: 0xabc:16.0MiB/2x/pool-flush 0x2c000000:2.0MiB/1x/vertex"),
+            l.contains(
+                "| copied=3.0 full-buffer flushes=1 | most: 0xabc:16.0MiB/2x/pool-flush 0x2c000000:2.0MiB/1x/vertex"
+            ),
             "{l}"
         );
         let mut again: Vec<String> = Vec::new();

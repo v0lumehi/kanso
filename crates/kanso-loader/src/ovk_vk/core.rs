@@ -1000,9 +1000,11 @@ pub(crate) unsafe fn alloc_upload_locked(bytes: usize, align: usize, init_data: 
     if !ws.upload_ptr.is_null() {
         if !init_data.is_null() && bytes > 0 {
             core::ptr::copy_nonoverlapping(init_data, ws.upload_ptr.add(off), bytes);
+            crate::ovk_vk::upload_stats::STATS.copied(bytes as u64);
         }
         if aligned > bytes {
             core::ptr::write_bytes(ws.upload_ptr.add(off + bytes), 0, aligned - bytes);
+            crate::ovk_vk::upload_stats::STATS.copied((aligned - bytes) as u64);
         }
     }
     Some(off)
@@ -1035,10 +1037,12 @@ pub(crate) unsafe fn alloc_upload_sc_locked(
     if !ws.upload_ptr.is_null() {
         if !init_data.is_null() && size > 0 {
             core::ptr::copy_nonoverlapping(init_data, ws.upload_ptr.add(off), size);
+            crate::ovk_vk::upload_stats::STATS.copied(size as u64);
         }
         if real_sz > size {
             let zlen = (real_sz - size).min(4096);
             core::ptr::write_bytes(ws.upload_ptr.add(off + size), 0, zlen);
+            crate::ovk_vk::upload_stats::STATS.copied(zlen as u64);
         }
     }
     Some(off)

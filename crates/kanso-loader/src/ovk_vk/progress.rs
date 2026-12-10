@@ -144,6 +144,29 @@ pub fn textures(entries: usize) {
     TEXTURES.store(entries as u32, Ordering::Relaxed);
 }
 
+/// Writes the `[mem]` line after an `[upload]` line: the process's memory in use, to see whether memory grows before
+/// a crash (upload_stats). Only kernel calls, no allocator lock: the heartbeat thread writes it too.
+pub fn log_memory(sink: &mut dyn FnMut(core::fmt::Arguments<'_>)) {
+    let mut used = 0u64;
+    let mut total = 0u64;
+    // SAFETY: svcGetInfo writes one u64 through the pointer; the handle is the current process.
+    unsafe {
+        let _ = crate::ffi_switch::svcGetInfo(
+            &mut used,
+            crate::ffi_switch::INFO_TYPE_USED_MEMORY_SIZE,
+            crate::ffi_switch::CUR_PROCESS_HANDLE,
+            0,
+        );
+        let _ = crate::ffi_switch::svcGetInfo(
+            &mut total,
+            crate::ffi_switch::INFO_TYPE_TOTAL_MEMORY_SIZE,
+            crate::ffi_switch::CUR_PROCESS_HANDLE,
+            0,
+        );
+    }
+    sink(format_args!("[mem] used={} of {} MiB", used >> 20, total >> 20));
+}
+
 /// Milliseconds since boot.
 pub fn now_ms() -> u64 {
     ticks_to_ms(arm_get_system_tick())

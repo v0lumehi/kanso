@@ -572,6 +572,7 @@ unsafe extern "C" fn heartbeat(_arg: *mut c_void) {
         if crate::ovk_vk::upload_stats::STATS.due() {
             crate::ovk_vk::upload_stats::STATS
                 .report_and_reset(crate::ovk_vk::progress::now_ms(), &mut |a| crate::shims::core::log_raw(a));
+            crate::ovk_vk::progress::log_memory(&mut |a| crate::shims::core::log_raw(a));
         }
         if tick >= 480 && tick % 8 != 0 {
             continue;
