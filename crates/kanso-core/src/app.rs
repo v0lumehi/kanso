@@ -573,6 +573,12 @@ impl KansoApp {
         self.toast_timer = 3.5;
     }
 
+    /// A toast that stays longer than [`App::set_toast`], for advice the user must read.
+    pub fn set_long_toast(&mut self, msg: impl Into<String>) {
+        self.toast_msg = msg.into();
+        self.toast_timer = 10.0;
+    }
+
     pub fn select_game(&mut self, index: usize, immediate: bool) {
         if self.games.is_empty() {
             return;
@@ -767,6 +773,9 @@ impl KansoApp {
                     self.usb_mtp_enabled = settings.usb_mtp_enabled;
                     self.rom_emulator = settings.rom_emulator;
                     sys.set_usb_mtp_enabled(self.usb_mtp_enabled);
+                    if let Some(advice) = host_title_advice(sys.current_program_id()) {
+                        self.set_long_toast(advice);
+                    }
                     self.modal =
                         if fs.exists("/switch/kanso/kanso.nro") && !settings.default_prompted && !kanso_is_default {
                             Some(ModalState::DefaultLauncherPrompt { focused: 0 })
@@ -2654,8 +2663,25 @@ pub fn remove_redundant_packages(fs: &dyn PlatformFs, games_root: &str, paths: &
     removed
 }
 
+/// Advice when Kanso was started from a title that gives large games too little: a Switch 1 title gives about
+/// 6.7 GiB and, for Super Smash Bros. Ultimate's donor of run ssbu46, 2 MiB of page tables, too little for it; a
+/// Switch 2 title gives about 9 GiB (and 24 MiB of page tables for the one of run ssbu39). The loader stops a game
+/// that does not fit with its own message; this only says which title to start Kanso from. One line: the toast
+/// does not wrap.
+pub(crate) fn host_title_advice(program_id: u64) -> Option<&'static str> {
+    (program_id >> 56 == 0x01).then_some("Big games need more memory: start Kanso from a Switch 2 game.")
+}
+
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn a_switch_1_host_title_gets_the_advice_to_use_a_switch_2_title() {
+        assert!(host_title_advice(0x0100_c360_1518_c000).is_some_and(|a| a.contains("Switch 2")));
+        assert_eq!(host_title_advice(0x0400_4860_24de_c000), None);
+        assert_eq!(host_title_advice(0), None, "no title known (the preview)");
+    }
+
     use super::*;
     use crate::platform::{DirEntry, PlatformFs, PlatformSys};
 
