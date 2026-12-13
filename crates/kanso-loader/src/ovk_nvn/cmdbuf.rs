@@ -18,7 +18,9 @@ use kanso_vk::target_layers::recorded_target_layer;
 use crate::ovk_nvn::{
     cb_from_index, cb_to_index, ovk_find_cb, ovk_find_samp_pool, ovk_find_tex_pool, ovk_find_texture, NVN_TABLES,
 };
-use crate::ovk_types::{free_batches_in_chunk, CmdMemChunk, OunceCmdBuf, RecordedCmdBatch};
+use crate::ovk_types::{
+    evict_stale_recorded_batches, free_batches_in_chunk, CmdMemChunk, OunceCmdBuf, RecordedCmdBatch,
+};
 use crate::shims::core::log_rust;
 
 #[repr(C)]
@@ -71,6 +73,10 @@ unsafe fn cb_push_cmd(cb_obj: *mut c_void, cmd: OvkCmd) {
     let c = find_or_alloc_cb(cb_obj);
     if !c.is_null() {
         (*c).cmds.push(cmd);
+        (*c).cmd_mem_used = (*c).cmd_mem_used.saturating_add(64);
+        (*c).cmd_mem_free = (*c).cmd_mem_free.saturating_sub(64);
+        (*c).ctrl_mem_used = (*c).ctrl_mem_used.saturating_add(16);
+        (*c).ctrl_mem_free = (*c).ctrl_mem_free.saturating_sub(16);
     }
 }
 
@@ -84,8 +90,12 @@ unsafe fn cb_adjust_tex_handle(c: *const OunceCmdBuf, h: u64) -> u64 {
 
 pub(crate) fn resolve_recorded_cmds(handle: u64) -> Option<Arc<[OvkCmd]>> {
     if let Some(slot) = decode_rec_handle(handle) {
+        let cur = crate::ovk_vk::present::present_count();
         let tbl = NVN_TABLES.lock();
-        return tbl.recorded_batches.get(&slot).map(|b| Arc::clone(&b.cmds));
+        return tbl.recorded_batches.get(&slot).map(|b| {
+            b.last_used_present.store(cur, core::sync::atomic::Ordering::Relaxed);
+            Arc::clone(&b.cmds)
+        });
     }
     // A live command buffer can still be changed, so this compatibility path needs a snapshot.
     let guard = unsafe { crate::shims::core::kanso_shims_tls_enter() };
@@ -113,9 +123,20 @@ unsafe extern "C" fn ovk_nvnCbFinalize(cb: *mut c_void) {
     {
         let mut tbl = NVN_TABLES.lock();
         let before = tbl.recorded_batches.len();
-        tbl.recorded_batches.retain(|_, b| b.owner_cb != key);
-        RECORDED_FINALIZED
-            .fetch_add((before - tbl.recorded_batches.len()) as u64, core::sync::atomic::Ordering::Relaxed);
+        let mut freed_bytes = 0usize;
+        tbl.recorded_batches.retain(|_, b| {
+            if b.owner_cb == key {
+                freed_bytes = freed_bytes.saturating_add(b.approx_bytes);
+                false
+            } else {
+                true
+            }
+        });
+        let freed_count = before - tbl.recorded_batches.len();
+        if freed_count > 0 {
+            record_removed_batches(freed_count, freed_bytes);
+            RECORDED_FINALIZED.fetch_add(freed_count as u64, core::sync::atomic::Ordering::Relaxed);
+        }
         if let Some(c) = tbl.cmdbufs.iter_mut().find(|c| c.in_use && c.key_obj == key) {
             c.cmds.clear();
             c.in_use = false;
@@ -132,6 +153,8 @@ unsafe extern "C" fn ovk_nvnCbBegin(cb: *mut c_void) {
         (*c).rec_chunks.extend((*c).cur_cmd_chunk);
         (*c).rec_chunks.extend((*c).cur_ctrl_chunk);
         (*c).recording = true;
+        (*c).cmd_mem_used = 0;
+        (*c).ctrl_mem_used = 0;
         (*c).copy_row_stride = 0;
         (*c).copy_image_stride = 0;
         (*c).has_clear = false;
@@ -146,13 +169,25 @@ unsafe extern "C" fn ovk_nvnCbEnd(cb: *mut c_void) -> u64 {
     (*c).recording = false;
     let guard = crate::shims::core::kanso_shims_tls_enter();
     let id = {
-        let cmds = Arc::from((*c).cmds.as_slice());
+        let cmds: Arc<[OvkCmd]> = Arc::from((*c).cmds.as_slice());
+        let approx_bytes = cmds.len().saturating_mul(core::mem::size_of::<OvkCmd>()).max(64);
         let chunks = core::mem::take(&mut (*c).rec_chunks);
         let owner_cb = (*c).key_obj;
+        let cur = crate::ovk_vk::present::present_count();
         let mut tbl = NVN_TABLES.lock();
         let id = tbl.next_rec_id;
         tbl.next_rec_id = tbl.next_rec_id.wrapping_add(1).max(1);
-        tbl.recorded_batches.insert(id, RecordedCmdBatch { owner_cb, cmds, chunks });
+        tbl.recorded_batches.insert(
+            id,
+            RecordedCmdBatch {
+                owner_cb,
+                cmds,
+                chunks,
+                last_used_present: core::sync::atomic::AtomicU32::new(cur),
+                approx_bytes,
+            },
+        );
+        record_added_batch(approx_bytes);
         RECORDED_MADE.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
         id
     };
@@ -998,8 +1033,37 @@ unsafe extern "C" fn ovk_nvnCbGetCtrlSize(cb: *const c_void) -> usize {
         65536
     }
 }
-unsafe extern "C" fn ovk_nvnCbGetUsed(_cb: *const c_void) -> usize {
-    0
+unsafe extern "C" fn ovk_nvnCbGetCmdFree(cb: *const c_void) -> usize {
+    let c = ovk_find_cb(cb);
+    if !c.is_null() && (*c).cmd_mem_size > 0 {
+        (*c).cmd_mem_free
+    } else {
+        65536
+    }
+}
+unsafe extern "C" fn ovk_nvnCbGetCtrlFree(cb: *const c_void) -> usize {
+    let c = ovk_find_cb(cb);
+    if !c.is_null() && (*c).ctrl_mem_size > 0 {
+        (*c).ctrl_mem_free
+    } else {
+        65536
+    }
+}
+unsafe extern "C" fn ovk_nvnCbGetCmdUsed(cb: *const c_void) -> usize {
+    let c = ovk_find_cb(cb);
+    if c.is_null() {
+        0
+    } else {
+        (*c).cmd_mem_used
+    }
+}
+unsafe extern "C" fn ovk_nvnCbGetCtrlUsed(cb: *const c_void) -> usize {
+    let c = ovk_find_cb(cb);
+    if c.is_null() {
+        0
+    } else {
+        (*c).ctrl_mem_used
+    }
 }
 unsafe extern "C" fn ovk_nvnCbSetMemCb(cb: *mut c_void, f: *mut c_void) {
     let c = find_or_alloc_cb(cb);
@@ -1038,7 +1102,13 @@ unsafe extern "C" fn ovk_nvnCbAddCmdMem(cb: *mut c_void, pool: *const c_void, of
     let (_, aligned_len) = align_cmd_block_4_to_8(off as u64, sz as u64);
     let c = find_or_alloc_cb(cb);
     if !c.is_null() {
-        (*c).cmd_mem_size = (*c).cmd_mem_size.saturating_add(aligned_len as usize);
+        let len = aligned_len as usize;
+        if (*c).recording {
+            (*c).cmd_mem_size = (*c).cmd_mem_size.saturating_add(len);
+        } else {
+            (*c).cmd_mem_size = len;
+        }
+        (*c).cmd_mem_free = len;
         let chunk = CmdMemChunk { space: pool as usize as u64, start: off as u64, len: sz as u64 };
         cb_memory_given(c, chunk, false);
     }
@@ -1047,7 +1117,12 @@ unsafe extern "C" fn ovk_nvnCbAddCmdMem(cb: *mut c_void, pool: *const c_void, of
 unsafe extern "C" fn ovk_nvnCbAddCtrlMem(cb: *mut c_void, mem: *mut c_void, sz: usize) {
     let c = find_or_alloc_cb(cb);
     if !c.is_null() {
-        (*c).ctrl_mem_size = (*c).ctrl_mem_size.saturating_add(sz);
+        if (*c).recording {
+            (*c).ctrl_mem_size = (*c).ctrl_mem_size.saturating_add(sz);
+        } else {
+            (*c).ctrl_mem_size = sz;
+        }
+        (*c).ctrl_mem_free = sz;
         let chunk = CmdMemChunk { space: 0, start: mem as usize as u64, len: sz as u64 };
         cb_memory_given(c, chunk, true);
     }
@@ -1059,6 +1134,66 @@ pub(crate) static RECORDED_FREED: core::sync::atomic::AtomicU64 = core::sync::at
 pub(crate) static RECORDED_FINALIZED: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
 /// Batches recorded (`EndRecording`) in all (boot watchdog line).
 pub(crate) static RECORDED_MADE: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+static RECORDED_LIVE_BYTES: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+static RECORDED_LIVE_COUNT: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+static RECORDED_EVICTED: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+
+const RECORDED_MAX_BYTES: usize = 48 << 20;
+const RECORDED_TARGET_BYTES: usize = 24 << 20;
+const RECORDED_MAX_COUNT: usize = 8192;
+const RECORDED_MIN_AGE_FRAMES: u32 = 8;
+
+fn sub_sat_usize(atom: &core::sync::atomic::AtomicUsize, n: usize) {
+    let _ = atom.try_update(core::sync::atomic::Ordering::Relaxed, core::sync::atomic::Ordering::Relaxed, |v| {
+        Some(v.saturating_sub(n))
+    });
+}
+
+fn record_added_batch(bytes: usize) {
+    RECORDED_LIVE_COUNT.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+    RECORDED_LIVE_BYTES.fetch_add(bytes, core::sync::atomic::Ordering::Relaxed);
+}
+
+pub(crate) fn record_removed_batches(count: usize, bytes: usize) {
+    sub_sat_usize(&RECORDED_LIVE_COUNT, count);
+    sub_sat_usize(&RECORDED_LIVE_BYTES, bytes);
+}
+
+pub(crate) fn recorded_mem_stats() -> (usize, usize, u64) {
+    (
+        RECORDED_LIVE_COUNT.load(core::sync::atomic::Ordering::Relaxed),
+        RECORDED_LIVE_BYTES.load(core::sync::atomic::Ordering::Relaxed),
+        RECORDED_EVICTED.load(core::sync::atomic::Ordering::Relaxed),
+    )
+}
+
+/// Trims stale recorded command batches once per frame when live heap usage exceeds the cap.
+pub(crate) fn trim_recorded_batches_if_needed(cur_present: u32) {
+    let live_bytes = RECORDED_LIVE_BYTES.load(core::sync::atomic::Ordering::Relaxed);
+    let live_count = RECORDED_LIVE_COUNT.load(core::sync::atomic::Ordering::Relaxed);
+    if live_bytes <= RECORDED_MAX_BYTES && live_count <= RECORDED_MAX_COUNT {
+        return;
+    }
+    let guard = unsafe { crate::shims::core::kanso_shims_tls_enter() };
+    let (evicted_count, evicted_bytes) = {
+        let mut tbl = NVN_TABLES.lock();
+        let actual_bytes = RECORDED_LIVE_BYTES.load(core::sync::atomic::Ordering::Relaxed);
+        evict_stale_recorded_batches(
+            &mut tbl.recorded_batches,
+            cur_present,
+            actual_bytes,
+            RECORDED_MAX_BYTES,
+            RECORDED_TARGET_BYTES,
+            RECORDED_MAX_COUNT,
+            RECORDED_MIN_AGE_FRAMES,
+        )
+    };
+    unsafe { crate::shims::core::kanso_shims_tls_exit(guard) };
+    if evicted_count > 0 {
+        record_removed_batches(evicted_count, evicted_bytes);
+        RECORDED_EVICTED.fetch_add(evicted_count as u64, core::sync::atomic::Ordering::Relaxed);
+    }
+}
 
 /// The game gives command buffer `c` a block of command or control memory. A recorded batch in that memory is no
 /// longer valid (NVN: the memory is written again), so its copy is dropped; later recordings use the block.
@@ -1066,8 +1201,11 @@ unsafe fn cb_memory_given(c: *mut OunceCmdBuf, chunk: CmdMemChunk, control: bool
     let guard = crate::shims::core::kanso_shims_tls_enter();
     {
         let mut tbl = NVN_TABLES.lock();
-        let freed = free_batches_in_chunk(&mut tbl.recorded_batches, &chunk);
-        RECORDED_FREED.fetch_add(freed as u64, core::sync::atomic::Ordering::Relaxed);
+        let (freed_count, freed_bytes) = free_batches_in_chunk(&mut tbl.recorded_batches, &chunk);
+        if freed_count > 0 {
+            record_removed_batches(freed_count, freed_bytes);
+            RECORDED_FREED.fetch_add(freed_count as u64, core::sync::atomic::Ordering::Relaxed);
+        }
     }
     if control {
         (*c).cur_ctrl_chunk = Some(chunk);
@@ -1220,10 +1358,10 @@ pub fn register_cmdbuf_procs(table: &mut BTreeMap<&'static str, usize>) {
         ("nvnCommandBufferAddControlMemory", ovk_nvnCbAddCtrlMem as *const () as usize),
         ("nvnCommandBufferGetCommandMemorySize", ovk_nvnCbGetCmdSize as *const () as usize),
         ("nvnCommandBufferGetControlMemorySize", ovk_nvnCbGetCtrlSize as *const () as usize),
-        ("nvnCommandBufferGetCommandMemoryFree", ovk_nvnCbGetCmdSize as *const () as usize),
-        ("nvnCommandBufferGetControlMemoryFree", ovk_nvnCbGetCtrlSize as *const () as usize),
-        ("nvnCommandBufferGetCommandMemoryUsed", ovk_nvnCbGetUsed as *const () as usize),
-        ("nvnCommandBufferGetControlMemoryUsed", ovk_nvnCbGetUsed as *const () as usize),
+        ("nvnCommandBufferGetCommandMemoryFree", ovk_nvnCbGetCmdFree as *const () as usize),
+        ("nvnCommandBufferGetControlMemoryFree", ovk_nvnCbGetCtrlFree as *const () as usize),
+        ("nvnCommandBufferGetCommandMemoryUsed", ovk_nvnCbGetCmdUsed as *const () as usize),
+        ("nvnCommandBufferGetControlMemoryUsed", ovk_nvnCbGetCtrlUsed as *const () as usize),
         ("nvnCommandBufferReportValue", ovk_nvnCbReportValue as *const () as usize),
         ("nvnCommandBufferReportCounter", ovk_nvnCbReportCounter as *const () as usize),
         ("nvnCommandBufferSignalEvent", ovk_nvnCbSignalEvent as *const () as usize),

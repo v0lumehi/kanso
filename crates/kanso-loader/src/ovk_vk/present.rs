@@ -699,6 +699,7 @@ pub(crate) unsafe fn present_frame(win: *mut OunceWindow, tex_idx: i32) {
             crate::ovk_vk::init::log_vi2_state("f30");
         }
     }
+    crate::ovk_nvn::cmdbuf::trim_recorded_batches_if_needed(hb_count);
 
     if did_blit && hb_count >= 20 {
         let show = {

@@ -121,6 +121,7 @@ docker run --rm \
       -mcpu=cortex-a78c+crypto -mtp=soft -fPIE \
       -Wl,--gc-sections -Wl,-u,userAppExit \
       -Wl,-Map,/work/target/switch2-link/kanso.map \
+      -Wl,-u,memcpy -Wl,-u,memmove -Wl,-u,memset -Wl,-u,memcmp -lc \
       /work/target/aarch64-unknown-none/release/libkanso_switch.a \
       -L/opt/devkitpro/portlibs/switch2/lib \
       -L/opt/devkitpro/libounce/lib \
@@ -131,6 +132,9 @@ docker run --rm \
     elf2nro /work/target/switch2-link/kanso.elf /work/build/kanso.nro \
       --icon=/work/assets/icon.jpg --nacp=/work/target/switch2-link/kanso.nacp
 
+    rm -rf /tmp/libc-mem && mkdir -p /tmp/libc-mem
+    (cd /tmp/libc-mem && aarch64-none-elf-ar x /opt/devkitpro/devkitA64/aarch64-none-elf/lib/libc.a libc_a-memcpy.o libc_a-memmove.o libc_a-memset.o libc_a-memcmp.o)
+
     aarch64-none-elf-gcc \
       -specs=/opt/devkitpro/libounce/switch_shared.specs \
       -mcpu=cortex-a78c+crypto -mtp=soft -fPIC -ftls-model=initial-exec \
@@ -138,6 +142,7 @@ docker run --rm \
       -Wl,-u,userAppInit -Wl,-u,__libnx_initheap -Wl,-u,__libnx_exception_handler \
       -Wl,-u,diagAbortWithResult -Wl,-u,abort \
       -Wl,-Map,/work/target/switch2-link/kanso-loader.map \
+      /tmp/libc-mem/libc_a-memcpy.o /tmp/libc-mem/libc_a-memmove.o /tmp/libc-mem/libc_a-memset.o /tmp/libc-mem/libc_a-memcmp.o \
       /work/target/aarch64-unknown-none/release/libkanso_loader.a \
       -L/opt/devkitpro/portlibs/switch2/lib/shared \
       -Wl,-rpath-link,/opt/devkitpro/portlibs/switch2/lib/shared \

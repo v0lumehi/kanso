@@ -70,13 +70,42 @@ pub fn nal_type_mask(annexb: &[u8]) -> u32 {
     nal_units(annexb).filter_map(|nal| nal.first()).fold(0, |mask, header| mask | 1 << (header & 0x1F))
 }
 
-/// The bitstream of the game as an Annex B stream.
+/// `true` when `nal` is a stream-terminator NAL unit (10: End of Sequence, 11: End of Stream) appended
+/// by Tegra NVDEC / NvMM after a picture.
+fn is_stream_terminator(nal: &[u8]) -> bool {
+    nal.first().is_some_and(|&hdr| matches!(hdr & 0x1F, 10 | 11))
+}
+
+/// Rewrites an Annex B bitstream so every kept NAL unit starts with a 4-byte [`START_CODE`] (`00 00 00 01`)
+/// and Tegra stream-terminator NALs (types 10 and 11) are dropped.
+fn normalize_annexb(bitstream: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(bitstream.len() + 16);
+    let mut position = find_start_code(bitstream, 0);
+    while let Some(start) = position {
+        let next = find_start_code(bitstream, start);
+        position = next;
+        let mut end = next.map_or(bitstream.len(), |n| n - 3);
+        if next.is_some() && end > start && bitstream[end - 1] == 0 {
+            end -= 1;
+        }
+        let Some(nal) = bitstream.get(start..end) else { continue };
+        if nal.is_empty() || is_stream_terminator(nal) {
+            continue;
+        }
+        out.extend_from_slice(&START_CODE);
+        out.extend_from_slice(nal);
+    }
+    out
+}
+
+/// The bitstream of the game as an Annex B stream with 4-byte start codes (`00 00 00 01`) and without
+/// trailing End-of-Sequence / End-of-Stream NAL units (types 10 and 11).
 ///
 /// `slice_offsets` are the offsets of the slices in `bitstream` (from the slice offsets buffer); they are
 /// used only when the stream has no start codes and no length prefixes.
 pub fn to_annexb<'a>(bitstream: &'a [u8], slice_offsets: &[u32]) -> Cow<'a, [u8]> {
     if has_start_code(bitstream) {
-        return Cow::Borrowed(bitstream);
+        return Cow::Owned(normalize_annexb(bitstream));
     }
     if let Some(stream) = from_length_prefixed(bitstream) {
         return Cow::Owned(stream);
@@ -85,10 +114,13 @@ pub fn to_annexb<'a>(bitstream: &'a [u8], slice_offsets: &[u32]) -> Cow<'a, [u8]
     if offsets_are_usable(bitstream, slice_offsets) {
         let ends = slice_offsets.iter().skip(1).map(|&o| o as usize).chain([bitstream.len()]);
         for (&start, end) in slice_offsets.iter().zip(ends) {
-            out.extend_from_slice(&START_CODE);
-            out.extend_from_slice(bitstream.get(start as usize..end).unwrap_or(&[]));
+            let nal = bitstream.get(start as usize..end).unwrap_or(&[]);
+            if !is_stream_terminator(nal) {
+                out.extend_from_slice(&START_CODE);
+                out.extend_from_slice(nal);
+            }
         }
-    } else {
+    } else if !is_stream_terminator(bitstream) {
         out.extend_from_slice(&START_CODE);
         out.extend_from_slice(bitstream);
     }
@@ -107,6 +139,7 @@ fn offsets_are_usable(bitstream: &[u8], offsets: &[u32]) -> bool {
 fn from_length_prefixed(data: &[u8]) -> Option<Vec<u8>> {
     let mut out = Vec::with_capacity(data.len());
     let mut rest = data;
+    let mut parsed_any = false;
     while !rest.is_empty() {
         let (prefix, tail) = rest.split_first_chunk::<4>()?;
         let length = u32::from_be_bytes(*prefix) as usize;
@@ -114,11 +147,14 @@ fn from_length_prefixed(data: &[u8]) -> Option<Vec<u8>> {
             return None;
         }
         let (nal, after) = tail.split_at(length);
-        out.extend_from_slice(&START_CODE);
-        out.extend_from_slice(nal);
+        parsed_any = true;
+        if !is_stream_terminator(nal) {
+            out.extend_from_slice(&START_CODE);
+            out.extend_from_slice(nal);
+        }
         rest = after;
     }
-    (!out.is_empty()).then_some(out)
+    parsed_any.then_some(out)
 }
 
 /// Reads bits of a NAL unit payload; emulation prevention bytes are left out.
@@ -195,10 +231,19 @@ mod tests {
     }
 
     #[test]
-    fn stream_with_start_codes_is_kept() {
+    fn stream_with_start_codes_is_normalized() {
         let stream = [0, 0, 1, 0x65, 0x88, 0x80];
-        assert!(matches!(to_annexb(&stream, &[]), Cow::Borrowed(_)));
+        assert_eq!(&*to_annexb(&stream, &[]), [0, 0, 0, 1, 0x65, 0x88, 0x80]);
         assert_eq!(pps_ids(&stream), [0]);
+    }
+
+    #[test]
+    fn nvmm_terminators_and_three_byte_start_codes_are_cleaned() {
+        let stream = [
+            0, 0, 1, 0x65, 0x88, 0x80, 0x7d, 0x5b, 0, 0, 0, 1, 0x0b, 0, 0, 0, 0, 0, 0, 1, 0x0b, 0, 0, 0, 0, 0, 0, 0, 1,
+            0x0a, 0,
+        ];
+        assert_eq!(&*to_annexb(&stream, &[]), [0, 0, 0, 1, 0x65, 0x88, 0x80, 0x7d, 0x5b]);
     }
 
     #[test]

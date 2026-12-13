@@ -42,6 +42,7 @@ struct ActiveDecoder {
     codec: Codec,
     width: u32,
     height: u32,
+    last_h264_config: Vec<u8>,
     dec: Box<VideoDecoder>,
 }
 
@@ -239,6 +240,26 @@ fn parse_h264_headers(data: &[u8]) -> Option<H264Headers> {
     }
     let (width, height) = dims?;
     Some(H264Headers { width, height, codec_config })
+}
+
+/// Returns the subslice of an Annex B access unit starting at the first non-SPS/non-PPS NAL unit's
+/// start code, or `data` unchanged if no non-parameter-set NAL unit follows.
+fn strip_h264_param_sets(data: &[u8]) -> &[u8] {
+    let mut scan = 0usize;
+    while let Some(rel) = data.get(scan..).and_then(|t| t.windows(3).position(|w| w == [0, 0, 1])) {
+        let three_pos = scan + rel;
+        let sc_start = if three_pos > scan && data[three_pos - 1] == 0 { three_pos - 1 } else { three_pos };
+        let hdr_pos = three_pos + 3;
+        let Some(&hdr) = data.get(hdr_pos) else {
+            return data;
+        };
+        if matches!(hdr & 0x1F, 7 | 8) {
+            scan = hdr_pos + 1;
+            continue;
+        }
+        return &data[sc_start..];
+    }
+    data
 }
 
 /// Parses `(width, height)` from a VP8 keyframe header.
@@ -514,12 +535,26 @@ impl Viddec {
                 ));
                 return Err(DecodeError::Failed(rc as i32));
             }
+            let last_h264_config = h264_headers.as_ref().map(|h| h.codec_config.clone()).unwrap_or_default();
             crate::shims::core::log_rust_locked(format_args!(
-                "[nvdrv] viddec {}: hardware decoder made ({w}x{h}, images=8, pitch-linear)",
+                "[nvdrv] viddec {}: hardware decoder made ({w}x{h}, images=8, pitch-linear, cfg={cfg_size}B)",
                 codec_name(codec)
             ));
-            self.active = Some(ActiveDecoder { codec, width: w, height: h, dec });
+            self.active = Some(ActiveDecoder { codec, width: w, height: h, last_h264_config, dec });
         }
+
+        let submit_data = if codec == Codec::H264 {
+            match (&h264_headers, self.active.as_mut()) {
+                (Some(hdr), Some(act)) if act.last_h264_config == hdr.codec_config => strip_h264_param_sets(data),
+                (Some(hdr), Some(act)) => {
+                    act.last_h264_config = hdr.codec_config.clone();
+                    data
+                }
+                _ => data,
+            }
+        } else {
+            data
+        };
 
         let ts = self.next_ts_ns;
         self.next_ts_ns += 1_000_000;
@@ -528,7 +563,7 @@ impl Viddec {
             let Some(act) = active.as_mut() else {
                 return 1;
             };
-            videoDecoderSubmit(&mut *act.dec, data.as_ptr().cast(), data.len(), ts, false, 0)
+            videoDecoderSubmit(&mut *act.dec, submit_data.as_ptr().cast(), submit_data.len(), ts, false, 0)
         };
         let mut rc = submit_once(&mut self.active);
         if rc == KERNEL_TIMED_OUT || rc == VIDDEC_RESULT_SUBMIT_BUSY {
@@ -671,6 +706,23 @@ mod tests {
         let h2 = parse_h264_headers(&baseline).expect("parse Baseline SPS");
         assert_eq!((h2.width, h2.height), (64, 64));
         assert_eq!(h2.codec_config, baseline);
+    }
+
+    #[test]
+    fn strip_h264_param_sets_keeps_slices_only() {
+        let sps_pps = [0, 0, 0, 1, 0x67, 0x64, 0x00, 0x33, 0, 0, 0, 1, 0x68, 0xCA, 0x8F, 0x0C];
+        let slice = [0, 0, 0, 1, 0x65, 0x88, 0x84];
+        let full = [&sps_pps[..], &slice].concat();
+        assert_eq!(strip_h264_param_sets(&full), &slice);
+
+        // Multiple PPS NALs before a P slice.
+        let p_slice = [0, 0, 1, 0x61, 0x9A, 0x03];
+        let multi = [&sps_pps[..], &[0, 0, 0, 1, 0x68, 0xEB, 0xE3], &p_slice].concat();
+        assert_eq!(strip_h264_param_sets(&multi), &p_slice);
+
+        // Slice without SPS/PPS or header-only buffer are kept intact.
+        assert_eq!(strip_h264_param_sets(&slice), &slice);
+        assert_eq!(strip_h264_param_sets(&sps_pps), &sps_pps);
     }
 
     #[test]

@@ -2636,6 +2636,8 @@ mod tests {
                     owner_cb: 0,
                     cmds: alloc::sync::Arc::from([OvkCmd::SetRenderEnable { enable: true }]),
                     chunks: Vec::new(),
+                    last_used_present: core::sync::atomic::AtomicU32::new(0),
+                    approx_bytes: 0,
                 },
             );
             let ctl = before_replay_locked(&[handle], &st);

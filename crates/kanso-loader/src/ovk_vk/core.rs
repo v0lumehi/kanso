@@ -68,6 +68,7 @@ static UBO_SHADOW_MISSES: AtomicU32 = AtomicU32::new(0);
 static UBO_SHADOW_HAS_DIRTY: AtomicBool = AtomicBool::new(false);
 static DESC_EPOCH: AtomicU32 = AtomicU32::new(1);
 static PERSISTENT_BUF_EPOCH: AtomicU32 = AtomicU32::new(1);
+static SLICE_EPOCH: AtomicU32 = AtomicU32::new(1);
 
 #[inline]
 pub(crate) fn current_desc_epoch() -> u32 {
@@ -87,6 +88,16 @@ pub(crate) fn current_persistent_buf_epoch() -> u32 {
 #[inline]
 pub(crate) fn bump_persistent_buf_epoch() {
     PERSISTENT_BUF_EPOCH.fetch_add(1, Ordering::Release);
+}
+
+#[inline]
+pub(crate) fn current_slice_epoch() -> u32 {
+    SLICE_EPOCH.load(Ordering::Acquire)
+}
+
+#[inline]
+fn bump_slice_epoch() {
+    SLICE_EPOCH.fetch_add(1, Ordering::Release);
 }
 
 pub(crate) fn take_ubo_shadow_stats() -> (u32, u32) {
@@ -428,6 +439,7 @@ impl SliceCache {
             self.min_addr = u64::MAX;
             self.max_end = 0;
         }
+        bump_slice_epoch();
     }
 
     fn clear(&mut self) {
@@ -447,6 +459,7 @@ impl SliceCache {
         self.live_count = 0;
         self.min_addr = u64::MAX;
         self.max_end = 0;
+        bump_slice_epoch();
     }
 }
 
@@ -720,8 +733,9 @@ impl StaticBufCache {
     }
 }
 
-const UBO_SHADOW_CAP: usize = 16;
+const UBO_SHADOW_CAP: usize = 32;
 const UBO_SHADOW_MAX_BYTES: usize = 65536;
+const UBO_UPD_PAGE_CAP: usize = 32;
 
 struct UboShadowEntry {
     addr: u64,
@@ -755,11 +769,44 @@ struct UboShadowCache {
     entries: Vec<UboShadowEntry>,
     valid_count: usize,
     use_seq: u32,
+    upd_pages: [u64; UBO_UPD_PAGE_CAP],
+    upd_page_len: usize,
+    upd_page_next: usize,
 }
 
 impl UboShadowCache {
     const fn new() -> Self {
-        Self { entries: Vec::new(), valid_count: 0, use_seq: 0 }
+        Self {
+            entries: Vec::new(),
+            valid_count: 0,
+            use_seq: 0,
+            upd_pages: [0; UBO_UPD_PAGE_CAP],
+            upd_page_len: 0,
+            upd_page_next: 0,
+        }
+    }
+
+    /// Record the 64 KiB page of an address updated via `UpdateUbo` so transient CPU-ring UBOs do not thrash the shadow cache.
+    fn note_ubo_upd_addr(&mut self, addr: u64) {
+        if addr == 0 {
+            return;
+        }
+        let page = addr >> 16;
+        if self.upd_pages[..self.upd_page_len].contains(&page) {
+            return;
+        }
+        if self.upd_page_len < UBO_UPD_PAGE_CAP {
+            self.upd_pages[self.upd_page_len] = page;
+            self.upd_page_len += 1;
+        } else {
+            self.upd_pages[self.upd_page_next] = page;
+            self.upd_page_next = (self.upd_page_next + 1) % UBO_UPD_PAGE_CAP;
+        }
+    }
+
+    #[inline]
+    fn is_ubo_upd_addr(&self, addr: u64) -> bool {
+        addr != 0 && self.upd_pages[..self.upd_page_len].contains(&(addr >> 16))
     }
 
     unsafe fn flush_all(&mut self) {
@@ -1019,6 +1066,7 @@ unsafe fn apply_sub_run_locked(
     total_sz: usize,
     cmds: &[kanso_vk::cmd_ir::OvkCmd],
 ) -> Option<(u64, usize)> {
+    ws.ubo_shadows.note_ubo_upd_addr(start_addr);
     let mut dirty_start = usize::MAX;
     let mut dirty_end = 0usize;
     if let Some(sh) = ws.ubo_shadows.find_covering_mut(start_addr, total_sz) {
@@ -2398,7 +2446,9 @@ pub(crate) unsafe fn flush_work_cmd_locked(sc: &mut OvkSubmitCtx, reset_desc_poo
     sc.cur_pipe_layout = VK_NULL_HANDLE;
     sc.last_pipe = VK_NULL_HANDLE;
     sc.cur_vb = [(VK_NULL_HANDLE, 0); OVK_MAX_VTX_STREAMS];
+    sc.cur_vb_guest = [(0, 0, 0, 0, 0); OVK_MAX_VTX_STREAMS];
     sc.cur_ib = (VK_NULL_HANDLE, 0, u32::MAX);
+    sc.cur_ib_guest = (0, 0, 0, 0, 0, 0);
     let cur_pbuf_ep = current_persistent_buf_epoch();
     if let Some(lk) = sc.lookups.as_deref_mut() {
         if lk.pbuf_epoch != cur_pbuf_ep {
@@ -2640,6 +2690,7 @@ pub(crate) unsafe fn upload_slice_cached_locked(
                 let src_cached = if site == crate::ovk_vk::upload_stats::Source::Ubo
                     && copy_sz > 0
                     && copy_sz <= UBO_SHADOW_MAX_BYTES
+                    && ws_ref.ubo_shadows.is_ubo_upd_addr(gpu_addr)
                 {
                     ws_ref.ubo_shadows.insert_from_raw(gpu_addr, copy_sz, src).map(|s| s.as_ptr())
                 } else {
@@ -2672,12 +2723,15 @@ pub(crate) unsafe fn upload_slice_cached_locked(
         let off = ws_ref.upload_off;
         ws_ref.upload_off += aligned;
         sync_upload_remaining(ws_ref);
-        let src_cached =
-            if site == crate::ovk_vk::upload_stats::Source::Ubo && copy_sz > 0 && copy_sz <= UBO_SHADOW_MAX_BYTES {
-                ws_ref.ubo_shadows.insert_from_raw(gpu_addr, copy_sz, src).map(|s| s.as_ptr())
-            } else {
-                None
-            };
+        let src_cached = if site == crate::ovk_vk::upload_stats::Source::Ubo
+            && copy_sz > 0
+            && copy_sz <= UBO_SHADOW_MAX_BYTES
+            && ws_ref.ubo_shadows.is_ubo_upd_addr(gpu_addr)
+        {
+            ws_ref.ubo_shadows.insert_from_raw(gpu_addr, copy_sz, src).map(|s| s.as_ptr())
+        } else {
+            None
+        };
         if !ws_ref.upload_ptr.is_null() {
             if copy_sz > 0 {
                 core::ptr::copy_nonoverlapping(src_cached.unwrap_or(src), ws_ref.upload_ptr.add(off), copy_sz);
@@ -3820,5 +3874,23 @@ mod tests {
             assert_eq!(&mem_b[192..256], &[0x88u8; 64]);
         }
         invalidate_slice_cache();
+    }
+
+    #[test]
+    fn ubo_shadow_cache_filters_non_update_ubo_pages() {
+        let mut cache = UboShadowCache::new();
+        assert!(!cache.is_ubo_upd_addr(0));
+        assert!(!cache.is_ubo_upd_addr(0x10_0100));
+        cache.note_ubo_upd_addr(0x10_0000);
+        assert!(cache.is_ubo_upd_addr(0x10_0000));
+        assert!(cache.is_ubo_upd_addr(0x10_FF00));
+        assert!(!cache.is_ubo_upd_addr(0x11_0000));
+
+        // Ring eviction after UBO_UPD_PAGE_CAP distinct pages keeps newest pages.
+        for i in 0..(UBO_UPD_PAGE_CAP + 4) {
+            cache.note_ubo_upd_addr(((i as u64) + 1) << 16);
+        }
+        assert!(!cache.is_ubo_upd_addr(1 << 16));
+        assert!(cache.is_ubo_upd_addr(((UBO_UPD_PAGE_CAP as u64) + 4) << 16));
     }
 }

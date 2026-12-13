@@ -188,8 +188,9 @@ pub fn log_memory(sink: &mut dyn FnMut(core::fmt::Arguments<'_>)) {
         unsafe { (crate::ffi_switch::heapGetFreeSize(), crate::ffi_switch::heapGetTotalSize()) };
     let (reads, bytes, ticks, failed) = crate::ovk_vk::pack_file::read_stats();
     let ms = ticks * 1000 / crate::ffi_switch::arm_get_system_tick_freq().max(1);
+    let (rec_cnt, rec_bytes, rec_ev) = crate::ovk_nvn::cmdbuf::recorded_mem_stats();
     sink(format_args!(
-        "[mem] used={} of {} MiB; loader heap free={} of {} MiB; shader code reads={} ({} KiB, {} ms, failed {})",
+        "[mem] used={} of {} MiB; loader heap free={} of {} MiB; shader code reads={} ({} KiB, {} ms, failed {}); rec={}({}MiB,ev={})",
         used >> 20,
         total >> 20,
         heap_free >> 20,
@@ -197,7 +198,10 @@ pub fn log_memory(sink: &mut dyn FnMut(core::fmt::Arguments<'_>)) {
         reads,
         bytes >> 10,
         ms,
-        failed
+        failed,
+        rec_cnt,
+        rec_bytes >> 20,
+        rec_ev
     ));
 }
 

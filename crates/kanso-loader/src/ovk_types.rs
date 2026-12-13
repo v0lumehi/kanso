@@ -350,7 +350,11 @@ pub struct OunceCmdBuf {
     pub tex_pool_base: u32,
     pub samp_pool_base: u32,
     pub cmd_mem_size: usize,
+    pub cmd_mem_used: usize,
+    pub cmd_mem_free: usize,
     pub ctrl_mem_size: usize,
+    pub ctrl_mem_used: usize,
+    pub ctrl_mem_free: usize,
     pub mem_cb: usize,
     pub mem_cb_data: usize,
     pub copy_row_stride: u32,
@@ -374,7 +378,11 @@ impl Default for OunceCmdBuf {
             tex_pool_base: 0,
             samp_pool_base: 0,
             cmd_mem_size: 0,
+            cmd_mem_used: 0,
+            cmd_mem_free: 0,
             ctrl_mem_size: 0,
+            ctrl_mem_used: 0,
+            ctrl_mem_free: 0,
             mem_cb: 0,
             mem_cb_data: 0,
             copy_row_stride: 0,
@@ -395,6 +403,10 @@ pub struct RecordedCmdBatch {
     /// The command and control memory the game gave the command buffer while this was recorded. NVN commands
     /// live there: when the game gives one of these blocks to a command buffer again, the handle is no longer valid.
     pub chunks: Vec<CmdMemChunk>,
+    /// Frame number (`present_count`) when this batch was recorded or last resolved for replay.
+    pub last_used_present: core::sync::atomic::AtomicU32,
+    /// Estimated heap footprint in bytes for `cmds`.
+    pub approx_bytes: usize,
 }
 
 /// A block of NVN command memory (`space` = the memory pool) or control memory (`space` = 0) given to a command
@@ -415,11 +427,63 @@ impl CmdMemChunk {
 }
 
 /// Removes the recorded batches whose memory overlaps `chunk`, which the game gives to a command buffer again.
-/// Batches without known memory stay. Returns how many were removed.
-pub fn free_batches_in_chunk(batches: &mut BTreeMap<u32, RecordedCmdBatch>, chunk: &CmdMemChunk) -> usize {
+/// Batches without known memory stay. Returns `(freed_count, freed_bytes)`.
+pub fn free_batches_in_chunk(batches: &mut BTreeMap<u32, RecordedCmdBatch>, chunk: &CmdMemChunk) -> (usize, usize) {
     let before = batches.len();
-    batches.retain(|_, b| !b.chunks.iter().any(|c| c.overlaps(chunk)));
-    before - batches.len()
+    let mut freed_bytes = 0usize;
+    batches.retain(|_, b| {
+        if b.chunks.iter().any(|c| c.overlaps(chunk)) {
+            freed_bytes = freed_bytes.saturating_add(b.approx_bytes);
+            false
+        } else {
+            true
+        }
+    });
+    (before - batches.len(), freed_bytes)
+}
+
+/// Evicts the least-recently-used recorded command batches once `live_bytes > max_bytes` or
+/// `batches.len() > max_count`, keeping batches used within the last `min_age_frames` frames intact.
+/// Returns `(evicted_count, evicted_bytes)`.
+pub fn evict_stale_recorded_batches(
+    batches: &mut BTreeMap<u32, RecordedCmdBatch>,
+    cur_present: u32,
+    live_bytes: usize,
+    max_bytes: usize,
+    target_bytes: usize,
+    max_count: usize,
+    min_age_frames: u32,
+) -> (usize, usize) {
+    if live_bytes <= max_bytes && batches.len() <= max_count {
+        return (0, 0);
+    }
+    let mut candidates: Vec<(u32, u32, usize)> = batches
+        .iter()
+        .filter_map(|(&id, b)| {
+            let last = b.last_used_present.load(core::sync::atomic::Ordering::Relaxed);
+            let age = cur_present.wrapping_sub(last);
+            (age >= min_age_frames).then_some((age, id, b.approx_bytes))
+        })
+        .collect();
+    if candidates.is_empty() {
+        return (0, 0);
+    }
+    candidates.sort_unstable_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+    let target_count = max_count / 2;
+    let mut remaining_bytes = live_bytes;
+    let mut evicted_count = 0usize;
+    let mut evicted_bytes = 0usize;
+    for (_, id, approx) in candidates {
+        if remaining_bytes <= target_bytes && batches.len() <= target_count {
+            break;
+        }
+        if batches.remove(&id).is_some() {
+            remaining_bytes = remaining_bytes.saturating_sub(approx);
+            evicted_count += 1;
+            evicted_bytes = evicted_bytes.saturating_add(approx);
+        }
+    }
+    (evicted_count, evicted_bytes)
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -1005,7 +1069,9 @@ pub struct OvkSubmitCtx {
     pub desc_alloc_count: u32,
     pub lookups: Option<Box<BatchLookups>>,
     pub cur_vb: [(VkBuffer, u64); OVK_MAX_VTX_STREAMS],
+    pub cur_vb_guest: [(u64, u64, u32, u32, u16); OVK_MAX_VTX_STREAMS],
     pub cur_ib: (VkBuffer, u64, u32),
+    pub cur_ib_guest: (u64, usize, usize, u32, u32, u16),
     pub last_ubo_pool: *mut OuncePool,
     pub last_ubo_base: u64,
     pub last_ubo_end: u64,
@@ -1115,7 +1181,9 @@ impl Default for OvkSubmitCtx {
             desc_alloc_count: 0,
             lookups: None,
             cur_vb: [(VK_NULL_HANDLE, 0); OVK_MAX_VTX_STREAMS],
+            cur_vb_guest: [(0, 0, 0, 0, 0); OVK_MAX_VTX_STREAMS],
             cur_ib: (VK_NULL_HANDLE, 0, u32::MAX),
+            cur_ib_guest: (0, 0, 0, 0, 0, 0),
             last_ubo_pool: core::ptr::null_mut(),
             last_ubo_base: 0,
             last_ubo_end: 0,
@@ -1476,5 +1544,39 @@ mod tests {
         lk.reset_pbufs(12);
         assert_eq!(lk.pbuf_epoch, 12);
         assert_eq!(lk.lookup_pbuf(0x8000_0000, 512, 16), None);
+    }
+
+    #[test]
+    fn evict_stale_recorded_batches_respects_budget_age_and_lru_order() {
+        use core::sync::atomic::AtomicU32;
+        let make = |last_used: u32, bytes: usize| RecordedCmdBatch {
+            owner_cb: 1,
+            cmds: alloc::sync::Arc::from([]),
+            chunks: Vec::new(),
+            last_used_present: AtomicU32::new(last_used),
+            approx_bytes: bytes,
+        };
+
+        let mut batches = BTreeMap::new();
+        batches.insert(1, make(10, 100));
+        batches.insert(2, make(20, 100));
+        batches.insert(3, make(30, 100));
+
+        // Under budget fast-path evicts nothing.
+        assert_eq!(evict_stale_recorded_batches(&mut batches, 50, 300, 300, 150, 10, 8), (0, 0));
+        assert_eq!(batches.len(), 3);
+
+        // Over budget, but if all batches are younger than min_age_frames, nothing is evicted.
+        assert_eq!(evict_stale_recorded_batches(&mut batches, 35, 300, 200, 150, 10, 30), (0, 0));
+        assert_eq!(batches.len(), 3);
+
+        // Keep batch 1 alive by bumping its last_used_present near current frame; batches 2 and 3 are oldest.
+        batches.get(&1).unwrap().last_used_present.store(98, core::sync::atomic::Ordering::Relaxed);
+        // cur=100, min_age=8: eligible are 2 (age 80) and 3 (age 70); 1 (age 2) is protected.
+        let (cnt, bytes) = evict_stale_recorded_batches(&mut batches, 100, 300, 250, 100, 10, 8);
+        assert_eq!((cnt, bytes), (2, 200));
+        assert!(batches.contains_key(&1));
+        assert!(!batches.contains_key(&2));
+        assert!(!batches.contains_key(&3));
     }
 }

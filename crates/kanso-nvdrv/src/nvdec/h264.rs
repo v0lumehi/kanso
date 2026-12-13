@@ -28,10 +28,26 @@ pub const NAL_HEADER_PPS: u8 = 0x68;
 /// info can say (8x8 transform, scaling lists, chroma format), and a decoder of High reads Baseline and Main
 /// slices the same way.
 const PROFILE_HIGH: u32 = 100;
-/// `level_idc` 5.1. The picture info has no level; 5.1 allows 16 reference frames at every size up to 4K.
-const LEVEL_IDC: u32 = 51;
-/// `max_num_ref_frames`. The picture info has no such value; 16 is the most that H.264 allows.
-const MAX_REF_FRAMES: u32 = 16;
+
+/// Picks an H.264 `level_idc` matching the picture's macroblock count (4.1 up to 720p, 4.2 up to 1080p,
+/// 5.1 above).
+fn sps_level_idc(info: &H264PicInfo) -> u32 {
+    let mbs = info.width_mbs.saturating_mul(info.height_mbs);
+    if mbs <= 3_600 {
+        41
+    } else if mbs <= 8_160 {
+        42
+    } else {
+        51
+    }
+}
+
+/// Picks `max_num_ref_frames` / `max_dec_frame_buffering`: covers the active reference counts while staying
+/// strictly below Switch 2 GSV1's `VIDDEC_MAX_IMAGES = 8` surface pool so DPB allocation never deadlocks.
+fn sps_max_ref_frames(info: &H264PicInfo) -> u32 {
+    let active = (info.num_ref_idx_l0_active_minus1 + 1).max(info.num_ref_idx_l1_active_minus1 + 1);
+    active.clamp(4, 6)
+}
 
 /// The largest picture that the engine accepts, in macroblocks per side (8192 pixels).
 pub const MAX_MBS_PER_SIDE: u32 = 512;
@@ -57,7 +73,7 @@ const ZIGZAG_8X8: [u8; 64] = [
 /// Appends the SPS (id 0) of the picture to `out`, as an Annex B NAL unit.
 ///
 /// Values that the picture info does not have:
-/// - profile High, level 5.1, 16 reference frames (see the constants);
+/// - profile High, resolution-matched level (4.1 / 4.2 / 5.1) and 4–6 reference frames (see [`sps_level_idc`] and [`sps_max_ref_frames`]);
 /// - no cropping: the picture has the size of its macroblocks (1920x1088 for a 1080p stream). The user of
 ///   the frame (VIC) cuts it with its own source rectangle;
 /// - `pic_order_cnt_type` 1: the offsets are 0 and the cycle is empty, like Ryujinx;
@@ -70,10 +86,12 @@ pub fn write_sps(info: &H264PicInfo, out: &mut Vec<u8>) -> Result<(), HeaderErro
     if !size_ok(info.width_mbs) || !size_ok(info.height_mbs) {
         return Err(HeaderError::BadSize);
     }
+    let level_idc = sps_level_idc(info);
+    let max_refs = sps_max_ref_frames(info);
     let mut w = BitWriter::new();
     w.put_bits(PROFILE_HIGH, 8);
     w.put_bits(0, 8); // constraint_set flags and reserved bits
-    w.put_bits(LEVEL_IDC, 8);
+    w.put_bits(level_idc, 8);
     w.put_ue(0); // seq_parameter_set_id
     w.put_ue(info.chroma_format_idc);
     if info.chroma_format_idc == 3 {
@@ -95,7 +113,7 @@ pub fn write_sps(info: &H264PicInfo, out: &mut Vec<u8>) -> Result<(), HeaderErro
         }
         _ => {}
     }
-    w.put_ue(MAX_REF_FRAMES);
+    w.put_ue(max_refs);
     w.put_bit(false); // gaps_in_frame_num_value_allowed_flag
     w.put_ue(info.width_mbs - 1);
     let map_units = if info.frame_mbs_only { info.height_mbs } else { (info.height_mbs / 2).max(1) };
@@ -107,7 +125,7 @@ pub fn write_sps(info: &H264PicInfo, out: &mut Vec<u8>) -> Result<(), HeaderErro
     w.put_bit(info.direct_8x8_inference);
     w.put_bit(false); // frame_cropping_flag
     w.put_bit(true); // vui_parameters_present_flag
-    write_vui(&mut w);
+    write_vui(&mut w, max_refs);
     push_nal(out, NAL_HEADER_SPS, &w.finish());
     Ok(())
 }
@@ -120,7 +138,7 @@ pub fn write_sps(info: &H264PicInfo, out: &mut Vec<u8>) -> Result<(), HeaderErro
 /// measures it). Streams
 /// without B-frames are exact. To keep B-frames, the decoder behind `EngineHost::decode` must give
 /// pictures in decode order itself; the stream cannot tell it to.
-fn write_vui(w: &mut BitWriter) {
+fn write_vui(w: &mut BitWriter, max_ref_frames: u32) {
     w.put_bit(false); // aspect_ratio_info_present_flag
     w.put_bit(false); // overscan_info_present_flag
     w.put_bit(false); // video_signal_type_present_flag
@@ -133,10 +151,10 @@ fn write_vui(w: &mut BitWriter) {
     w.put_bit(true); // motion_vectors_over_pic_boundaries_flag
     w.put_ue(0); // max_bytes_per_pic_denom (no limit)
     w.put_ue(0); // max_bits_per_mb_denom (no limit)
-    w.put_ue(16); // log2_max_mv_length_horizontal (the default)
-    w.put_ue(16); // log2_max_mv_length_vertical (the default)
+    w.put_ue(15); // log2_max_mv_length_horizontal
+    w.put_ue(11); // log2_max_mv_length_vertical
     w.put_ue(0); // max_num_reorder_frames
-    w.put_ue(MAX_REF_FRAMES); // max_dec_frame_buffering
+    w.put_ue(max_ref_frames); // max_dec_frame_buffering
 }
 
 /// `true` when the PPS must carry the scaling lists: one of the lists in use is not flat (all 16), and none

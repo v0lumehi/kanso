@@ -14,14 +14,14 @@ const BITSTREAM_AT: u64 = 0x20_0000;
 const OFFSETS_AT: u64 = 0x30_0000;
 
 /// SPS of a 1280x720 stream. The bits, by hand (ITU-T H.264 7.3.2.1):
-/// profile 100, no constraint flags, level 51: `64 00 33`; then
+/// profile 100, no constraint flags, level 41: `64 00 29`; then
 /// `1` sps id 0, `010` chroma 4:2:0, `1` `1` bit depths 8, `0` no bypass, `0` no scaling matrix,
-/// `1` log2_max_frame_num 4, `1` poc type 0, `011` log2_max_poc_lsb 6, `000010001` 16 reference frames,
+/// `1` log2_max_frame_num 4, `1` poc type 0, `011` log2_max_poc_lsb 6, `00101` 4 reference frames,
 /// `0` no gaps, `0000001010000` 80 macroblocks wide, `00000101101` 45 high, `1` frames only, `1` direct
 /// 8x8, `0` no cropping, `1` VUI; VUI: 8 flags `0`, `1` restriction, `1` vectors over the edge, `1` `1`
-/// no limits, `000010001` twice (vector length 16), `1` no reordering, `000010001` 16 frames kept; `1` stop.
-const SPS_720P: [u8; 20] =
-    [0, 0, 0, 1, 0x67, 0x64, 0x00, 0x33, 0xAC, 0xD8, 0x44, 0x05, 0x00, 0x5B, 0xA0, 0x1E, 0x11, 0x08, 0xC2, 0x30];
+/// no limits, `000010000` `0001100` (mv lengths 15, 11), `1` no reordering, `00101` 4 frames kept; `1` stop.
+const SPS_720P: [u8; 19] =
+    [0, 0, 0, 1, 0x67, 0x64, 0x00, 0x29, 0xAC, 0xD9, 0x40, 0x50, 0x05, 0xBA, 0x01, 0xE1, 0x01, 0x92, 0xC0];
 
 /// PPS for it (7.3.2.2): `1` pps id 0, `1` sps id 0, `1` CABAC, `0` no poc in slices, `1` one slice group,
 /// `1` `1` one reference per list, `0` `00` no weights, `1` `1` `1` qp 26, qs 26, chroma offset 0, `1`
@@ -78,8 +78,13 @@ fn access_unit_is_annex_b_for_each_form_of_the_bitstream() {
     assert_eq!(access_unit(&info, &long, &[]).unwrap(), expected);
     let short = [&[0, 0, 1][..], &SLICE, &[0, 0, 1], &SLICE].concat();
     let got = access_unit(&info, &short, &[]).unwrap();
-    assert_eq!(got[..SPS_720P.len() + PPS_CABAC_8X8.len()], expected[..SPS_720P.len() + PPS_CABAC_8X8.len()]);
-    assert_eq!(got[SPS_720P.len() + PPS_CABAC_8X8.len()..], short);
+    assert_eq!(got, expected);
+    // 3-byte start code with Switch 1 NvMM trailing End-of-Stream / End-of-Sequence terminators (types 10 & 11).
+    let nvmm = [&[0, 0, 1][..], &SLICE, &[0, 0, 0, 1, 0x0b, 0, 0, 0, 0, 0, 0, 1, 0x0a, 0, 0, 0, 0]].concat();
+    assert_eq!(
+        access_unit(&info, &nvmm, &[]).unwrap(),
+        [&SPS_720P[..], &PPS_CABAC_8X8, &[0, 0, 0, 1], &SLICE].concat()
+    );
     // Length prefixes of four bytes.
     let avcc = [&[0, 0, 0, 5][..], &SLICE, &[0, 0, 0, 5], &SLICE].concat();
     assert_eq!(access_unit(&info, &avcc, &[]).unwrap(), expected);
