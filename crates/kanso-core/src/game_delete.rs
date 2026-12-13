@@ -383,7 +383,8 @@ mod tests {
         use crate::draw::{DrawCmd, DrawList};
         use crate::font::FontAtlas;
         use crate::game_settings::{
-            GameDisplayMode, GameFpsCaps, GameFpsMode, GameGraphicsPreset, GameUpscaler, Switch2LaunchMode,
+            GameDisplayMode, GameFpsCaps, GameFpsMode, GameGraphicsPreset, GameLanguage, GameUpscaler,
+            Switch2LaunchMode,
         };
         use crate::launch::RomEmulator;
         use crate::views::game_page::draw_game_page;
@@ -397,6 +398,7 @@ mod tests {
                 LaunchRow::Graphics,
                 LaunchRow::Upscaler,
                 LaunchRow::Display,
+                LaunchRow::Language,
                 LaunchRow::ImportSave,
             ]
         );
@@ -419,6 +421,7 @@ mod tests {
                 GameGraphicsPreset::Auto,
                 GameUpscaler::Auto,
                 Switch2LaunchMode::Direct,
+                GameLanguage::Auto,
             );
             dl.cmds.iter().any(|c| matches!(c, DrawCmd::Text { text, .. } if text == "Delete Game"))
         };

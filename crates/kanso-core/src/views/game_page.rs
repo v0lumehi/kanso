@@ -7,7 +7,7 @@ use alloc::vec::Vec;
 use crate::draw::{DrawCmd, DrawList, Rect, TextAlign, TextureId};
 use crate::font::{FontAtlas, FontWeight};
 use crate::game_settings::{
-    GameDisplayMode, GameFpsCaps, GameFpsMode, GameGraphicsPreset, GameUpscaler, Switch2LaunchMode,
+    GameDisplayMode, GameFpsCaps, GameFpsMode, GameGraphicsPreset, GameLanguage, GameUpscaler, Switch2LaunchMode,
 };
 use crate::launch::RomEmulator;
 use crate::library::{GameEntry, GameFormat, GameKind, GameStatus};
@@ -57,6 +57,13 @@ pub fn launch_tab_shows_fps(game: &GameEntry) -> bool {
         && game.format != crate::library::GameFormat::Nro
 }
 
+/// The Launch tab has the "Language" row for the Switch games the Kanso loader starts (Switch 1 and Switch 2).
+pub fn launch_tab_shows_language(game: &GameEntry) -> bool {
+    matches!(game.kind, GameKind::Switch1 | GameKind::Switch2 | GameKind::EnhancedEdition)
+        && game.format != GameFormat::Rom
+        && game.format != GameFormat::Nro
+}
+
 /// A row of the Overview tab.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum OverviewRow {
@@ -97,12 +104,13 @@ pub enum LaunchRow {
     Graphics,
     Upscaler,
     Display,
+    Language,
     ImportSave,
     DeletePackages,
 }
 
 /// The rows of the Launch tab, top to bottom. Switch 2 game folders offer the optional LayeredFS
-/// donor fallback; Switch 1 game folders show the runtime rows and "Import Save".
+/// donor fallback; Switch 1 game folders show the runtime rows and "Import Save"; both have "Language".
 pub fn launch_rows(game: &GameEntry) -> Vec<LaunchRow> {
     let mut rows = Vec::new();
     if game.format == GameFormat::Rom {
@@ -117,8 +125,11 @@ pub fn launch_rows(game: &GameEntry) -> Vec<LaunchRow> {
             LaunchRow::Graphics,
             LaunchRow::Upscaler,
             LaunchRow::Display,
+            LaunchRow::Language,
             LaunchRow::ImportSave,
         ]);
+    } else if launch_tab_shows_language(game) {
+        rows.push(LaunchRow::Language);
     }
     if !game.redundant_packages.is_empty() {
         rows.push(LaunchRow::DeletePackages);
@@ -159,6 +170,7 @@ pub fn draw_game_page(
     game_graphics_preset: GameGraphicsPreset,
     game_upscaler: GameUpscaler,
     switch2_launch_mode: Switch2LaunchMode,
+    game_language: GameLanguage,
 ) -> GamePageHits {
     let w = dl.width;
     let h = dl.height;
@@ -465,6 +477,23 @@ pub fn draw_game_page(
                         val: String::from(game_display_mode.label()),
                         tone: RowTone::Normal,
                     },
+                    LaunchRow::Language => {
+                        // The loader tells the language; a Switch 2 game started through a donor does not go
+                        // through it.
+                        let donor = game.kind == GameKind::Switch2
+                            && game.format == GameFormat::GameFolder
+                            && switch2_launch_mode == Switch2LaunchMode::LayeredFs;
+                        RowView {
+                            title: "Language",
+                            sub: String::from(if donor {
+                                "Kanso Direct only · not used in LayeredFS (Donor) mode"
+                            } else {
+                                "Auto: console language · a language the game lacks falls back to a close one"
+                            }),
+                            val: String::from(game_language.label()),
+                            tone: if donor { RowTone::Inactive } else { RowTone::Normal },
+                        }
+                    }
                     LaunchRow::ImportSave => RowView {
                         title: "Import Save",
                         sub: String::from("Pick a save folder on the SD card: nx2-flow, JKSV, Checkpoint …"),
@@ -558,6 +587,7 @@ mod tests {
             preset,
             upscaler,
             Switch2LaunchMode::Direct,
+            GameLanguage::Auto,
         );
         dl
     }
@@ -597,6 +627,7 @@ mod tests {
                         GameGraphicsPreset::Auto,
                         GameUpscaler::Auto,
                         Switch2LaunchMode::LayeredFs,
+                        GameLanguage::Auto,
                     );
                     for cmd in &dl.cmds {
                         if let DrawCmd::Text { text, .. } = cmd {
@@ -614,6 +645,72 @@ mod tests {
             }
             let emulator_rows = launch_rows(game).iter().filter(|r| **r == LaunchRow::Emulator).count();
             assert_eq!(emulator_rows, usize::from(game.format == GameFormat::Rom), "{}", game.title);
+        }
+    }
+
+    /// Switch 1 and Switch 2 titles have the "Language" row; ROMs and homebrew do not.
+    #[test]
+    fn switch_titles_have_the_language_row() {
+        for game in &preview_sample_library() {
+            let rows = launch_rows(game);
+            let language_rows = rows.iter().filter(|r| **r == LaunchRow::Language).count();
+            assert_eq!(language_rows, usize::from(launch_tab_shows_language(game)), "{}", game.title);
+            if launch_tab_shows_fps(game) {
+                assert_eq!(
+                    launch_row_index(game, LaunchRow::Language),
+                    launch_row_index(game, LaunchRow::Display).map(|i| i + 1),
+                    "{}",
+                    game.title
+                );
+            }
+            if matches!(game.format, GameFormat::Rom | GameFormat::Nro) || game.kind == GameKind::Homebrew {
+                assert_eq!(language_rows, 0, "{}", game.title);
+            }
+        }
+
+        let mut s2 = preview_sample_library()
+            .into_iter()
+            .find(|g| g.kind == GameKind::Switch2)
+            .expect("sample library has a Switch 2 title");
+        s2.format = GameFormat::GameFolder;
+        s2.redundant_packages.clear();
+        assert_eq!(launch_rows(&s2), alloc::vec![LaunchRow::Switch2LaunchMode, LaunchRow::Language]);
+
+        // The value column shows the chosen language; a donor launch does not use it.
+        let mut fonts = FontAtlas::new();
+        for (mode, sub) in [
+            (Switch2LaunchMode::Direct, "Auto: console language · a language the game lacks falls back to a close one"),
+            (Switch2LaunchMode::LayeredFs, "Kanso Direct only · not used in LayeredFS (Donor) mode"),
+        ] {
+            let mut dl = DrawList::default();
+            dl.clear(1920.0, 1080.0);
+            draw_game_page(
+                &mut dl,
+                &mut fonts,
+                &s2,
+                None,
+                GameTab::Launch,
+                0,
+                RomEmulator::default(),
+                GameFpsMode::Fps60,
+                GameFpsCaps::default(),
+                GameDisplayMode::Docked,
+                GameGraphicsPreset::Auto,
+                GameUpscaler::Auto,
+                mode,
+                GameLanguage::Russian,
+            );
+            let texts: Vec<&str> = dl
+                .cmds
+                .iter()
+                .filter_map(|c| match c {
+                    DrawCmd::Text { text, .. } => Some(text.as_str()),
+                    _ => None,
+                })
+                .collect();
+            assert!(texts.contains(&"Language"));
+            assert!(texts.contains(&"Russian"));
+            assert!(texts.contains(&sub), "{texts:?}");
         }
     }
 

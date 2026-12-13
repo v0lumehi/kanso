@@ -9,10 +9,10 @@ use crate::draw::{DrawList, Rect, TextAlign, TextureId};
 use crate::file_browser::{protected_paths, FileBrowser, FilesDialog, FilesOutcome};
 use crate::font::FontAtlas;
 use crate::game_settings::{
-    load_game_display_mode, load_game_fps_caps, load_game_fps_mode, load_game_graphics_preset, load_game_upscaler,
-    load_switch2_launch_mode, save_game_display_mode, save_game_fps_mode, save_game_graphics_preset,
-    save_game_upscaler, save_switch2_launch_mode, GameDisplayMode, GameFpsCaps, GameFpsMode, GameGraphicsPreset,
-    GameUpscaler, Switch2LaunchMode,
+    load_game_display_mode, load_game_fps_caps, load_game_fps_mode, load_game_graphics_preset, load_game_language,
+    load_game_upscaler, load_switch2_launch_mode, save_game_display_mode, save_game_fps_mode,
+    save_game_graphics_preset, save_game_language, save_game_upscaler, save_switch2_launch_mode, GameDisplayMode,
+    GameFpsCaps, GameFpsMode, GameGraphicsPreset, GameLanguage, GameUpscaler, Switch2LaunchMode,
 };
 use crate::image::RgbaImage;
 use crate::launch::{find_emulator_for_rom, launch_game, RomEmulator};
@@ -257,6 +257,7 @@ pub struct KansoApp {
     pub game_graphics_preset: GameGraphicsPreset,
     pub game_upscaler: GameUpscaler,
     pub switch2_launch_mode: Switch2LaunchMode,
+    pub game_language: GameLanguage,
     pub games_root: String,
     pub show_fps: bool,
     pub show_log: bool,
@@ -360,6 +361,7 @@ impl KansoApp {
             game_graphics_preset: GameGraphicsPreset::Auto,
             game_upscaler: GameUpscaler::Auto,
             switch2_launch_mode: Switch2LaunchMode::Direct,
+            game_language: GameLanguage::Auto,
             games_root,
             show_fps: settings.show_fps,
             show_log: settings.show_log,
@@ -433,6 +435,7 @@ impl KansoApp {
             game_graphics_preset: GameGraphicsPreset::Auto,
             game_upscaler: GameUpscaler::Auto,
             switch2_launch_mode: Switch2LaunchMode::Direct,
+            game_language: GameLanguage::Auto,
             games_root,
             show_fps: false,
             show_log: false,
@@ -1234,6 +1237,7 @@ impl KansoApp {
                         self.game_graphics_preset,
                         self.game_upscaler,
                         self.switch2_launch_mode,
+                        self.game_language,
                     ));
                 }
             }
@@ -2368,6 +2372,7 @@ impl KansoApp {
         self.game_upscaler = tid.as_deref().map(|t| load_game_upscaler(fs, t)).unwrap_or(GameUpscaler::Auto);
         self.switch2_launch_mode =
             tid.as_deref().map(|t| load_switch2_launch_mode(fs, t)).unwrap_or(Switch2LaunchMode::Direct);
+        self.game_language = tid.as_deref().map(|t| load_game_language(fs, t)).unwrap_or(GameLanguage::Auto);
     }
 
     fn activate_game_page_row(&mut self, fs: &dyn PlatformFs, sys: &dyn PlatformSys) {
@@ -2459,6 +2464,14 @@ impl KansoApp {
                     save_game_display_mode(fs, &tid, next);
                 }
                 self.set_toast(format!("Display profile: {}", next.label()));
+            }
+            LaunchRow::Language => {
+                let next = self.game_language.next();
+                self.game_language = next;
+                if let Some(tid) = self.selected_title_id_hex() {
+                    save_game_language(fs, &tid, next);
+                }
+                self.set_toast(format!("Language: {}", next.label()));
             }
             LaunchRow::ImportSave => self.open_save_picker(fs),
             LaunchRow::DeletePackages => {
@@ -3591,6 +3604,111 @@ mod tests {
                 assert!(!ini_str.contains("upscaler="));
             }
         }
+    }
+
+    #[test]
+    fn launch_tab_cycles_per_game_language_and_persists_runtime_ini() {
+        use core::cell::RefCell;
+
+        struct LangTestFs {
+            files: RefCell<Vec<(String, Vec<u8>)>>,
+        }
+        impl PlatformFs for LangTestFs {
+            fn exists(&self, path: &str) -> bool {
+                self.files.borrow().iter().any(|(p, _)| p == path)
+            }
+            fn is_dir(&self, _path: &str) -> bool {
+                false
+            }
+            fn read_dir(&self, _path: &str) -> Vec<DirEntry> {
+                Vec::new()
+            }
+            fn read_file(&self, path: &str) -> Option<Vec<u8>> {
+                self.files.borrow().iter().find(|(p, _)| p == path).map(|(_, d)| d.clone())
+            }
+            fn write_file(&self, path: &str, data: &[u8]) -> bool {
+                let mut f = self.files.borrow_mut();
+                if let Some(pos) = f.iter().position(|(p, _)| p == path) {
+                    f[pos].1 = data.to_vec();
+                } else {
+                    f.push((String::from(path), data.to_vec()));
+                }
+                true
+            }
+            fn create_dir_all(&self, _path: &str) -> bool {
+                true
+            }
+            fn remove_file(&self, _path: &str) -> bool {
+                true
+            }
+            fn remove_dir_all(&self, _path: &str) -> bool {
+                true
+            }
+            fn rename(&self, _from: &str, _to: &str) -> bool {
+                false
+            }
+        }
+
+        let fs = LangTestFs { files: RefCell::new(Vec::new()) };
+        let sys = DummySys::new();
+        let mut app = KansoApp::new(&fs, &sys, true);
+        let sw1_idx = app
+            .games
+            .iter()
+            .position(|g| crate::views::game_page::launch_tab_shows_fps(g) && g.title_id != 0)
+            .expect("sample library includes a Switch 1 title with title_id");
+        let tid = app.games[sw1_idx].title_id_hex();
+        let ini = || {
+            let bytes = fs.read_file(&alloc::format!("/kanso/{tid}/switch2/runtime.ini")).unwrap_or_default();
+            String::from_utf8_lossy(&bytes).into_owned()
+        };
+
+        app.select_game(sw1_idx, true);
+        app.refresh_selected_game_fps(&fs);
+        app.screen = Screen::GamePage;
+        app.game_tab = GameTab::Launch;
+        let lang_row = crate::views::game_page::launch_row_index(&app.games[sw1_idx], LaunchRow::Language)
+            .expect("Switch 1 titles have the Language row");
+        app.game_row = lang_row;
+        assert_eq!(app.game_language, GameLanguage::Auto);
+
+        // A on "Language": Auto -> English (US) -> English (UK) -> Japanese, each saved at once.
+        let mut input = FrameInput::default();
+        for expected in [GameLanguage::EnglishUs, GameLanguage::EnglishUk, GameLanguage::Japanese] {
+            input.events = alloc::vec![InputAction::Activate];
+            app.update(&input, &fs, &sys);
+            assert_eq!(app.game_row, lang_row);
+            assert_eq!(app.game_language, expected);
+            assert_eq!(crate::game_settings::load_game_language(&fs, &tid), expected);
+        }
+        assert!(ini().contains("language=ja\n"));
+        assert!(app.draw_list.cmds.iter().any(|cmd| matches!(
+            cmd,
+            crate::draw::DrawCmd::Text { text, .. } if text == "Japanese"
+        )));
+
+        // Row 0 ("Frame Rate Target"): changing the frame rate keeps the language.
+        app.game_row = 0;
+        input.events = alloc::vec![InputAction::Activate];
+        app.update(&input, &fs, &sys);
+        assert_eq!(app.game_fps_mode, GameFpsMode::Fps120);
+        assert!(ini().contains("fps_mode=120\n"));
+        assert_eq!(crate::game_settings::load_game_language(&fs, &tid), GameLanguage::Japanese);
+
+        // Cycling on comes back to Auto, which writes no line; the frame rate stays.
+        app.game_row = lang_row;
+        for _ in 3..GameLanguage::ALL.len() {
+            input.events = alloc::vec![InputAction::Activate];
+            app.update(&input, &fs, &sys);
+        }
+        assert_eq!(app.game_language, GameLanguage::Auto);
+        assert!(!ini().contains("language="));
+        assert!(ini().contains("fps_mode=120\n"));
+
+        // The game page reads the saved language when the title is opened again.
+        assert!(crate::game_settings::save_game_language(&fs, &tid, GameLanguage::Russian));
+        app.refresh_selected_game_fps(&fs);
+        assert_eq!(app.game_language, GameLanguage::Russian);
     }
 
     #[test]

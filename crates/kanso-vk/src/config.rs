@@ -71,6 +71,8 @@ pub struct RuntimeConfig {
     pub custom_render_scale: f32,
     pub custom_fsr_sharp: f32,
     pub custom_output_res: OutputRes,
+    /// The language the menu set for the title (`language=`): an index in [`LANGUAGE_CODES`], `None` for `auto`.
+    pub language: Option<u8>,
 }
 
 impl Default for RuntimeConfig {
@@ -83,8 +85,20 @@ impl Default for RuntimeConfig {
             custom_render_scale: 0.0,
             custom_fsr_sharp: 0.25,
             custom_output_res: OutputRes::Auto,
+            language: None,
         }
     }
+}
+
+/// The language codes of the Switch, in the order of the bits of `SupportedLanguageFlag` in `control.nacp`.
+pub const LANGUAGE_CODES: [&str; 16] = [
+    "en-US", "en-GB", "ja", "fr", "de", "es-419", "es", "it", "nl", "fr-CA", "pt", "ru", "ko", "zh-Hant", "zh-Hans",
+    "pt-BR",
+];
+
+/// The index in [`LANGUAGE_CODES`] of a `language=` value; `None` for `auto` and for a value that is not a code.
+pub fn language_index(value: &str) -> Option<u8> {
+    LANGUAGE_CODES.iter().position(|c| c.eq_ignore_ascii_case(value)).map(|i| i as u8)
 }
 
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
@@ -166,6 +180,8 @@ pub fn parse_runtime_line(cfg: &mut RuntimeConfig, line: &str) {
             "720p" | "720" => OutputRes::P720,
             _ => OutputRes::Auto,
         };
+    } else if let Some(v) = line.strip_prefix("language=") {
+        cfg.language = language_index(v.trim());
     }
 }
 

@@ -216,8 +216,30 @@ unsafe extern "C" fn shim_oe_GetDefaultDisplayResolution(out_w: *mut c_int, out_
     }
 }
 unsafe extern "C" fn shim_oe_FinishStartupLogo() {}
+static DESIRED_LANGUAGE_LOGGED: AtomicBool = AtomicBool::new(false);
 unsafe extern "C" fn shim_oe_GetDesiredLanguage() -> u64 {
-    cached_lang_code()
+    let system = cached_lang_code();
+    // A language the menu set for the title takes the place of the console's.
+    let title = crate::shims::lang::title_language();
+    let told = crate::shims::lang::desired_for_game(title.unwrap_or(system));
+    if !DESIRED_LANGUAGE_LOGGED.swap(true, Ordering::AcqRel) {
+        let guard = kanso_shims_tls_enter();
+        let (a, b, c) = (system.to_le_bytes(), told.to_le_bytes(), title.unwrap_or(0).to_le_bytes());
+        fn name(x: &[u8; 8]) -> &str {
+            let n = x.iter().position(|&c| c == 0).unwrap_or(8);
+            core::str::from_utf8(&x[..n]).unwrap_or("?")
+        }
+        log_rust_locked(format_args!(
+            "nn::oe::GetDesiredLanguage: system {}{}{} -> told {} (the game's languages {:#x})",
+            name(&a),
+            if title.is_some() { ", set for this title " } else { "" },
+            name(&c),
+            name(&b),
+            crate::shims::lang::supported()
+        ));
+        kanso_shims_tls_exit(guard);
+    }
+    told
 }
 unsafe extern "C" fn shim_oe_TryPopNotificationMessage(_out_msg: *mut u32) -> bool {
     false
@@ -859,13 +881,16 @@ pub fn register_sys(linker: &mut Linker, is_switch2: bool) {
     reg("_ZN2nn2fs26DisableGlobalFileDataCacheEv", shim_fs_DisableGlobalFileDataCache as *const () as usize);
 
     reg("_ZN2nn2oe28RequestToRelaunchApplicationEv", shim_oe_RequestToRelaunchApplication as *const () as usize);
+    // The language is answered here for a Switch 2 game too: the host's appletOE answers from the host title's
+    // control.nacp, so a game without the host's language was told it (Xenoblade Chronicles: Definitive Edition
+    // over a title with Russian opened bdat/ru/..., which it does not ship, and stopped with 2168-0002).
+    reg("_ZN2nn2oe18GetDesiredLanguageEv", shim_oe_GetDesiredLanguage as *const () as usize);
     if !is_switch2 && !is_switch2_mode() {
         reg("_ZN2nn2oe10InitializeEv", shim_oe_Initialize as *const () as usize);
         reg("_ZN2nn2oe16GetOperationModeEv", shim_oe_GetOperationMode as *const () as usize);
         reg("_ZN2nn2oe18GetPerformanceModeEv", shim_oe_GetPerformanceMode as *const () as usize);
         reg("_ZN2nn2oe27GetDefaultDisplayResolutionEPiS1_", shim_oe_GetDefaultDisplayResolution as *const () as usize);
         reg("_ZN2nn2oe17FinishStartupLogoEv", shim_oe_FinishStartupLogo as *const () as usize);
-        reg("_ZN2nn2oe18GetDesiredLanguageEv", shim_oe_GetDesiredLanguage as *const () as usize);
         reg("_ZN2nn2oe25TryPopNotificationMessageEPj", shim_oe_TryPopNotificationMessage as *const () as usize);
         reg(
             "_ZN2nn2oe42SetOperationModeChangedNotificationEnabledEb",

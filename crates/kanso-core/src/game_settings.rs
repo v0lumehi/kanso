@@ -1,5 +1,6 @@
 //! Per-game runtime settings that the loader reads from `/kanso/<tid>/switch2/`: frame rate, graphics preset,
-//! upscaler and display profile (`runtime.ini`), and the frame rates a game is known to support (`caps.ini`).
+//! upscaler, display profile and language (`runtime.ini`), and the frame rates a game is known to support
+//! (`caps.ini`).
 
 use alloc::format;
 use alloc::string::String;
@@ -450,9 +451,11 @@ pub fn save_game_runtime_config(
     upscaler: GameUpscaler,
 ) -> bool {
     let launch_mode = load_switch2_launch_mode(fs, tid_hex);
-    save_runtime_ini(fs, tid_hex, fps, display, preset, upscaler, launch_mode)
+    let language = load_game_language(fs, tid_hex);
+    save_runtime_ini(fs, tid_hex, fps, display, preset, upscaler, launch_mode, language)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn save_runtime_ini(
     fs: &dyn PlatformFs,
     tid_hex: &str,
@@ -461,6 +464,7 @@ fn save_runtime_ini(
     preset: GameGraphicsPreset,
     upscaler: GameUpscaler,
     launch_mode: Switch2LaunchMode,
+    language: GameLanguage,
 ) -> bool {
     let tid = tid_hex.trim().trim_start_matches("0x").trim_start_matches("0X").to_ascii_lowercase();
     if tid.is_empty() {
@@ -482,6 +486,9 @@ fn save_runtime_ini(
     }
     if launch_mode == Switch2LaunchMode::LayeredFs {
         text.push_str(&format!("launch_mode={}\n", launch_mode.as_ini_value()));
+    }
+    if language != GameLanguage::Auto {
+        text.push_str(&format!("language={}\n", language.as_ini_value()));
     }
     fs.write_file(&path, text.as_bytes())
 }
@@ -548,7 +555,8 @@ pub fn save_switch2_launch_mode(fs: &dyn PlatformFs, tid_hex: &str, mode: Switch
     let display = load_game_display_mode(fs, tid_hex);
     let preset = load_game_graphics_preset(fs, tid_hex);
     let upscaler = load_game_upscaler(fs, tid_hex);
-    save_runtime_ini(fs, tid_hex, fps, display, preset, upscaler, mode)
+    let language = load_game_language(fs, tid_hex);
+    save_runtime_ini(fs, tid_hex, fps, display, preset, upscaler, mode, language)
 }
 
 pub fn save_game_display_mode(fs: &dyn PlatformFs, tid_hex: &str, display: GameDisplayMode) -> bool {
@@ -556,6 +564,144 @@ pub fn save_game_display_mode(fs: &dyn PlatformFs, tid_hex: &str, display: GameD
     let preset = load_game_graphics_preset(fs, tid_hex);
     let upscaler = load_game_upscaler(fs, tid_hex);
     save_game_runtime_config(fs, tid_hex, fps, display, preset, upscaler)
+}
+
+/// The language a game is told (`language=`): the console's (`Auto`) or one of the languages of the Switch. The
+/// loader tells a game that does not have the chosen language a close one, as it does for the console's.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub enum GameLanguage {
+    #[default]
+    Auto,
+    EnglishUs,
+    EnglishUk,
+    Japanese,
+    French,
+    German,
+    SpanishLatinAmerica,
+    Spanish,
+    Italian,
+    Dutch,
+    FrenchCanada,
+    Portuguese,
+    Russian,
+    Korean,
+    ChineseTraditional,
+    ChineseSimplified,
+    PortugueseBrazil,
+}
+
+impl GameLanguage {
+    /// `Auto`, then the languages in the order of the bits of `SupportedLanguageFlag` in `control.nacp`.
+    pub const ALL: [GameLanguage; 17] = [
+        GameLanguage::Auto,
+        GameLanguage::EnglishUs,
+        GameLanguage::EnglishUk,
+        GameLanguage::Japanese,
+        GameLanguage::French,
+        GameLanguage::German,
+        GameLanguage::SpanishLatinAmerica,
+        GameLanguage::Spanish,
+        GameLanguage::Italian,
+        GameLanguage::Dutch,
+        GameLanguage::FrenchCanada,
+        GameLanguage::Portuguese,
+        GameLanguage::Russian,
+        GameLanguage::Korean,
+        GameLanguage::ChineseTraditional,
+        GameLanguage::ChineseSimplified,
+        GameLanguage::PortugueseBrazil,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            GameLanguage::Auto => "Auto",
+            GameLanguage::EnglishUs => "English (US)",
+            GameLanguage::EnglishUk => "English (UK)",
+            GameLanguage::Japanese => "Japanese",
+            GameLanguage::French => "French",
+            GameLanguage::German => "German",
+            GameLanguage::SpanishLatinAmerica => "Spanish (Latin America)",
+            GameLanguage::Spanish => "Spanish",
+            GameLanguage::Italian => "Italian",
+            GameLanguage::Dutch => "Dutch",
+            GameLanguage::FrenchCanada => "French (Canada)",
+            GameLanguage::Portuguese => "Portuguese",
+            GameLanguage::Russian => "Russian",
+            GameLanguage::Korean => "Korean",
+            GameLanguage::ChineseTraditional => "Chinese (Traditional)",
+            GameLanguage::ChineseSimplified => "Chinese (Simplified)",
+            GameLanguage::PortugueseBrazil => "Portuguese (Brazil)",
+        }
+    }
+
+    fn index(self) -> usize {
+        Self::ALL.iter().position(|&l| l == self).unwrap_or(0)
+    }
+
+    pub fn next(self) -> Self {
+        Self::ALL[(self.index() + 1) % Self::ALL.len()]
+    }
+
+    pub fn prev(self) -> Self {
+        Self::ALL[(self.index() + Self::ALL.len() - 1) % Self::ALL.len()]
+    }
+
+    pub fn as_ini_value(self) -> &'static str {
+        match self {
+            GameLanguage::Auto => "auto",
+            GameLanguage::EnglishUs => "en-US",
+            GameLanguage::EnglishUk => "en-GB",
+            GameLanguage::Japanese => "ja",
+            GameLanguage::French => "fr",
+            GameLanguage::German => "de",
+            GameLanguage::SpanishLatinAmerica => "es-419",
+            GameLanguage::Spanish => "es",
+            GameLanguage::Italian => "it",
+            GameLanguage::Dutch => "nl",
+            GameLanguage::FrenchCanada => "fr-CA",
+            GameLanguage::Portuguese => "pt",
+            GameLanguage::Russian => "ru",
+            GameLanguage::Korean => "ko",
+            GameLanguage::ChineseTraditional => "zh-Hant",
+            GameLanguage::ChineseSimplified => "zh-Hans",
+            GameLanguage::PortugueseBrazil => "pt-BR",
+        }
+    }
+
+    /// A value that is not a language code is `Auto`, as in the loader.
+    pub fn from_ini_value(raw: &str) -> Self {
+        let raw = raw.trim();
+        Self::ALL.into_iter().find(|l| l.as_ini_value().eq_ignore_ascii_case(raw)).unwrap_or(GameLanguage::Auto)
+    }
+}
+
+pub fn load_game_language(fs: &dyn PlatformFs, tid_hex: &str) -> GameLanguage {
+    let Some(path) = runtime_ini_path(tid_hex) else {
+        return GameLanguage::Auto;
+    };
+    let Some(bytes) = fs.read_file(&path) else {
+        return GameLanguage::Auto;
+    };
+    let Ok(text) = core::str::from_utf8(&bytes) else {
+        return GameLanguage::Auto;
+    };
+    for line in text.lines() {
+        if let Some((key, val)) = line.trim().split_once('=') {
+            if key.trim() == "language" {
+                return GameLanguage::from_ini_value(val);
+            }
+        }
+    }
+    GameLanguage::Auto
+}
+
+pub fn save_game_language(fs: &dyn PlatformFs, tid_hex: &str, language: GameLanguage) -> bool {
+    let fps = load_game_fps_mode(fs, tid_hex);
+    let display = load_game_display_mode(fs, tid_hex);
+    let preset = load_game_graphics_preset(fs, tid_hex);
+    let upscaler = load_game_upscaler(fs, tid_hex);
+    let launch_mode = load_switch2_launch_mode(fs, tid_hex);
+    save_runtime_ini(fs, tid_hex, fps, display, preset, upscaler, launch_mode, language)
 }
 
 #[cfg(test)]
@@ -742,5 +888,99 @@ mod tests {
         assert_eq!(load_switch2_launch_mode(&fs, "0400a3a01ee4c000"), Switch2LaunchMode::LayeredFs);
         assert!(save_switch2_launch_mode(&fs, "0400a3a01ee4c000", Switch2LaunchMode::Direct));
         assert_eq!(load_switch2_launch_mode(&fs, "0400a3a01ee4c000"), Switch2LaunchMode::Direct);
+    }
+
+    #[test]
+    fn game_language_round_trip_and_kept_by_the_other_settings() {
+        use core::cell::RefCell;
+
+        struct LangFs(RefCell<Vec<(String, Vec<u8>)>>);
+        impl PlatformFs for LangFs {
+            fn exists(&self, path: &str) -> bool {
+                self.0.borrow().iter().any(|(p, _)| p == path)
+            }
+            fn is_dir(&self, _path: &str) -> bool {
+                false
+            }
+            fn read_dir(&self, _path: &str) -> Vec<crate::platform::DirEntry> {
+                Vec::new()
+            }
+            fn read_file(&self, path: &str) -> Option<Vec<u8>> {
+                self.0.borrow().iter().find(|(p, _)| p == path).map(|(_, d)| d.clone())
+            }
+            fn write_file(&self, path: &str, data: &[u8]) -> bool {
+                let mut f = self.0.borrow_mut();
+                if let Some(pos) = f.iter().position(|(p, _)| p == path) {
+                    f[pos].1 = data.to_vec();
+                } else {
+                    f.push((String::from(path), data.to_vec()));
+                }
+                true
+            }
+            fn create_dir_all(&self, _path: &str) -> bool {
+                true
+            }
+            fn remove_file(&self, _path: &str) -> bool {
+                true
+            }
+            fn remove_dir_all(&self, _path: &str) -> bool {
+                true
+            }
+            fn rename(&self, _from: &str, _to: &str) -> bool {
+                false
+            }
+        }
+
+        // Every value goes through the file and back; the codes are the ones the loader knows.
+        for lang in GameLanguage::ALL {
+            assert_eq!(GameLanguage::from_ini_value(lang.as_ini_value()), lang);
+        }
+        assert_eq!(GameLanguage::from_ini_value(" ZH-hans "), GameLanguage::ChineseSimplified);
+        assert_eq!(GameLanguage::from_ini_value("klingon"), GameLanguage::Auto);
+        assert_eq!(GameLanguage::Auto.next(), GameLanguage::EnglishUs);
+        assert_eq!(GameLanguage::PortugueseBrazil.next(), GameLanguage::Auto);
+        assert_eq!(GameLanguage::Auto.prev(), GameLanguage::PortugueseBrazil);
+        assert_eq!(GameLanguage::Russian.prev(), GameLanguage::Portuguese);
+        let mut cur = GameLanguage::Auto;
+        for _ in 0..GameLanguage::ALL.len() {
+            cur = cur.next();
+        }
+        assert_eq!(cur, GameLanguage::Auto);
+
+        let fs = LangFs(RefCell::new(Vec::new()));
+        let tid = "0400A3A01EE4C000";
+        let ini = || {
+            fs.0.borrow()
+                .iter()
+                .find(|(p, _)| p == "/kanso/0400a3a01ee4c000/switch2/runtime.ini")
+                .map(|(_, v)| String::from_utf8_lossy(v).into_owned())
+        };
+        assert_eq!(load_game_language(&fs, tid), GameLanguage::Auto);
+        assert!(save_game_language(&fs, tid, GameLanguage::Russian));
+        assert_eq!(ini(), Some(String::from("fps_mode=60\nlanguage=ru\n")));
+        assert_eq!(load_game_language(&fs, tid), GameLanguage::Russian);
+
+        // Changing any other setting keeps the language.
+        assert!(save_game_fps_mode(&fs, tid, GameFpsMode::Stock));
+        assert!(save_game_display_mode(&fs, tid, GameDisplayMode::Handheld));
+        assert!(save_game_graphics_preset(&fs, tid, GameGraphicsPreset::Performance));
+        assert!(save_game_upscaler(&fs, tid, GameUpscaler::Fsr1));
+        assert!(save_switch2_launch_mode(&fs, tid, Switch2LaunchMode::LayeredFs));
+        assert_eq!(load_game_language(&fs, tid), GameLanguage::Russian);
+
+        // Changing the language keeps the other settings.
+        assert!(save_game_language(&fs, tid, GameLanguage::ChineseTraditional));
+        assert_eq!(load_game_language(&fs, tid), GameLanguage::ChineseTraditional);
+        assert_eq!(load_game_fps_mode(&fs, tid), GameFpsMode::Stock);
+        assert_eq!(load_game_display_mode(&fs, tid), GameDisplayMode::Handheld);
+        assert_eq!(load_game_graphics_preset(&fs, tid), GameGraphicsPreset::Performance);
+        assert_eq!(load_game_upscaler(&fs, tid), GameUpscaler::Fsr1);
+        assert_eq!(load_switch2_launch_mode(&fs, tid), Switch2LaunchMode::LayeredFs);
+        assert!(ini().unwrap().contains("language=zh-Hant\n"));
+
+        // Auto writes no line: the loader then uses the console's language.
+        assert!(save_game_language(&fs, tid, GameLanguage::Auto));
+        assert_eq!(load_game_language(&fs, tid), GameLanguage::Auto);
+        assert!(!ini().unwrap().contains("language="));
     }
 }

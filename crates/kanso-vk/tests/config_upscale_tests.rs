@@ -1,7 +1,7 @@
 use kanso_vk::config::{
-    compute_window_dims, effective_present_interval, fnv1a64, operation_mode_for_game, parse_caps_line,
+    compute_window_dims, effective_present_interval, fnv1a64, language_index, operation_mode_for_game, parse_caps_line,
     parse_runtime_line, parse_runtime_text, parse_settings_line, title_file_paths, CapsInfo, CustomUpscaler,
-    GraphicsPreset, OutputRes, PackConfig, RuntimeConfig, SettingsConfig, WindowDims,
+    GraphicsPreset, OutputRes, PackConfig, RuntimeConfig, SettingsConfig, WindowDims, LANGUAGE_CODES,
 };
 use kanso_vk::upscale::{
     calc_tex_extent, pass_select_upscaler, rcas_attenuation, upscale_select_mode, TexExtentInput, TexExtentOutput,
@@ -158,6 +158,29 @@ fn a_title_set_to_handheld_is_told_handheld_also_when_the_console_is_docked() {
     parse_runtime_text(&mut cfg, "fps_mode=stock\r\ndisplay_mode=handheld\n");
     assert_eq!(operation_mode_for_game(&cfg, 0), 0);
     assert_eq!(operation_mode_for_game(&cfg, 1), 0);
+}
+
+#[test]
+fn the_language_the_menu_sets_for_a_title_is_read_and_auto_or_unknown_keeps_the_console_language() {
+    let mut cfg = RuntimeConfig::default();
+    assert_eq!(cfg.language, None);
+    // The text the menu writes for "Language: Russian".
+    parse_runtime_text(&mut cfg, "fps_mode=60\nlanguage=ru\n");
+    assert_eq!(cfg.language, Some(11));
+    parse_runtime_line(&mut cfg, "language=zh-Hans");
+    assert_eq!(cfg.language, Some(14));
+    parse_runtime_line(&mut cfg, "language=PT-br");
+    assert_eq!(cfg.language, Some(15));
+    parse_runtime_line(&mut cfg, "language=auto");
+    assert_eq!(cfg.language, None);
+    parse_runtime_line(&mut cfg, "language=en-US");
+    parse_runtime_line(&mut cfg, "language=klingon");
+    assert_eq!(cfg.language, None);
+
+    for (i, code) in LANGUAGE_CODES.iter().enumerate() {
+        assert_eq!(language_index(code), Some(i as u8));
+    }
+    assert_eq!(language_index(""), None);
 }
 
 #[test]

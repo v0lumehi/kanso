@@ -7,6 +7,7 @@ pub mod diag;
 pub mod err;
 pub mod fs;
 pub mod fs_dir;
+pub mod lang;
 pub mod online;
 pub mod pl;
 pub mod run_logs;
@@ -185,9 +186,9 @@ unsafe fn release_game_pool_locked(st: &mut GameHeapState) {
     st.dynamic_mode = false;
 }
 
-/// The operation mode the game is told: the console's, or handheld when the menu set the title to handheld.
-/// Read here, before the game runs: a game asks for the mode before it makes its first graphics object.
-unsafe fn title_operation_mode(title_id: u64, console_mode: u32) -> u32 {
+/// The settings the menu wrote for the title (`runtime.ini`). Read here, before the game runs: a game asks for
+/// the operation mode before it makes its first graphics object.
+unsafe fn title_runtime_config(title_id: u64) -> kanso_vk::config::RuntimeConfig {
     let tid_hex = alloc::format!("{title_id:016x}");
     let mut rt = kanso_vk::config::RuntimeConfig::default();
     for path in kanso_vk::config::title_file_paths(&tid_hex, "runtime.ini") {
@@ -198,7 +199,12 @@ unsafe fn title_operation_mode(title_id: u64, console_mode: u32) -> u32 {
             break;
         }
     }
-    let mode = kanso_vk::config::operation_mode_for_game(&rt, console_mode);
+    rt
+}
+
+/// The operation mode the game is told: the console's, or handheld when the menu set the title to handheld.
+unsafe fn title_operation_mode(rt: &kanso_vk::config::RuntimeConfig, console_mode: u32) -> u32 {
+    let mode = kanso_vk::config::operation_mode_for_game(rt, console_mode);
     log_rust_locked(format_args!(
         "operation mode: console={console_mode} game is told {mode} (0 handheld, 1 docked; title setting handheld={})",
         rt.force_handheld as u8
@@ -243,8 +249,10 @@ pub unsafe fn kanso_shims_init(cfg: &KansoGameRuntimeConfig) -> bool {
     let aruid = appletGetAppletResourceUserId();
     CACHED_ARUID.store(aruid, Ordering::Release);
     let console_mode = appletGetOperationMode();
-    let op_mode = title_operation_mode(cfg.title_id, console_mode);
+    let title_rt = title_runtime_config(cfg.title_id);
+    let op_mode = title_operation_mode(&title_rt, console_mode);
     CACHED_OP_MODE.store(op_mode, Ordering::Release);
+    lang::set_title_language(title_rt.language);
 
     let mut lang: u64 = 0x0000_0053_552D_6E65; // "en-US"
     if r_succeeded(setInitialize()) {
