@@ -626,6 +626,7 @@ unsafe extern "C" {
     pub fn svcSetMemoryPermission(addr: *mut c_void, size: u64, perm: u32) -> ResultCode;
     pub fn svcSetMemoryAttribute(addr: *mut c_void, size: u64, val0: u32, val1: u32) -> ResultCode;
     pub fn svcMapMemory(dst_addr: *mut c_void, src_addr: *mut c_void, size: u64) -> ResultCode;
+    pub fn svcUnmapMemory(dst_addr: *mut c_void, src_addr: *mut c_void, size: u64) -> ResultCode;
     pub fn svcMapSharedMemory(handle: Handle, addr: *mut c_void, size: usize, perm: u32) -> ResultCode;
     pub fn svcCreateTransferMemory(out: *mut Handle, addr: *mut c_void, size: usize, perm: u32) -> ResultCode;
     pub fn svcCreateEvent(server_handle: *mut Handle, client_handle: *mut Handle) -> ResultCode;
@@ -893,6 +894,9 @@ mod host_stubs {
     }
     pub unsafe fn svcMapMemory(_dst: *mut c_void, _src: *mut c_void, _size: u64) -> ResultCode {
         1
+    }
+    pub unsafe fn svcUnmapMemory(_dst_addr: *mut c_void, _src_addr: *mut c_void, _size: u64) -> ResultCode {
+        0
     }
     pub unsafe fn svcMapSharedMemory(_h: Handle, _addr: *mut c_void, _size: usize, _perm: u32) -> ResultCode {
         1

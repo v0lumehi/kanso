@@ -20,6 +20,7 @@ pub mod svc_id {
     pub const SET_MEMORY_PERMISSION: u32 = 0x02;
     pub const SET_MEMORY_ATTRIBUTE: u32 = 0x03;
     pub const MAP_MEMORY: u32 = 0x04;
+    pub const UNMAP_MEMORY: u32 = 0x05;
     pub const QUERY_MEMORY: u32 = 0x06;
     pub const EXIT_PROCESS: u32 = 0x07;
     pub const CREATE_THREAD: u32 = 0x08;
@@ -78,6 +79,7 @@ pub const fn svc_name(svc: u32) -> &'static str {
         svc_id::SET_MEMORY_PERMISSION => "SetMemoryPermission",
         svc_id::SET_MEMORY_ATTRIBUTE => "SetMemoryAttribute",
         svc_id::MAP_MEMORY => "MapMemory",
+        svc_id::UNMAP_MEMORY => "UnmapMemory",
         svc_id::QUERY_MEMORY => "QueryMemory",
         svc_id::EXIT_PROCESS => "ExitProcess",
         svc_id::CREATE_THREAD => "CreateThread",
@@ -111,6 +113,7 @@ pub const fn classify_svc(svc: u32) -> SvcClass {
         | svc_id::SET_MEMORY_PERMISSION
         | svc_id::SET_MEMORY_ATTRIBUTE
         | svc_id::MAP_MEMORY
+        | svc_id::UNMAP_MEMORY
         | svc_id::QUERY_MEMORY
         | svc_id::MAP_SHARED_MEMORY
         | svc_id::CREATE_TRANSFER_MEMORY

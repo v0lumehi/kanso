@@ -19,9 +19,7 @@ use kanso_vk::target_layers::recorded_target_layer;
 use crate::ovk_nvn::{
     cb_from_index, cb_to_index, ovk_find_cb, ovk_find_samp_pool, ovk_find_tex_pool, ovk_find_texture, NVN_TABLES,
 };
-use crate::ovk_types::{
-    evict_stale_recorded_batches, free_batches_in_chunk_recycle, CmdMemChunk, OunceCmdBuf, RecordedCmdBatch,
-};
+use crate::ovk_types::{CmdMemChunk, OunceCmdBuf, RecordedCmdBatch};
 use crate::shims::core::log_rust;
 
 #[repr(C)]
@@ -70,14 +68,39 @@ unsafe fn find_or_alloc_cb(cb_obj: *mut c_void) -> *mut OunceCmdBuf {
     ptr
 }
 
+/// Command memory bytes charged per IR command (~12-16 B average on Tegra X1 pushbuffers, 8-byte aligned).
+const CMD_MEM_PER_CMD: usize = 16;
+/// Control memory bytes charged once for the initial GPFIFO segment header + end token.
+const CTRL_MEM_SEGMENT: usize = 32;
+/// Control memory bytes charged when `AddCommandMemory` supplies a new segment mid-recording.
+const CTRL_MEM_EXTRA_SEGMENT: usize = 24;
+/// Control memory bytes charged per `CallCommands` / `CopyCommands` GPFIFO jump token.
+const CTRL_MEM_PER_CALL: usize = 16;
+
 unsafe fn cb_push_cmd(cb_obj: *mut c_void, cmd: OvkCmd) {
     let c = find_or_alloc_cb(cb_obj);
     if !c.is_null() {
         (*c).cmds.push(cmd);
-        (*c).cmd_mem_used = (*c).cmd_mem_used.saturating_add(64);
-        (*c).cmd_mem_free = (*c).cmd_mem_free.saturating_sub(64);
-        (*c).ctrl_mem_used = (*c).ctrl_mem_used.saturating_add(16);
-        (*c).ctrl_mem_free = (*c).ctrl_mem_free.saturating_sub(16);
+        (*c).cmd_mem_used = (*c).cmd_mem_used.saturating_add(CMD_MEM_PER_CMD);
+        (*c).cmd_used_in_cur_chunk = (*c).cmd_used_in_cur_chunk.saturating_add(CMD_MEM_PER_CMD);
+        (*c).cmd_mem_free = (*c).cmd_mem_free.saturating_sub(CMD_MEM_PER_CMD);
+        if (*c).ctrl_mem_used == 0 {
+            (*c).ctrl_mem_used = CTRL_MEM_SEGMENT;
+            (*c).ctrl_used_in_cur_chunk = (*c).ctrl_used_in_cur_chunk.saturating_add(CTRL_MEM_SEGMENT);
+            (*c).ctrl_mem_free = (*c).ctrl_mem_free.saturating_sub(CTRL_MEM_SEGMENT);
+        }
+    }
+}
+
+fn trim_or_drop_rec_tail(rec_chunks: &mut Vec<CmdMemChunk>, is_cmd: bool, used_in_cur: usize, cursor: &mut usize) {
+    if let Some(idx) = rec_chunks.iter().rposition(|ch| (ch.space != 0) == is_cmd) {
+        if used_in_cur == 0 {
+            rec_chunks.remove(idx);
+        } else {
+            let ch = &mut rec_chunks[idx];
+            ch.len = (used_in_cur as u64).min(ch.len);
+            *cursor = cursor.saturating_add(used_in_cur);
+        }
     }
 }
 
@@ -89,8 +112,15 @@ unsafe fn cb_adjust_tex_handle(c: *const OunceCmdBuf, h: u64) -> u64 {
     (tid as u64) | ((sid as u64) << 32)
 }
 
+/// Sentinel slot returned for empty command buffer recordings (`nvnCommandBufferEndRecording` with 0 commands)
+/// so they never allocate an entry in `OvkNvnTables::recorded_batches`. Real batch IDs start at 1.
+pub(crate) const EMPTY_REC_SLOT: u32 = 0;
+
 pub(crate) fn resolve_recorded_cmds(handle: u64) -> Option<Arc<Vec<OvkCmd>>> {
     if let Some(slot) = decode_rec_handle(handle) {
+        if slot == EMPTY_REC_SLOT {
+            return Some(Arc::new(Vec::new()));
+        }
         let cur = crate::ovk_vk::present::present_count();
         let tbl = NVN_TABLES.lock();
         return tbl.recorded_batches.get(&slot).map(|b| {
@@ -123,27 +153,21 @@ unsafe extern "C" fn ovk_nvnCbFinalize(cb: *mut c_void) {
     let guard = crate::shims::core::kanso_shims_tls_enter();
     {
         let mut tbl = NVN_TABLES.lock();
-        let before = tbl.recorded_batches.len();
-        let mut freed_bytes = 0usize;
-        tbl.recorded_batches.retain(|_, b| {
-            if b.owner_cb == key {
-                freed_bytes = freed_bytes.saturating_add(b.approx_bytes);
-                false
-            } else {
-                true
-            }
-        });
-        let freed_count = before - tbl.recorded_batches.len();
-        if freed_count > 0 {
-            record_removed_batches(freed_count, freed_bytes);
-            RECORDED_FINALIZED.fetch_add(freed_count as u64, core::sync::atomic::Ordering::Relaxed);
-        }
         if let Some(c) = tbl.cmdbufs.iter_mut().find(|c| c.in_use && c.key_obj == key) {
             c.cmds.clear();
             c.in_use = false;
         }
     }
     crate::shims::core::kanso_shims_tls_exit(guard);
+}
+
+/// Frees any recorded command batches whose command chunks are backed by `pool_key` (`NVN_TABLES` already held).
+pub(crate) fn free_recorded_batches_for_pool_locked(tbl: &mut crate::ovk_types::OvkNvnTables, pool_key: u64) {
+    let (freed_count, freed_bytes) = tbl.free_batches_for_pool(pool_key);
+    if freed_count > 0 {
+        record_removed_batches(freed_count, freed_bytes);
+        RECORDED_FINALIZED.fetch_add(freed_count as u64, core::sync::atomic::Ordering::Relaxed);
+    }
 }
 
 unsafe extern "C" fn ovk_nvnCbBegin(cb: *mut c_void) {
@@ -158,11 +182,31 @@ unsafe extern "C" fn ovk_nvnCbBegin(cb: *mut c_void) {
             }
         }
         (*c).rec_chunks.clear();
-        (*c).rec_chunks.extend((*c).cur_cmd_chunk);
-        (*c).rec_chunks.extend((*c).cur_ctrl_chunk);
+        if let Some(ch) = (*c).cur_cmd_chunk {
+            let rem = ch.len.saturating_sub((*c).cmd_chunk_cursor as u64);
+            if rem > 0 {
+                (*c).rec_chunks.push(CmdMemChunk {
+                    space: ch.space,
+                    start: ch.start.saturating_add((*c).cmd_chunk_cursor as u64),
+                    len: rem,
+                });
+            }
+        }
+        if let Some(ch) = (*c).cur_ctrl_chunk {
+            let rem = ch.len.saturating_sub((*c).ctrl_chunk_cursor as u64);
+            if rem > 0 {
+                (*c).rec_chunks.push(CmdMemChunk {
+                    space: ch.space,
+                    start: ch.start.saturating_add((*c).ctrl_chunk_cursor as u64),
+                    len: rem,
+                });
+            }
+        }
         (*c).recording = true;
         (*c).cmd_mem_used = 0;
         (*c).ctrl_mem_used = 0;
+        (*c).cmd_used_in_cur_chunk = 0;
+        (*c).ctrl_used_in_cur_chunk = 0;
         (*c).copy_row_stride = 0;
         (*c).copy_image_stride = 0;
         (*c).has_clear = false;
@@ -175,19 +219,39 @@ unsafe extern "C" fn ovk_nvnCbEnd(cb: *mut c_void) -> u64 {
         return cb as usize as u64;
     }
     (*c).recording = false;
+    trim_or_drop_rec_tail(&mut (*c).rec_chunks, true, (*c).cmd_used_in_cur_chunk, &mut (*c).cmd_chunk_cursor);
+    trim_or_drop_rec_tail(&mut (*c).rec_chunks, false, (*c).ctrl_used_in_cur_chunk, &mut (*c).ctrl_chunk_cursor);
+    if (*c).cmds.is_empty() {
+        let chunks = core::mem::take(&mut (*c).rec_chunks);
+        if !chunks.is_empty() {
+            let guard = crate::shims::core::kanso_shims_tls_enter();
+            let (freed_count, freed_bytes) = NVN_TABLES.lock().free_batches_overlapping_chunks(&chunks);
+            if freed_count > 0 {
+                record_removed_batches(freed_count, freed_bytes);
+                RECORDED_FREED.fetch_add(freed_count as u64, core::sync::atomic::Ordering::Relaxed);
+            }
+            crate::shims::core::kanso_shims_tls_exit(guard);
+        }
+        return make_rec_handle(EMPTY_REC_SLOT);
+    }
     let guard = crate::shims::core::kanso_shims_tls_enter();
     let id = {
         let chunks = core::mem::take(&mut (*c).rec_chunks);
         let owner_cb = (*c).key_obj;
         let cur = crate::ovk_vk::present::present_count();
         let mut tbl = NVN_TABLES.lock();
+        let (freed_count, freed_bytes) = tbl.free_batches_overlapping_chunks(&chunks);
+        if freed_count > 0 {
+            record_removed_batches(freed_count, freed_bytes);
+            RECORDED_FREED.fetch_add(freed_count as u64, core::sync::atomic::Ordering::Relaxed);
+        }
         let next_buf = tbl.recycled_cmd_vecs.pop().unwrap_or_default();
         let cmds_vec = core::mem::replace(&mut (*c).cmds, next_buf);
         let approx_bytes = cmds_vec.len().saturating_mul(core::mem::size_of::<OvkCmd>()).max(64);
         let cmds = Arc::new(cmds_vec);
         let id = tbl.next_rec_id;
         tbl.next_rec_id = tbl.next_rec_id.wrapping_add(1).max(1);
-        tbl.recorded_batches.insert(
+        tbl.insert_recorded_batch(
             id,
             RecordedCmdBatch {
                 owner_cb,
@@ -214,18 +278,101 @@ unsafe extern "C" fn ovk_nvnCbIsRecording(cb: *const c_void) -> i32 {
     }
 }
 
+static RECORDED_CALL_MISS: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+
+fn log_recorded_cmd_miss(op: &str, handle: u64) {
+    let miss_n = RECORDED_CALL_MISS.fetch_add(1, core::sync::atomic::Ordering::Relaxed) + 1;
+    if miss_n > 16 {
+        return;
+    }
+    let slot = decode_rec_handle(handle);
+    let freed = RECORDED_FREED.load(core::sync::atomic::Ordering::Relaxed);
+    let fin = RECORDED_FINALIZED.load(core::sync::atomic::Ordering::Relaxed);
+    let ev = RECORDED_EVICTED.load(core::sync::atomic::Ordering::Relaxed);
+    let guard = unsafe { crate::shims::core::kanso_shims_tls_enter() };
+    let diag = {
+        let tbl = NVN_TABLES.lock();
+        slot.and_then(|id| tbl.recent_freed_batches.iter().rev().find(|e| e.0 == id).cloned())
+    };
+    unsafe { crate::shims::core::kanso_shims_tls_exit(guard) };
+    if let Some((id, reason, trigger, chunks)) = diag {
+        let rname = match reason {
+            1 => "chunk_recycle",
+            2 => "pool_finalize",
+            3 => "handle_finalize",
+            4 => "evict",
+            _ => "unknown",
+        };
+        log_rust(format_args!(
+            "[ouncevk] {op} miss #{miss_n}: handle={handle:#x} slot=Some({id}) freed={freed} fin={fin} ev={ev} diag={rname} trigger={trigger:?} batch_chunks={chunks:?}"
+        ));
+    } else {
+        log_rust(format_args!(
+            "[ouncevk] {op} miss #{miss_n}: handle={handle:#x} slot={slot:?} freed={freed} fin={fin} ev={ev} diag=none"
+        ));
+    }
+}
+
+unsafe fn charge_ctrl_call(c: *mut OunceCmdBuf) {
+    let add = if (*c).ctrl_mem_used == 0 { CTRL_MEM_SEGMENT } else { CTRL_MEM_PER_CALL };
+    (*c).ctrl_mem_used = (*c).ctrl_mem_used.saturating_add(add);
+    (*c).ctrl_used_in_cur_chunk = (*c).ctrl_used_in_cur_chunk.saturating_add(add);
+    (*c).ctrl_mem_free = (*c).ctrl_mem_free.saturating_sub(add);
+}
+
 unsafe extern "C" fn ovk_nvnCbCallCommands(cb: *mut c_void, n_handles: i32, handles: *const u64) {
     if handles.is_null() || n_handles <= 0 {
         return;
     }
+    let c = find_or_alloc_cb(cb);
+    if c.is_null() {
+        return;
+    }
+    let guard = crate::shims::core::kanso_shims_tls_enter();
     for i in 0..(n_handles as usize) {
-        if let Some(src) = resolve_recorded_cmds(*handles.add(i)) {
-            let c = find_or_alloc_cb(cb);
-            if !c.is_null() {
-                (*c).cmds.extend_from_slice(&src);
-            }
+        let h = *handles.add(i);
+        if decode_rec_handle(h) == Some(EMPTY_REC_SLOT) {
+            charge_ctrl_call(c);
+        } else if let Some(src) = resolve_recorded_cmds(h) {
+            (*c).cmds.extend_from_slice(&src);
+            charge_ctrl_call(c);
+        } else if h != 0 {
+            log_recorded_cmd_miss("CallCommands", h);
         }
     }
+    crate::shims::core::kanso_shims_tls_exit(guard);
+}
+
+unsafe extern "C" fn ovk_nvnCbCopyCommands(cb: *mut c_void, n_handles: i32, handles: *const u64) {
+    if handles.is_null() || n_handles <= 0 {
+        return;
+    }
+    let c = find_or_alloc_cb(cb);
+    if c.is_null() {
+        return;
+    }
+    let guard = crate::shims::core::kanso_shims_tls_enter();
+    for i in 0..(n_handles as usize) {
+        let h = *handles.add(i);
+        if decode_rec_handle(h) == Some(EMPTY_REC_SLOT) {
+            continue;
+        }
+        if let Some(src) = resolve_recorded_cmds(h) {
+            (*c).cmds.extend_from_slice(&src);
+            let cmd_add = src.len().saturating_mul(CMD_MEM_PER_CMD);
+            (*c).cmd_mem_used = (*c).cmd_mem_used.saturating_add(cmd_add);
+            (*c).cmd_used_in_cur_chunk = (*c).cmd_used_in_cur_chunk.saturating_add(cmd_add);
+            (*c).cmd_mem_free = (*c).cmd_mem_free.saturating_sub(cmd_add);
+            if cmd_add > 0 && (*c).ctrl_mem_used == 0 {
+                (*c).ctrl_mem_used = CTRL_MEM_SEGMENT;
+                (*c).ctrl_used_in_cur_chunk = (*c).ctrl_used_in_cur_chunk.saturating_add(CTRL_MEM_SEGMENT);
+                (*c).ctrl_mem_free = (*c).ctrl_mem_free.saturating_sub(CTRL_MEM_SEGMENT);
+            }
+        } else if h != 0 {
+            log_recorded_cmd_miss("CopyCommands", h);
+        }
+    }
+    crate::shims::core::kanso_shims_tls_exit(guard);
 }
 
 unsafe extern "C" fn ovk_nvnCbSetTexturePool(cb: *mut c_void, tp: *const c_void) {
@@ -1115,10 +1262,15 @@ unsafe extern "C" fn ovk_nvnCbAddCmdMem(cb: *mut c_void, pool: *const c_void, of
         let len = aligned_len as usize;
         if (*c).recording {
             (*c).cmd_mem_size = (*c).cmd_mem_size.saturating_add(len);
+            (*c).ctrl_mem_used = (*c).ctrl_mem_used.saturating_add(CTRL_MEM_EXTRA_SEGMENT);
+            (*c).ctrl_used_in_cur_chunk = (*c).ctrl_used_in_cur_chunk.saturating_add(CTRL_MEM_EXTRA_SEGMENT);
+            (*c).ctrl_mem_free = (*c).ctrl_mem_free.saturating_sub(CTRL_MEM_EXTRA_SEGMENT);
         } else {
             (*c).cmd_mem_size = len;
         }
         (*c).cmd_mem_free = len;
+        (*c).cmd_chunk_cursor = 0;
+        (*c).cmd_used_in_cur_chunk = 0;
         let chunk = CmdMemChunk { space: pool as usize as u64, start: off as u64, len: sz as u64 };
         cb_memory_given(c, chunk, false);
     }
@@ -1133,6 +1285,8 @@ unsafe extern "C" fn ovk_nvnCbAddCtrlMem(cb: *mut c_void, mem: *mut c_void, sz: 
             (*c).ctrl_mem_size = sz;
         }
         (*c).ctrl_mem_free = sz;
+        (*c).ctrl_chunk_cursor = 0;
+        (*c).ctrl_used_in_cur_chunk = 0;
         let chunk = CmdMemChunk { space: 0, start: mem as usize as u64, len: sz as u64 };
         cb_memory_given(c, chunk, true);
     }
@@ -1140,7 +1294,7 @@ unsafe extern "C" fn ovk_nvnCbAddCtrlMem(cb: *mut c_void, mem: *mut c_void, sz: 
 
 /// Recorded batches dropped because the game gave their memory to a command buffer again (boot watchdog line).
 pub(crate) static RECORDED_FREED: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
-/// Recorded batches dropped by `FinalizeCommandHandle` or `CommandBufferFinalize` (boot watchdog line).
+/// Recorded batches dropped by `FinalizeCommandHandle` (boot watchdog line).
 pub(crate) static RECORDED_FINALIZED: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
 /// Batches recorded (`EndRecording`) in all (boot watchdog line).
 pub(crate) static RECORDED_MADE: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
@@ -1148,9 +1302,9 @@ static RECORDED_LIVE_BYTES: core::sync::atomic::AtomicUsize = core::sync::atomic
 static RECORDED_LIVE_COUNT: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
 static RECORDED_EVICTED: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
 
-const RECORDED_MAX_BYTES: usize = 48 << 20;
-const RECORDED_TARGET_BYTES: usize = 24 << 20;
-const RECORDED_MAX_COUNT: usize = 8192;
+const RECORDED_MAX_BYTES: usize = 96 << 20;
+const RECORDED_TARGET_BYTES: usize = 48 << 20;
+const RECORDED_MAX_COUNT: usize = 131_072;
 const RECORDED_MIN_AGE_FRAMES: u32 = 8;
 
 fn sub_sat_usize(atom: &core::sync::atomic::AtomicUsize, n: usize) {
@@ -1186,10 +1340,10 @@ pub(crate) fn trim_recorded_batches_if_needed(cur_present: u32) {
     }
     let guard = unsafe { crate::shims::core::kanso_shims_tls_enter() };
     let (evicted_count, evicted_bytes) = {
-        let mut tbl = NVN_TABLES.lock();
+        let mut tbl_guard = NVN_TABLES.lock();
+        let tbl = &mut *tbl_guard;
         let actual_bytes = RECORDED_LIVE_BYTES.load(core::sync::atomic::Ordering::Relaxed);
-        evict_stale_recorded_batches(
-            &mut tbl.recorded_batches,
+        tbl.evict_stale_recorded_batches_indexed(
             cur_present,
             actual_bytes,
             RECORDED_MAX_BYTES,
@@ -1205,20 +1359,9 @@ pub(crate) fn trim_recorded_batches_if_needed(cur_present: u32) {
     }
 }
 
-/// The game gives command buffer `c` a block of command or control memory. A recorded batch in that memory is no
-/// longer valid (NVN: the memory is written again), so its copy is dropped; later recordings use the block.
+/// The game gives command buffer `c` a block of command or control memory. Later `EndRecording` drops any
+/// recorded batch whose written memory overlaps what was actually recorded into the block.
 unsafe fn cb_memory_given(c: *mut OunceCmdBuf, chunk: CmdMemChunk, control: bool) {
-    let guard = crate::shims::core::kanso_shims_tls_enter();
-    {
-        let mut tbl_guard = NVN_TABLES.lock();
-        let tbl = &mut *tbl_guard;
-        let (freed_count, freed_bytes) =
-            free_batches_in_chunk_recycle(&mut tbl.recorded_batches, &chunk, &mut tbl.recycled_cmd_vecs);
-        if freed_count > 0 {
-            record_removed_batches(freed_count, freed_bytes);
-            RECORDED_FREED.fetch_add(freed_count as u64, core::sync::atomic::Ordering::Relaxed);
-        }
-    }
     if control {
         (*c).cur_ctrl_chunk = Some(chunk);
     } else {
@@ -1227,7 +1370,6 @@ unsafe fn cb_memory_given(c: *mut OunceCmdBuf, chunk: CmdMemChunk, control: bool
     if (*c).recording && !(*c).rec_chunks.contains(&chunk) {
         (*c).rec_chunks.push(chunk);
     }
-    crate::shims::core::kanso_shims_tls_exit(guard);
 }
 
 /// Deferred GPU value report: recorded in command IR and landed when `VkFence` completes.
@@ -1285,7 +1427,7 @@ pub fn register_cmdbuf_procs(table: &mut BTreeMap<&'static str, usize>) {
         ("nvnCommandBufferEndRecording", ovk_nvnCbEnd as *const () as usize),
         ("nvnCommandBufferIsRecording", ovk_nvnCbIsRecording as *const () as usize),
         ("nvnCommandBufferCallCommands", ovk_nvnCbCallCommands as *const () as usize),
-        ("nvnCommandBufferCopyCommands", ovk_nvnCbCallCommands as *const () as usize),
+        ("nvnCommandBufferCopyCommands", ovk_nvnCbCopyCommands as *const () as usize),
         ("nvnCommandBufferSetTexturePool", ovk_nvnCbSetTexturePool as *const () as usize),
         ("nvnCommandBufferSetSamplerPool", ovk_nvnCbSetSamplerPool as *const () as usize),
         ("nvnCommandBufferSetRenderTargets", ovk_nvnCbSetRenderTargets as *const () as usize),
@@ -1459,8 +1601,17 @@ mod tests {
             assert!(matches!(cmds[3], OvkCmd::ReportCounter { kind: 1, addr: 0x8000_0010 }));
 
             ovk_nvnCbFinalize(cb);
-            assert!(resolve_recorded_cmds(rec_h).is_none());
+            // NVN recorded command handles outlive nvnCommandBufferFinalize until explicitly finalized or overwritten.
+            assert!(resolve_recorded_cmds(rec_h).is_some());
             assert!(matches!(cmds[3], OvkCmd::ReportCounter { kind: 1, addr: 0x8000_0010 }));
+
+            if let Some(slot) = decode_rec_handle(rec_h) {
+                let mut tbl = NVN_TABLES.lock();
+                if let Some(removed) = tbl.remove_recorded_batch(slot) {
+                    record_removed_batches(1, removed.approx_bytes);
+                }
+            }
+            assert!(resolve_recorded_cmds(rec_h).is_none());
         }
     }
 
@@ -1676,11 +1827,12 @@ mod tests {
     /// handles: the copies piled up on the host heap (about 30 MiB/s) until an allocation failed (run bdsp37).
     #[test]
     fn a_recorded_batch_is_dropped_when_its_command_memory_is_given_again() {
+        let _vk_guard = crate::ovk_nvn::TEST_OVK_VK_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
         let mut cb_obj = [0u8; 64];
         let cb = cb_obj.as_mut_ptr() as *mut c_void;
         let pool = [0u8; 16];
         let pool_p = pool.as_ptr() as *const c_void;
-        let mut ctrl = [0u8; 256];
+        let mut ctrl = [0u8; 1024];
         let ctrl_p = ctrl.as_mut_ptr() as *mut c_void;
         unsafe {
             assert_eq!(ovk_nvnCbInit(cb, core::ptr::null_mut()), 1);
@@ -1699,18 +1851,40 @@ mod tests {
             assert!(resolve_recorded_cmds(first).is_some());
             assert!(resolve_recorded_cmds(second).is_some());
 
-            // The ring comes back to the first block: the batch recorded there is gone, the other stays.
+            // Sub-allocating the unused tail (0x1800) and recording into it does not invalidate `first` (`0x1000..0x1010`).
             ovk_nvnCbAddCmdMem(cb, pool_p, 0x1800, 0x100);
+            ovk_nvnCbBegin(cb);
+            ovk_nvnCbReportValue(cb, 3, 0x8000_0000);
+            let _tail = ovk_nvnCbEnd(cb);
+            assert!(resolve_recorded_cmds(first).is_some());
+            assert!(resolve_recorded_cmds(second).is_some());
+
+            // Re-recording into the actual recorded range (`0x1000..0x1010`) invalidates `first` while keeping `second`.
+            ovk_nvnCbAddCmdMem(cb, pool_p, 0x1000, 0x100);
+            ovk_nvnCbBegin(cb);
+            ovk_nvnCbReportValue(cb, 4, 0x8000_0000);
+            let _overwrite = ovk_nvnCbEnd(cb);
             assert!(resolve_recorded_cmds(first).is_none());
             assert!(resolve_recorded_cmds(second).is_some());
 
             // The same offsets in another pool are other memory.
             let other = [0u8; 16];
             ovk_nvnCbAddCmdMem(cb, other.as_ptr() as *const c_void, 0x2000, 0x1000);
+            ovk_nvnCbBegin(cb);
+            ovk_nvnCbReportValue(cb, 5, 0x8000_0000);
+            let _other_rec = ovk_nvnCbEnd(cb);
             assert!(resolve_recorded_cmds(second).is_some());
 
-            // Control memory given again also ends the batches recorded with it.
+            // Re-recording into control memory (`ctrl_p`) drops batches previously written into those control bytes,
+            // even when using a non-overlapping command memory offset (`0x3000`).
+            ovk_nvnCbAddCmdMem(cb, pool_p, 0x3000, 0x1000);
             ovk_nvnCbAddCtrlMem(cb, ctrl_p, 256);
+            ovk_nvnCbBegin(cb);
+            ovk_nvnCbReportValue(cb, 6, 0x8000_0000);
+            let _ctrl1 = ovk_nvnCbEnd(cb);
+            ovk_nvnCbBegin(cb);
+            ovk_nvnCbReportValue(cb, 7, 0x8000_0000);
+            let _ctrl2 = ovk_nvnCbEnd(cb);
             assert!(resolve_recorded_cmds(second).is_none());
             ovk_nvnCbFinalize(cb);
         }
@@ -1749,7 +1923,7 @@ mod tests {
         let cb = cb_mem.as_mut_ptr() as *mut c_void;
         let pool = [0u8; 64];
         let pool_p = pool.as_ptr() as *const c_void;
-        let mut ctrl = [0u8; 256];
+        let mut ctrl = [0u8; 1024];
         let ctrl_p = ctrl.as_mut_ptr() as *mut c_void;
         unsafe {
             assert_eq!(ovk_nvnCbInit(cb, core::ptr::null_mut()), 1);
@@ -1764,21 +1938,333 @@ mod tests {
             let cap1 = resolve_recorded_cmds(h1).expect("first batch").capacity();
             assert!(cap1 >= 1024);
 
-            // Reusing the command memory frees h1 and returns its big Vec to recycled_cmd_vecs.
+            // Re-recording over `0x3000` frees `h1`, returning its large Vec for `cb`'s next recording (`h3`).
             ovk_nvnCbAddCmdMem(cb, pool_p, 0x3000, 0x1000);
-            assert!(resolve_recorded_cmds(h1).is_none());
-            assert!(!NVN_TABLES.lock().recycled_cmd_vecs.is_empty());
-
-            // Next recording pops the recycled Vec with preserved capacity.
             ovk_nvnCbBegin(cb);
             ovk_nvnCbReportValue(cb, 77, 0x8000_0000);
             let h2 = ovk_nvnCbEnd(cb);
+            assert!(resolve_recorded_cmds(h1).is_none());
             let b2 = resolve_recorded_cmds(h2).expect("second batch");
             assert_eq!(b2.len(), 1);
-            assert!(b2.capacity() >= cap1);
+
+            // Next recording uses the recycled Vec with preserved capacity.
+            ovk_nvnCbBegin(cb);
+            ovk_nvnCbReportValue(cb, 88, 0x8000_0000);
+            let h3 = ovk_nvnCbEnd(cb);
+            let b3 = resolve_recorded_cmds(h3).expect("third batch");
+            assert_eq!(b3.len(), 1);
+            assert!(b3.capacity() >= cap1);
 
             ovk_nvnCbFinalize(cb);
         }
         NVN_TABLES.lock().recycled_cmd_vecs.clear();
+    }
+
+    #[test]
+    fn command_and_control_memory_used_track_segments_without_per_cmd_ctrl_bloat() {
+        let _vk_guard = crate::ovk_nvn::TEST_OVK_VK_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
+        NVN_TABLES.lock().recycled_cmd_vecs.clear();
+
+        let mut cb_mem = [0u8; 256];
+        let cb = cb_mem.as_mut_ptr() as *mut c_void;
+        let pool = [0u8; 64];
+        let pool_p = pool.as_ptr() as *const c_void;
+        let mut ctrl = [0u8; 1024];
+        let ctrl_p = ctrl.as_mut_ptr() as *mut c_void;
+        unsafe {
+            assert_eq!(ovk_nvnCbInit(cb, core::ptr::null_mut()), 1);
+            ovk_nvnCbAddCmdMem(cb, pool_p, 0x1000, 0x2000);
+            ovk_nvnCbAddCtrlMem(cb, ctrl_p, 1024);
+
+            ovk_nvnCbBegin(cb);
+            assert_eq!(ovk_nvnCbGetCmdUsed(cb), 0);
+            assert_eq!(ovk_nvnCbGetCtrlUsed(cb), 0);
+
+            for i in 0..100u32 {
+                ovk_nvnCbReportValue(cb, i, 0x8000_0000);
+            }
+            assert_eq!(ovk_nvnCbGetCmdUsed(cb), 100 * CMD_MEM_PER_CMD);
+            assert_eq!(ovk_nvnCbGetCmdUsed(cb) % 8, 0);
+            assert_eq!(ovk_nvnCbGetCmdFree(cb), 0x2000 - 100 * CMD_MEM_PER_CMD);
+            assert_eq!(ovk_nvnCbGetCtrlUsed(cb), CTRL_MEM_SEGMENT);
+            assert_eq!(ovk_nvnCbGetCtrlFree(cb), 1024 - CTRL_MEM_SEGMENT);
+
+            // Adding another command memory chunk mid-recording charges one segment descriptor.
+            ovk_nvnCbAddCmdMem(cb, pool_p, 0x4000, 0x1000);
+            assert_eq!(ovk_nvnCbGetCtrlUsed(cb), CTRL_MEM_SEGMENT + CTRL_MEM_EXTRA_SEGMENT);
+            assert_eq!(ovk_nvnCbGetCtrlFree(cb), 1024 - CTRL_MEM_SEGMENT - CTRL_MEM_EXTRA_SEGMENT);
+
+            let recorded = ovk_nvnCbEnd(cb);
+
+            let mut ctrl2 = [0u8; 1024];
+            let ctrl2_p = ctrl2.as_mut_ptr() as *mut c_void;
+            // Calling a recorded command buffer charges only control memory, not command memory.
+            ovk_nvnCbAddCmdMem(cb, pool_p, 0x5000, 0x2000);
+            ovk_nvnCbAddCtrlMem(cb, ctrl2_p, 1024);
+            ovk_nvnCbBegin(cb);
+            assert_eq!(ovk_nvnCbGetCmdUsed(cb), 0);
+            assert_eq!(ovk_nvnCbGetCtrlUsed(cb), 0);
+
+            ovk_nvnCbCallCommands(cb, 1, &recorded);
+            assert_eq!(ovk_nvnCbGetCmdUsed(cb), 0);
+            assert_eq!(ovk_nvnCbGetCtrlUsed(cb), CTRL_MEM_SEGMENT);
+            assert_eq!(ovk_nvnCbGetCtrlFree(cb), 1024 - CTRL_MEM_SEGMENT);
+
+            ovk_nvnCbCallCommands(cb, 1, &recorded);
+            assert_eq!(ovk_nvnCbGetCmdUsed(cb), 0);
+            assert_eq!(ovk_nvnCbGetCtrlUsed(cb), CTRL_MEM_SEGMENT + CTRL_MEM_PER_CALL);
+            assert_eq!(ovk_nvnCbGetCtrlFree(cb), 1024 - CTRL_MEM_SEGMENT - CTRL_MEM_PER_CALL);
+
+            ovk_nvnCbFinalize(cb);
+        }
+        NVN_TABLES.lock().recycled_cmd_vecs.clear();
+    }
+
+    #[test]
+    fn finalizing_backing_pool_frees_only_batches_in_that_pool() {
+        let _vk_guard = crate::ovk_nvn::TEST_OVK_VK_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
+        NVN_TABLES.lock().recycled_cmd_vecs.clear();
+
+        let mut cb_mem = [0u8; 256];
+        let cb = cb_mem.as_mut_ptr() as *mut c_void;
+        let pool_a = [0u8; 64];
+        let pool_b = [0u8; 64];
+        let mut ctrl = [0u8; 512];
+        let pool_a_p = pool_a.as_ptr() as *const c_void;
+        let pool_b_p = pool_b.as_ptr() as *const c_void;
+        let ctrl_p = ctrl.as_mut_ptr() as *mut c_void;
+        unsafe {
+            assert_eq!(ovk_nvnCbInit(cb, core::ptr::null_mut()), 1);
+            ovk_nvnCbAddCtrlMem(cb, ctrl_p, 512);
+
+            ovk_nvnCbAddCmdMem(cb, pool_a_p, 0x1000, 0x1000);
+            ovk_nvnCbBegin(cb);
+            ovk_nvnCbReportValue(cb, 10, 0x8000_0000);
+            let h_a = ovk_nvnCbEnd(cb);
+
+            ovk_nvnCbAddCmdMem(cb, pool_b_p, 0x1000, 0x1000);
+            ovk_nvnCbBegin(cb);
+            ovk_nvnCbReportValue(cb, 20, 0x8000_0000);
+            let h_b = ovk_nvnCbEnd(cb);
+
+            ovk_nvnCbFinalize(cb);
+            assert!(resolve_recorded_cmds(h_a).is_some());
+            assert!(resolve_recorded_cmds(h_b).is_some());
+
+            {
+                let mut tbl = NVN_TABLES.lock();
+                free_recorded_batches_for_pool_locked(&mut tbl, pool_a_p as usize as u64);
+            }
+            assert!(resolve_recorded_cmds(h_a).is_none());
+            assert!(resolve_recorded_cmds(h_b).is_some());
+
+            {
+                let mut tbl = NVN_TABLES.lock();
+                free_recorded_batches_for_pool_locked(&mut tbl, pool_b_p as usize as u64);
+            }
+            assert!(resolve_recorded_cmds(h_b).is_none());
+        }
+        NVN_TABLES.lock().recycled_cmd_vecs.clear();
+    }
+
+    #[test]
+    fn call_commands_only_batch_does_not_claim_command_memory() {
+        let _vk_guard = crate::ovk_nvn::TEST_OVK_VK_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
+        let mut cb_mem = [0u8; 256];
+        let mut cb_call_mem = [0u8; 256];
+        let cb = cb_mem.as_mut_ptr() as *mut c_void;
+        let cb_call = cb_call_mem.as_mut_ptr() as *mut c_void;
+        let pool = [0u8; 64];
+        let pool_p = pool.as_ptr() as *const c_void;
+        let mut ctrl = [0u8; 1024];
+        let ctrl_p = ctrl.as_mut_ptr() as *mut c_void;
+        let mut ctrl_call = [0u8; 1024];
+        let ctrl_call_p = ctrl_call.as_mut_ptr() as *mut c_void;
+        unsafe {
+            assert_eq!(ovk_nvnCbInit(cb, null_mut()), 1);
+            ovk_nvnCbAddCmdMem(cb, pool_p, 0x2000, 0x1000);
+            ovk_nvnCbAddCtrlMem(cb, ctrl_p, 1024);
+            ovk_nvnCbBegin(cb);
+            ovk_nvnCbReportValue(cb, 1, 0x8000_0000);
+            let h_sub = ovk_nvnCbEnd(cb);
+
+            assert_eq!(ovk_nvnCbInit(cb_call, null_mut()), 1);
+            ovk_nvnCbAddCmdMem(cb_call, pool_p, 0x1000, 0x1000);
+            ovk_nvnCbAddCtrlMem(cb_call, ctrl_call_p, 1024);
+            ovk_nvnCbBegin(cb_call);
+            ovk_nvnCbCallCommands(cb_call, 1, &h_sub);
+            let h1 = ovk_nvnCbEnd(cb_call);
+            assert_eq!(ovk_nvnCbGetCmdUsed(cb_call), 0);
+
+            // Reusing the command memory at 0x1000 must NOT free the CallCommands-only batch `h1`.
+            ovk_nvnCbAddCmdMem(cb_call, pool_p, 0x1000, 0x1000);
+            assert!(resolve_recorded_cmds(h1).is_some());
+
+            ovk_nvnCbFinalize(cb);
+            ovk_nvnCbFinalize(cb_call);
+        }
+    }
+
+    #[test]
+    fn copy_commands_charges_command_memory_and_advances_cursor() {
+        let _vk_guard = crate::ovk_nvn::TEST_OVK_VK_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
+        let mut cb_mem = [0u8; 256];
+        let mut cb_copy_mem = [0u8; 256];
+        let cb = cb_mem.as_mut_ptr() as *mut c_void;
+        let cb_copy = cb_copy_mem.as_mut_ptr() as *mut c_void;
+        let pool = [0u8; 64];
+        let pool_p = pool.as_ptr() as *const c_void;
+        let mut ctrl = [0u8; 1024];
+        let ctrl_p = ctrl.as_mut_ptr() as *mut c_void;
+        let mut ctrl_copy = [0u8; 1024];
+        let ctrl_copy_p = ctrl_copy.as_mut_ptr() as *mut c_void;
+        unsafe {
+            assert_eq!(ovk_nvnCbInit(cb, null_mut()), 1);
+            ovk_nvnCbAddCmdMem(cb, pool_p, 0x1000, 0x1000);
+            ovk_nvnCbAddCtrlMem(cb, ctrl_p, 1024);
+            ovk_nvnCbBegin(cb);
+            ovk_nvnCbReportValue(cb, 1, 0x8000_0000);
+            ovk_nvnCbReportValue(cb, 2, 0x8000_0004);
+            let h_src = ovk_nvnCbEnd(cb);
+
+            assert_eq!(ovk_nvnCbInit(cb_copy, null_mut()), 1);
+            let base = 0x4000i64;
+            ovk_nvnCbAddCmdMem(cb_copy, pool_p, base, 0x1000);
+            ovk_nvnCbAddCtrlMem(cb_copy, ctrl_copy_p, 1024);
+            ovk_nvnCbBegin(cb_copy);
+            ovk_nvnCbCopyCommands(cb_copy, 1, &h_src);
+            let used = ovk_nvnCbGetCmdUsed(cb_copy);
+            assert_eq!(used, 2 * CMD_MEM_PER_CMD);
+            let h_copy = ovk_nvnCbEnd(cb_copy);
+
+            // Sub-allocating immediately after `used` preserves `h_copy`.
+            ovk_nvnCbAddCmdMem(cb_copy, pool_p, base + used as i64, 0x100);
+            assert!(resolve_recorded_cmds(h_copy).is_some());
+
+            ovk_nvnCbFinalize(cb);
+            ovk_nvnCbFinalize(cb_copy);
+        }
+    }
+
+    #[test]
+    fn multi_chunk_recording_trims_last_chunk_for_tail_suballocation() {
+        let _vk_guard = crate::ovk_nvn::TEST_OVK_VK_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
+        let mut cb_mem = [0u8; 256];
+        let cb = cb_mem.as_mut_ptr() as *mut c_void;
+        let pool = [0u8; 64];
+        let pool_p = pool.as_ptr() as *const c_void;
+        let mut ctrl = [0u8; 1024];
+        let ctrl_p = ctrl.as_mut_ptr() as *mut c_void;
+        unsafe {
+            assert_eq!(ovk_nvnCbInit(cb, null_mut()), 1);
+            ovk_nvnCbAddCmdMem(cb, pool_p, 0x1000, 0x100);
+            ovk_nvnCbAddCtrlMem(cb, ctrl_p, 1024);
+            ovk_nvnCbBegin(cb);
+            ovk_nvnCbReportValue(cb, 1, 0x8000_0000);
+
+            ovk_nvnCbAddCmdMem(cb, pool_p, 0x2000, 0x1000);
+            ovk_nvnCbReportValue(cb, 2, 0x8000_0004);
+            let h = ovk_nvnCbEnd(cb);
+
+            // Tail sub-allocation at 0x2000 + CMD_MEM_PER_CMD keeps `h` alive.
+            ovk_nvnCbAddCmdMem(cb, pool_p, 0x2000 + CMD_MEM_PER_CMD as i64, 0x100);
+            assert!(resolve_recorded_cmds(h).is_some());
+
+            // Re-recording over 0x2000 frees `h`.
+            ovk_nvnCbAddCmdMem(cb, pool_p, 0x2000, 0x100);
+            ovk_nvnCbBegin(cb);
+            ovk_nvnCbReportValue(cb, 3, 0x8000_0008);
+            let _h2 = ovk_nvnCbEnd(cb);
+            assert!(resolve_recorded_cmds(h).is_none());
+
+            ovk_nvnCbFinalize(cb);
+        }
+    }
+
+    #[test]
+    fn add_command_memory_min_size_512_preserves_adjacent_packed_batch() {
+        let _vk_guard = crate::ovk_nvn::TEST_OVK_VK_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
+        let mut cb_mem = [0u8; 256];
+        let cb = cb_mem.as_mut_ptr() as *mut c_void;
+        let pool = [0u8; 64];
+        let pool_p = pool.as_ptr() as *const c_void;
+        let mut ctrl = [0u8; 1024];
+        let ctrl_p = ctrl.as_mut_ptr() as *mut c_void;
+        unsafe {
+            assert_eq!(ovk_nvnCbInit(cb, null_mut()), 1);
+            ovk_nvnCbAddCmdMem(cb, pool_p, 4608, 4096);
+            ovk_nvnCbAddCtrlMem(cb, ctrl_p, 1024);
+
+            // Batch A uses 15 cmds (4608..4848, ctrl 0..32); Batch B follows immediately at 4848..4976 (ctrl 32..64).
+            ovk_nvnCbBegin(cb);
+            for i in 0..15u32 {
+                ovk_nvnCbReportValue(cb, i, 0x8000_0000);
+            }
+            let h_a = ovk_nvnCbEnd(cb);
+
+            ovk_nvnCbBegin(cb);
+            for i in 0..8u32 {
+                ovk_nvnCbReportValue(cb, 100 + i, 0x8000_0000);
+            }
+            let h_b = ovk_nvnCbEnd(cb);
+
+            // Re-record Batch A using NVN's minimum command/control chunk sizes (512 / 256) extending past 4848.
+            // Because overlap invalidation checks the actual written range (4608..4848, ctrl 0..32) at EndRecording,
+            // adjacent Batch B must remain intact.
+            ovk_nvnCbAddCmdMem(cb, pool_p, 4608, 512);
+            ovk_nvnCbAddCtrlMem(cb, ctrl_p, 256);
+            ovk_nvnCbBegin(cb);
+            for i in 0..15u32 {
+                ovk_nvnCbReportValue(cb, 200 + i, 0x8000_0000);
+            }
+            let h_a2 = ovk_nvnCbEnd(cb);
+
+            assert!(resolve_recorded_cmds(h_a).is_none());
+            assert!(resolve_recorded_cmds(h_a2).is_some());
+            assert!(resolve_recorded_cmds(h_b).is_some());
+
+            ovk_nvnCbFinalize(cb);
+        }
+    }
+
+    #[test]
+    fn empty_recording_returns_sentinel_without_leaking_recorded_batch_count() {
+        let _vk_guard = crate::ovk_nvn::TEST_OVK_VK_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
+        let mut cb_mem = [0u8; 256];
+        let cb = cb_mem.as_mut_ptr() as *mut c_void;
+        let mut ctrl = [0u8; 256];
+        let ctrl_p = ctrl.as_mut_ptr() as *mut c_void;
+        unsafe {
+            assert_eq!(ovk_nvnCbInit(cb, null_mut()), 1);
+            ovk_nvnCbAddCtrlMem(cb, ctrl_p, 256);
+
+            let (count_before, bytes_before, _) = recorded_mem_stats();
+            let batches_before = NVN_TABLES.lock().recorded_batches.len();
+
+            ovk_nvnCbBegin(cb);
+            let h_empty = ovk_nvnCbEnd(cb);
+            assert_eq!(h_empty, make_rec_handle(EMPTY_REC_SLOT));
+
+            let (count_after, bytes_after, _) = recorded_mem_stats();
+            assert_eq!(count_after, count_before);
+            assert_eq!(bytes_after, bytes_before);
+            assert_eq!(NVN_TABLES.lock().recorded_batches.len(), batches_before);
+
+            let resolved = resolve_recorded_cmds(h_empty).expect("empty sentinel resolves");
+            assert!(resolved.is_empty());
+
+            let misses_before = RECORDED_CALL_MISS.load(core::sync::atomic::Ordering::Relaxed);
+            ovk_nvnCbBegin(cb);
+            ovk_nvnCbCallCommands(cb, 1, &h_empty);
+            ovk_nvnCbCopyCommands(cb, 1, &h_empty);
+            let h_outer = ovk_nvnCbEnd(cb);
+            assert_eq!(h_outer, make_rec_handle(EMPTY_REC_SLOT));
+            assert_eq!(RECORDED_CALL_MISS.load(core::sync::atomic::Ordering::Relaxed), misses_before);
+
+            crate::ovk_nvn::device::ovk_nvnDeviceFinalizeCommandHandle(null_mut(), h_empty);
+            assert_eq!(NVN_TABLES.lock().recorded_batches.len(), batches_before);
+
+            ovk_nvnCbFinalize(cb);
+        }
     }
 }

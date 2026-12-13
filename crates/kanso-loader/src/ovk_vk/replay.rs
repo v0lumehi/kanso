@@ -8,6 +8,7 @@ static TOTAL_DRAWS: AtomicU64 = AtomicU64::new(0);
 static TOTAL_DISPATCHES: AtomicU64 = AtomicU64::new(0);
 static TOTAL_COPIES: AtomicU64 = AtomicU64::new(0);
 static TOTAL_CLEARS: AtomicU64 = AtomicU64::new(0);
+static NEXT_QUERY_COUNTER: AtomicU64 = AtomicU64::new(1);
 static TOTAL_RTS: AtomicU64 = AtomicU64::new(0);
 static MAX_RT_COLORS: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
 
@@ -29,9 +30,10 @@ static PROF_DSET_ALLOC: AtomicU32 = AtomicU32::new(0);
 use kanso_nvn::layout::tex_level_geom_layer;
 use kanso_vk::bitpack::ovk_unpack64;
 use kanso_vk::cmd_ir::{
-    OvkCmd, OvkReplayState, NVN_STAGE_BIT_COMPUTE, NVN_STAGE_BIT_FRAGMENT, NVN_STAGE_BIT_GEOMETRY,
-    NVN_STAGE_BIT_VERTEX, OVK_MAX_COLOR_TARGETS, OVK_MAX_IMG_BINDS, OVK_MAX_SEP_SAMP, OVK_MAX_SEP_TEX, OVK_MAX_SSBOS,
-    OVK_MAX_TEX_BINDS, OVK_MAX_UBOS, OVK_MAX_VTX_STREAMS, OVK_STAGE_COUNT,
+    OvkCmd, OvkReplayState, NVN_COUNTER_TYPE_TIMESTAMP, NVN_COUNTER_TYPE_TIMESTAMP_TOP, NVN_STAGE_BIT_COMPUTE,
+    NVN_STAGE_BIT_FRAGMENT, NVN_STAGE_BIT_GEOMETRY, NVN_STAGE_BIT_VERTEX, OVK_MAX_COLOR_TARGETS, OVK_MAX_IMG_BINDS,
+    OVK_MAX_SEP_SAMP, OVK_MAX_SEP_TEX, OVK_MAX_SSBOS, OVK_MAX_TEX_BINDS, OVK_MAX_UBOS, OVK_MAX_VTX_STREAMS,
+    OVK_STAGE_COUNT,
 };
 use kanso_vk::origin::aspect_mask_for_clear;
 
@@ -706,6 +708,31 @@ unsafe fn read_gpu_words<const N: usize>(addr: u64) -> Option<[u32; N]> {
     Some(out)
 }
 
+/// Resolve the 64-bit NVN conditional-render counter/report value at `addr`,
+/// checking unlanded in-batch `pending_reports` before guest RAM.
+unsafe fn read_conditional_counter_u64(sc: &OvkSubmitCtx, addr: u64) -> Option<u64> {
+    if let Some(r) = sc.pending_reports.iter().rev().find(|r| r.addr == addr) {
+        if r.kind.is_some() {
+            return Some(r.counter);
+        }
+        let hi = read_gpu_words::<2>(addr).map_or(0, |w| w[1]);
+        return Some(u64::from(r.val) | (u64::from(hi) << 32));
+    }
+    read_gpu_words::<2>(addr).map(|[lo, hi]| u64::from(lo) | (u64::from(hi) << 32))
+}
+
+/// Drop pending GPU counter/value reports whose address range was overwritten by a buffer clear/copy.
+fn prune_pending_reports(sc: &mut OvkSubmitCtx, start: u64, size: u64) {
+    if size == 0 || sc.pending_reports.is_empty() {
+        return;
+    }
+    let end = start.saturating_add(size);
+    sc.pending_reports.retain(|r| {
+        let r_end = r.addr.saturating_add(if r.kind.is_some() { 16 } else { 4 });
+        !(r.addr < end && r_end > start)
+    });
+}
+
 unsafe fn downsample_locked(sc: &mut OvkSubmitCtx, src_u64: u64, dst_u64: u64) {
     TOTAL_COPIES.fetch_add(1, Ordering::Relaxed);
     let stex = ovk_find_texture(src_u64 as usize as *const c_void);
@@ -862,30 +889,32 @@ unsafe fn replay_one_cmd_locked(sc: &mut OvkSubmitCtx, st: &mut OvkReplayState, 
             }
         }
         OvkCmd::ClearColor { idx, is_int, rgba, u32_val, .. } => {
-            TOTAL_CLEARS.fetch_add(1, Ordering::Relaxed);
-            if ensure_rp_active_locked(sc, st, false, 0) && *idx >= 0 && (*idx as usize) < sc.cur_num_colors {
-                let mut cv = VkClearValue::default();
-                if *is_int {
-                    cv.color.uint32 = *u32_val;
-                } else {
-                    cv.color.float32 = *rgba;
-                }
-                let ca = VkClearAttachment {
-                    aspectMask: VK_IMAGE_ASPECT_COLOR_BIT,
-                    colorAttachment: *idx as u32,
-                    clearValue: cv,
-                };
-                let rect = current_scissor_rect(st, sc.cur_rt_w, sc.cur_rt_h, target_console_rows(sc));
-                if rect.extent.width > 0 && rect.extent.height > 0 {
-                    let cr = VkClearRect { rect, baseArrayLayer: 0, layerCount: sc.cur_rt_layers.max(1) };
-                    set_ovk_abort_ctx("vkCmdClearAttachments(color)");
-                    vkCmdClearAttachments(sc.cmd, 1, &ca, 1, &cr);
-                    clear_ovk_abort_ctx();
+            if st.render_enable {
+                TOTAL_CLEARS.fetch_add(1, Ordering::Relaxed);
+                if ensure_rp_active_locked(sc, st, false, 0) && *idx >= 0 && (*idx as usize) < sc.cur_num_colors {
+                    let mut cv = VkClearValue::default();
+                    if *is_int {
+                        cv.color.uint32 = *u32_val;
+                    } else {
+                        cv.color.float32 = *rgba;
+                    }
+                    let ca = VkClearAttachment {
+                        aspectMask: VK_IMAGE_ASPECT_COLOR_BIT,
+                        colorAttachment: *idx as u32,
+                        clearValue: cv,
+                    };
+                    let rect = current_scissor_rect(st, sc.cur_rt_w, sc.cur_rt_h, target_console_rows(sc));
+                    if rect.extent.width > 0 && rect.extent.height > 0 {
+                        let cr = VkClearRect { rect, baseArrayLayer: 0, layerCount: sc.cur_rt_layers.max(1) };
+                        set_ovk_abort_ctx("vkCmdClearAttachments(color)");
+                        vkCmdClearAttachments(sc.cmd, 1, &ca, 1, &cr);
+                        clear_ovk_abort_ctx();
+                    }
                 }
             }
         }
         OvkCmd::ClearDepth { depth, depth_mask, stencil, stencil_mask } => {
-            if ensure_rp_active_locked(sc, st, false, 0) && !sc.cur_rt_depth.is_null() {
+            if st.render_enable && ensure_rp_active_locked(sc, st, false, 0) && !sc.cur_rt_depth.is_null() {
                 let aspect = aspect_mask_for_clear(*depth_mask, *stencil_mask, sc.cur_has_depth, sc.cur_has_stencil);
                 if aspect != 0 {
                     let mut cv = VkClearValue::default();
@@ -1120,6 +1149,7 @@ unsafe fn replay_one_cmd_locked(sc: &mut OvkSubmitCtx, st: &mut OvkReplayState, 
                             .store(vk.gpu_written_ssbos.len() as u32, Ordering::Relaxed);
                     }
                     invalidate_buffer_range(*dst_addr, sz);
+                    prune_pending_reports(sc, *dst_addr, sz as u64);
                 }
             }
         }
@@ -1159,6 +1189,7 @@ unsafe fn replay_one_cmd_locked(sc: &mut OvkSubmitCtx, st: &mut OvkReplayState, 
                         .store(vk.gpu_written_ssbos.len() as u32, Ordering::Relaxed);
                 }
                 invalidate_buffer_range(*addr, sz);
+                prune_pending_reports(sc, *addr, sz as u64);
             }
         }
         OvkCmd::UpdateUbo { dst_addr, .. } => {
@@ -1298,16 +1329,15 @@ unsafe fn replay_one_cmd_locked(sc: &mut OvkSubmitCtx, st: &mut OvkReplayState, 
             st.render_enable = *enable;
         }
         OvkCmd::SetRenderEnableConditional { mode, addr } => {
-            st.render_enable = match read_gpu_words::<2>(*addr) {
-                Some([lo, hi]) => {
-                    let val = (lo as u64) | ((hi as u64) << 32);
-                    match *mode {
-                        0 => val != 0,
-                        1 => val == 0,
-                        _ => true,
-                    }
-                }
-                None => true,
+            let c0 = read_conditional_counter_u64(sc, *addr);
+            let c1 = read_conditional_counter_u64(sc, addr.wrapping_add(16));
+            st.render_enable = match (c0, c1) {
+                (Some(v0), Some(v1)) => match *mode {
+                    0 => v0 == v1, // NVN_CONDITIONAL_RENDER_MODE_RENDER_IF_EQUAL
+                    1 => v0 != v1, // NVN_CONDITIONAL_RENDER_MODE_RENDER_IF_NOT_EQUAL
+                    _ => true,
+                },
+                _ => true,
             };
         }
         OvkCmd::ResetCounter { .. } => {}
@@ -1340,10 +1370,15 @@ unsafe fn replay_one_cmd_locked(sc: &mut OvkSubmitCtx, st: &mut OvkReplayState, 
             downsample_locked(sc, *src, *dst);
         }
         OvkCmd::ReportValue { val, addr } => {
-            sc.pending_reports.push(PendingCounterReport { kind: None, val: *val, addr: *addr });
+            sc.pending_reports.push(PendingCounterReport { kind: None, val: *val, counter: 0, addr: *addr });
         }
         OvkCmd::ReportCounter { kind, addr } => {
-            sc.pending_reports.push(PendingCounterReport { kind: Some(*kind), val: 0, addr: *addr });
+            let counter = if *kind == NVN_COUNTER_TYPE_TIMESTAMP || *kind == NVN_COUNTER_TYPE_TIMESTAMP_TOP {
+                0
+            } else {
+                NEXT_QUERY_COUNTER.fetch_add(1, Ordering::Relaxed).max(1)
+            };
+            sc.pending_reports.push(PendingCounterReport { kind: Some(*kind), val: 0, counter, addr: *addr });
         }
     }
 }
@@ -1867,29 +1902,36 @@ mod tests {
             );
             assert_eq!(sc.draw_count, 0);
 
+            // Pair layout for NVN_CONDITIONAL_RENDER_MODE (32 bytes = two NVNcounterData structs):
+            // eq_addr (+64): counter[0].counter == 42, counter[1].counter == 42 (timestamps differ)
+            // neq_addr (+96): counter[0].counter == 1, counter[1].counter == 0
+            // lazy_addr (+128): counter[0].counter == 1, counter[1].counter == 0
+            let eq_addr = gpu_base + 64;
+            let neq_addr = gpu_base + 96;
+            let lazy_addr = gpu_base + 128;
+            let occ_addr = gpu_base + 160;
+            pool_cpu[64..72].copy_from_slice(&42u64.to_le_bytes());
+            pool_cpu[72..80].copy_from_slice(&111u64.to_le_bytes());
+            pool_cpu[80..88].copy_from_slice(&42u64.to_le_bytes());
+            pool_cpu[88..96].copy_from_slice(&222u64.to_le_bytes());
+            pool_cpu[96..104].copy_from_slice(&1u64.to_le_bytes());
+            pool_cpu[128..136].copy_from_slice(&1u64.to_le_bytes());
+
             // Unmapped / zero address falls back to render_enable = true
             replay_one_cmd_locked(&mut sc, &mut st, &OvkCmd::SetRenderEnableConditional { mode: 0, addr: 0 });
             assert!(st.render_enable);
 
-            // mode == 0: render if val != 0
-            replay_one_cmd_locked(&mut sc, &mut st, &OvkCmd::SetRenderEnableConditional { mode: 0, addr: gpu_base });
-            assert!(!st.render_enable);
-            replay_one_cmd_locked(
-                &mut sc,
-                &mut st,
-                &OvkCmd::SetRenderEnableConditional { mode: 0, addr: gpu_base + 8 },
-            );
+            // mode == 0 (RENDER_IF_EQUAL): renders iff counters[0].counter == counters[1].counter
+            replay_one_cmd_locked(&mut sc, &mut st, &OvkCmd::SetRenderEnableConditional { mode: 0, addr: eq_addr });
             assert!(st.render_enable);
+            replay_one_cmd_locked(&mut sc, &mut st, &OvkCmd::SetRenderEnableConditional { mode: 0, addr: neq_addr });
+            assert!(!st.render_enable);
 
-            // mode == 1: render if val == 0
-            replay_one_cmd_locked(
-                &mut sc,
-                &mut st,
-                &OvkCmd::SetRenderEnableConditional { mode: 1, addr: gpu_base + 8 },
-            );
-            assert!(!st.render_enable);
-            replay_one_cmd_locked(&mut sc, &mut st, &OvkCmd::SetRenderEnableConditional { mode: 1, addr: gpu_base });
+            // mode == 1 (RENDER_IF_NOT_EQUAL): renders iff counters[0].counter != counters[1].counter
+            replay_one_cmd_locked(&mut sc, &mut st, &OvkCmd::SetRenderEnableConditional { mode: 1, addr: neq_addr });
             assert!(st.render_enable);
+            replay_one_cmd_locked(&mut sc, &mut st, &OvkCmd::SetRenderEnableConditional { mode: 1, addr: eq_addr });
+            assert!(!st.render_enable);
 
             // ResetCounter and rasterizer/IA state cmds
             replay_one_cmd_locked(&mut sc, &mut st, &OvkCmd::ResetCounter { kind: 1 });
@@ -1912,6 +1954,64 @@ mod tests {
             assert_eq!(read_gpu_words::<4>(gpu_base + 16), Some([10, 2, 4, 1]));
             assert_eq!(read_gpu_words::<4>(gpu_base + 32), Some([99, 3, 8, 2]));
             assert_eq!(read_gpu_words::<4>(0), None);
+
+            // In-batch conditional-clear-on-first-use sequence (agl / ACNH pattern):
+            // 1) Before first use counters[0]=1 != counters[1]=0 -> mode 1 enables clear; ReportCounter(TIMESTAMP_TOP) writes c0=0.
+            replay_one_cmd_locked(&mut sc, &mut st, &OvkCmd::SetRenderEnableConditional { mode: 1, addr: lazy_addr });
+            assert!(st.render_enable);
+            replay_one_cmd_locked(&mut sc, &mut st, &OvkCmd::ReportCounter { kind: 16, addr: lazy_addr });
+            replay_one_cmd_locked(&mut sc, &mut st, &OvkCmd::SetRenderEnable { enable: true });
+            assert!(st.render_enable);
+
+            // 2) Second pass in same batch sees pending ReportCounter (c0=0 == c1=0) without waiting for fence.
+            replay_one_cmd_locked(&mut sc, &mut st, &OvkCmd::SetRenderEnableConditional { mode: 1, addr: lazy_addr });
+            assert!(!st.render_enable);
+
+            // 3) ClearColor & ClearDepth are skipped when render_enable is false.
+            let clears_before = TOTAL_CLEARS.load(Ordering::Relaxed);
+            replay_one_cmd_locked(
+                &mut sc,
+                &mut st,
+                &OvkCmd::ClearColor { idx: 0, mask: 0xF, is_int: false, rgba: [0.0; 4], u32_val: [0; 4] },
+            );
+            replay_one_cmd_locked(
+                &mut sc,
+                &mut st,
+                &OvkCmd::ClearDepth { depth: 1.0, depth_mask: true, stencil: 0, stencil_mask: 0xFF },
+            );
+            assert_eq!(TOTAL_CLEARS.load(Ordering::Relaxed), clears_before);
+
+            // 4) mode 0 sees c0=0 == c1=0 -> enabled.
+            replay_one_cmd_locked(&mut sc, &mut st, &OvkCmd::SetRenderEnableConditional { mode: 0, addr: lazy_addr });
+            assert!(st.render_enable);
+
+            // 5) Occlusion query pair (SAMPLES_PASSED=1) produces distinct counters so c0 != c1.
+            replay_one_cmd_locked(&mut sc, &mut st, &OvkCmd::ReportCounter { kind: 1, addr: occ_addr });
+            replay_one_cmd_locked(&mut sc, &mut st, &OvkCmd::ReportCounter { kind: 1, addr: occ_addr + 16 });
+            replay_one_cmd_locked(&mut sc, &mut st, &OvkCmd::SetRenderEnableConditional { mode: 1, addr: occ_addr });
+            assert!(st.render_enable);
+            replay_one_cmd_locked(&mut sc, &mut st, &OvkCmd::SetRenderEnableConditional { mode: 0, addr: occ_addr });
+            assert!(!st.render_enable);
+
+            // 6) ReportValue overrides pending report; ClearBuf prunes it and resets guest RAM to equal zeros.
+            replay_one_cmd_locked(&mut sc, &mut st, &OvkCmd::ReportValue { val: 7, addr: lazy_addr });
+            replay_one_cmd_locked(&mut sc, &mut st, &OvkCmd::SetRenderEnableConditional { mode: 1, addr: lazy_addr });
+            assert!(st.render_enable);
+            replay_one_cmd_locked(&mut sc, &mut st, &OvkCmd::ClearBuf { addr: lazy_addr, size: 32, val: 0 });
+            replay_one_cmd_locked(&mut sc, &mut st, &OvkCmd::SetRenderEnableConditional { mode: 1, addr: lazy_addr });
+            assert!(!st.render_enable);
+
+            // 7) CopyBufToBuf also prunes overwritten pending reports and restores unequal [1, 0] from neq_addr.
+            replay_one_cmd_locked(&mut sc, &mut st, &OvkCmd::ReportCounter { kind: 16, addr: lazy_addr });
+            replay_one_cmd_locked(&mut sc, &mut st, &OvkCmd::SetRenderEnableConditional { mode: 1, addr: lazy_addr });
+            assert!(!st.render_enable);
+            replay_one_cmd_locked(
+                &mut sc,
+                &mut st,
+                &OvkCmd::CopyBufToBuf { src_addr: neq_addr, dst_addr: lazy_addr, size: 32, flags: 0 },
+            );
+            replay_one_cmd_locked(&mut sc, &mut st, &OvkCmd::SetRenderEnableConditional { mode: 1, addr: lazy_addr });
+            assert!(st.render_enable);
 
             OVK_VK.lock().gpu_written_ssbos.retain(|r| r.addr != gpu_base + 32);
             crate::ovk_nvn::NVN_TABLES.lock().pools.retain(|p| p.key_obj != pool_key);

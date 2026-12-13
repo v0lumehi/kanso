@@ -236,7 +236,7 @@ pub fn guest_refs(cmd: &OvkCmd, f: &mut dyn FnMut(GuestRef)) {
             f(r("indirect_addr", indirect_addr, gpu(Some(20), Read)));
         }
         OvkCmd::DispatchComputeIndirect { indirect_addr } => f(r("indirect_addr", indirect_addr, gpu(Some(12), Read))),
-        OvkCmd::SetRenderEnableConditional { addr, .. } => f(r("addr", addr, gpu(Some(8), Read))),
+        OvkCmd::SetRenderEnableConditional { addr, .. } => f(r("addr", addr, gpu(Some(32), Read))),
         OvkCmd::Downsample { src, dst } => {
             f(r("src", src, TextureObject));
             f(r("dst", dst, TextureObject));

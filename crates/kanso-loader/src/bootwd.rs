@@ -82,6 +82,63 @@ pub fn register_thread(handle: u32) {
     }
 }
 
+/// Removes a closed thread handle so the watchdog does not sample or log stale handles.
+pub fn unregister_thread(handle: u32) {
+    if handle == 0 {
+        return;
+    }
+    let n = N_THREADS.load(Ordering::Acquire).min(MAX_THREADS);
+    for slot in &THREADS[..n] {
+        let _ = slot.compare_exchange(handle, 0, Ordering::AcqRel, Ordering::Relaxed);
+    }
+}
+
+static STACK_WALK_READERS: AtomicU32 = AtomicU32::new(0);
+static UNMAP_WRITERS: AtomicU32 = AtomicU32::new(0);
+
+/// Reader guard blocking `svcUnmapMemory` while a thread's context/stack is inspected.
+///
+/// Must always be acquired BEFORE pausing any target thread so `enter_stack_walk` never waits for
+/// a paused thread stuck inside `with_unmap_barrier`.
+pub(crate) struct StackWalkGuard;
+
+impl Drop for StackWalkGuard {
+    fn drop(&mut self) {
+        STACK_WALK_READERS.fetch_sub(1, Ordering::Release);
+    }
+}
+
+struct UnmapWriterGuard;
+
+impl Drop for UnmapWriterGuard {
+    fn drop(&mut self) {
+        UNMAP_WRITERS.fetch_sub(1, Ordering::Release);
+    }
+}
+
+pub(crate) fn enter_stack_walk() -> StackWalkGuard {
+    loop {
+        while UNMAP_WRITERS.load(Ordering::Acquire) != 0 {
+            unsafe { svcSleepThread(50_000) };
+        }
+        STACK_WALK_READERS.fetch_add(1, Ordering::SeqCst);
+        if UNMAP_WRITERS.load(Ordering::SeqCst) == 0 {
+            return StackWalkGuard;
+        }
+        STACK_WALK_READERS.fetch_sub(1, Ordering::Release);
+    }
+}
+
+/// Delays `svcUnmapMemory` until any active stack walk completes, preventing unmapped-stack reads.
+pub(crate) fn with_unmap_barrier<T>(f: impl FnOnce() -> T) -> T {
+    UNMAP_WRITERS.fetch_add(1, Ordering::SeqCst);
+    let _guard = UnmapWriterGuard;
+    while STACK_WALK_READERS.load(Ordering::SeqCst) != 0 {
+        unsafe { svcSleepThread(50_000) };
+    }
+    f()
+}
+
 #[cfg(all(target_arch = "aarch64", target_os = "none"))]
 pub(crate) unsafe fn set_thread_activity(handle: u32, paused: bool) -> u32 {
     let rc: u64;
@@ -294,10 +351,12 @@ unsafe fn sample_threads(t_ms: u32, last_pc: &mut [u64; MAX_THREADS]) {
             continue;
         }
         let mut ctx = core::mem::MaybeUninit::<ThreadContext>::zeroed();
+        let walk = enter_stack_walk();
         let section = pause_section();
         let rc_p = set_thread_activity(h, true);
         if rc_p != 0 {
             drop(section);
+            drop(walk);
             // A thread that has exited (or a closed handle) cannot be paused.
             if last_pc[i] != GONE {
                 last_pc[i] = GONE;
@@ -306,9 +365,10 @@ unsafe fn sample_threads(t_ms: u32, last_pc: &mut [u64; MAX_THREADS]) {
             continue;
         }
         let rc_c = get_thread_context3(ctx.as_mut_ptr(), h);
-        let _ = set_thread_activity(h, false);
-        drop(section);
         if rc_c != 0 {
+            let _ = set_thread_activity(h, false);
+            drop(section);
+            drop(walk);
             if last_pc[i] != u64::MAX {
                 last_pc[i] = u64::MAX;
                 log_rust_nosync(format_args!("[boot-wd] {t_ms}ms thr=0x{h:x} ctx rc=0x{rc_c:x}"));
@@ -317,11 +377,17 @@ unsafe fn sample_threads(t_ms: u32, last_pc: &mut [u64; MAX_THREADS]) {
         }
         let ctx = ctx.assume_init();
         if ctx.pc == last_pc[i] {
+            let _ = set_thread_activity(h, false);
+            drop(section);
+            drop(walk);
             continue;
         }
         last_pc[i] = ctx.pc;
         let mut bt = [0u8; 768];
         format_backtrace(&[ctx.pc, ctx.lr], ctx.fp, &mut bt);
+        let _ = set_thread_activity(h, false);
+        drop(section);
+        drop(walk);
         let len = bt.iter().position(|&x| x == 0).unwrap_or(0);
         log_rust_nosync(format_args!(
             "[boot-wd] {t_ms}ms thr=0x{h:x} x0=0x{:x} x1=0x{:x} sp=0x{:x} bt=[{}]",
@@ -460,27 +526,34 @@ pub fn log_all_threads(tag: &str, sink: &mut dyn FnMut(core::fmt::Arguments<'_>)
             continue;
         }
         unsafe {
+            let walk = enter_stack_walk();
             let section = pause_section();
             if set_thread_activity(h, true) != 0 {
                 continue;
             }
             let mut ctx = core::mem::MaybeUninit::<ThreadContext>::zeroed();
             let rc = get_thread_context3(ctx.as_mut_ptr(), h);
+            let mut bt = [0u8; 768];
+            let mut sp = 0u64;
+            let mut fp = 0u64;
+            if rc == 0 {
+                let c = ctx.assume_init();
+                sp = c.sp;
+                fp = c.fp;
+                format_backtrace(&[c.pc, c.lr], fp, &mut bt);
+            }
             let _ = set_thread_activity(h, false);
             drop(section);
+            drop(walk);
             if rc != 0 {
                 continue;
             }
-            let ctx = ctx.assume_init();
-            let mut bt = [0u8; 768];
-            format_backtrace(&[ctx.pc, ctx.lr], ctx.fp, &mut bt);
             let len = bt.iter().position(|&x| x == 0).unwrap_or(0);
             sink(format_args!(
-                "[{tag}] thr=0x{h:x} sp=0x{:x} bt=[{}]",
-                ctx.sp,
+                "[{tag}] thr=0x{h:x} sp=0x{sp:x} bt=[{}]",
                 core::str::from_utf8(&bt[..len]).unwrap_or("?")
             ));
-            crate::svc::wait_trace::describe(h, ctx.fp, sink);
+            crate::svc::wait_trace::describe(h, fp, sink);
         }
     }
 }
@@ -984,5 +1057,40 @@ mod tests {
         assert_eq!(parse_thread_dump_secs(b"1"), 5);
         assert_eq!(parse_thread_dump_secs(b"600"), 300);
         assert_eq!(parse_thread_dump_secs(b"bad"), 30);
+    }
+
+    #[test]
+    fn unregister_thread_clears_registered_handle() {
+        use core::sync::atomic::Ordering;
+        let h = 0x7FFF_1234u32;
+        super::register_thread(h);
+        let n = super::N_THREADS.load(Ordering::Acquire).min(super::MAX_THREADS);
+        assert!(super::THREADS[..n].iter().any(|s| s.load(Ordering::Acquire) == h));
+
+        super::unregister_thread(h);
+        assert!(!super::THREADS[..n].iter().any(|s| s.load(Ordering::Acquire) == h));
+    }
+
+    #[test]
+    fn stack_walk_and_unmap_barrier_counters_balance_cleanly() {
+        use core::sync::atomic::Ordering;
+        assert_eq!(super::STACK_WALK_READERS.load(Ordering::Acquire), 0);
+        assert_eq!(super::UNMAP_WRITERS.load(Ordering::Acquire), 0);
+
+        {
+            let _walk = super::enter_stack_walk();
+            assert_eq!(super::STACK_WALK_READERS.load(Ordering::Acquire), 1);
+            assert_eq!(super::UNMAP_WRITERS.load(Ordering::Acquire), 0);
+        }
+        assert_eq!(super::STACK_WALK_READERS.load(Ordering::Acquire), 0);
+
+        let res = super::with_unmap_barrier(|| {
+            assert_eq!(super::UNMAP_WRITERS.load(Ordering::Acquire), 1);
+            assert_eq!(super::STACK_WALK_READERS.load(Ordering::Acquire), 0);
+            42
+        });
+        assert_eq!(res, 42);
+        assert_eq!(super::UNMAP_WRITERS.load(Ordering::Acquire), 0);
+        assert_eq!(super::STACK_WALK_READERS.load(Ordering::Acquire), 0);
     }
 }

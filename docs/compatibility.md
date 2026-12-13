@@ -4,7 +4,7 @@ This list shows the games that were started with Kanso on a Switch 2, and how fa
 test runs. A game that is not in the list was not tested. To add a game or change a status, open a
 [game report](https://github.com/v0lumehi/kanso/issues/new?template=game_report.yml).
 
-Last update: Kanso 0.2.0, 2026-12-10.
+Last update: Kanso 0.2.10, 2026-12-13.
 
 ## Status levels
 
@@ -23,8 +23,10 @@ Last update: Kanso 0.2.0, 2026-12-10.
 | Celeste | `01002b30028f6000` | Playable | 60 fps. |
 | Pokémon Brilliant Diamond | `0100000011d90000` | Playable | |
 | Super Mario Galaxy | `010099c022b96000` | Playable | Vulkan title. Its videos use the Switch 2 hardware video decoder. |
-| Octopath Traveler II | `0100a3501946e000` | In-game | Up to 30 fps. |
-| Super Smash Bros. Ultimate | `01006a800016e000` | Menus | Menus and the character select run at about 50 fps. The game ends 1–3 s after a fight loads (console error 2168-0002, data abort). Under investigation. |
+| Octopath Traveler II | `0100a3501946e000` | Playable | 30 fps. |
+| Super Smash Bros. Ultimate | `01006a800016e000` | Playable | 60 fps. |
+| Ori and the Will of the Wisps | `01008dd013200000` | Playable | 60 fps. |
+| Animal Crossing: New Horizons | `01006f8002326000` | Playable | 30 fps. |
 | Pokémon Scarlet | `0100a3d008c5c000` | Not tested | The shader pack builds completely with nxkit 0.18.2. |
 | Hades | `0100535012974000` | Not tested | |
 | Octopath Traveler | `010057d006492000` | Not tested | |

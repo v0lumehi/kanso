@@ -17,16 +17,14 @@
 
 use core::sync::atomic::{AtomicU32, Ordering};
 
-use kanso_nvn::layout::{is_cpu_written_linear, storage_sum, tex_calc_layout};
+use kanso_nvn::layout::{is_cpu_written_linear, linear_level_geom_layer, storage_sum, tex_calc_layout};
 
 use crate::ffi_switch::{arm_get_system_tick, arm_get_system_tick_freq};
 use crate::ovk_types::OunceTexture;
 use crate::shims::core::log_rust_locked;
 
 /// The parts the storage of a texture is checked in, one per frame.
-pub(crate) const PARTS: usize = 16;
-const IDLE_BACKOFF_FRAMES: u16 = 64;
-const IDLE_STRIDE: u32 = 4;
+pub(crate) const PARTS: usize = 8;
 
 /// Experiment switch (`sdmc:/kanso/no_cpu_linear`): no check and no new upload of CPU-written linear textures.
 /// New glyphs then do not show. Super Smash Bros. Ultimate ends 1.5 to 3.5 s after the glyph cache changed at the
@@ -38,8 +36,15 @@ static TIMED: AtomicU32 = AtomicU32::new(0);
 static CHANGES_LOGGED: AtomicU32 = AtomicU32::new(0);
 static FIRST_UPLOADS_LOGGED: AtomicU32 = AtomicU32::new(0);
 
-/// The storage of `t` as the CPU sees it, when it is a CPU-written linear texture in a pool with CPU memory.
-unsafe fn cpu_storage<'a>(t: &OunceTexture) -> Option<&'a [u8]> {
+const ROW_FOLD_K: u64 = 0x9e37_79b9_7f4a_7c15;
+
+fn fold_row_sum(acc: u64, row_hash: u64) -> u64 {
+    (acc ^ row_hash).wrapping_mul(ROW_FOLD_K).rotate_left(29)
+}
+
+/// The storage of `t` as the CPU sees it plus its laid-out row pitch (`0` if unavailable), when it is a
+/// CPU-written linear texture in a pool with CPU memory.
+unsafe fn cpu_storage_with_row_bytes<'a>(t: &OunceTexture) -> Option<(&'a [u8], usize)> {
     if !is_cpu_written_linear(t.flags) || t.pool.is_null() {
         return None;
     }
@@ -48,21 +53,50 @@ unsafe fn cpu_storage<'a>(t: &OunceTexture) -> Option<&'a [u8]> {
         return None;
     }
     let off = t.pool_offset as usize;
-    let size = tex_calc_layout(&t.to_desc()).size.min(pool.size.saturating_sub(off));
+    let desc = t.to_desc();
+    let size = tex_calc_layout(&desc).size.min(pool.size.saturating_sub(off));
     if size == 0 {
         return None;
     }
-    Some(core::slice::from_raw_parts(pool.cpu.add(off), size))
+    let row_bytes = linear_level_geom_layer(&desc, 0, 0).map(|g| g.laid_out_row_bytes as usize).unwrap_or(0);
+    Some((core::slice::from_raw_parts(pool.cpu.add(off), size), row_bytes))
 }
 
-/// The bytes of part `i` of `bytes`, split into [`PARTS`] parts.
+/// The bytes of part `i` of `bytes`, split into [`PARTS`] parts (fallback when there are fewer than [`PARTS`] rows).
 fn part(bytes: &[u8], i: usize) -> &[u8] {
     let n = bytes.len();
     &bytes[n * i / PARTS..n * (i + 1) / PARTS]
 }
 
+/// Hashes row-interleaved `phase` (`r % PARTS == phase`) across the full height of `bytes` so any change spanning
+/// at least [`PARTS`] rows is caught immediately on the next frame; falls back to contiguous [`part`] slices when
+/// `row_bytes` is 0 or the texture has fewer than [`PARTS`] rows.
+fn phase_sum(bytes: &[u8], row_bytes: usize, phase: usize) -> (u64, usize) {
+    if row_bytes > 0 && bytes.len() / row_bytes >= PARTS {
+        let rows = bytes.len() / row_bytes;
+        let mut acc = 0u64;
+        let mut checked_bytes = 0usize;
+        for r in (phase..rows).step_by(PARTS) {
+            acc = fold_row_sum(acc, storage_sum(&bytes[r * row_bytes..(r + 1) * row_bytes]));
+            checked_bytes = checked_bytes.saturating_add(row_bytes);
+        }
+        if phase == 0 {
+            let tail = &bytes[rows * row_bytes..];
+            if !tail.is_empty() {
+                acc = fold_row_sum(acc, storage_sum(tail));
+                checked_bytes = checked_bytes.saturating_add(tail.len());
+            }
+        }
+        (acc, checked_bytes)
+    } else {
+        let p = part(bytes, phase);
+        (storage_sum(p), p.len())
+    }
+}
+
 /// Marks `t` for a new upload when it is a CPU-written linear texture whose storage changed since its last
-/// upload. Checks one part at most once per `frame`. Returns whether it marked the texture. The shim lock is held.
+/// upload. Checks one interleaved row phase at most once per `frame`. Returns whether it marked the texture. The
+/// shim lock is held.
 ///
 /// # Safety
 /// `t` must point at a live texture whose pool, when not null, is live.
@@ -71,37 +105,28 @@ pub(crate) unsafe fn mark_if_cpu_changed_locked(t: *mut OunceTexture, frame: u32
     if OFF.load(Ordering::Relaxed) || tex.content_dirty || tex.cpu_sum_frame == Some(frame) {
         return false;
     }
-    let Some(bytes) = cpu_storage(tex) else {
+    let Some((bytes, row_bytes)) = cpu_storage_with_row_bytes(tex) else {
         return false;
     };
     tex.cpu_sum_frame = Some(frame);
-    if tex.cpu_sum_idle >= IDLE_BACKOFF_FRAMES
-        && (frame.wrapping_add((tex.key_obj >> 6) as u32) & (IDLE_STRIDE - 1)) != 0
-    {
-        return false;
-    }
     let Some(sums) = tex.cpu_sums else {
         return false;
     };
     let i = usize::from(tex.cpu_sum_next) % PARTS;
     tex.cpu_sum_next = ((i + 1) % PARTS) as u8;
-    let bytes = part(bytes, i);
     let freq = arm_get_system_tick_freq().max(1);
     let t0 = arm_get_system_tick();
-    let sum = storage_sum(bytes);
+    let (sum, checked_bytes) = phase_sum(bytes, row_bytes, i);
     let us = (arm_get_system_tick() - t0) * 1_000_000 / freq;
     if TIMED.fetch_add(1, Ordering::Relaxed) < 8 {
         log_rust_locked(format_args!(
-            "[ouncevk] cpu-written linear texture key=0x{:x}: sum of part {i} ({} bytes) took {us} us",
+            "[ouncevk] cpu-written linear texture key=0x{:x}: sum of part {i} ({checked_bytes} bytes) took {us} us",
             tex.key_obj,
-            bytes.len()
         ));
     }
     if sums[i] == sum {
-        tex.cpu_sum_idle = tex.cpu_sum_idle.saturating_add(1);
         return false;
     }
-    tex.cpu_sum_idle = 0;
     tex.content_dirty = true;
     tex.dirty_by = crate::ovk_vk::upload_stats::Reason::CpuLinear as u8;
     if CHANGES_LOGGED.fetch_add(1, Ordering::Relaxed) < 32 {
@@ -122,7 +147,7 @@ pub(crate) unsafe fn note_upload_locked(t: *mut OunceTexture, frame: u32) {
         return;
     }
     let tex = &mut *t;
-    if let Some(bytes) = cpu_storage(tex) {
+    if let Some((bytes, row_bytes)) = cpu_storage_with_row_bytes(tex) {
         if tex.cpu_sums.is_none() && FIRST_UPLOADS_LOGGED.fetch_add(1, Ordering::Relaxed) < 16 {
             log_rust_locked(format_args!(
                 "[ouncevk] cpu-written linear texture key=0x{:x} fmt=0x{:x} {}x{}: first upload at frame {frame}, \
@@ -131,12 +156,23 @@ pub(crate) unsafe fn note_upload_locked(t: *mut OunceTexture, frame: u32) {
             ));
         }
         let mut sums = [0u64; PARTS];
-        for (i, s) in sums.iter_mut().enumerate() {
-            *s = storage_sum(part(bytes, i));
+        if row_bytes > 0 && bytes.len() / row_bytes >= PARTS {
+            let rows = bytes.len() / row_bytes;
+            for r in 0..rows {
+                let p = r % PARTS;
+                sums[p] = fold_row_sum(sums[p], storage_sum(&bytes[r * row_bytes..(r + 1) * row_bytes]));
+            }
+            let tail = &bytes[rows * row_bytes..];
+            if !tail.is_empty() {
+                sums[0] = fold_row_sum(sums[0], storage_sum(tail));
+            }
+        } else {
+            for (i, s) in sums.iter_mut().enumerate() {
+                *s = storage_sum(part(bytes, i));
+            }
         }
         tex.cpu_sums = Some(sums);
         tex.cpu_sum_frame = Some(frame);
-        tex.cpu_sum_idle = 0;
     }
 }
 
@@ -221,7 +257,7 @@ mod tests {
     }
 
     #[test]
-    fn adaptive_idle_backoff_skips_unchanged_checks_after_64_frames_and_resets_on_change() {
+    fn glyph_change_after_long_idle_is_still_detected_within_one_round_of_parts() {
         let mut storage = alloc::vec![0u8; 2048 * 64];
         let mut pool = OuncePool::default();
         let mut tex = glyph_cache(&mut storage, &mut pool);
@@ -229,30 +265,49 @@ mod tests {
         unsafe {
             (*t).content_dirty = false;
             note_upload_locked(t, 1);
-            for frame in 2..(2 + IDLE_BACKOFF_FRAMES as u32) {
+            for frame in 2..102u32 {
                 assert!(!mark_if_cpu_changed_locked(t, frame));
             }
-            assert_eq!((*t).cpu_sum_idle, IDLE_BACKOFF_FRAMES);
             let before_next = (*t).cpu_sum_next;
-            let mut skipped = 0u32;
             let mut ran = 0u32;
-            for offset in 0..8u32 {
-                let frame = 200 + offset;
+            for frame in 200..208u32 {
                 let prev = (*t).cpu_sum_next;
                 assert!(!mark_if_cpu_changed_locked(t, frame));
-                if (*t).cpu_sum_next == prev {
-                    skipped += 1;
-                } else {
+                if (*t).cpu_sum_next != prev {
                     ran += 1;
                 }
             }
-            assert_eq!((skipped, ran), (6, 2));
-            assert_ne!((*t).cpu_sum_next, before_next);
+            assert_eq!(ran, 8);
+            assert_eq!((*t).cpu_sum_next, before_next);
 
             *pool.cpu.add(5) = 0xff;
-            let found = (1000..1000 + PARTS as u32 * IDLE_STRIDE).find(|&f| mark_if_cpu_changed_locked(t, f));
+            let found = (1000..1000 + PARTS as u32).find(|&f| mark_if_cpu_changed_locked(t, f));
             assert!(found.is_some());
-            assert_eq!((*t).cpu_sum_idle, 0);
+            assert!((*t).content_dirty);
+        }
+    }
+
+    #[test]
+    fn glyph_spanning_parts_rows_is_detected_on_same_frame() {
+        let mut storage = alloc::vec![0u8; 2048 * 64];
+        let mut pool = OuncePool::default();
+        let mut tex = glyph_cache(&mut storage, &mut pool);
+        let t: *mut OunceTexture = &mut tex;
+        unsafe {
+            for start_phase in 0..PARTS as u8 {
+                (*t).content_dirty = false;
+                note_upload_locked(t, 1);
+                (*t).cpu_sum_next = start_phase;
+                let val = start_phase + 1;
+                for r in 40..48usize {
+                    *pool.cpu.add(r * 2048 + 123) = val;
+                }
+                assert!(
+                    mark_if_cpu_changed_locked(t, 2),
+                    "8-row glyph must be detected with 0-frame delay at phase {start_phase}"
+                );
+                assert!((*t).content_dirty);
+            }
         }
     }
 }

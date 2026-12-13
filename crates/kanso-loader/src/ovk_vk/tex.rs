@@ -3,7 +3,7 @@
 use alloc::vec;
 use core::ffi::c_void;
 use core::ptr::null;
-use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
 use kanso_vk::cmd_ir::OVK_FIF;
 use kanso_vk::retire::RetireList;
@@ -36,15 +36,15 @@ use crate::vk_ffi::{
     vkBindImageMemory, vkCmdBlitImage, vkCmdCopyBufferToImage, vkCmdCopyImage, vkCmdCopyImageToBuffer,
     vkCreateBufferView, vkCreateImage, vkCreateImageView, vkDestroyBufferView, vkDestroyImage, vkDestroyImageView,
     vkGetImageMemoryRequirements, vkGetPhysicalDeviceFormatProperties, VkBufferImageCopy, VkBufferView,
-    VkBufferViewCreateInfo, VkCommandBuffer, VkComponentMapping, VkExtent3D, VkFilter, VkFormat, VkFormatProperties,
-    VkImage, VkImageAspectFlags, VkImageBlit, VkImageCopy, VkImageCreateInfo, VkImageLayout, VkImageSubresourceLayers,
-    VkImageSubresourceRange, VkImageUsageFlags, VkImageView, VkImageViewCreateInfo, VkImageViewUsageCreateInfo,
-    VkMemoryRequirements, VkOffset3D, VK_FILTER_LINEAR, VK_FILTER_NEAREST, VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT,
-    VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_ASPECT_DEPTH_BIT, VK_IMAGE_ASPECT_STENCIL_BIT,
-    VK_IMAGE_CREATE_2D_ARRAY_COMPATIBLE_BIT, VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT, VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT,
-    VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-    VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_TILING_OPTIMAL, VK_IMAGE_TYPE_1D,
-    VK_IMAGE_TYPE_2D, VK_IMAGE_TYPE_3D, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT,
+    VkBufferViewCreateInfo, VkCommandBuffer, VkComponentMapping, VkDeviceMemory, VkExtent3D, VkFilter, VkFormat,
+    VkFormatProperties, VkImage, VkImageAspectFlags, VkImageBlit, VkImageCopy, VkImageCreateInfo, VkImageLayout,
+    VkImageSubresourceLayers, VkImageSubresourceRange, VkImageUsageFlags, VkImageView, VkImageViewCreateInfo,
+    VkImageViewUsageCreateInfo, VkMemoryRequirements, VkOffset3D, VK_FILTER_LINEAR, VK_FILTER_NEAREST,
+    VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_ASPECT_DEPTH_BIT,
+    VK_IMAGE_ASPECT_STENCIL_BIT, VK_IMAGE_CREATE_2D_ARRAY_COMPATIBLE_BIT, VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT,
+    VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+    VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_UNDEFINED,
+    VK_IMAGE_TILING_OPTIMAL, VK_IMAGE_TYPE_1D, VK_IMAGE_TYPE_2D, VK_IMAGE_TYPE_3D, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT,
     VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT, VK_IMAGE_USAGE_SAMPLED_BIT, VK_IMAGE_USAGE_STORAGE_BIT,
     VK_IMAGE_USAGE_TRANSFER_DST_BIT, VK_IMAGE_USAGE_TRANSFER_SRC_BIT, VK_IMAGE_VIEW_TYPE_1D,
     VK_IMAGE_VIEW_TYPE_1D_ARRAY, VK_IMAGE_VIEW_TYPE_2D, VK_IMAGE_VIEW_TYPE_2D_ARRAY, VK_IMAGE_VIEW_TYPE_3D,
@@ -1049,6 +1049,28 @@ static RETIRED_BUF_VIEWS: SpinLock<RetireList<VkBufferView, RETIRED_BUF_VIEWS_MA
     SpinLock::new_ranked(RetireList::new(), "RETIRED_BUF_VIEWS", 36);
 const RETIRED_BUF_VIEWS_MAX: usize = 1024;
 
+#[derive(Clone, Copy)]
+struct RetiredImage {
+    img: VkImage,
+    mem: VkDeviceMemory,
+    slab_idx: i32,
+    slab_off: u64,
+    slab_size: u64,
+    sample_view: VkImageView,
+    view: VkImageView,
+    rt_view: VkImageView,
+}
+
+const RETIRED_IMAGES_MAX: usize = 256;
+const RETIRED_VIEWS_MAX: usize = 512;
+const RETIRED_IMAGE_BYTES_CAP: u64 = 64 * 1024 * 1024;
+
+static RETIRED_IMAGES: SpinLock<RetireList<RetiredImage, RETIRED_IMAGES_MAX>> =
+    SpinLock::new_ranked(RetireList::new(), "RETIRED_IMAGES", 36);
+static RETIRED_VIEWS: SpinLock<RetireList<VkImageView, RETIRED_VIEWS_MAX>> =
+    SpinLock::new_ranked(RetireList::new(), "RETIRED_VIEWS", 36);
+static RETIRED_IMAGE_BYTES: AtomicU64 = AtomicU64::new(0);
+
 /// Destroys the retired buffer views that no frame in flight can use. The caller holds the shim lock.
 unsafe fn destroy_free_buf_views_locked() {
     let dev = OVK_VK.lock().dev;
@@ -1067,6 +1089,60 @@ unsafe fn destroy_free_buf_views_locked() {
     }
 }
 
+/// Destroys the retired texture images, image views and slab allocations that no frame in flight can use.
+/// The caller holds `SHIM_LOCK` and neither `OVK_VK` nor `NVN_TABLES`.
+unsafe fn destroy_free_retired_images_locked() {
+    let dev = OVK_VK.lock().dev;
+    let mut destroyed_desc_view = false;
+    loop {
+        let Some(r) = RETIRED_IMAGES.lock().pop_free() else {
+            break;
+        };
+        let mut cur = RETIRED_IMAGE_BYTES.load(Ordering::Relaxed);
+        loop {
+            let next = cur.saturating_sub(r.slab_size);
+            match RETIRED_IMAGE_BYTES.compare_exchange_weak(cur, next, Ordering::Relaxed, Ordering::Relaxed) {
+                Ok(_) => break,
+                Err(v) => cur = v,
+            }
+        }
+        if !dev.is_null() {
+            let mut unique_views = [VK_NULL_HANDLE; 3];
+            let mut nv = 0usize;
+            for v in [r.rt_view, r.view, r.sample_view] {
+                if v != VK_NULL_HANDLE && !unique_views[..nv].contains(&v) {
+                    unique_views[nv] = v;
+                    nv += 1;
+                }
+            }
+            for &v in &unique_views[..nv] {
+                invalidate_fbs_for_view_locked(v);
+                vkDestroyImageView(dev, v, null());
+                destroyed_desc_view = true;
+            }
+            if r.img != VK_NULL_HANDLE {
+                vkDestroyImage(dev, r.img, null());
+            }
+            if r.mem != VK_NULL_HANDLE {
+                mem_free_image_locked(r.slab_idx, r.mem, r.slab_off, r.slab_size);
+            }
+        }
+    }
+    loop {
+        let Some(v) = RETIRED_VIEWS.lock().pop_free() else {
+            break;
+        };
+        if !dev.is_null() && v != VK_NULL_HANDLE {
+            invalidate_fbs_for_view_locked(v);
+            vkDestroyImageView(dev, v, null());
+            destroyed_desc_view = true;
+        }
+    }
+    if destroyed_desc_view {
+        crate::ovk_vk::core::bump_desc_epoch();
+    }
+}
+
 /// Frame slot `slot` has completed: the buffer views that waited only for it are destroyed. The caller holds the
 /// shim lock.
 pub(crate) unsafe fn retired_buf_views_slot_done_locked(slot: usize) {
@@ -1074,11 +1150,27 @@ pub(crate) unsafe fn retired_buf_views_slot_done_locked(slot: usize) {
     destroy_free_buf_views_locked();
 }
 
+/// Frame slot `slot` has completed: the retired texture images and views that waited only for it are destroyed.
+/// The caller holds the shim lock.
+pub(crate) unsafe fn retired_images_slot_done_locked(slot: usize) {
+    RETIRED_IMAGES.lock().slot_done(slot);
+    RETIRED_VIEWS.lock().slot_done(slot);
+    destroy_free_retired_images_locked();
+}
+
 /// The GPU has no work left and no command buffer is being recorded: all retired buffer views are destroyed.
 /// The caller holds the shim lock.
 pub(crate) unsafe fn retired_buf_views_all_done_locked() {
     RETIRED_BUF_VIEWS.lock().all_done();
     destroy_free_buf_views_locked();
+}
+
+/// The GPU has no work left and no command buffer is being recorded: all retired texture images and views are
+/// destroyed. The caller holds the shim lock.
+pub(crate) unsafe fn retired_images_all_done_locked() {
+    RETIRED_IMAGES.lock().all_done();
+    RETIRED_VIEWS.lock().all_done();
+    destroy_free_retired_images_locked();
 }
 
 /// Takes the buffer view of texture buffer `t` away and keeps it until no frame in flight can use it. `false`
@@ -1097,6 +1189,124 @@ unsafe fn retire_buf_view(t: *mut OunceTexture) -> bool {
     true
 }
 
+/// Moves `t`'s Vulkan image, views, and slab backing into the GPU retire queues if capacity allows.
+/// Caller holds `WORK_LOCK` and `SHIM_LOCK`. Returns `false` when the retire queues are over capacity and a
+/// GPU drain is required.
+unsafe fn try_retire_texture_work_locked(t: *mut OunceTexture) -> bool {
+    if t.is_null() {
+        return true;
+    }
+    let tex = &mut *t;
+    if !tex.vk_created && tex.vk_buf_view == VK_NULL_HANDLE {
+        return true;
+    }
+    if tex.vk_buf_view != VK_NULL_HANDLE && !retire_buf_view(t) {
+        return false;
+    }
+    if !tex.vk_created {
+        return true;
+    }
+    if RETIRED_IMAGE_BYTES.load(Ordering::Relaxed).saturating_add(tex.vk_slab_size) > RETIRED_IMAGE_BYTES_CAP {
+        return false;
+    }
+    let need_slice = tex.slice_views.iter().filter(|&&(_, _, sv)| sv != VK_NULL_HANDLE).count();
+    if need_slice > 0 && RETIRED_VIEWS.lock().len().saturating_add(need_slice) > RETIRED_VIEWS_MAX {
+        return false;
+    }
+    let all_img = RetireList::<RetiredImage, RETIRED_IMAGES_MAX>::all_slots(OVK_FIF);
+    let rec = RetiredImage {
+        img: tex.vk_img,
+        mem: tex.vk_mem,
+        slab_idx: tex.vk_slab_idx,
+        slab_off: tex.vk_slab_off,
+        slab_size: tex.vk_slab_size,
+        sample_view: tex.vk_sample_view,
+        view: tex.vk_view,
+        rt_view: tex.vk_rt_view,
+    };
+    if !RETIRED_IMAGES.lock().retire(rec, all_img) {
+        return false;
+    }
+    if need_slice > 0 {
+        let all_view = RetireList::<VkImageView, RETIRED_VIEWS_MAX>::all_slots(OVK_FIF);
+        let mut rv = RETIRED_VIEWS.lock();
+        for &(_, _, sv) in &tex.slice_views {
+            if sv != VK_NULL_HANDLE {
+                let _ = rv.retire(sv, all_view);
+            }
+        }
+        tex.slice_views.clear();
+    } else {
+        tex.slice_views.clear();
+    }
+    RETIRED_IMAGE_BYTES.fetch_add(tex.vk_slab_size, Ordering::Relaxed);
+    tex.vk_img = VK_NULL_HANDLE;
+    tex.vk_mem = VK_NULL_HANDLE;
+    tex.vk_sample_view = VK_NULL_HANDLE;
+    tex.vk_view = VK_NULL_HANDLE;
+    tex.vk_rt_view = VK_NULL_HANDLE;
+    tex.vk_layout = VK_IMAGE_LAYOUT_UNDEFINED;
+    tex.vk_created = false;
+    tex.vk_slab_idx = -1;
+    tex.vk_slab_off = 0;
+    tex.vk_slab_size = 0;
+    true
+}
+
+/// Retires `texs` and `extra_views` via GPU fence queues, draining the GPU once if any queue exceeds its
+/// budget so remaining items are destroyed immediately. Caller must hold neither `WORK_LOCK`, `SHIM_LOCK`, nor
+/// `NVN_TABLES`.
+pub(crate) unsafe fn retire_or_destroy_textures(texs: &[*mut OunceTexture], extra_views: &[VkImageView]) {
+    if texs.is_empty() && extra_views.is_empty() {
+        return;
+    }
+    work_lock();
+    let mut guard = kanso_shims_tls_enter();
+    let mut drained = false;
+    let mut destroyed_extra = false;
+    let all_view = RetireList::<VkImageView, RETIRED_VIEWS_MAX>::all_slots(OVK_FIF);
+
+    for &t in texs {
+        if !drained && try_retire_texture_work_locked(t) {
+            continue;
+        }
+        if !drained {
+            kanso_shims_tls_exit(guard);
+            work_drain_unlocked();
+            guard = kanso_shims_tls_enter();
+            drained = true;
+        }
+        destroy_texture_work_locked(t);
+    }
+
+    for &v in extra_views {
+        if v == VK_NULL_HANDLE {
+            continue;
+        }
+        if !drained {
+            if RETIRED_VIEWS.lock().retire(v, all_view) {
+                continue;
+            }
+            kanso_shims_tls_exit(guard);
+            work_drain_unlocked();
+            guard = kanso_shims_tls_enter();
+            drained = true;
+        }
+        let dev = OVK_VK.lock().dev;
+        if !dev.is_null() {
+            invalidate_fbs_for_view_locked(v);
+            vkDestroyImageView(dev, v, null());
+            destroyed_extra = true;
+        }
+    }
+
+    if destroyed_extra {
+        crate::ovk_vk::core::bump_desc_epoch();
+    }
+    kanso_shims_tls_exit(guard);
+    work_unlock();
+}
+
 pub(crate) unsafe fn destroy_texture(t: *mut OunceTexture) {
     if t.is_null() {
         return;
@@ -1106,12 +1316,7 @@ pub(crate) unsafe fn destroy_texture(t: *mut OunceTexture) {
     if !(*t).vk_created && retire_buf_view(t) {
         return;
     }
-    work_lock();
-    work_drain_unlocked();
-    let guard = kanso_shims_tls_enter();
-    destroy_texture_work_locked(t);
-    kanso_shims_tls_exit(guard);
-    work_unlock();
+    retire_or_destroy_textures(&[t], &[]);
 }
 
 /// For the texture trace: how many of the first bytes (at most 64 KiB) of a texture's guest storage are 0 and

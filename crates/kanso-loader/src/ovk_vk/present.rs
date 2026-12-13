@@ -83,6 +83,7 @@ struct PresentSync {
     pres_us_sum: u64,
     acq_us_sum: u64,
     startup_toast: bool,
+    pace_next_tick: u64,
 }
 
 unsafe impl Send for PresentSync {}
@@ -115,8 +116,29 @@ impl PresentSync {
             pres_us_sum: 0,
             acq_us_sum: 0,
             startup_toast: false,
+            pace_next_tick: 0,
         }
     }
+}
+
+fn pace_present_deadline(now_tick: u64, freq: u64, eff_interval: u32, next_tick: &mut u64) -> Option<i64> {
+    if eff_interval < 2 || freq == 0 {
+        *next_tick = 0;
+        return None;
+    }
+    let period_ticks = ((freq as u128 * eff_interval as u128) / 60).max(1) as u64;
+    if *next_tick == 0 || now_tick >= next_tick.saturating_add(period_ticks) {
+        *next_tick = now_tick.saturating_add(period_ticks);
+        return None;
+    }
+    if now_tick < *next_tick {
+        let rem_ticks = *next_tick - now_tick;
+        let sleep_ns = ((rem_ticks as u128 * 1_000_000_000) / freq as u128) as i64;
+        *next_tick = next_tick.saturating_add(period_ticks);
+        return (sleep_ns > 0).then_some(sleep_ns);
+    }
+    *next_tick = next_tick.saturating_add(period_ticks);
+    None
 }
 
 static PRES: SpinLock<PresentSync> = SpinLock::new_ranked(PresentSync::new(), "PRES", 30);
@@ -703,6 +725,12 @@ pub(crate) unsafe fn present_frame(win: *mut OunceWindow, tex_idx: i32) {
     }
     crate::ovk_nvn::cmdbuf::trim_recorded_batches_if_needed(hb_count);
 
+    let game_interval = if !win.is_null() { (*win).present_interval } else { 1 };
+    let eff_interval = {
+        let mut vk = OVK_VK.lock();
+        kanso_vk::config::effective_present_interval(&mut vk.caps, &cfg.pack, game_interval)
+    };
+
     if did_blit && hb_count >= 20 {
         let show = {
             let mut pr = PRES.lock();
@@ -716,6 +744,8 @@ pub(crate) unsafe fn present_frame(win: *mut OunceWindow, tex_idx: i32) {
         if show {
             let mode_s = if cfg.pack.target_fps >= 120 {
                 "120Hz"
+            } else if eff_interval >= 2 {
+                "30"
             } else if cfg.pack.present_interval >= 0 {
                 "60"
             } else {
@@ -734,11 +764,19 @@ pub(crate) unsafe fn present_frame(win: *mut OunceWindow, tex_idx: i32) {
 
     maybe_save_pipeline_cache(hb_count);
 
-    let now_tick = arm_get_system_tick();
     let freq = arm_get_system_tick_freq();
+    let t_pres1 = arm_get_system_tick();
+    let pace_sleep_ns = {
+        let mut pr = PRES.lock();
+        pace_present_deadline(t_pres1, freq, eff_interval, &mut pr.pace_next_tick)
+    };
+    if let Some(ns) = pace_sleep_ns {
+        svcSleepThread(ns);
+    }
+    let now_tick = arm_get_system_tick();
     if let (Some(acq_us), Some(pres_us)) = (
         t_acq1.saturating_sub(t_acq0).saturating_mul(1_000_000).checked_div(freq),
-        now_tick.saturating_sub(t_pres0).saturating_mul(1_000_000).checked_div(freq),
+        t_pres1.saturating_sub(t_pres0).saturating_mul(1_000_000).checked_div(freq),
     ) {
         let mut perf_log = None;
         let mut hud_vals = None;
@@ -917,5 +955,40 @@ mod tests {
             assert!(DEVICE_LOST.load(Ordering::Acquire));
             DEVICE_LOST.store(false, Ordering::Release);
         }
+    }
+
+    #[test]
+    fn pace_present_deadline_paces_30fps_without_drift_or_hitch_burst() {
+        let freq = 19_200_000u64; // Tegra X1 / Switch 2CNTFRQ
+        let period = (freq * 2) / 60; // 640_000 ticks = 33.333... ms
+        let mut next = 123_456u64;
+
+        // eff_interval = 1 resets deadline and never sleeps.
+        assert_eq!(pace_present_deadline(1_000_000, freq, 1, &mut next), None);
+        assert_eq!(next, 0);
+
+        // First frame at eff_interval = 2 sets deadline t0 + period, returns None.
+        let t0 = 10_000_000u64;
+        assert_eq!(pace_present_deadline(t0, freq, 2, &mut next), None);
+        assert_eq!(next, t0 + period);
+
+        // Fast frame 5ms after t0 sleeps ~28.333ms and advances deadline by exact period.
+        let t1 = t0 + (freq / 200);
+        let sleep = pace_present_deadline(t1, freq, 2, &mut next).expect("should sleep to 30 FPS deadline");
+        let expected_rem = (t0 + period) - t1;
+        let expected_ns = ((expected_rem as u128 * 1_000_000_000) / freq as u128) as i64;
+        assert_eq!(sleep, expected_ns);
+        assert!((sleep - 28_333_333).abs() <= 10);
+        assert_eq!(next, t0 + 2 * period);
+
+        // Slightly behind (< 1 period past deadline) returns None and advances deadline.
+        let t2 = next + period / 4;
+        assert_eq!(pace_present_deadline(t2, freq, 2, &mut next), None);
+        assert_eq!(next, t0 + 3 * period);
+
+        // Hitch (> 1 full period past deadline) resets deadline from now, preventing catch-up bursts.
+        let t3 = next + period + 50_000;
+        assert_eq!(pace_present_deadline(t3, freq, 2, &mut next), None);
+        assert_eq!(next, t3 + period);
     }
 }

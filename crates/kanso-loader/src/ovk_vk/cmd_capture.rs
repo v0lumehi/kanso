@@ -112,6 +112,8 @@ static CTL: AtomicU32 = AtomicU32::new(0);
 static WAIT_FOR_LAYERS: AtomicU32 = AtomicU32::new(0);
 /// `skip=<n>` with `when=layers`: the batches with such a pass that the capture still lets go by.
 static LAYER_BATCHES_TO_SKIP: AtomicU32 = AtomicU32::new(0);
+/// `min_draws=<n>`: wait for a batch with at least `n` draw commands before capturing.
+static MIN_DRAWS: AtomicU32 = AtomicU32::new(0);
 
 /// `watch` in the flag file, with `when=layers`: after the capture, the depth textures that its batch bound
 /// with all layers are read back after each batch (see [`watch_locked`]). 0: off, 1: asked for, 2: runs.
@@ -295,6 +297,7 @@ unsafe fn poll_flag_file(block: u32) {
                 let batches = flag_number(text, b"batches=").unwrap_or(1).clamp(1, MAX_BATCHES);
                 let every_ms = u64::from(every_s) * 1000;
                 BATCHES_WANTED.store(batches, Ordering::Relaxed);
+                MIN_DRAWS.store(0, Ordering::Relaxed);
                 REPEAT_COUNT.store(count, Ordering::Relaxed);
                 REPEAT_LEFT.store(count, Ordering::Relaxed);
                 REPEAT_EVERY_MS.store(every_ms, Ordering::Relaxed);
@@ -317,6 +320,7 @@ unsafe fn poll_flag_file(block: u32) {
                 WATCH_QUIET.store(u32::from(quiet), Ordering::Relaxed);
                 WATCH_PROBE.store(flag_number(text, b"probe=").unwrap_or(0), Ordering::Relaxed);
                 LAYER_BATCHES_TO_SKIP.store(flag_number(text, b"skip=").unwrap_or(0), Ordering::Relaxed);
+                MIN_DRAWS.store(flag_number(text, b"min_draws=").unwrap_or(0), Ordering::Relaxed);
                 // The request is taken: a wait for a batch with layers can be long, and the file is looked
                 // for again each block of frames.
                 let _ = unlink(FLAG_PATH.as_ptr());
@@ -447,7 +451,8 @@ unsafe fn capture_if_draws(handles: &[u64], st: &OvkReplayState) {
         }
         has_layers && to_skip == 0
     } else {
-        bufs.iter().any(|(_, cmds)| cmds.iter().any(is_draw))
+        let min_d = MIN_DRAWS.load(Ordering::Relaxed).max(1) as usize;
+        bufs.iter().flat_map(|(_, cmds)| cmds.iter()).filter(|c| is_draw(c)).count() >= min_d
     };
     if !first || wanted {
         if first {
@@ -468,6 +473,7 @@ unsafe fn capture_if_draws(handles: &[u64], st: &OvkReplayState) {
                 }
             }
             WAIT_FOR_LAYERS.store(0, Ordering::Relaxed);
+            MIN_DRAWS.store(0, Ordering::Relaxed);
             left = BATCHES_WANTED.load(Ordering::Relaxed).clamp(1, MAX_BATCHES);
             BATCH_INDEX.store(0, Ordering::Relaxed);
             // One try per request: delete the flag first, so a failure cannot repeat every batch.
@@ -2673,5 +2679,11 @@ mod tests {
         sink.put_bytes(&alloc::vec![7u8; 3 * FILE_CHUNK]);
         assert!(sink.chunk.len() <= FILE_CHUNK);
         assert_eq!(sink.chunk.capacity(), FILE_CHUNK);
+    }
+
+    #[test]
+    fn flag_number_parses_min_draws() {
+        assert_eq!(flag_number(b"frame=1400 min_draws=75\n", b"min_draws="), Some(75));
+        assert_eq!(flag_number(b"frame=1400\n", b"min_draws="), None);
     }
 }

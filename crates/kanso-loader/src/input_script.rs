@@ -337,6 +337,13 @@ fn wrappers() -> [(&'static str, usize, &'static AtomicUsize); 9] {
     ]
 }
 
+static ACTIVE: AtomicBool = AtomicBool::new(false);
+
+/// True when `sdmc:/kanso/input_script` was loaded for an unattended scripted run.
+pub(crate) fn is_active() -> bool {
+    ACTIVE.load(Ordering::Relaxed)
+}
+
 /// The steps read at the link; the script thread reads them after the link only.
 static mut STEPS: Vec<Step> = Vec::new();
 
@@ -358,6 +365,7 @@ pub unsafe fn register(linker: &mut crate::elf_link::Linker) {
         }
     };
     crate::shims::core::log_raw(format_args!("[input] script with {} steps; controller reads wrapped", steps.len()));
+    ACTIVE.store(true, Ordering::Relaxed);
     *core::ptr::addr_of_mut!(STEPS) = steps;
     for (name, wrapper, original) in wrappers() {
         linker.register_wrapper(name, wrapper, original);

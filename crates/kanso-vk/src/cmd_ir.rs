@@ -66,6 +66,17 @@ pub const fn make_counter_report(system_tick: u64) -> [u64; 2] {
     [1, system_tick]
 }
 
+/// `NVN_COUNTER_TYPE_TIMESTAMP`: end-of-pipe GPU timestamp (counter word = 0).
+pub const NVN_COUNTER_TYPE_TIMESTAMP: i32 = 0;
+/// `NVN_COUNTER_TYPE_TIMESTAMP_TOP`: top-of-pipe GPU timestamp (counter word = 0).
+pub const NVN_COUNTER_TYPE_TIMESTAMP_TOP: i32 = 16;
+
+/// Builds a 16-byte `NVNcounterData` report `[counter, system_tick]` matching `kind`.
+pub const fn make_counter_report_for_kind(kind: i32, counter: u64, system_tick: u64) -> [u64; 2] {
+    let cnt = if kind == NVN_COUNTER_TYPE_TIMESTAMP || kind == NVN_COUNTER_TYPE_TIMESTAMP_TOP { 0 } else { counter };
+    [cnt, system_tick]
+}
+
 /// Recorded NVN-HLE command IR (`ovk_types.h` + Follow-up #2/#3 extensions).
 #[derive(Clone, Debug, PartialEq)]
 pub enum OvkCmd {

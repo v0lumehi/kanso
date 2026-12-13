@@ -134,6 +134,20 @@ pub(crate) unsafe fn init(tid_hex: &str) -> bool {
         }
     }
 
+    if let Ok(tid) = u64::from_str_radix(tid_hex, 16) {
+        let is_switch2 = (tid >> 48) == 0x0400;
+        let prof = kanso_titles::resolve_profile(tid, is_switch2);
+        if prof.stock_fps == 30 {
+            let mut vk = OVK_VK.lock();
+            vk.cfg.pack.present_interval = -1;
+            vk.cfg.pack.target_fps = 30;
+            if vk.caps.stock_fps == 0 {
+                vk.caps.stock_fps = 30;
+            }
+            log_rust_locked(format_args!("[ouncevk] title profile stock_fps=30: defaulting to stock present_interval"));
+        }
+    }
+
     // 2. runtime.ini: the settings of the title from the menu.
     let rt_found = kanso_vk::config::title_file_paths(&tid_hex, "runtime.ini")
         .into_iter()

@@ -280,14 +280,25 @@ unsafe extern "C" fn ovk_nvnDeviceInitialize(dev: *mut c_void, _b: *const c_void
 
 unsafe extern "C" fn ovk_nvnDeviceFinalize(_dev: *mut c_void) {}
 
-unsafe extern "C" fn ovk_nvnDeviceFinalizeCommandHandle(_dev: *mut c_void, handle: u64) {
+pub(crate) unsafe extern "C" fn ovk_nvnDeviceFinalizeCommandHandle(_dev: *mut c_void, handle: u64) {
     if let Some(slot) = decode_rec_handle(handle) {
+        if slot == crate::ovk_nvn::cmdbuf::EMPTY_REC_SLOT {
+            return;
+        }
         {
             let guard = kanso_shims_tls_enter();
             let mut tbl = NVN_TABLES.lock();
-            if let Some(removed) = tbl.recorded_batches.remove(&slot) {
+            if let Some(removed) = tbl.remove_recorded_batch(slot) {
+                let chunks = removed.chunks.clone();
                 crate::ovk_nvn::cmdbuf::record_removed_batches(1, removed.approx_bytes);
                 crate::ovk_nvn::cmdbuf::RECORDED_FINALIZED.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+                crate::ovk_types::record_freed_batch_diag(
+                    &mut tbl.recent_freed_batches,
+                    slot,
+                    3,
+                    crate::ovk_types::CmdMemChunk { space: 0, start: handle, len: 0 },
+                    chunks,
+                );
                 crate::ovk_types::recycle_cmd_vec(&mut tbl.recycled_cmd_vecs, removed.cmds);
             }
             kanso_shims_tls_exit(guard);
@@ -577,13 +588,19 @@ unsafe extern "C" fn ovk_nvnPoolFinalize(pool_obj: *mut c_void) {
     }
     invalidate_gpu_written_range(old_base, old_sz);
     crate::ovk_vk::core::invalidate_static_buf_range(old_base, old_sz as usize);
+    crate::ovk_nvn::tex::reclaim_finalized_textures_for_pool(p);
     let key = pool_obj as usize as u64;
-    let mut tbl = NVN_TABLES.lock();
-    if let Some(slot_idx) = tbl.pools.iter().position(|slot| slot.in_use && slot.key_obj == key) {
-        tbl.pools[slot_idx].in_use = false;
-        tbl.pools[slot_idx].synced_pages.clear();
-        tbl.pool_gpu_ranges.retain(|&(_, _, i)| i != slot_idx);
+    let guard = kanso_shims_tls_enter();
+    {
+        let mut tbl = NVN_TABLES.lock();
+        crate::ovk_nvn::cmdbuf::free_recorded_batches_for_pool_locked(&mut tbl, key);
+        if let Some(slot_idx) = tbl.pools.iter().position(|slot| slot.in_use && slot.key_obj == key) {
+            tbl.pools[slot_idx].in_use = false;
+            tbl.pools[slot_idx].synced_pages.clear();
+            tbl.pool_gpu_ranges.retain(|&(_, _, i)| i != slot_idx);
+        }
     }
+    kanso_shims_tls_exit(guard);
 }
 
 unsafe extern "C" fn ovk_nvnPoolMap(pool_obj: *const c_void) -> *mut c_void {

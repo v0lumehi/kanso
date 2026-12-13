@@ -1,11 +1,12 @@
 #![allow(dead_code, non_snake_case)]
 
 use alloc::boxed::Box;
-use alloc::collections::BTreeMap;
+use alloc::collections::{BTreeMap, VecDeque};
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::ffi::c_void;
 use core::hash::{Hash, Hasher};
+use core::ops::Bound;
 
 use kanso_abi::OvkTexDesc;
 use kanso_vk::cmd_ir::{OvkCmd, OvkReplayState, OVK_FIF, OVK_MAX_COLOR_TARGETS, OVK_MAX_VTX_STREAMS};
@@ -111,7 +112,6 @@ pub struct OunceTexture {
     pub cpu_sums: Option<[u64; crate::ovk_vk::cpu_linear::PARTS]>,
     pub cpu_sum_next: u8,
     pub cpu_sum_frame: Option<u32>,
-    pub cpu_sum_idle: u16,
     pub is_swapchain_target: bool,
     /// Dynamic 3D slice views keyed by `(mip, z)` for per-slice 3D LUT rendering.
     pub slice_views: Vec<(u32, u32, VkImageView)>,
@@ -184,7 +184,6 @@ impl Default for OunceTexture {
             cpu_sums: None,
             cpu_sum_next: 0,
             cpu_sum_frame: None,
-            cpu_sum_idle: 0,
             is_swapchain_target: false,
             slice_views: Vec::new(),
         }
@@ -367,6 +366,10 @@ pub struct OunceCmdBuf {
     /// The last command and control memory blocks the game gave, which later recordings write to.
     pub cur_cmd_chunk: Option<CmdMemChunk>,
     pub cur_ctrl_chunk: Option<CmdMemChunk>,
+    pub cmd_chunk_cursor: usize,
+    pub ctrl_chunk_cursor: usize,
+    pub cmd_used_in_cur_chunk: usize,
+    pub ctrl_used_in_cur_chunk: usize,
     /// The memory blocks of the recording in progress.
     pub rec_chunks: Vec<CmdMemChunk>,
 }
@@ -394,6 +397,10 @@ impl Default for OunceCmdBuf {
             clear_rgba: [0.0; 4],
             cur_cmd_chunk: None,
             cur_ctrl_chunk: None,
+            cmd_chunk_cursor: 0,
+            ctrl_chunk_cursor: 0,
+            cmd_used_in_cur_chunk: 0,
+            ctrl_used_in_cur_chunk: 0,
             rec_chunks: Vec::new(),
         }
     }
@@ -439,6 +446,24 @@ impl CmdMemChunk {
             && self.start < other.start.saturating_add(other.len)
             && other.start < self.start.saturating_add(self.len)
     }
+}
+
+pub const FREED_BATCH_DIAG_CAP: usize = 1024;
+pub type FreedBatchDiagEntry = (u32, u8, CmdMemChunk, Vec<CmdMemChunk>);
+
+/// Appends a freed batch record into the bounded diagnostic ring (`reason`: 1=chunk_recycle, 2=pool_finalize,
+/// 3=handle_finalize, 4=evict).
+pub fn record_freed_batch_diag(
+    ring: &mut VecDeque<FreedBatchDiagEntry>,
+    id: u32,
+    reason: u8,
+    trigger: CmdMemChunk,
+    chunks: Vec<CmdMemChunk>,
+) {
+    if ring.len() >= FREED_BATCH_DIAG_CAP {
+        ring.pop_front();
+    }
+    ring.push_back((id, reason, trigger, chunks));
 }
 
 /// Removes the recorded batches whose memory overlaps `chunk` and returns freed command vectors to `recycle`.
@@ -530,6 +555,7 @@ pub fn evict_stale_recorded_batches(
 pub struct PendingCounterReport {
     pub kind: Option<i32>,
     pub val: u32,
+    pub counter: u64,
     pub addr: u64,
 }
 
@@ -1569,7 +1595,10 @@ pub struct OvkNvnTables {
     pub next_samp_slot_base: u32,
     pub cmdbufs: Vec<Box<OunceCmdBuf>>,
     pub recorded_batches: BTreeMap<u32, RecordedCmdBatch>,
+    pub chunk_index: BTreeMap<(u64, u64, u32), u64>,
+    pub chunk_max_len: BTreeMap<u64, u64>,
     pub recycled_cmd_vecs: Vec<Vec<OvkCmd>>,
+    pub recent_freed_batches: VecDeque<FreedBatchDiagEntry>,
     pub next_rec_id: u32,
     pub unimpl_procs: Vec<String>,
 }
@@ -1597,10 +1626,143 @@ impl OvkNvnTables {
             next_samp_slot_base: 0,
             cmdbufs: Vec::new(),
             recorded_batches: BTreeMap::new(),
+            chunk_index: BTreeMap::new(),
+            chunk_max_len: BTreeMap::new(),
             recycled_cmd_vecs: Vec::new(),
+            recent_freed_batches: VecDeque::new(),
             next_rec_id: 1,
             unimpl_procs: Vec::new(),
         }
+    }
+
+    pub fn insert_recorded_batch(&mut self, id: u32, batch: RecordedCmdBatch) {
+        for ch in &batch.chunks {
+            if ch.len > 0 {
+                self.chunk_index.insert((ch.space, ch.start, id), ch.start.saturating_add(ch.len));
+                let m = self.chunk_max_len.entry(ch.space).or_insert(0);
+                if ch.len > *m {
+                    *m = ch.len;
+                }
+            }
+        }
+        self.recorded_batches.insert(id, batch);
+    }
+
+    pub fn remove_recorded_batch(&mut self, id: u32) -> Option<RecordedCmdBatch> {
+        let removed = self.recorded_batches.remove(&id)?;
+        for ch in &removed.chunks {
+            if ch.len > 0 {
+                self.chunk_index.remove(&(ch.space, ch.start, id));
+            }
+        }
+        if self.recorded_batches.is_empty() {
+            self.chunk_max_len.clear();
+        }
+        Some(removed)
+    }
+
+    pub fn free_batches_overlapping_chunks(&mut self, written_chunks: &[CmdMemChunk]) -> (usize, usize) {
+        let mut matches: BTreeMap<u32, CmdMemChunk> = BTreeMap::new();
+        for q in written_chunks {
+            if q.len == 0 {
+                continue;
+            }
+            let Some(&max_len) = self.chunk_max_len.get(&q.space) else {
+                continue;
+            };
+            let lo = q.start.saturating_sub(max_len);
+            let start_bound = Bound::Included((q.space, lo, 0));
+            let end_bound = if let Some(hi) = q.start.checked_add(q.len) {
+                Bound::Excluded((q.space, hi, 0))
+            } else {
+                Bound::Included((q.space, u64::MAX, u32::MAX))
+            };
+            for (&(_, _, id), &end) in self.chunk_index.range((start_bound, end_bound)) {
+                if end > q.start {
+                    matches.entry(id).or_insert(*q);
+                }
+            }
+        }
+        let mut freed_count = 0usize;
+        let mut freed_bytes = 0usize;
+        for (id, trigger) in matches {
+            if let Some(removed) = self.remove_recorded_batch(id) {
+                freed_count += 1;
+                freed_bytes = freed_bytes.saturating_add(removed.approx_bytes);
+                record_freed_batch_diag(&mut self.recent_freed_batches, id, 1, trigger, removed.chunks);
+                recycle_cmd_vec(&mut self.recycled_cmd_vecs, removed.cmds);
+            }
+        }
+        (freed_count, freed_bytes)
+    }
+
+    pub fn free_batches_for_pool(&mut self, pool_key: u64) -> (usize, usize) {
+        if pool_key == 0 {
+            return (0, 0);
+        }
+        let mut ids = Vec::new();
+        for &(_, _, id) in self.chunk_index.range((pool_key, 0, 0)..=(pool_key, u64::MAX, u32::MAX)).map(|(k, _)| k) {
+            ids.push(id);
+        }
+        ids.sort_unstable();
+        ids.dedup();
+        let trigger = CmdMemChunk { space: pool_key, start: 0, len: 0 };
+        let mut freed_count = 0usize;
+        let mut freed_bytes = 0usize;
+        for id in ids {
+            if let Some(removed) = self.remove_recorded_batch(id) {
+                freed_count += 1;
+                freed_bytes = freed_bytes.saturating_add(removed.approx_bytes);
+                record_freed_batch_diag(&mut self.recent_freed_batches, id, 2, trigger, removed.chunks);
+                recycle_cmd_vec(&mut self.recycled_cmd_vecs, removed.cmds);
+            }
+        }
+        (freed_count, freed_bytes)
+    }
+
+    pub fn evict_stale_recorded_batches_indexed(
+        &mut self,
+        cur_present: u32,
+        live_bytes: usize,
+        max_bytes: usize,
+        target_bytes: usize,
+        max_count: usize,
+        min_age_frames: u32,
+    ) -> (usize, usize) {
+        if live_bytes <= max_bytes && self.recorded_batches.len() <= max_count {
+            return (0, 0);
+        }
+        let mut candidates: Vec<(u32, u32, usize)> = self
+            .recorded_batches
+            .iter()
+            .filter_map(|(&id, b)| {
+                let last = b.last_used_present.load(core::sync::atomic::Ordering::Relaxed);
+                let age = cur_present.wrapping_sub(last);
+                (age >= min_age_frames).then_some((age, id, b.approx_bytes))
+            })
+            .collect();
+        if candidates.is_empty() {
+            return (0, 0);
+        }
+        candidates.sort_unstable_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+        let target_count = max_count / 2;
+        let mut remaining_bytes = live_bytes;
+        let mut evicted_count = 0usize;
+        let mut evicted_bytes = 0usize;
+        let trigger = CmdMemChunk { space: 0, start: cur_present as u64, len: 0 };
+        for (_, id, approx) in candidates {
+            if remaining_bytes <= target_bytes && self.recorded_batches.len() <= target_count {
+                break;
+            }
+            if let Some(removed) = self.remove_recorded_batch(id) {
+                remaining_bytes = remaining_bytes.saturating_sub(approx);
+                evicted_count += 1;
+                evicted_bytes = evicted_bytes.saturating_add(approx);
+                record_freed_batch_diag(&mut self.recent_freed_batches, id, 4, trigger, removed.chunks);
+                recycle_cmd_vec(&mut self.recycled_cmd_vecs, removed.cmds);
+            }
+        }
+        (evicted_count, evicted_bytes)
     }
 }
 

@@ -5,7 +5,7 @@ use alloc::vec::Vec;
 use core::ptr::{null, null_mut};
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 
-use kanso_vk::cmd_ir::{make_counter_report, OVK_FIF, OVK_MAX_VTX_STREAMS, OVK_UPLOAD_CAP};
+use kanso_vk::cmd_ir::{make_counter_report_for_kind, OVK_FIF, OVK_MAX_VTX_STREAMS, OVK_UPLOAD_CAP};
 
 use crate::ffi_switch::{arm_get_system_tick, svcSleepThread};
 use crate::ovk_nvn::{ovk_cpu_ptr_range, NVN_TABLES, OVK_VK};
@@ -2164,9 +2164,9 @@ unsafe fn land_pending_reports(reports: &[PendingCounterReport]) {
                     core::ptr::write_volatile(cpu as *mut u32, r.val);
                 }
             }
-            Some(_) => {
+            Some(kind) => {
                 if avail >= 16 {
-                    let rep = make_counter_report(tick);
+                    let rep = make_counter_report_for_kind(kind, r.counter, tick);
                     let dst = cpu as *mut u64;
                     core::ptr::write_volatile(dst, rep[0]);
                     core::ptr::write_volatile(dst.add(1), rep[1]);
@@ -2217,6 +2217,7 @@ pub(crate) unsafe fn finish_completed_slot_locked(slot_idx: usize) {
         }
     }
     crate::ovk_vk::tex::retired_buf_views_slot_done_locked(slot_idx);
+    crate::ovk_vk::tex::retired_images_slot_done_locked(slot_idx);
 }
 
 pub(crate) unsafe fn wait_fence_fast_unlocked(slot_idx: usize) {
@@ -2296,6 +2297,7 @@ pub(crate) unsafe fn work_drain_unlocked() {
     {
         let guard = kanso_shims_tls_enter();
         crate::ovk_vk::tex::retired_buf_views_all_done_locked();
+        crate::ovk_vk::tex::retired_images_all_done_locked();
         kanso_shims_tls_exit(guard);
     }
     OVK_VK.lock().cur_slot = 0;
@@ -3286,6 +3288,8 @@ pub(crate) unsafe fn shutdown_resources() {
         for tp in tex_ptrs {
             crate::ovk_vk::tex::destroy_texture_work_locked(tp);
         }
+        crate::ovk_vk::tex::retired_buf_views_all_done_locked();
+        crate::ovk_vk::tex::retired_images_all_done_locked();
         crate::ovk_vk::mem::mem_shutdown_locked();
         crate::ovk_vk::shader::destroy_shader_cache_locked();
 
@@ -3763,12 +3767,12 @@ mod tests {
         update_submitted_report_slots(&slots);
         assert_eq!(SUBMITTED_REPORT_SLOTS.load(Ordering::Acquire), 0);
 
-        slots[0].pending_reports.push(PendingCounterReport { kind: Some(0), val: 0, addr: 0x1000 });
+        slots[0].pending_reports.push(PendingCounterReport { kind: Some(0), val: 0, counter: 0, addr: 0x1000 });
         update_submitted_report_slots(&slots);
         assert_eq!(SUBMITTED_REPORT_SLOTS.load(Ordering::Acquire), 1);
 
         slots[1].submitted = true;
-        slots[1].pending_reports.push(PendingCounterReport { kind: None, val: 7, addr: 0x2000 });
+        slots[1].pending_reports.push(PendingCounterReport { kind: None, val: 7, counter: 0, addr: 0x2000 });
         update_submitted_report_slots(&slots);
         assert_eq!(SUBMITTED_REPORT_SLOTS.load(Ordering::Acquire), 2);
 

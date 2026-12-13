@@ -166,18 +166,23 @@ unsafe extern "C" fn shim_swkbd_ShowKeyboard(out: *mut u64, arg: *const u8) -> u
     } else {
         String::new()
     };
-    let common = applet_arg_common(a);
-    let shown = show_console_keyboard(&common, &initial);
-    let text = match shown {
-        Ok(t) => Some(t),
-        Err(APPLET_CLOSED) => None,
-        Err(rc) => {
-            let t = fallback_text(&initial, min_len, max_len);
-            log_rust(format_args!(
-                "[swkbd] the console keyboard did not start (rc=0x{rc:x}): the game gets {:?}",
-                t.as_deref().unwrap_or("a cancel")
-            ));
-            t
+    let text = if crate::input_script::is_active() {
+        let t = fallback_text(&initial, min_len, max_len);
+        log_rust(format_args!("[swkbd] input_script active: auto-submitting {:?}", t.as_deref().unwrap_or("a cancel")));
+        t
+    } else {
+        let common = applet_arg_common(a);
+        match show_console_keyboard(&common, &initial) {
+            Ok(t) => Some(t),
+            Err(APPLET_CLOSED) => None,
+            Err(rc) => {
+                let t = fallback_text(&initial, min_len, max_len);
+                log_rust(format_args!(
+                    "[swkbd] the console keyboard did not start (rc=0x{rc:x}): the game gets {:?}",
+                    t.as_deref().unwrap_or("a cancel")
+                ));
+                t
+            }
         }
     };
     let res = match &text {

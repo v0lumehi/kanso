@@ -1071,6 +1071,15 @@ pub(crate) unsafe fn samplers_for_slot(p: &NvnSamplerParams) -> (VkSampler, VkSa
 }
 
 fn sampler_create_info(p: &NvnSamplerParams) -> VkSamplerCreateInfo {
+    let (min_lod, max_lod) = if matches!(p.min_filter, 0 | 1) {
+        // Non-mipmapped NVN min filter (NEAREST / LINEAR): always sample base mip 0 while
+        // still allowing magnification vs minification filtering around lod == 0.
+        (0.0, 0.25)
+    } else {
+        let min_l = if p.lod_min.is_finite() { p.lod_min } else { 0.0 };
+        let max_l = if p.lod_max.is_finite() { p.lod_max.max(min_l) } else { 1000.0f32.max(min_l) };
+        (min_l, max_l)
+    };
     VkSamplerCreateInfo {
         sType: VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO,
         pNext: null(),
@@ -1090,8 +1099,8 @@ fn sampler_create_info(p: &NvnSamplerParams) -> VkSamplerCreateInfo {
         maxAnisotropy: if p.max_anisotropy > 1.0 { p.max_anisotropy } else { 1.0 },
         compareEnable: if p.compare_mode != 0 { VK_TRUE } else { VK_FALSE },
         compareOp: nvn_compare_func_to_vk(p.compare_func as u32),
-        minLod: p.lod_min,
-        maxLod: if p.lod_max > p.lod_min { p.lod_max } else { 16.0 },
+        minLod: min_lod,
+        maxLod: max_lod,
         borderColor: match p.border {
             [1.0, 1.0, 1.0, 1.0] => crate::vk_ffi::VK_BORDER_COLOR_FLOAT_OPAQUE_WHITE,
             [0.0, 0.0, 0.0, 1.0] => crate::vk_ffi::VK_BORDER_COLOR_FLOAT_OPAQUE_BLACK,
@@ -1191,6 +1200,33 @@ mod tests {
         assert_eq!(sampler_create_info(&depth).borderColor, crate::vk_ffi::VK_BORDER_COLOR_FLOAT_TRANSPARENT_BLACK);
         let black = NvnSamplerParams { border: [0.0, 0.0, 0.0, 1.0], ..p };
         assert_eq!(sampler_create_info(&black).borderColor, crate::vk_ffi::VK_BORDER_COLOR_FLOAT_OPAQUE_BLACK);
+    }
+
+    #[test]
+    fn sampler_lod_clamp_preserves_single_mip_ranges_and_non_mipmapped_filters() {
+        let base = NvnSamplerParams { min_filter: 5, mag_filter: 1, ..Default::default() };
+
+        let single_zero = NvnSamplerParams { lod_min: 0.0, lod_max: 0.0, ..base };
+        let info0 = sampler_create_info(&single_zero);
+        assert_eq!((info0.minLod, info0.maxLod), (0.0, 0.0));
+
+        let single_mip2 = NvnSamplerParams { lod_min: 2.0, lod_max: 2.0, ..base };
+        let info2 = sampler_create_info(&single_mip2);
+        assert_eq!((info2.minLod, info2.maxLod), (2.0, 2.0));
+
+        let inverted = NvnSamplerParams { lod_min: 3.0, lod_max: 1.0, ..base };
+        let info_inv = sampler_create_info(&inverted);
+        assert_eq!((info_inv.minLod, info_inv.maxLod), (3.0, 3.0));
+
+        let mip_range = NvnSamplerParams { lod_min: 0.0, lod_max: 15.0, ..base };
+        let info_range = sampler_create_info(&mip_range);
+        assert_eq!((info_range.minLod, info_range.maxLod), (0.0, 15.0));
+
+        for min_filter in [0u8, 1u8] {
+            let non_mip = NvnSamplerParams { min_filter, lod_min: 0.0, lod_max: 15.0, ..base };
+            let info_nm = sampler_create_info(&non_mip);
+            assert_eq!((info_nm.minLod, info_nm.maxLod), (0.0, 0.25));
+        }
     }
 
     #[test]

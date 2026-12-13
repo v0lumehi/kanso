@@ -4,8 +4,9 @@ use kanso_vk::bitpack::{
     encode_sep_tex_handle, encode_tex_handle, ovk_pack32, ovk_pack64, ovk_unpack32, ovk_unpack64,
 };
 use kanso_vk::cmd_ir::{
-    chunk_ubo_updates, decode_rec_handle, make_counter_report, make_rec_handle, map_nvn_stage_slot, OvkCmd,
-    OvkReplayState, NVN_STAGE_BIT_COMPUTE, NVN_STAGE_BIT_FRAGMENT, NVN_STAGE_BIT_GEOMETRY, NVN_STAGE_BIT_VERTEX,
+    chunk_ubo_updates, decode_rec_handle, make_counter_report, make_counter_report_for_kind, make_rec_handle,
+    map_nvn_stage_slot, OvkCmd, OvkReplayState, NVN_COUNTER_TYPE_TIMESTAMP, NVN_COUNTER_TYPE_TIMESTAMP_TOP,
+    NVN_STAGE_BIT_COMPUTE, NVN_STAGE_BIT_FRAGMENT, NVN_STAGE_BIT_GEOMETRY, NVN_STAGE_BIT_VERTEX,
     OVK_COUNTER_REPORT_BYTES, OVK_MAX_IMG_BINDS, OVK_MAX_SEP_SAMP, OVK_MAX_SEP_TEX, OVK_MAX_TEX_BINDS,
     OVK_UBO_UPDATE_CHUNK_BYTES,
 };
@@ -182,6 +183,9 @@ fn cmd_ir_compute_stage_ubo_chunks_and_replay_state() {
 
     assert_eq!(OVK_COUNTER_REPORT_BYTES, 16);
     assert_eq!(make_counter_report(0xABCD_1234), [1, 0xABCD_1234]);
+    assert_eq!(make_counter_report_for_kind(NVN_COUNTER_TYPE_TIMESTAMP, 99, 0xABCD_1234), [0, 0xABCD_1234]);
+    assert_eq!(make_counter_report_for_kind(NVN_COUNTER_TYPE_TIMESTAMP_TOP, 99, 0xABCD_1234), [0, 0xABCD_1234]);
+    assert_eq!(make_counter_report_for_kind(1, 99, 0xABCD_1234), [99, 0xABCD_1234]);
 
     let payload = [0x5Au8; 150];
     let chunks = chunk_ubo_updates(0x5000, 16, &payload);

@@ -19,10 +19,10 @@ use kanso_vk::trace_chan::Channel;
 use crate::ovk_nvn::{
     ovk_cpu_ptr_range, ovk_find_pool, ovk_find_samp_pool, ovk_find_tex_pool, ovk_find_texture, NVN_TABLES,
 };
-use crate::ovk_types::{OunceDescPool, OunceProgram, OunceSampSlot, OunceTexSlot, OunceTexture};
+use crate::ovk_types::{OunceDescPool, OuncePool, OunceProgram, OunceSampSlot, OunceTexSlot, OunceTexture};
 use crate::shims::core::{kanso_shims_tls_enter, kanso_shims_tls_exit, log_rust};
 use crate::spvpack::compute_nvn_stage_key;
-use crate::vk_ffi::VK_NULL_HANDLE;
+use crate::vk_ffi::{VkImageView, VK_NULL_HANDLE};
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -330,6 +330,79 @@ unsafe extern "C" fn ovk_nvnTexBuilderGetViewOffset(b: *const NvnTexBuilderShado
 
 // ---- Texture ---------------------------------------------------------------
 
+/// Reclaims all `in_use && finalized` textures matching `pred`, detaches any `tex_slots` referencing them,
+/// retires or destroys their Vulkan resources outside `SHIM_LOCK` and `NVN_TABLES`, and returns their slots.
+unsafe fn reclaim_finalized_textures_where(mut pred: impl FnMut(&OunceTexture) -> bool) {
+    let guard = kanso_shims_tls_enter();
+    let mut doomed_tex: Vec<*mut OunceTexture> = Vec::new();
+    let mut doomed_views: Vec<VkImageView> = Vec::new();
+    {
+        let mut tbl = NVN_TABLES.lock();
+        for t in tbl.textures.iter_mut() {
+            if t.in_use && t.finalized && pred(t) {
+                t.pool = null_mut();
+                t.key_obj = 0;
+                doomed_tex.push(&mut **t as *mut OunceTexture);
+            }
+        }
+        if !doomed_tex.is_empty() {
+            for slot in tbl.tex_slots.iter_mut() {
+                if !slot.tex.is_null() && doomed_tex.contains(&slot.tex) {
+                    if slot.vk_view != VK_NULL_HANDLE {
+                        doomed_views.push(slot.vk_view);
+                        slot.vk_view = VK_NULL_HANDLE;
+                    }
+                    slot.tex = null_mut();
+                    slot.has_view = false;
+                    slot.vk_storage_ok = false;
+                }
+            }
+            for &tp in &doomed_tex {
+                (*tp).slot_refcount = 0;
+            }
+        }
+    }
+    if doomed_tex.is_empty() && doomed_views.is_empty() {
+        drop(doomed_tex);
+        drop(doomed_views);
+        kanso_shims_tls_exit(guard);
+        return;
+    }
+    kanso_shims_tls_exit(guard);
+
+    crate::ovk_vk::tex::retire_or_destroy_textures(&doomed_tex, &doomed_views);
+
+    let guard = kanso_shims_tls_enter();
+    {
+        let _tbl = NVN_TABLES.lock();
+        for &tp in &doomed_tex {
+            (*tp).in_use = false;
+        }
+    }
+    drop(doomed_tex);
+    drop(doomed_views);
+    kanso_shims_tls_exit(guard);
+}
+
+unsafe fn reclaim_finalized_overlapping_textures(pool_ptr: *mut OuncePool, new_start: u64, new_end: u64) {
+    reclaim_finalized_textures_where(|t| {
+        if t.target == 10 || !core::ptr::eq(t.pool, pool_ptr) || t.pool_offset < 0 {
+            return false;
+        }
+        let old_start = t.pool_offset as u64;
+        let old_sz = tex_calc_layout(&t.to_desc()).size.max(1) as u64;
+        let old_end = old_start.saturating_add(old_sz);
+        old_start < new_end && new_start < old_end
+    });
+}
+
+pub(crate) unsafe fn reclaim_finalized_textures_for_pool(pool_ptr: *mut OuncePool) {
+    if pool_ptr.is_null() {
+        return;
+    }
+    reclaim_finalized_textures_where(|t| core::ptr::eq(t.pool, pool_ptr));
+}
+
 unsafe extern "C" fn ovk_nvnTexInitialize(tex_obj: *mut c_void, b: *const NvnTexBuilderShadow) -> i32 {
     if tex_obj.is_null() || b.is_null() {
         return 0;
@@ -337,6 +410,13 @@ unsafe extern "C" fn ovk_nvnTexInitialize(tex_obj: *mut c_void, b: *const NvnTex
     let key = tex_obj as usize as u64;
     let pool_ptr = ovk_find_pool((*b).pool as usize as *const c_void);
     let fmt_info = nvn_format_info((*b).format);
+
+    if !pool_ptr.is_null() && (*b).offset >= 0 && (*b).target != 10 {
+        let new_start = (*b).offset as u64;
+        let new_sz = tex_calc_layout(&builder_to_desc(&*b)).size.max(1) as u64;
+        let new_end = new_start.saturating_add(new_sz);
+        reclaim_finalized_overlapping_textures(pool_ptr, new_start, new_end);
+    }
 
     // A record that the game has finalized is not taken again: pool slots refer to it, and they keep the
     // texture as it was (see `texture_record_at`).
@@ -2215,6 +2295,216 @@ mod tests {
 
             ovk_nvnSampFinalize(&mut s1);
             ovk_nvnSampFinalize(&mut s2);
+        }
+    }
+
+    #[test]
+    fn reclaims_finalized_overlapping_texture_in_same_pool_and_detaches_slot() {
+        let _guard = crate::ovk_nvn::TEST_OVK_VK_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
+        const SLOT: i32 = 3101;
+        let pool_obj = [0u8; 64];
+        let mut tex_a_obj = [0u8; 128];
+        let mut tex_b_obj = [0u8; 128];
+        let pool_key = pool_obj.as_ptr() as u64;
+        let tex_a = tex_a_obj.as_mut_ptr() as *mut c_void;
+        let tex_b = tex_b_obj.as_mut_ptr() as *mut c_void;
+
+        unsafe {
+            {
+                let mut tbl = NVN_TABLES.lock();
+                tbl.pools.push(Box::new(OuncePool {
+                    in_use: true,
+                    key_obj: pool_key,
+                    size: 1024 * 1024,
+                    ..OuncePool::default()
+                }));
+            }
+            let mut tb = NvnTexBuilderShadow::default();
+            ovk_nvnTexBuilderSetDefaults(&mut tb);
+            ovk_nvnTexBuilderSetTarget(&mut tb, 1);
+            ovk_nvnTexBuilderSetSize2D(&mut tb, 64, 64);
+            ovk_nvnTexBuilderSetFormat(&mut tb, 0x25);
+            ovk_nvnTexBuilderSetStorage(&mut tb, pool_key, 0);
+
+            assert_eq!(ovk_nvnTexInitialize(tex_a, &tb), 1);
+            let rec_a = ovk_find_texture(tex_a);
+            assert!(!rec_a.is_null());
+            ovk_nvnTexPoolRegTex(null_mut(), SLOT, tex_a, core::ptr::null());
+            ovk_nvnTexFinalize(tex_a);
+            assert!((*rec_a).in_use && (*rec_a).finalized && (*rec_a).slot_refcount == 1);
+
+            // New texture B overlaps pool offset 0: must reclaim finalized A (leaving it unused or
+            // immediately recycled for B) and detach SLOT.
+            assert_eq!(ovk_nvnTexInitialize(tex_b, &tb), 1);
+            let rec_b = ovk_find_texture(tex_b);
+            {
+                let tbl = NVN_TABLES.lock();
+                assert!(tbl.tex_slots[SLOT as usize].tex.is_null(), "slot must detach reclaimed texture");
+            }
+            assert!(
+                !(*rec_a).in_use || core::ptr::eq(rec_a, rec_b),
+                "reclaimed texture record must be freed or recycled by the new texture"
+            );
+            assert_eq!((*rec_b).slot_refcount, 0);
+
+            ovk_nvnTexFinalize(tex_b);
+            NVN_TABLES.lock().pools.retain(|p| p.key_obj != pool_key);
+        }
+    }
+
+    #[test]
+    fn preserves_finalized_non_overlapping_texture_in_same_pool() {
+        let _guard = crate::ovk_nvn::TEST_OVK_VK_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
+        const SLOT: i32 = 3102;
+        let pool_obj = [0u8; 64];
+        let mut tex_a_obj = [0u8; 128];
+        let mut tex_b_obj = [0u8; 128];
+        let pool_key = pool_obj.as_ptr() as u64;
+        let tex_a = tex_a_obj.as_mut_ptr() as *mut c_void;
+        let tex_b = tex_b_obj.as_mut_ptr() as *mut c_void;
+
+        unsafe {
+            {
+                let mut tbl = NVN_TABLES.lock();
+                tbl.pools.push(Box::new(OuncePool {
+                    in_use: true,
+                    key_obj: pool_key,
+                    size: 1024 * 1024,
+                    ..OuncePool::default()
+                }));
+            }
+            let mut tb = NvnTexBuilderShadow::default();
+            ovk_nvnTexBuilderSetDefaults(&mut tb);
+            ovk_nvnTexBuilderSetTarget(&mut tb, 1);
+            ovk_nvnTexBuilderSetSize2D(&mut tb, 64, 64);
+            ovk_nvnTexBuilderSetFormat(&mut tb, 0x25);
+            ovk_nvnTexBuilderSetStorage(&mut tb, pool_key, 0);
+
+            assert_eq!(ovk_nvnTexInitialize(tex_a, &tb), 1);
+            let rec_a = ovk_find_texture(tex_a);
+            ovk_nvnTexPoolRegTex(null_mut(), SLOT, tex_a, core::ptr::null());
+            ovk_nvnTexFinalize(tex_a);
+
+            ovk_nvnTexBuilderSetStorage(&mut tb, pool_key, 0x10_0000);
+            assert_eq!(ovk_nvnTexInitialize(tex_b, &tb), 1);
+            {
+                let tbl = NVN_TABLES.lock();
+                assert!(core::ptr::eq(tbl.tex_slots[SLOT as usize].tex, rec_a));
+            }
+            assert!((*rec_a).in_use);
+
+            ovk_nvnTexPoolRegTex(null_mut(), SLOT, core::ptr::null(), core::ptr::null());
+            ovk_nvnTexFinalize(tex_b);
+            NVN_TABLES.lock().pools.retain(|p| p.key_obj != pool_key);
+        }
+    }
+
+    #[test]
+    fn preserves_live_overlapping_texture_in_same_pool() {
+        let _guard = crate::ovk_nvn::TEST_OVK_VK_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
+        const SLOT: i32 = 3103;
+        let pool_obj = [0u8; 64];
+        let mut tex_a_obj = [0u8; 128];
+        let mut tex_b_obj = [0u8; 128];
+        let pool_key = pool_obj.as_ptr() as u64;
+        let tex_a = tex_a_obj.as_mut_ptr() as *mut c_void;
+        let tex_b = tex_b_obj.as_mut_ptr() as *mut c_void;
+
+        unsafe {
+            {
+                let mut tbl = NVN_TABLES.lock();
+                tbl.pools.push(Box::new(OuncePool {
+                    in_use: true,
+                    key_obj: pool_key,
+                    size: 1024 * 1024,
+                    ..OuncePool::default()
+                }));
+            }
+            let mut tb = NvnTexBuilderShadow::default();
+            ovk_nvnTexBuilderSetDefaults(&mut tb);
+            ovk_nvnTexBuilderSetTarget(&mut tb, 1);
+            ovk_nvnTexBuilderSetSize2D(&mut tb, 64, 64);
+            ovk_nvnTexBuilderSetFormat(&mut tb, 0x25);
+            ovk_nvnTexBuilderSetStorage(&mut tb, pool_key, 0);
+
+            assert_eq!(ovk_nvnTexInitialize(tex_a, &tb), 1);
+            let rec_a = ovk_find_texture(tex_a);
+            ovk_nvnTexPoolRegTex(null_mut(), SLOT, tex_a, core::ptr::null());
+
+            // Live (unfinalized) overlapping texture B must NOT evict live A.
+            assert_eq!(ovk_nvnTexInitialize(tex_b, &tb), 1);
+            {
+                let tbl = NVN_TABLES.lock();
+                assert!(core::ptr::eq(tbl.tex_slots[SLOT as usize].tex, rec_a));
+            }
+            assert!((*rec_a).in_use && !(*rec_a).finalized);
+
+            ovk_nvnTexPoolRegTex(null_mut(), SLOT, core::ptr::null(), core::ptr::null());
+            ovk_nvnTexFinalize(tex_a);
+            ovk_nvnTexFinalize(tex_b);
+            NVN_TABLES.lock().pools.retain(|p| p.key_obj != pool_key);
+        }
+    }
+
+    #[test]
+    fn reclaim_finalized_textures_for_pool_detaches_matching_pool_only() {
+        let _guard = crate::ovk_nvn::TEST_OVK_VK_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
+        const SLOT_P: i32 = 3104;
+        const SLOT_Q: i32 = 3105;
+        let pool_p_obj = [0u8; 64];
+        let pool_q_obj = [0u8; 64];
+        let mut tex_p_obj = [0u8; 128];
+        let mut tex_q_obj = [0u8; 128];
+        let key_p = pool_p_obj.as_ptr() as u64;
+        let key_q = pool_q_obj.as_ptr() as u64;
+        let tex_p = tex_p_obj.as_mut_ptr() as *mut c_void;
+        let tex_q = tex_q_obj.as_mut_ptr() as *mut c_void;
+
+        unsafe {
+            let ptr_p = {
+                let mut tbl = NVN_TABLES.lock();
+                let mut bp =
+                    Box::new(OuncePool { in_use: true, key_obj: key_p, size: 1024 * 1024, ..OuncePool::default() });
+                let ptr_p = &mut *bp as *mut OuncePool;
+                tbl.pools.push(bp);
+                tbl.pools.push(Box::new(OuncePool {
+                    in_use: true,
+                    key_obj: key_q,
+                    size: 1024 * 1024,
+                    ..OuncePool::default()
+                }));
+                ptr_p
+            };
+            let mut tb = NvnTexBuilderShadow::default();
+            ovk_nvnTexBuilderSetDefaults(&mut tb);
+            ovk_nvnTexBuilderSetTarget(&mut tb, 1);
+            ovk_nvnTexBuilderSetSize2D(&mut tb, 64, 64);
+            ovk_nvnTexBuilderSetFormat(&mut tb, 0x25);
+
+            ovk_nvnTexBuilderSetStorage(&mut tb, key_p, 0);
+            assert_eq!(ovk_nvnTexInitialize(tex_p, &tb), 1);
+            let rec_p = ovk_find_texture(tex_p);
+            ovk_nvnTexPoolRegTex(null_mut(), SLOT_P, tex_p, core::ptr::null());
+            ovk_nvnTexFinalize(tex_p);
+
+            ovk_nvnTexBuilderSetStorage(&mut tb, key_q, 0);
+            assert_eq!(ovk_nvnTexInitialize(tex_q, &tb), 1);
+            let rec_q = ovk_find_texture(tex_q);
+            ovk_nvnTexPoolRegTex(null_mut(), SLOT_Q, tex_q, core::ptr::null());
+            ovk_nvnTexFinalize(tex_q);
+
+            reclaim_finalized_textures_for_pool(ptr_p);
+
+            {
+                let tbl = NVN_TABLES.lock();
+                assert!(tbl.tex_slots[SLOT_P as usize].tex.is_null(), "pool P slot must be detached");
+                assert!(core::ptr::eq(tbl.tex_slots[SLOT_Q as usize].tex, rec_q), "pool Q slot must remain");
+            }
+            assert!(!(*rec_p).in_use);
+            assert!((*rec_q).in_use);
+
+            ovk_nvnTexPoolRegTex(null_mut(), SLOT_Q, core::ptr::null(), core::ptr::null());
+            NVN_TABLES.lock().pools.retain(|p| p.key_obj != key_p && p.key_obj != key_q);
         }
     }
 }

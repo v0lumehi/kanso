@@ -33,9 +33,20 @@ const OCTO2_NO_HANG_DETECTOR: Evidence = Evidence::Recorded {
     read: "2026-12-07",
 };
 
+const ACNH_STOCK_30FPS: Evidence = Evidence::Recorded {
+    source: "kanso-loader run acnh-83 (2026-12-13): nvnWindowInitialize sets interval=2 (30 FPS fixed-timestep); \
+             presenting at 60 Hz ran game logic at 2x speed",
+    read: "2026-12-13",
+};
+
 /// Static table of known titles.
 pub const KNOWN_TITLES: &[TitleEntry] = &[
     TitleEntry { title_id: 0x0100_57d0_0649_2000, name: "Octopath Traveler", overrides: PartialProfile::EMPTY },
+    TitleEntry {
+        title_id: 0x0100_6f80_0232_6000,
+        name: "Animal Crossing: New Horizons",
+        overrides: PartialProfile { stock_fps: Some(Fact::new(30, ACNH_STOCK_30FPS)), ..PartialProfile::EMPTY },
+    },
     TitleEntry {
         title_id: 0x0100_a350_1946_e000,
         name: "Octopath Traveler II",

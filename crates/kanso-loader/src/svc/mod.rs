@@ -12,7 +12,8 @@ use kanso_svc::{
 use crate::ffi_switch::{
     r_succeeded, svcConnectToNamedPort, svcCreateThread, svcCreateTransferMemory, svcExitProcess, svcGetInfo,
     svcMapMemory, svcMapPhysicalMemory, svcMapSharedMemory, svcQueryMemory, svcSetHeapSize, svcSetMemoryAttribute,
-    svcSetMemoryPermission, svcSetThreadCoreMask, svcSleepThread, svcUnmapPhysicalMemory, svcWaitSynchronization,
+    svcSetMemoryPermission, svcSetThreadCoreMask, svcSleepThread, svcUnmapMemory, svcUnmapPhysicalMemory,
+    svcWaitSynchronization,
     AccountUid, MemoryInfo, CUR_PROCESS_HANDLE, INFO_TYPE_CORE_MASK, INFO_TYPE_HEAP_REGION_ADDRESS,
 };
 use crate::prof::SpinLock;
@@ -553,6 +554,7 @@ unsafe fn dispatch_arms(r: *mut u64, n: u32, is_switch2: bool, verbose_on: bool)
                 return 1;
             }
             ipc::session_forget(h);
+            crate::bootwd::unregister_thread(h);
             crate::shims::thread_tags::on_handle_closed(h);
             if is_stood_handle(h) {
                 crate::nvdrv::on_handle_closed(h);
@@ -895,6 +897,14 @@ unsafe fn dispatch_arms(r: *mut u64, n: u32, is_switch2: bool, verbose_on: bool)
                     0,
                 );
             }
+            *r = u64::from(rc);
+            1
+        }
+
+        svc_id::UNMAP_MEMORY => {
+            let rc = crate::bootwd::with_unmap_barrier(|| {
+                svcUnmapMemory(*r as *mut c_void, *r.add(1) as *mut c_void, *r.add(2))
+            });
             *r = u64::from(rc);
             1
         }

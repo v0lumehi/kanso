@@ -180,7 +180,10 @@ pub unsafe fn arm_from_file() {
         let rr = round_robin(file);
         ROUND_ROBIN.store(rr, Ordering::Relaxed);
         if rr {
-            log_rust(format_args!("[boot-wd] dense: round-robin mode (one thread at a time)"));
+            log_rust(format_args!(
+                "[boot-wd] dense: round-robin mode ({})",
+                if fine.is_empty() { "one thread at a time" } else { "one thread at a time, starting at fine trigger" }
+            ));
         }
         // After the line above: it has the trigger text in it and must not start the phase.
         ARMED.store(true, Ordering::Release);
@@ -438,7 +441,7 @@ pub unsafe fn run(main: u32) {
     let (llo, lhi) = (LOADER_LO.load(Ordering::Relaxed), LOADER_HI.load(Ordering::Relaxed));
     let (t0, freq) = (arm_get_system_tick(), arm_get_system_tick_freq().max(1));
     let _ = writeln!(pending, "game code 0x{lo:x}..0x{hi:x}; loader code 0x{llo:x}..0x{lhi:x}");
-    if ROUND_ROBIN.load(Ordering::Relaxed) && holds_all {
+    if ROUND_ROBIN.load(Ordering::Relaxed) && holds_all && FINE_TRIGGER_LEN.load(Ordering::Acquire) == 0 {
         let (rr_written, rr_steps, rr_min_sp) = run_round_robin(main, pending, &mut sink, t0, freq);
         let _ = writeln!(pending, "end: {rr_written} lines in {rr_steps} steps, lowest sp=0x{rr_min_sp:x}");
         sink.flush_buf(pending);
@@ -451,7 +454,6 @@ pub unsafe fn run(main: u32) {
     if ROUND_ROBIN.load(Ordering::Relaxed) && !holds_all {
         log_rust(format_args!("[boot-wd] dense: round-robin requested but holds_all=false"));
     }
-    let mut flush = |p: &mut StackBuf<65536>| sink.flush_buf(p);
     let (mut min_sp, mut written) = (u64::MAX, 0u32);
     // Per game thread: the last position written, so that a thread that did not move gets no new line.
     let mut last = [(0u64, 0u64); MAX_THREADS];
@@ -507,6 +509,23 @@ pub unsafe fn run(main: u32) {
         }
         let us = (arm_get_system_tick() - t0) * 1_000_000 / freq;
         if !fine && FINE.load(Ordering::Acquire) {
+            if ROUND_ROBIN.load(Ordering::Relaxed) && holds_all {
+                let _ = writeln!(pending, "{us}us fine: switching to round-robin mode");
+                sink.flush_buf(pending);
+                resume(&stopped, n, |_| true);
+                drop(section);
+                let (rr_written, rr_steps, rr_min_sp) = run_round_robin(main, pending, &mut sink, t0, freq);
+                let total_written = written.saturating_add(rr_written);
+                let total_min_sp = min_sp.min(rr_min_sp);
+                let _ =
+                    writeln!(pending, "end: {total_written} lines in {rr_steps} steps, lowest sp=0x{total_min_sp:x}");
+                sink.flush_buf(pending);
+                sink.close();
+                log_rust(format_args!(
+                    "[boot-wd] dense: done, {total_written} lines in {rr_steps} steps, lowest sp=0x{total_min_sp:x}"
+                ));
+                return;
+            }
             fine = true;
             let _ = writeln!(pending, "{us}us fine: no sleep from here, all registers");
         }
@@ -563,7 +582,7 @@ pub unsafe fn run(main: u32) {
         // through some functions per step and its last sample was too far from the end).
         let is_main = |i: usize| thread_handle(i) == main;
         resume(&stopped, n, |i| !safe(i) && !is_main(i));
-        flush(pending);
+        sink.flush_buf(pending);
         resume(&stopped, n, |i| safe(i) && !is_main(i));
         resume(&stopped, n, is_main);
         drop(section);
@@ -572,8 +591,7 @@ pub unsafe fn run(main: u32) {
         }
     }
     let _ = writeln!(pending, "end: {written} lines in {steps} steps, lowest sp=0x{min_sp:x}");
-    flush(pending);
-    drop(flush);
+    sink.flush_buf(pending);
     sink.close();
     log_rust(format_args!("[boot-wd] dense: done, {written} lines in {steps} steps, lowest sp=0x{min_sp:x}"));
 }
@@ -629,7 +647,7 @@ unsafe fn run_round_robin(
             n = cur_n;
         }
         for i in main_first(n, |i| thread_handle(i) == main) {
-            if !stopped[i] || (!moved[i] && steps % 8 != 1) {
+            if !stopped[i] || (!moved[i] && steps % 32 != 1) {
                 continue;
             }
             let h = thread_handle(i);

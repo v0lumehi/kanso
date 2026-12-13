@@ -2,7 +2,7 @@
 
 use alloc::vec::Vec;
 
-pub const MEM_SLAB_SIZE: u64 = 8 * 1024 * 1024;
+pub const MEM_SLAB_SIZE: u64 = 16 * 1024 * 1024;
 pub const MAX_MEM_SLABS: usize = 256;
 pub const MAX_SPANS_PER_SLAB: usize = 256;
 pub const MIN_IMAGE_ALIGN: u64 = 256;

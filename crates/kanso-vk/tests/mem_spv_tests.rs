@@ -65,25 +65,40 @@ fn slab_allocator_empty_hysteresis_and_dedicated_release() {
     assert_eq!(alloc.free(big_idx as i16, 0, size), Some(999));
     assert_eq!(alloc.stats(), (0, 0));
 
-    // Three pooled slabs of 5 MiB each -> cannot share one 8 MiB slab.
+    // Three pooled slabs of over half MEM_SLAB_SIZE -> cannot share one slab.
+    let over_half = (MEM_SLAB_SIZE / 2) + 1024 * 1024;
     let mut indices = [0u16; 3];
     for (i, slot) in indices.iter_mut().enumerate() {
-        let plan = alloc.plan_alloc(MemReq { size: 5 * 1024 * 1024, alignment: 256, mem_type: 2 });
+        let plan = alloc.plan_alloc(MemReq { size: over_half, alignment: 256, mem_type: 2 });
         let SlabAllocPlan::NeedNewSlab { slab_idx, size, cap, dedicated, .. } = plan else {
             panic!("expected new slab");
         };
         assert!(alloc.commit_new_slab(slab_idx, 2, 10 + i as u32, size, cap, dedicated));
         *slot = slab_idx;
     }
-    assert_eq!(alloc.free(indices[0] as i16, 0, 5 * 1024 * 1024), None);
-    assert_eq!(alloc.free(indices[1] as i16, 0, 5 * 1024 * 1024), None);
+    assert_eq!(alloc.free(indices[0] as i16, 0, over_half), None);
+    assert_eq!(alloc.free(indices[1] as i16, 0, over_half), None);
     // 3rd empty slab of same mem_type exceeds hysteresis (2) -> released!
-    assert_eq!(alloc.free(indices[2] as i16, 0, 5 * 1024 * 1024), Some(12));
+    assert_eq!(alloc.free(indices[2] as i16, 0, over_half), Some(12));
     assert_eq!(alloc.stats(), (2, 2 * MEM_SLAB_SIZE));
 
     let drained = alloc.destroy_all();
     assert_eq!(drained.len(), 2);
     assert_eq!(alloc.stats(), (0, 0));
+
+    // Three 0x480000 (4.5 MiB) images with 0x2000 alignment pack into a single 16 MiB slab.
+    let mut depth_alloc = SlabAllocator::<u32>::new();
+    let p0 = depth_alloc.plan_alloc(MemReq { size: 0x48_0000, alignment: 0x2000, mem_type: 0 });
+    let SlabAllocPlan::NeedNewSlab { slab_idx, size, cap, dedicated, .. } = p0 else {
+        panic!("expected NeedNewSlab for first 4.5 MiB image");
+    };
+    assert!(!dedicated);
+    assert!(depth_alloc.commit_new_slab(slab_idx, 0, 777, size, cap, dedicated));
+    let p1 = depth_alloc.plan_alloc(MemReq { size: 0x48_0000, alignment: 0x2000, mem_type: 0 });
+    assert!(matches!(p1, SlabAllocPlan::Suballocated { slab_idx: s, .. } if s == slab_idx));
+    let p2 = depth_alloc.plan_alloc(MemReq { size: 0x48_0000, alignment: 0x2000, mem_type: 0 });
+    assert!(matches!(p2, SlabAllocPlan::Suballocated { slab_idx: s, .. } if s == slab_idx));
+    assert_eq!(depth_alloc.stats(), (1, MEM_SLAB_SIZE));
 }
 
 #[test]
