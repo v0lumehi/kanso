@@ -15,13 +15,15 @@ use core::sync::atomic::{AtomicU64, Ordering};
 const MIB: u64 = 1 << 20;
 const ALIGN_2M: u64 = 0x1F_FFFF;
 
-/// The heap the game is told about: 3.0 GiB, matching a real Switch 1 application heap.
-pub const S1_GAME_VIEW: u64 = 3072 * MIB;
-/// The largest host heap: 3072 MiB game view plus 2048 MiB host headroom for driver/shader chunks.
-/// Keeping this at 5120 MiB leaves ~3.7 GiB free outside the heap for Switch 1 physical maps (Octopath 2
-/// maps 2615 MiB and Smash Ultimate maps 1831 MiB) while preventing greedy managed heaps (e.g. Celeste) from
-/// exhausting Vulkan image slab memory.
-pub const S1_HOST_HEAP_MAX: u64 = 5120 * MIB;
+/// The heap the game is told about: 3.5 GiB game view, so after ~317 MiB startup overhead games see
+/// ~3267 MiB (matching a real Switch 1 application heap and fitting titles like Animal Crossing: New Horizons
+/// whose `AppStaticHeap` is 2015 MiB).
+pub const S1_GAME_VIEW: u64 = 3584 * MIB;
+/// The largest host heap: 3584 MiB game view plus 2048 MiB host headroom for driver/shader chunks.
+/// Keeping this at 5632 MiB leaves ~3.2 GiB free outside the heap on a 9120 MiB process for Switch 1 physical
+/// maps (Octopath 2 maps 2615 MiB and Smash Ultimate maps 1831 MiB) while preventing greedy managed heaps (e.g.
+/// Celeste) from exhausting Vulkan image slab memory.
+pub const S1_HOST_HEAP_MAX: u64 = 5632 * MIB;
 /// Memory of the process that stays outside the heap (thread stacks, kernel objects, mapped services).
 pub const S1_OUTSIDE_HEAP: u64 = 1024 * MIB;
 
@@ -218,7 +220,7 @@ mod tests {
     fn the_host_heap_grows_when_the_process_has_the_memory() {
         // Octopath Traveler II: 248 MiB of modules, 8896 MiB to take.
         let total = s1_total_size(8896 * MIB, 248 * MIB);
-        assert_eq!(total, (248 + 5120) * MIB);
+        assert_eq!(total, (248 + 5632) * MIB);
         // Large NSO arena (e.g. 4000 MiB): 1024 MiB still stay outside the heap.
         let total = s1_total_size(8896 * MIB, 4000 * MIB);
         assert_eq!(total, (8896 - 1024) * MIB);
@@ -228,7 +230,7 @@ mod tests {
     #[test]
     fn a_process_with_little_memory_gets_what_it_got_before() {
         // Less than the reserve can give: the rule from before the change.
-        assert_eq!(s1_total_size(4000 * MIB, 248 * MIB), (248 + 3072) * MIB);
+        assert_eq!(s1_total_size(4000 * MIB, 248 * MIB), (248 + 3584) * MIB);
         assert_eq!(s1_total_size(1000 * MIB, 248 * MIB), 1000 * MIB);
         // The result is a whole number of 2 MiB pages.
         assert_eq!(s1_total_size(1001 * MIB, 248 * MIB) & ALIGN_2M, 0);
@@ -236,10 +238,10 @@ mod tests {
 
     #[test]
     fn the_game_is_told_the_same_as_with_the_heap_before() {
-        // A heap of 5120 MiB with 1034 MiB in use (the shader pack and the driver's first blocks): the game
-        // hears 2038 MiB, as with a heap of 3072 MiB.
-        let total = 5120 * MIB;
-        assert_eq!(game_view_free(total - 1034 * MIB, total), (3072 - 1034) * MIB);
+        // A heap of 5632 MiB with 1034 MiB in use (the shader pack and the driver's first blocks): the game
+        // hears 2550 MiB, as with a heap of 3584 MiB.
+        let total = 5632 * MIB;
+        assert_eq!(game_view_free(total - 1034 * MIB, total), (3584 - 1034) * MIB);
         // A heap that did not grow: the free size as it is.
         assert_eq!(game_view_free(2550 * MIB, S1_GAME_VIEW), 2550 * MIB);
         assert_eq!(game_view_free(100 * MIB, 3000 * MIB), 100 * MIB);
@@ -273,13 +275,13 @@ mod tests {
 
     #[test]
     fn a_large_donor_keeps_the_plan() {
-        // Run ssbu39: 9120 MiB process; hbloader's heap 9005 MiB, a 5120 MiB loader heap, 219 MiB of modules.
-        let f = s1_fit(5120 * MIB, 0, 9005 * MIB, 219 * MIB, 4 * MIB);
-        assert_eq!(f.malloc, 5120 * MIB);
+        // Run ssbu39: 9120 MiB process; hbloader's heap 9005 MiB, a 5632 MiB loader heap, 219 MiB of modules.
+        let f = s1_fit(5632 * MIB, 0, 9005 * MIB, 219 * MIB, 4 * MIB);
+        assert_eq!(f.malloc, 5632 * MIB);
         assert_eq!(f.view, S1_GAME_VIEW);
         assert_eq!(f.short, 0);
         assert!(f.kernel_heap < 9005 * MIB);
-        assert!(9005 * MIB - f.kernel_heap >= S1_GAME_VIEW);
+        assert!(9005 * MIB - f.kernel_heap >= S1_GAME_OUTSIDE_RESERVE);
     }
 
     #[test]

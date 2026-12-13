@@ -620,6 +620,53 @@ fn insert_gfx_pipe(pipelines: &mut Vec<CachedPipeline>, buckets: &mut Vec<u32>, 
     buckets[pos] = idx as u32;
 }
 
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn build_gfx_pipe_key(
+    vs: &CachedShader,
+    fs: Option<&CachedShader>,
+    gs: Option<&CachedShader>,
+    rp: VkRenderPass,
+    st: &OvkReplayState,
+    mode: i32,
+    num_colors: usize,
+    flip_wind: bool,
+    depth_mode: i32,
+) -> (OvkPipeKey, u64) {
+    let fs_hash = fs.map_or([0u8; 8], |f| f.hash);
+    let topo = nvn_mode_to_vk_topo(mode);
+    let (_, _, extra_flags, depth_bias_bits) = compute_pipe_extra_state(topo, st);
+    let mut c1_hash = 0u64;
+    for c in 1..OVK_MAX_COLOR_TARGETS {
+        c1_hash ^= st.blend[c].rotate_left(((c * 17) & 63) as u32);
+    }
+    let key = OvkPipeKey {
+        rp,
+        vs_hash: vs.hash,
+        gs_hash: gs.map_or([0; 8], |g| g.hash),
+        fs_hash,
+        has_gs: gs.is_some(),
+        has_fs: fs.is_some(),
+        num_colors: num_colors as u32,
+        topo,
+        blend_val: st.blend[0],
+        color_val: st.color_state,
+        chmask_val: st.chmask,
+        poly_val: st.poly,
+        depth_val: st.depth_state,
+        vtx_attrib_count: st.num_attribs,
+        vtx_attribs: st.attribs,
+        vtx_stream_count: st.num_streams,
+        vtx_streams: st.streams,
+        flip_wind,
+        depth_mode,
+        c1_hash,
+        extra_flags,
+        depth_bias_bits,
+    };
+    let key_hash = hash_pipe_key(&key);
+    (key, key_hash)
+}
+
 pub(crate) unsafe fn get_or_create_gfx_pipe_locked(
     vs: *const CachedShader,
     fs: *const CachedShader,
@@ -640,16 +687,10 @@ pub(crate) unsafe fn get_or_create_gfx_pipe_locked(
     if vs_ref.module == VK_NULL_HANDLE || fs_ref.is_some_and(|f| f.module == VK_NULL_HANDLE) {
         return None;
     }
-    // All zero for a pipeline without a fragment shader.
-    let fs_hash = fs_ref.map_or([0u8; 8], |f| f.hash);
     let gs_ref = if !gs.is_null() && (*gs).module != VK_NULL_HANDLE { Some(&*gs) } else { None };
 
     let topo = nvn_mode_to_vk_topo(mode);
-    let (prim_restart_effective, depth_bias_enable, extra_flags, depth_bias_bits) = compute_pipe_extra_state(topo, st);
-    let mut c1_hash = 0u64;
-    for c in 1..OVK_MAX_COLOR_TARGETS {
-        c1_hash ^= st.blend[c].rotate_left(((c * 17) & 63) as u32);
-    }
+    let (prim_restart_effective, depth_bias_enable, _, _) = compute_pipe_extra_state(topo, st);
 
     let (dev, pipe_cache, empty_dsl, dcc_enabled, depth_mode, flip_y, remap_ndc_z, flip_wind, key) = {
         let vk = OVK_VK.lock();
@@ -657,31 +698,8 @@ pub(crate) unsafe fn get_or_create_gfx_pipe_locked(
             return None;
         }
         let flip_wind = vk.cfg.pack.flip_y ^ console_rows;
-        let key = OvkPipeKey {
-            rp,
-            vs_hash: vs_ref.hash,
-            gs_hash: gs_ref.map_or([0; 8], |g| g.hash),
-            fs_hash,
-            has_gs: gs_ref.is_some(),
-            has_fs: fs_ref.is_some(),
-            num_colors: num_colors as u32,
-            topo,
-            blend_val: st.blend[0],
-            color_val: st.color_state,
-            chmask_val: st.chmask,
-            poly_val: st.poly,
-            depth_val: st.depth_state,
-            vtx_attrib_count: st.num_attribs,
-            vtx_attribs: st.attribs,
-            vtx_stream_count: st.num_streams,
-            vtx_streams: st.streams,
-            flip_wind,
-            depth_mode: vk.depth_mode,
-            c1_hash,
-            extra_flags,
-            depth_bias_bits,
-        };
-        let key_hash = hash_pipe_key(&key);
+        let (key, key_hash) =
+            build_gfx_pipe_key(vs_ref, fs_ref, gs_ref, rp, st, mode, num_colors, flip_wind, vk.depth_mode);
         if let Some(hit) = lookup_gfx_pipe(&vk.pipelines, &vk.pipeline_buckets, &key, key_hash) {
             return Some(hit);
         }
@@ -699,6 +717,7 @@ pub(crate) unsafe fn get_or_create_gfx_pipe_locked(
     };
     let _ = flip_y;
     let (key, key_hash) = key;
+    let fs_hash = key.fs_hash;
     let dm = if depth_mode == 1 { DepthMode::NearIsZero } else { DepthMode::MinusOneToOne };
     let neg_one_to_one = compute_neg_one_to_one(dcc_enabled, dm, remap_ndc_z);
 
@@ -1298,6 +1317,29 @@ mod tests {
         miss.rp = 99999 as VkRenderPass;
         assert_eq!(lookup_gfx_pipe(&pipelines, &buckets, &miss, hash_pipe_key(&miss)), None);
         assert_eq!(lookup_gfx_pipe(&pipelines, &buckets, &miss, 0xCAFE_BABE_1234_5678), None);
+    }
+
+    #[test]
+    fn pipe_key_ignores_unused_attrib_and_stream_tail() {
+        let mut a = OvkPipeKey::default();
+        a.rp = 7 as VkRenderPass;
+        a.vs_hash = [1, 2, 3, 4, 5, 6, 7, 8];
+        a.vtx_attrib_count = 2;
+        a.vtx_attribs[0] = 0x1111;
+        a.vtx_attribs[1] = 0x2222;
+        a.vtx_attribs[5] = 0xAAAA_BBBB;
+        a.vtx_stream_count = 1;
+        a.vtx_streams[0] = 0x3333;
+        a.vtx_streams[4] = 0xCCCC_DDDD;
+
+        let mut b = a.clone();
+        b.vtx_attribs[5] = 0x9999_8888;
+        b.vtx_streams[4] = 0x7777_6666;
+        assert!(a == b);
+        assert_eq!(hash_pipe_key(&a), hash_pipe_key(&b));
+
+        b.vtx_attribs[1] = 0x9999;
+        assert!(a != b);
     }
 
     #[test]

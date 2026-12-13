@@ -248,10 +248,20 @@ pub(crate) unsafe fn ovk_find_texture(key: *const c_void) -> *mut OunceTexture {
     crate::ovk_vk::progress::textures(tbl.textures.len());
     // The key is a texture object of the game. Host tests use made-up keys with no memory behind them.
     let mark = || if cfg!(test) { [0; 2] } else { core::ptr::read_unaligned(key as *const [u64; 2]) };
-    match texture_record_for(&tbl.textures, k, mark) {
+    match resolve_texture_record(&tbl.textures, k, mark) {
         Some(at) => &mut *tbl.textures[at] as *mut OunceTexture,
         None => null_mut(),
     }
+}
+
+#[inline]
+fn live_texture_record_at(textures: &[alloc::boxed::Box<OunceTexture>], k: u64) -> Option<usize> {
+    TEXTURE_INDEX.find(textures, k, |t| t.in_use && !t.finalized && t.key_obj == k)
+}
+
+#[inline]
+fn finalized_texture_record_at(textures: &[alloc::boxed::Box<OunceTexture>], k: u64) -> Option<usize> {
+    textures.iter().position(|t| t.in_use && t.finalized && t.key_obj == k)
 }
 
 /// The place in `textures` of the record for the game's texture object at address `k`.
@@ -265,9 +275,7 @@ pub(crate) unsafe fn ovk_find_texture(key: *const c_void) -> *mut OunceTexture {
 ///
 /// The caller holds `NVN_TABLES`.
 pub(crate) fn texture_record_at(textures: &[alloc::boxed::Box<OunceTexture>], k: u64) -> Option<usize> {
-    TEXTURE_INDEX
-        .find(textures, k, |t| t.in_use && !t.finalized && t.key_obj == k)
-        .or_else(|| textures.iter().position(|t| t.in_use && t.finalized && t.key_obj == k))
+    live_texture_record_at(textures, k).or_else(|| finalized_texture_record_at(textures, k))
 }
 
 /// What `nvnTextureInitialize` writes into the first 16 bytes of the game's texture object ("KANSOTEX").
@@ -276,6 +284,31 @@ const TEXTURE_MARK: u64 = 0x5845_544f_534e_414b;
 /// The mark of the texture object at `key`.
 pub(crate) fn texture_mark(key: u64) -> [u64; 2] {
     [TEXTURE_MARK, key]
+}
+
+/// Fast path for `ovk_find_texture`: probes `TEXTURE_INDEX` for `k` without scanning on miss, checks `mark()` so
+/// copied texture objects resolve their original record in O(1), and only falls back to full table scans when
+/// neither is cached live.
+pub(crate) fn resolve_texture_record(
+    textures: &[alloc::boxed::Box<OunceTexture>],
+    k: u64,
+    mark: impl FnOnce() -> [u64; 2],
+) -> Option<usize> {
+    if let Some(at) = TEXTURE_INDEX.peek(textures, k, |t| t.in_use && !t.finalized && t.key_obj == k) {
+        return Some(at);
+    }
+    let orig = match mark() {
+        [TEXTURE_MARK, o] if o != k => Some(o),
+        _ => None,
+    };
+    if let Some(o) = orig {
+        if let Some(at) = live_texture_record_at(textures, o) {
+            return Some(at);
+        }
+    }
+    live_texture_record_at(textures, k)
+        .or_else(|| finalized_texture_record_at(textures, k))
+        .or_else(|| orig.and_then(|o| finalized_texture_record_at(textures, o)))
 }
 
 /// The place in `textures` of the record for the texture object at `k`, also when the object is a copy.
@@ -481,6 +514,30 @@ mod tests {
         assert_eq!(texture_record_for(&textures, copy, || [0, 0]), None);
         assert_eq!(texture_record_for(&textures, copy, || texture_mark(copy)), None);
         assert_eq!(texture_record_for(&textures, copy, || texture_mark(0x1234)), None);
+    }
+
+    #[test]
+    fn resolve_texture_record_resolves_copies_and_finalized_fallback() {
+        let orig = 0xfa00_1111u64;
+        let copy = 0xfa00_2222u64;
+        let fin_orig = 0xfa00_3333u64;
+        let fin_copy = 0xfa00_4444u64;
+        let textures = alloc::vec![
+            alloc::boxed::Box::new(OunceTexture { in_use: true, key_obj: orig, ..OunceTexture::default() }),
+            alloc::boxed::Box::new(OunceTexture {
+                in_use: true,
+                finalized: true,
+                key_obj: fin_orig,
+                ..OunceTexture::default()
+            }),
+        ];
+        // Live original + copy resolution, including cached index hit on repeat.
+        assert_eq!(resolve_texture_record(&textures, copy, || texture_mark(orig)), Some(0));
+        assert_eq!(resolve_texture_record(&textures, orig, || unreachable!()), Some(0));
+        // Finalized fallback still works for direct and copied handles.
+        assert_eq!(resolve_texture_record(&textures, fin_orig, || [0, 0]), Some(1));
+        assert_eq!(resolve_texture_record(&textures, fin_copy, || texture_mark(fin_orig)), Some(1));
+        assert_eq!(resolve_texture_record(&textures, copy, || [0, 0]), None);
     }
 
     #[test]

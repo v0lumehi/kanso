@@ -133,10 +133,21 @@ pub(crate) unsafe fn get_or_create_shader(_code_cpu: &[u8], hash: [u8; 8], _stag
         kanso_vk::spv::fix_legacy_adjacency_slots(hash, &mut bindings);
     }
     let texel_bufs = resolve_texture_bindings(&words, &mut bindings);
+    let ubo_bounds = kanso_vk::spv::analyze_ubo_read_bounds(&words);
     let dyn_budget = if stage == 5 { max_dyn_ubo.min(16) } else { (max_dyn_ubo / 3).min(16) };
     let mut dyn_ubo_mask = 0u64;
     let mut dyn_used = 0u32;
+    let mut binding_max_ubo_read = Vec::with_capacity(bindings.len());
     for (bidx, rec) in bindings.iter().enumerate() {
+        let ubo_max = if rec.kind == 0 {
+            ubo_bounds
+                .iter()
+                .find(|&&(s, b, _)| (s == rec.set || s == 0) && b == rec.binding)
+                .map_or(0, |&(_, _, max_b)| max_b)
+        } else {
+            0
+        };
+        binding_max_ubo_read.push(ubo_max);
         if rec.nvn_slot == 1 && rec.kind == 0 {
             uses_c1 = true;
         }
@@ -267,6 +278,7 @@ pub(crate) unsafe fn get_or_create_shader(_code_cpu: &[u8], hash: [u8; 8], _stag
         bindings,
         binding_is_texel_buf,
         binding_texel_storage,
+        binding_max_ubo_read,
         push_const_size: (push_cnt as u32) * 16,
         uses_c1,
     });

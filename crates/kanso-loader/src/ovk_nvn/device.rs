@@ -284,9 +284,11 @@ unsafe extern "C" fn ovk_nvnDeviceFinalizeCommandHandle(_dev: *mut c_void, handl
     if let Some(slot) = decode_rec_handle(handle) {
         {
             let guard = kanso_shims_tls_enter();
-            if let Some(removed) = NVN_TABLES.lock().recorded_batches.remove(&slot) {
+            let mut tbl = NVN_TABLES.lock();
+            if let Some(removed) = tbl.recorded_batches.remove(&slot) {
                 crate::ovk_nvn::cmdbuf::record_removed_batches(1, removed.approx_bytes);
                 crate::ovk_nvn::cmdbuf::RECORDED_FINALIZED.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+                crate::ovk_types::recycle_cmd_vec(&mut tbl.recycled_cmd_vecs, removed.cmds);
             }
             kanso_shims_tls_exit(guard);
         }

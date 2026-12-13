@@ -40,6 +40,11 @@ pub trait LockKernel {
     fn arbitrate_unlock(&self, word: &AtomicU32) -> u32;
     /// A short sleep before the caller looks at the word again.
     fn nap(&self);
+    /// Sleeps for `ns` nanoseconds before the caller looks at the word again.
+    /// Defaults to [`Self::nap`] for stand-ins that do not distinguish durations.
+    fn nap_ns(&self, _ns: u64) {
+        self.nap();
+    }
 }
 
 /// Numbers that say how threads waited for the lock.
@@ -105,6 +110,7 @@ impl ShimLock {
         let mut own_handle = Some(own_handle);
         // 0 until asked; `u32::MAX` when the caller has no handle the kernel can use.
         let mut me = 0u32;
+        let mut nap_ns = 1_000u64;
         loop {
             let value = self.word.load(Ordering::Relaxed);
             if value == LOCK_FREE {
@@ -114,7 +120,8 @@ impl ShimLock {
                 continue;
             }
             if value == LOCK_BUSY || self.spin_only.load(Ordering::Relaxed) {
-                self.nap(kernel);
+                self.nap_for(kernel, nap_ns);
+                nap_ns = (nap_ns * 2).min(1_000_000);
                 continue;
             }
             if me == 0 {
@@ -125,7 +132,8 @@ impl ShimLock {
             if me == u32::MAX || me == owner {
                 // No handle, or the word names this thread while it does not own the lock (a handle that
                 // the kernel gave to a new thread): do not wait in the kernel.
-                self.nap(kernel);
+                self.nap_for(kernel, nap_ns);
+                nap_ns = (nap_ns * 2).min(1_000_000);
                 continue;
             }
             if value & LOCK_WAITERS == 0
@@ -139,9 +147,11 @@ impl ShimLock {
             self.kernel_waits.fetch_add(1, Ordering::Relaxed);
             if kernel.arbitrate_lock(owner, &self.word, me) != 0 {
                 self.kernel_errors.fetch_add(1, Ordering::Relaxed);
-                self.nap(kernel);
+                self.nap_for(kernel, nap_ns);
+                nap_ns = (nap_ns * 2).min(1_000_000);
                 continue;
             }
+            nap_ns = 1_000;
             if self.word.load(Ordering::Acquire) & !LOCK_WAITERS == me {
                 // The owner gave the lock to this thread; the handle is in the word already.
                 return;
@@ -149,9 +159,9 @@ impl ShimLock {
         }
     }
 
-    fn nap<K: LockKernel>(&self, kernel: &K) {
+    fn nap_for<K: LockKernel>(&self, kernel: &K, ns: u64) {
         self.naps.fetch_add(1, Ordering::Relaxed);
-        kernel.nap();
+        kernel.nap_ns(ns);
     }
 
     /// The owner tells its thread handle (0 when it is not known), so that the next waiter can wait in the

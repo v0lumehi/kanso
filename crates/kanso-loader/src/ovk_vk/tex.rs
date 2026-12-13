@@ -1155,7 +1155,9 @@ pub(crate) unsafe fn upload_from_pool_locked(sc: &mut OvkSubmitCtx, t: *mut Ounc
         return;
     }
     let frame = crate::ovk_vk::present::present_count();
-    crate::ovk_vk::cpu_linear::mark_if_cpu_changed_locked(t, frame);
+    if kanso_nvn::layout::is_cpu_written_linear((*t).flags) && !(*t).content_dirty {
+        crate::ovk_vk::cpu_linear::mark_if_cpu_changed_locked(t, frame);
+    }
     if !(*t).content_dirty {
         return;
     }

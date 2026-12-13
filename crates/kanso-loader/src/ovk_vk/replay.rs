@@ -1441,6 +1441,7 @@ pub(crate) unsafe fn execute_cmdbufs(handles: &[u64]) {
         dummy_storage_view,
         dummy_texel_view,
         min_ssbo_align,
+        depth_mode,
         window_origin_mode,
         flip_y,
         has_robust_buffer_access2,
@@ -1465,6 +1466,7 @@ pub(crate) unsafe fn execute_cmdbufs(handles: &[u64]) {
             vk.dummy_storage_view,
             vk.dummy_texel_view,
             vk.phys_props.limits.minStorageBufferOffsetAlignment.max(16),
+            vk.depth_mode,
             vk.window_origin_mode,
             vk.cfg.pack.flip_y,
             vk.has_robust_buffer_access2,
@@ -1503,6 +1505,7 @@ pub(crate) unsafe fn execute_cmdbufs(handles: &[u64]) {
         dummy_storage_view,
         dummy_texel_view,
         min_ssbo_align,
+        depth_mode,
         window_origin_mode,
         flip_y,
         has_robust_buffer_access2,
@@ -1521,37 +1524,19 @@ pub(crate) unsafe fn execute_cmdbufs(handles: &[u64]) {
     let cap_ctl = crate::ovk_vk::cmd_capture::before_replay_locked(handles, &replay_state);
     // A batch that was just captured also writes the render targets of each pass (a diagnosis mode).
     let dump_passes = crate::ovk_vk::cmd_capture::pass_dump_active();
+    let trace = crate::ovk_vk::hang_batch::enabled();
 
     progress::batch_begin(handles.len());
     let mut cmd_done: u32 = 0;
     for &h in handles {
         if let Some(cmds) = resolve_recorded_cmds(h) {
             progress::buffer(cmds.len());
-            let mut remaining = cmds.as_ref();
+            let mut remaining = cmds.as_slice();
             while let Some(c) = remaining.first() {
-                if (cmd_done & 63) == 0
-                    || matches!(
-                        c,
-                        OvkCmd::DrawArrays { .. }
-                            | OvkCmd::DrawElements { .. }
-                            | OvkCmd::DrawArraysIndirect { .. }
-                            | OvkCmd::DrawElementsIndirect { .. }
-                            | OvkCmd::DrawTex { .. }
-                            | OvkCmd::DispatchCompute { .. }
-                            | OvkCmd::DispatchComputeIndirect { .. }
-                            | OvkCmd::CopyBufToTex { .. }
-                            | OvkCmd::CopyTexToTex { .. }
-                            | OvkCmd::CopyTexToBuf { .. }
-                            | OvkCmd::CopyBufToBuf { .. }
-                            | OvkCmd::ClearTex { .. }
-                            | OvkCmd::ClearBuf { .. }
-                            | OvkCmd::Downsample { .. }
-                    )
-                {
+                if (cmd_done & 255) == 0 {
                     progress::command(c.name(), sc.draw_count);
                     progress::set_commands_done(cmd_done);
                 }
-                let trace = crate::ovk_vk::hang_batch::enabled();
                 if trace {
                     crate::ovk_vk::hang_batch::note_detail(format_args!("command {}", c.name()));
                 }
@@ -1626,6 +1611,7 @@ pub(crate) unsafe fn execute_cmdbufs(handles: &[u64]) {
     PROF_DSET_L1_DYN.fetch_add(sc.stat_dset_l1_dyn, Ordering::Relaxed);
     PROF_DSET_L2_HIT.fetch_add(sc.stat_dset_l2_hit, Ordering::Relaxed);
     PROF_DSET_ALLOC.fetch_add(sc.stat_dset_alloc, Ordering::Relaxed);
+    crate::ovk_vk::core::add_ubo_shadow_hits(sc.stat_ubo_sh_hit);
     if sc.prof_sample {
         PROF_WAIT.fetch_add(sc.prof_wait, Ordering::Relaxed);
         PROF_UBO_UPD.fetch_add(sc.prof_ubo_upd, Ordering::Relaxed);

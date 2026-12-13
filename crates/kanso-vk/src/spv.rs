@@ -33,16 +33,48 @@ pub const fn vk_shader_stage_bit(stage: u8) -> u32 {
 }
 
 pub const SPV_OP_ENTRY_POINT: u16 = 15;
+pub const SPV_OP_TYPE_INT: u16 = 21;
+pub const SPV_OP_TYPE_FLOAT: u16 = 22;
+pub const SPV_OP_TYPE_VECTOR: u16 = 23;
 pub const SPV_OP_TYPE_IMAGE: u16 = 25;
 pub const SPV_OP_TYPE_SAMPLED_IMAGE: u16 = 27;
 pub const SPV_OP_TYPE_ARRAY: u16 = 28;
+pub const SPV_OP_TYPE_STRUCT: u16 = 30;
 pub const SPV_OP_TYPE_POINTER: u16 = 32;
+pub const SPV_OP_CONSTANT: u16 = 43;
+pub const SPV_OP_CONSTANT_NULL: u16 = 46;
+pub const SPV_OP_FUNCTION: u16 = 54;
+pub const SPV_OP_FUNCTION_CALL: u16 = 57;
 pub const SPV_OP_VARIABLE: u16 = 59;
+pub const SPV_OP_LOAD: u16 = 61;
+pub const SPV_OP_STORE: u16 = 62;
+pub const SPV_OP_COPY_MEMORY: u16 = 63;
+pub const SPV_OP_COPY_MEMORY_SIZED: u16 = 64;
+pub const SPV_OP_ACCESS_CHAIN: u16 = 65;
+pub const SPV_OP_IN_BOUNDS_ACCESS_CHAIN: u16 = 66;
+pub const SPV_OP_PTR_ACCESS_CHAIN: u16 = 67;
+pub const SPV_OP_IN_BOUNDS_PTR_ACCESS_CHAIN: u16 = 70;
 pub const SPV_OP_DECORATE: u16 = 71;
+pub const SPV_OP_MEMBER_DECORATE: u16 = 72;
+pub const SPV_OP_COPY_OBJECT: u16 = 83;
+pub const SPV_OP_CONVERT_PTR_TO_U: u16 = 117;
+pub const SPV_OP_PTR_CAST_TO_GENERIC: u16 = 121;
+pub const SPV_OP_GENERIC_CAST_TO_PTR: u16 = 122;
+pub const SPV_OP_GENERIC_CAST_TO_PTR_EXPLICIT: u16 = 123;
+pub const SPV_OP_BITCAST: u16 = 124;
+pub const SPV_OP_SELECT: u16 = 169;
+pub const SPV_OP_PHI: u16 = 245;
+pub const SPV_OP_RETURN_VALUE: u16 = 254;
+pub const SPV_OP_ARRAY_LENGTH: u16 = 257;
+pub const SPV_OP_EXT_INST: u16 = 12;
+pub const SPV_DECORATION_BLOCK: u32 = 2;
+pub const SPV_DECORATION_ARRAY_STRIDE: u32 = 6;
 pub const SPV_DECORATION_BINDING: u32 = 33;
 pub const SPV_DECORATION_DESCRIPTOR_SET: u32 = 34;
+pub const SPV_DECORATION_OFFSET: u32 = 35;
 pub const SPV_DIM_BUFFER: u32 = 5;
 pub const SPV_SC_UNIFORM_CONSTANT: u32 = 0;
+pub const SPV_SC_UNIFORM: u32 = 2;
 
 pub const SPV_EXEC_VERTEX: u32 = 0;
 pub const SPV_EXEC_GEOMETRY: u32 = 3;
@@ -406,3 +438,5 @@ pub fn detect_spv_execution_model(words: &[u32]) -> Option<u32> {
     }
     None
 }
+
+pub use crate::spv_ubo::analyze_ubo_read_bounds;

@@ -88,6 +88,8 @@ static mut FINE_TRIGGER: [u8; 64] = [0; 64];
 static FINE_TRIGGER_LEN: AtomicUsize = AtomicUsize::new(0);
 /// Set by the log line with the fine trigger text: no sleep between steps, all registers in each line.
 static FINE: AtomicBool = AtomicBool::new(false);
+/// `true` when line 5 of `sdmc:/kanso/wd_dense` is `rr` (step one thread at a time).
+static ROUND_ROBIN: AtomicBool = AtomicBool::new(false);
 
 /// The slice in nanoseconds from line 2 of the switch file (microseconds, 1 to 1_000_000), if it has one.
 /// The fourth line of the switch file: the most steps of the phase.
@@ -101,6 +103,11 @@ fn slice_ns(file: &[u8]) -> Option<u64> {
     let line = file.split(|&b| b == b'\n').nth(2)?.trim_ascii();
     let us = core::str::from_utf8(line).ok()?.parse::<u64>().ok()?;
     (1..=1_000_000).contains(&us).then_some(us * 1000)
+}
+
+/// `true` when the fifth line of the switch file is `rr`.
+fn round_robin(file: &[u8]) -> bool {
+    file.split(|&b| b == b'\n').nth(4).is_some_and(|l| l.trim_ascii() == b"rr")
 }
 
 /// Line `index` of the switch file (0: the trigger of the phase, 1: the trigger of its fine part) without the
@@ -169,6 +176,11 @@ pub unsafe fn arm_from_file() {
                 "[boot-wd] dense: no sleep and all registers from the log line with '{}'",
                 core::str::from_utf8(fine).unwrap_or("?")
             ));
+        }
+        let rr = round_robin(file);
+        ROUND_ROBIN.store(rr, Ordering::Relaxed);
+        if rr {
+            log_rust(format_args!("[boot-wd] dense: round-robin mode (one thread at a time)"));
         }
         // After the line above: it has the trigger text in it and must not start the phase.
         ARMED.store(true, Ordering::Release);
@@ -372,6 +384,13 @@ impl Sink {
         }
     }
 
+    unsafe fn flush_buf<const CAP: usize>(&mut self, p: &mut StackBuf<CAP>) {
+        if p.len > 0 {
+            self.put(&p.buf[..p.len]);
+            p.clear();
+        }
+    }
+
     unsafe fn close(self) {
         match self {
             Sink::Own(f) => f.close(),
@@ -415,16 +434,24 @@ pub unsafe fn run(main: u32) {
     let holds_all = matches!(sink, Sink::Own(_));
     let pending = &mut *core::ptr::addr_of_mut!(PENDING);
     pending.clear();
-    let mut flush = |p: &mut StackBuf<65536>| {
-        if p.len > 0 {
-            sink.put(&p.buf[..p.len]);
-            p.clear();
-        }
-    };
     let (lo, hi) = (CODE_LO.load(Ordering::Relaxed), CODE_HI.load(Ordering::Relaxed));
     let (llo, lhi) = (LOADER_LO.load(Ordering::Relaxed), LOADER_HI.load(Ordering::Relaxed));
     let (t0, freq) = (arm_get_system_tick(), arm_get_system_tick_freq().max(1));
     let _ = writeln!(pending, "game code 0x{lo:x}..0x{hi:x}; loader code 0x{llo:x}..0x{lhi:x}");
+    if ROUND_ROBIN.load(Ordering::Relaxed) && holds_all {
+        let (rr_written, rr_steps, rr_min_sp) = run_round_robin(main, pending, &mut sink, t0, freq);
+        let _ = writeln!(pending, "end: {rr_written} lines in {rr_steps} steps, lowest sp=0x{rr_min_sp:x}");
+        sink.flush_buf(pending);
+        sink.close();
+        log_rust(format_args!(
+            "[boot-wd] dense: done, {rr_written} lines in {rr_steps} steps, lowest sp=0x{rr_min_sp:x}"
+        ));
+        return;
+    }
+    if ROUND_ROBIN.load(Ordering::Relaxed) && !holds_all {
+        log_rust(format_args!("[boot-wd] dense: round-robin requested but holds_all=false"));
+    }
+    let mut flush = |p: &mut StackBuf<65536>| sink.flush_buf(p);
     let (mut min_sp, mut written) = (u64::MAX, 0u32);
     // Per game thread: the last position written, so that a thread that did not move gets no new line.
     let mut last = [(0u64, 0u64); MAX_THREADS];
@@ -551,9 +578,117 @@ pub unsafe fn run(main: u32) {
     log_rust(format_args!("[boot-wd] dense: done, {written} lines in {steps} steps, lowest sp=0x{min_sp:x}"));
 }
 
+/// Runs one paused game thread at a time while every other thread stays paused, flushing an `RR_RUN` line
+/// before resuming that single thread. Only valid when `sink` is backed by `RawFile` (`holds_all == true`).
+unsafe fn run_round_robin(
+    main: u32,
+    pending: &mut StackBuf<65536>,
+    sink: &mut Sink,
+    t0: u64,
+    freq: u64,
+) -> (u32, u32, u64) {
+    let section = super::pause_section();
+    if !section.clean {
+        pending.push_bytes(b"the game held a thread paused for 200 ms; sampled anyway\n");
+    }
+    let ctxs = &mut *core::ptr::addr_of_mut!(CTXS);
+    let mut stopped = [false; MAX_THREADS];
+    let mut have = [false; MAX_THREADS];
+    let mut moved = [true; MAX_THREADS];
+    let mut n = thread_count();
+    for i in main_first(n, |i| thread_handle(i) == main) {
+        let h = thread_handle(i);
+        if h == 0 {
+            continue;
+        }
+        if set_thread_activity(h, true) == 0 {
+            stopped[i] = true;
+            have[i] = get_thread_context3(ctxs[i].as_mut_ptr(), h) == 0;
+        }
+    }
+
+    let (mut min_sp, mut written, mut steps) = (u64::MAX, 0u32, 0u32);
+    let max_rounds = STEPS_MAX.load(Ordering::Relaxed);
+    let slice_ns = SLICE.load(Ordering::Relaxed) as i64;
+    'rounds: for _ in 0..max_rounds {
+        steps += 1;
+        let ms = (arm_get_system_tick() - t0) * 1000 / freq;
+        if written >= MAX_LINES || ms >= MAX_MS {
+            break;
+        }
+        let cur_n = thread_count();
+        if cur_n > n {
+            for j in n..cur_n {
+                let h = thread_handle(j);
+                if h != 0 && set_thread_activity(h, true) == 0 {
+                    stopped[j] = true;
+                    have[j] = get_thread_context3(ctxs[j].as_mut_ptr(), h) == 0;
+                    moved[j] = true;
+                }
+            }
+            n = cur_n;
+        }
+        for i in main_first(n, |i| thread_handle(i) == main) {
+            if !stopped[i] || (!moved[i] && steps % 8 != 1) {
+                continue;
+            }
+            let h = thread_handle(i);
+            if h == 0 {
+                stopped[i] = false;
+                have[i] = false;
+                continue;
+            }
+            if !have[i] {
+                have[i] = get_thread_context3(ctxs[i].as_mut_ptr(), h) == 0;
+                if !have[i] {
+                    continue;
+                }
+            }
+            let (old_pc, old_sp) = {
+                let ctx = ctxs[i].assume_init_ref();
+                if h == main {
+                    min_sp = min_sp.min(ctx.sp);
+                }
+                let us = (arm_get_system_tick() - t0) * 1_000_000 / freq;
+                let mut frames = [0u64; 12];
+                let k = frame_chain(ctx, &mut frames);
+                let mut line = StackBuf::<LINE>::new();
+                let tls = if h == main { main_tls_words() } else { None };
+                let unmapped = unmapped_mask(ctx);
+                sample_line(&mut line, us, h, ctx, &frames[..k], tls, true, unmapped);
+                pending.push_bytes(b"RR_RUN ");
+                pending.push_bytes(line.as_bytes());
+                written += 1;
+                sink.flush_buf(pending);
+                (ctx.pc, ctx.sp)
+            };
+            let _ = set_thread_activity(h, false);
+            svcSleepThread(if moved[i] { slice_ns } else { 50_000 });
+            let rc = set_thread_activity(h, true);
+            if rc == INVALID_HANDLE {
+                stopped[i] = false;
+                have[i] = false;
+                if h == main {
+                    let _ = writeln!(pending, "main thread is gone (handle closed)");
+                    break 'rounds;
+                }
+            } else if rc == 0 {
+                have[i] = get_thread_context3(ctxs[i].as_mut_ptr(), h) == 0;
+                if have[i] {
+                    let new = ctxs[i].assume_init_ref();
+                    moved[i] = (new.pc, new.sp) != (old_pc, old_sp);
+                }
+            }
+        }
+    }
+    resume(&stopped, n, |_| true);
+    drop(section);
+    (written, steps, min_sp)
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{contains, main_first, may_be_data_address, slice_ns, steps, switch_line};
+    use super::{contains, main_first, may_be_data_address, round_robin, slice_ns, steps, switch_line};
 
     #[test]
     fn the_main_thread_is_stopped_first() {
@@ -608,6 +743,14 @@ mod tests {
         assert_eq!(super::super::return_address(0xa922_3980_09ed_5d34), 0x9ed_5d34);
         // An address without a code stays as it is.
         assert_eq!(super::super::return_address(0x73_dd07_c4f0), 0x73_dd07_c4f0);
+    }
+
+    #[test]
+    fn the_fifth_line_of_the_switch_file_turns_on_round_robin() {
+        assert!(round_robin(b"a\nb\n500\n1000\nrr\n"));
+        assert!(round_robin(b"a\nb\n500\n1000\n rr \r\n"));
+        assert!(!round_robin(b"a\nb\n500\n1000\n"));
+        assert!(!round_robin(b"a\nb\n500\n1000\nother\n"));
     }
 
     #[test]

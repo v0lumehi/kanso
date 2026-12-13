@@ -17,8 +17,7 @@ use kanso_vk::nvn_shadow::{
 use kanso_vk::trace_chan::Channel;
 
 use crate::ovk_nvn::{
-    ovk_cpu_ptr_range, ovk_find_pool, ovk_find_program, ovk_find_samp_pool, ovk_find_tex_pool, ovk_find_texture,
-    NVN_TABLES,
+    ovk_cpu_ptr_range, ovk_find_pool, ovk_find_samp_pool, ovk_find_tex_pool, ovk_find_texture, NVN_TABLES,
 };
 use crate::ovk_types::{OunceDescPool, OunceProgram, OunceSampSlot, OunceTexSlot, OunceTexture};
 use crate::shims::core::{kanso_shims_tls_enter, kanso_shims_tls_exit, log_rust};
@@ -1338,6 +1337,97 @@ unsafe extern "C" fn ovk_nvnSampFinalize(s: *mut NvnSamplerShadow) {
     }
 }
 
+unsafe extern "C" fn ovk_nvnSampGetMinMag(s: *const NvnSamplerShadow, mn: *mut i32, mg: *mut i32) {
+    if !s.is_null() {
+        if !mn.is_null() {
+            *mn = (*s).p.min_filter as i32;
+        }
+        if !mg.is_null() {
+            *mg = (*s).p.mag_filter as i32;
+        }
+    }
+}
+unsafe extern "C" fn ovk_nvnSampGetWrap(s: *const NvnSamplerShadow, ws: *mut i32, wt: *mut i32, wr: *mut i32) {
+    if !s.is_null() {
+        if !ws.is_null() {
+            *ws = (*s).p.wrap_s as i32;
+        }
+        if !wt.is_null() {
+            *wt = (*s).p.wrap_t as i32;
+        }
+        if !wr.is_null() {
+            *wr = (*s).p.wrap_r as i32;
+        }
+    }
+}
+unsafe extern "C" fn ovk_nvnSampGetLodClamp(s: *const NvnSamplerShadow, lmin: *mut f32, lmax: *mut f32) {
+    if !s.is_null() {
+        if !lmin.is_null() {
+            *lmin = (*s).p.lod_min;
+        }
+        if !lmax.is_null() {
+            *lmax = (*s).p.lod_max;
+        }
+    }
+}
+unsafe extern "C" fn ovk_nvnSampGetLodBias(s: *const NvnSamplerShadow) -> f32 {
+    if s.is_null() {
+        0.0
+    } else {
+        (*s).p.lod_bias
+    }
+}
+unsafe extern "C" fn ovk_nvnSampGetCompare(s: *const NvnSamplerShadow, m: *mut i32, f: *mut i32) {
+    if !s.is_null() {
+        if !m.is_null() {
+            *m = (*s).p.compare_mode as i32;
+        }
+        if !f.is_null() {
+            *f = (*s).p.compare_func as i32;
+        }
+    }
+}
+unsafe extern "C" fn ovk_nvnSampGetBorderColor(s: *const NvnSamplerShadow, rgba: *mut [f32; 4]) {
+    if !s.is_null() && !rgba.is_null() {
+        *rgba = (*s).p.border;
+    }
+}
+unsafe extern "C" fn ovk_nvnSampGetMaxAniso(s: *const NvnSamplerShadow) -> f32 {
+    if s.is_null() {
+        1.0
+    } else {
+        (*s).p.max_anisotropy
+    }
+}
+unsafe extern "C" fn ovk_nvnSampGetReduction(s: *const NvnSamplerShadow) -> i32 {
+    if s.is_null() {
+        0
+    } else {
+        (*s).p.reduction as i32
+    }
+}
+unsafe extern "C" fn ovk_nvnSampCompare(s1: *const NvnSamplerShadow, s2: *const NvnSamplerShadow) -> i32 {
+    if s1.is_null() || s2.is_null() {
+        return i32::from(s1 == s2);
+    }
+    let a = &(*s1).p;
+    let b = &(*s2).p;
+    let eq = a.min_filter == b.min_filter
+        && a.mag_filter == b.mag_filter
+        && a.wrap_s == b.wrap_s
+        && a.wrap_t == b.wrap_t
+        && a.wrap_r == b.wrap_r
+        && a.compare_mode == b.compare_mode
+        && a.compare_func == b.compare_func
+        && a.reduction == b.reduction
+        && a.lod_min.to_bits() == b.lod_min.to_bits()
+        && a.lod_max.to_bits() == b.lod_max.to_bits()
+        && a.lod_bias.to_bits() == b.lod_bias.to_bits()
+        && a.max_anisotropy.to_bits() == b.max_anisotropy.to_bits()
+        && a.border.iter().zip(b.border.iter()).all(|(x, y)| x.to_bits() == y.to_bits());
+    i32::from(eq)
+}
+
 unsafe extern "C" fn ovk_nvnSampPoolInit(sp_obj: *mut c_void, mem_pool: *const c_void, off: i64, n: i32) -> i32 {
     if sp_obj.is_null() || n <= 0 {
         return 0;
@@ -1471,22 +1561,29 @@ unsafe extern "C" fn ovk_nvnProgInitialize(prog: *mut c_void, _dev: *mut c_void)
 }
 
 unsafe extern "C" fn ovk_nvnProgFinalize(prog: *mut c_void) {
-    let rec = ovk_find_program(prog);
-    if rec.is_null() {
+    if prog.is_null() {
         return;
     }
-    for s in 0..6 {
-        (*rec).c1_data[s].clear();
-        (*rec).hashes[s] = [0u8; 8];
-        (*rec).shaders[s] = null_mut();
-        (*rec).modules[s] = VK_NULL_HANDLE;
-        (*rec).c1_buf[s] = VK_NULL_HANDLE;
-        (*rec).c1_off[s] = 0;
-        (*rec).c1_range[s] = 0;
-        (*rec).c1_alloc_len[s] = 0;
+    let key = prog as usize as u64;
+    let guard = kanso_shims_tls_enter();
+    {
+        let mut tbl = NVN_TABLES.lock();
+        if let Some(rec) = tbl.programs.iter_mut().find(|p| p.in_use && p.key_obj == key) {
+            for s in 0..6 {
+                rec.c1_data[s].clear();
+                rec.hashes[s] = [0u8; 8];
+                rec.shaders[s] = null_mut();
+                rec.modules[s] = VK_NULL_HANDLE;
+                rec.c1_buf[s] = VK_NULL_HANDLE;
+                rec.c1_off[s] = 0;
+                rec.c1_range[s] = 0;
+                rec.c1_alloc_len[s] = 0;
+            }
+            rec.shaders_resolved = true;
+            rec.in_use = false;
+        }
     }
-    (*rec).shaders_resolved = true;
-    (*rec).in_use = false;
+    kanso_shims_tls_exit(guard);
     core::ptr::write_bytes(prog, 0, 16);
 }
 
@@ -1494,25 +1591,9 @@ unsafe fn set_shaders_common(prog: *mut c_void, count: i32, raw: *const u8, stri
     if prog.is_null() || count <= 0 || count > 6 || raw.is_null() {
         return 0;
     }
-    let mut rec = ovk_find_program(prog);
-    if rec.is_null() {
-        ovk_nvnProgInitialize(prog, null_mut());
-        rec = ovk_find_program(prog);
-    }
-    if !rec.is_null() {
-        for s in 0..6 {
-            (*rec).c1_data[s].clear();
-            (*rec).hashes[s] = [0u8; 8];
-            (*rec).shaders[s] = null_mut();
-            (*rec).modules[s] = VK_NULL_HANDLE;
-            (*rec).c1_buf[s] = VK_NULL_HANDLE;
-            (*rec).c1_off[s] = 0;
-            (*rec).c1_range[s] = 0;
-            (*rec).c1_alloc_len[s] = 0;
-        }
-        (*rec).stage_count = count;
-        (*rec).shaders_resolved = true;
-    }
+
+    let mut stage_hashes: [Option<[u8; 8]>; 6] = [None; 6];
+    let mut stage_c1: [Vec<u8>; 6] = Default::default();
 
     for i in 0..(count as usize) {
         let entry = raw.add(i * stride);
@@ -1531,7 +1612,7 @@ unsafe fn set_shaders_common(prog: *mut c_void, count: i32, raw: *const u8, stri
             }
         }
 
-        let hash_opt = if !control.is_null() {
+        stage_hashes[i] = if !control.is_null() {
             let mut head = [0u8; 0x48];
             core::ptr::copy_nonoverlapping(control, head.as_mut_ptr(), 0x48);
             compute_nvn_stage_key(
@@ -1550,7 +1631,7 @@ unsafe fn set_shaders_common(prog: *mut c_void, count: i32, raw: *const u8, stri
             None
         };
 
-        if !control.is_null() && !code_cpu.is_null() && code_avail > 0 && !rec.is_null() {
+        if !control.is_null() && !code_cpu.is_null() && code_avail > 0 {
             let m0 = core::ptr::read_unaligned(control.cast::<u32>());
             let m1 = core::ptr::read_unaligned(control.add(4).cast::<u32>());
             let (c1o, c1t) = if m0 == 0x9876_1234 && m1 == 0xC9 {
@@ -1567,20 +1648,61 @@ unsafe fn set_shaders_common(prog: *mut c_void, count: i32, raw: *const u8, stri
             if c1t > c1o && (c1t as usize) <= code_avail && (c1t - c1o) <= 65536 {
                 let len = (c1t - c1o) as usize;
                 let src = core::slice::from_raw_parts(code_cpu.add(c1o as usize), len);
-                (*rec).c1_data[i] = Vec::from(src);
+                stage_c1[i] = Vec::from(src);
             }
         }
+    }
 
-        if let Some(hash) = hash_opt {
-            let st = i as u8;
-            if !rec.is_null() {
-                (*rec).hashes[i] = hash;
-                (*rec).shaders[i] = null_mut();
-                (*rec).modules[i] = VK_NULL_HANDLE;
-                (*rec).stage_types[i] = st;
-                (*rec).shaders_resolved = false;
+    let key = prog as usize as u64;
+    let mut write_mark = false;
+    let guard = kanso_shims_tls_enter();
+    {
+        let mut tbl = NVN_TABLES.lock();
+        let rec = if let Some(at) = tbl.programs.iter().position(|p| p.in_use && p.key_obj == key) {
+            &mut tbl.programs[at]
+        } else {
+            write_mark = true;
+            if let Some(at) = tbl.programs.iter().position(|p| !p.in_use) {
+                let free_slot = &mut tbl.programs[at];
+                *free_slot.as_mut() = OunceProgram::default();
+                free_slot.in_use = true;
+                free_slot.key_obj = key;
+                free_slot
+            } else {
+                let mut boxed = Box::new(OunceProgram::default());
+                boxed.in_use = true;
+                boxed.key_obj = key;
+                tbl.programs.push(boxed);
+                tbl.programs.last_mut().unwrap()
+            }
+        };
+        for s in 0..6 {
+            rec.c1_data[s].clear();
+            rec.hashes[s] = [0u8; 8];
+            rec.shaders[s] = null_mut();
+            rec.modules[s] = VK_NULL_HANDLE;
+            rec.c1_buf[s] = VK_NULL_HANDLE;
+            rec.c1_off[s] = 0;
+            rec.c1_range[s] = 0;
+            rec.c1_alloc_len[s] = 0;
+        }
+        rec.stage_count = count;
+        rec.shaders_resolved = true;
+        for (i, hash_opt) in stage_hashes.iter().enumerate().take(count as usize) {
+            if !stage_c1[i].is_empty() {
+                rec.c1_data[i] = core::mem::take(&mut stage_c1[i]);
+            }
+            if let Some(hash) = hash_opt {
+                rec.hashes[i] = *hash;
+                rec.stage_types[i] = i as u8;
+                rec.shaders_resolved = false;
             }
         }
+        crate::ovk_vk::progress::programs(tbl.programs.len());
+    }
+    kanso_shims_tls_exit(guard);
+    if write_mark {
+        core::ptr::write_unaligned(prog.cast::<[u64; 2]>(), [crate::ovk_nvn::PROGRAM_MAGIC, key]);
     }
     1
 }
@@ -1700,6 +1822,15 @@ pub fn register_tex_procs(table: &mut alloc::collections::BTreeMap<&'static str,
         ("nvnSamplerBuilderGetDevice", ovk_nvnSampBuilderGetDevice as *const () as usize),
         ("nvnSamplerInitialize", ovk_nvnSampInit as *const () as usize),
         ("nvnSamplerFinalize", ovk_nvnSampFinalize as *const () as usize),
+        ("nvnSamplerGetMinMagFilter", ovk_nvnSampGetMinMag as *const () as usize),
+        ("nvnSamplerGetWrapMode", ovk_nvnSampGetWrap as *const () as usize),
+        ("nvnSamplerGetLodClamp", ovk_nvnSampGetLodClamp as *const () as usize),
+        ("nvnSamplerGetLodBias", ovk_nvnSampGetLodBias as *const () as usize),
+        ("nvnSamplerGetCompare", ovk_nvnSampGetCompare as *const () as usize),
+        ("nvnSamplerGetBorderColor", ovk_nvnSampGetBorderColor as *const () as usize),
+        ("nvnSamplerGetMaxAnisotropy", ovk_nvnSampGetMaxAniso as *const () as usize),
+        ("nvnSamplerGetReductionFilter", ovk_nvnSampGetReduction as *const () as usize),
+        ("nvnSamplerCompare", ovk_nvnSampCompare as *const () as usize),
         ("nvnSamplerPoolInitialize", ovk_nvnSampPoolInit as *const () as usize),
         ("nvnSamplerPoolFinalize", ovk_nvnSampPoolFinalize as *const () as usize),
         ("nvnSamplerPoolRegisterSampler", ovk_nvnSampPoolRegSampler as *const () as usize),
@@ -2031,6 +2162,59 @@ mod tests {
 
             ovk_nvnTexFinalize(tex);
             NVN_TABLES.lock().pools.retain(|p| p.key_obj != pool_key);
+        }
+    }
+
+    #[test]
+    fn sampler_getters_and_compare_round_trip_builder_state() {
+        unsafe {
+            let mut sb = NvnSamplerBuilderShadow { device: 0, p: NvnSamplerParams::default() };
+            ovk_nvnSampBuilderSetDefaults(&mut sb);
+            ovk_nvnSampBuilderSetMinMag(&mut sb, 2, 1);
+            ovk_nvnSampBuilderSetWrap(&mut sb, 3, 4, 5);
+            ovk_nvnSampBuilderSetLodClamp(&mut sb, 0.25, 8.5);
+            ovk_nvnSampBuilderSetLodBias(&mut sb, -0.5);
+            ovk_nvnSampBuilderSetCompare(&mut sb, 1, 6);
+            let border = [0.1f32, 0.2, 0.3, 1.0];
+            ovk_nvnSampBuilderSetBorderColor(&mut sb, &border);
+            ovk_nvnSampBuilderSetMaxAniso(&mut sb, 16.0);
+            ovk_nvnSampBuilderSetReduction(&mut sb, 2);
+
+            let mut s1 = NvnSamplerShadow { magic: 0, p: NvnSamplerParams::default() };
+            let mut s2 = NvnSamplerShadow { magic: 0, p: NvnSamplerParams::default() };
+            assert_eq!(ovk_nvnSampInit(&mut s1, &sb), 1);
+            assert_eq!(ovk_nvnSampInit(&mut s2, &sb), 1);
+            assert_eq!(ovk_nvnSampCompare(&s1, &s2), 1);
+
+            let (mut mn, mut mg) = (0, 0);
+            ovk_nvnSampGetMinMag(&s1, &mut mn, &mut mg);
+            assert_eq!((mn, mg), (2, 1));
+
+            let (mut ws, mut wt, mut wr) = (0, 0, 0);
+            ovk_nvnSampGetWrap(&s1, &mut ws, &mut wt, &mut wr);
+            assert_eq!((ws, wt, wr), (3, 4, 5));
+
+            let (mut lmin, mut lmax) = (0.0f32, 0.0f32);
+            ovk_nvnSampGetLodClamp(&s1, &mut lmin, &mut lmax);
+            assert_eq!((lmin, lmax), (0.25, 8.5));
+            assert_eq!(ovk_nvnSampGetLodBias(&s1), -0.5);
+
+            let (mut cm, mut cf) = (0, 0);
+            ovk_nvnSampGetCompare(&s1, &mut cm, &mut cf);
+            assert_eq!((cm, cf), (1, 6));
+
+            let mut got_border = [0.0f32; 4];
+            ovk_nvnSampGetBorderColor(&s1, &mut got_border);
+            assert_eq!(got_border, border);
+            assert_eq!(ovk_nvnSampGetMaxAniso(&s1), 16.0);
+            assert_eq!(ovk_nvnSampGetReduction(&s1), 2);
+
+            ovk_nvnSampBuilderSetLodBias(&mut sb, 1.0);
+            assert_eq!(ovk_nvnSampInit(&mut s2, &sb), 1);
+            assert_eq!(ovk_nvnSampCompare(&s1, &s2), 0);
+
+            ovk_nvnSampFinalize(&mut s1);
+            ovk_nvnSampFinalize(&mut s2);
         }
     }
 }

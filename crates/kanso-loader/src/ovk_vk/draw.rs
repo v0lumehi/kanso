@@ -275,11 +275,15 @@ pub(crate) unsafe fn end_rp_locked(sc: &mut OvkSubmitCtx) {
         sc.last_pipe = VK_NULL_HANDLE;
         for d in &mut sc.bound_desc {
             d.valid = false;
+            d.bound_on_cmd = false;
         }
+        sc.cur_dsls = [VK_NULL_HANDLE; 3];
         sc.cur_num_colors = 0;
         sc.cur_rt_colors = [null_mut(); OVK_MAX_COLOR_TARGETS];
+        sc.cur_rt_color_handles = [0; OVK_MAX_COLOR_TARGETS];
         sc.cur_color_sampled_mask = 0;
         sc.cur_rt_depth = null_mut();
+        sc.cur_rt_depth_handle = 0;
         sc.cur_depth_layout = VK_IMAGE_LAYOUT_UNDEFINED;
         sc.cur_has_depth = false;
         sc.cur_has_stencil = false;
@@ -521,7 +525,9 @@ unsafe fn sync_pool_textures_and_detect_depth_sample_locked(
         if is_active_color_rt_locked(sc, stex) {
             return;
         }
-        crate::ovk_vk::cpu_linear::mark_if_cpu_changed_locked(stex, crate::ovk_vk::present::present_count());
+        if kanso_nvn::layout::is_cpu_written_linear((*stex).flags) && !(*stex).content_dirty {
+            crate::ovk_vk::cpu_linear::mark_if_cpu_changed_locked(stex, crate::ovk_vk::present::present_count());
+        }
         if let Some(target_lay) =
             tex_sync_target_layout((*stex).content_dirty, (*stex).vk_created, (*stex).vk_layout, kind)
         {
@@ -633,8 +639,11 @@ pub(crate) unsafe fn ensure_pass_locked(
         let need_color_general = (0..sc.cur_num_colors).any(|i| {
             !sc.cur_rt_colors[i].is_null()
                 && (sc.cur_color_sampled_mask & (1u8 << i)) == 0
-                && (0..st.num_colors.min(OVK_MAX_COLOR_TARGETS))
-                    .any(|c| (color_sampled_mask & (1u8 << c)) != 0 && (*sc.cur_rt_colors[i]).key_obj == st.colors[c])
+                && (0..st.num_colors.min(OVK_MAX_COLOR_TARGETS)).any(|c| {
+                    (color_sampled_mask & (1u8 << c)) != 0
+                        && (sc.cur_rt_color_handles[i] == st.colors[c]
+                            || (*sc.cur_rt_colors[i]).key_obj == st.colors[c])
+                })
         });
         if (depth_sampled && sc.cur_depth_layout != VK_IMAGE_LAYOUT_GENERAL) || need_color_general {
             end_rp_locked(sc);
@@ -647,10 +656,13 @@ pub(crate) unsafe fn ensure_pass_locked(
     }
 
     let gs_active = find_prog_stage(st.prog_gs, 2).is_some();
-    crate::ovk_vk::cmd_capture::watch_probe(sc, ovk_find_texture(st.depth as usize as *const c_void));
+    if crate::ovk_vk::cmd_capture::watch_active() {
+        crate::ovk_vk::cmd_capture::watch_probe(sc, ovk_find_texture(st.depth as usize as *const c_void));
+    }
 
     let mut n_cols = 0usize;
     let mut cols: [*mut OunceTexture; OVK_MAX_COLOR_TARGETS] = [null_mut(); OVK_MAX_COLOR_TARGETS];
+    let mut col_handles = [0u64; OVK_MAX_COLOR_TARGETS];
     let mut col_fmts = [0u32; OVK_MAX_COLOR_TARGETS];
     let mut col_views = [VK_NULL_HANDLE; OVK_MAX_COLOR_TARGETS];
     let mut mapped_color_sampled_mask = 0u8;
@@ -671,6 +683,7 @@ pub(crate) unsafe fn ensure_pass_locked(
             continue;
         }
         cols[n_cols] = ct;
+        col_handles[n_cols] = col_handle;
         col_fmts[n_cols] = ctex.vk_format;
         if (color_sampled_mask & (1u8 << c)) != 0 {
             mapped_color_sampled_mask |= 1u8 << n_cols;
@@ -865,8 +878,10 @@ pub(crate) unsafe fn ensure_pass_locked(
     sc.cur_rt_layers = rt_layers;
     sc.cur_num_colors = n_cols;
     sc.cur_rt_colors = cols;
+    sc.cur_rt_color_handles = col_handles;
     sc.cur_color_sampled_mask = mapped_color_sampled_mask;
     sc.cur_rt_depth = dt;
+    sc.cur_rt_depth_handle = if !dt.is_null() { st.depth } else { 0 };
     sc.cur_depth_layout = dlay;
     sc.cur_has_depth = has_depth;
     sc.cur_has_stencil = has_stencil;
@@ -988,6 +1003,40 @@ fn hash_desc_entries(dsl: u64, entries: &[BoundDescEntry]) -> u64 {
     h ^ (h >> 33)
 }
 
+const MAX_DYN_UBO_PER_STAGE: usize = 16;
+
+#[derive(Copy, Clone, Default)]
+struct ResolvedDescSet {
+    dset: VkDescriptorSet,
+    n_dyn: u8,
+    dyn_offsets: [u32; MAX_DYN_UBO_PER_STAGE],
+    needs_bind: bool,
+    cache_slot: Option<usize>,
+    dummy_buf_hits: u32,
+    dummy_tex_hits: u32,
+}
+
+fn coalesce_bind_runs(needs_bind: [bool; 3]) -> [(u8, u8); 3] {
+    let mut runs = [(0u8, 0u8); 3];
+    let mut n_runs = 0usize;
+    let mut i = 0usize;
+    while i < 3 {
+        if needs_bind[i] {
+            let start = i;
+            let mut j = i + 1;
+            while j < 3 && needs_bind[j] {
+                j += 1;
+            }
+            runs[n_runs] = (start as u8, (j - start) as u8);
+            n_runs += 1;
+            i = j;
+        } else {
+            i += 1;
+        }
+    }
+    runs
+}
+
 #[allow(clippy::too_many_arguments)]
 unsafe fn bind_shader_descriptor_set_locked(
     sc: &mut OvkSubmitCtx,
@@ -999,8 +1048,35 @@ unsafe fn bind_shader_descriptor_set_locked(
     set_idx: u32,
     bind_point: u32,
 ) -> Option<(u32, u32)> {
+    let r = resolve_shader_descriptor_set_locked(sc, st, prog, prog_idx, cs, pipe_layout, set_idx, bind_point)?;
+    if r.needs_bind && r.dset != VK_NULL_HANDLE {
+        let vk_t0 = if sc.prof_sample { crate::ffi_switch::arm_get_system_tick() } else { 0 };
+        let n_dyn = r.n_dyn as usize;
+        let dyn_ptr = if n_dyn > 0 { r.dyn_offsets.as_ptr() } else { null() };
+        vkCmdBindDescriptorSets(sc.cmd, bind_point, pipe_layout, set_idx, 1, &r.dset, n_dyn as u32, dyn_ptr);
+        if let Some(cs_slot) = r.cache_slot {
+            sc.bound_desc[cs_slot].bound_on_cmd = true;
+        }
+        if sc.prof_sample {
+            sc.prof_desc_vk += crate::ffi_switch::arm_get_system_tick().saturating_sub(vk_t0);
+        }
+    }
+    Some((r.dummy_buf_hits, r.dummy_tex_hits))
+}
+
+#[allow(clippy::too_many_arguments)]
+unsafe fn resolve_shader_descriptor_set_locked(
+    sc: &mut OvkSubmitCtx,
+    st: &OvkReplayState,
+    prog: *mut OunceProgram,
+    prog_idx: usize,
+    cs: *const CachedShader,
+    pipe_layout: VkPipelineLayout,
+    set_idx: u32,
+    bind_point: u32,
+) -> Option<ResolvedDescSet> {
     if cs.is_null() || pipe_layout == VK_NULL_HANDLE {
-        return Some((0, 0));
+        return Some(ResolvedDescSet::default());
     }
     let cs_ref = &*cs;
     let (
@@ -1046,7 +1122,7 @@ unsafe fn bind_shader_descriptor_set_locked(
         )
     };
     if cs_ref.bindings.is_empty() || cs_ref.dsl == VK_NULL_HANDLE || cs_ref.dsl == empty_dsl {
-        return Some((0, 0));
+        return Some(ResolvedDescSet::default());
     }
 
     let _cap = cs_ref.bindings.len().min(MAX_SHADER_BINDINGS);
@@ -1273,6 +1349,17 @@ unsafe fn bind_shader_descriptor_set_locked(
                         }
                     }
                     if !bound_persistent_ssbo {
+                        let max_read = cs_ref.binding_max_ubo_read.get(bidx).copied().unwrap_or(0) as usize;
+                        let eff_usz = if b.kind == 0 && max_read > 0 && max_read < usz { max_read } else { usz };
+                        let eff_declared = if b.kind == 0 && max_read > 0 {
+                            if b.size_bytes > 0 {
+                                max_read.min(b.size_bytes as usize)
+                            } else {
+                                max_read
+                            }
+                        } else {
+                            b.size_bytes as usize
+                        };
                         let min_sz = (b.size_bytes as usize).max(256);
                         // A uniform buffer takes its data and the zeros behind it (uniform_space); a storage buffer
                         // keeps its whole declared size, since a shader can write it.
@@ -1281,19 +1368,21 @@ unsafe fn bind_shader_descriptor_set_locked(
                         } else {
                             (
                                 crate::ovk_vk::upload_stats::Source::Ubo,
-                                crate::ovk_vk::uniform_space::reserve_for(usz, b.size_bytes as usize, has_r2),
+                                crate::ovk_vk::uniform_space::reserve_for(eff_usz, eff_declared, has_r2),
                                 256,
                             )
                         };
-                        if let Some(off) = upload_slice_cached_locked(Some(sc), addr, usz, reserve, cache_align, site) {
+                        if let Some(off) =
+                            upload_slice_cached_locked(Some(sc), addr, eff_usz, reserve, cache_align, site)
+                        {
                             binfo.buffer = up_buf;
                             binfo.offset = off as u64;
                             binfo.range = if b.kind == 1 {
                                 align_u32(usz.max(min_sz) as u32, 256) as u64
                             } else {
                                 crate::ovk_vk::uniform_space::range_for(
-                                    usz,
-                                    b.size_bytes as usize,
+                                    eff_usz,
+                                    eff_declared,
                                     off,
                                     OVK_UPLOAD_CAP,
                                     has_r2,
@@ -1308,7 +1397,7 @@ unsafe fn bind_shader_descriptor_set_locked(
                                     cs_ref.stage as u8,
                                     b.nvn_slot as u8,
                                     addr,
-                                    usz.min(avail),
+                                    eff_usz.min(avail),
                                     guest,
                                     upload_ptr_base().add(off),
                                 );
@@ -1593,14 +1682,13 @@ unsafe fn bind_shader_descriptor_set_locked(
         return None;
     }
     if n_writes == 0 {
-        return Some((dummy_buf_hits, dummy_tex_hits));
+        return Some(ResolvedDescSet { dummy_buf_hits, dummy_tex_hits, ..ResolvedDescSet::default() });
     }
     sort_dyn_offsets(&mut dyn_pairs[..n_dyn]);
-    let mut dyn_offsets = [0u32; 16];
+    let mut dyn_offsets = [0u32; MAX_DYN_UBO_PER_STAGE];
     for i in 0..n_dyn {
         dyn_offsets[i] = dyn_pairs[i].1;
     }
-    let dyn_ptr = if n_dyn > 0 { dyn_offsets.as_ptr() } else { null() };
     let entry_slice = core::slice::from_raw_parts(entries.as_ptr() as *const BoundDescEntry, n_writes);
     let vk_t0 = if sc.prof_sample { crate::ffi_switch::arm_get_system_tick() } else { 0 };
 
@@ -1612,36 +1700,43 @@ unsafe fn bind_shader_descriptor_set_locked(
     if let Some(cs_slot) = gfx_cache_slot {
         let cache = &mut sc.bound_desc[cs_slot];
         if cache.valid
-            && cache.pipe_layout == pipe_layout
             && cache.dsl == cs_ref.dsl
             && cache.count as usize == n_writes
             && &cache.entries[..n_writes] == entry_slice
         {
-            if cache.n_dyn as usize == n_dyn && cache.dyn_offsets[..n_dyn] == dyn_offsets[..n_dyn] {
+            if cache.bound_on_cmd && cache.n_dyn as usize == n_dyn && cache.dyn_offsets[..n_dyn] == dyn_offsets[..n_dyn]
+            {
                 sc.stat_dset_l1_skip += 1;
                 if sc.prof_sample {
                     sc.prof_desc_vk += crate::ffi_switch::arm_get_system_tick().saturating_sub(vk_t0);
                 }
-                return Some((dummy_buf_hits, dummy_tex_hits));
+                return Some(ResolvedDescSet {
+                    dset: cache.dset,
+                    n_dyn: cache.n_dyn,
+                    dyn_offsets: cache.dyn_offsets,
+                    needs_bind: false,
+                    cache_slot: Some(cs_slot),
+                    dummy_buf_hits,
+                    dummy_tex_hits,
+                });
             }
             if cache.dset != VK_NULL_HANDLE {
                 sc.stat_dset_l1_dyn += 1;
-                vkCmdBindDescriptorSets(
-                    sc.cmd,
-                    bind_point,
-                    pipe_layout,
-                    set_idx,
-                    1,
-                    &cache.dset,
-                    n_dyn as u32,
-                    dyn_ptr,
-                );
+                cache.pipe_layout = pipe_layout;
                 cache.n_dyn = n_dyn as u8;
                 cache.dyn_offsets[..n_dyn].copy_from_slice(&dyn_offsets[..n_dyn]);
                 if sc.prof_sample {
                     sc.prof_desc_vk += crate::ffi_switch::arm_get_system_tick().saturating_sub(vk_t0);
                 }
-                return Some((dummy_buf_hits, dummy_tex_hits));
+                return Some(ResolvedDescSet {
+                    dset: cache.dset,
+                    n_dyn: n_dyn as u8,
+                    dyn_offsets,
+                    needs_bind: true,
+                    cache_slot: Some(cs_slot),
+                    dummy_buf_hits,
+                    dummy_tex_hits,
+                });
             }
         }
     }
@@ -1649,10 +1744,10 @@ unsafe fn bind_shader_descriptor_set_locked(
     let desc_hash = hash_desc_entries(cs_ref.dsl, entry_slice);
     if let Some(cached_dset) = sc.desc_cache.as_deref().and_then(|dc| dc.lookup(desc_hash, cs_ref.dsl, entry_slice)) {
         sc.stat_dset_l2_hit += 1;
-        vkCmdBindDescriptorSets(sc.cmd, bind_point, pipe_layout, set_idx, 1, &cached_dset, n_dyn as u32, dyn_ptr);
         if let Some(cs_slot) = gfx_cache_slot {
             let cache = &mut sc.bound_desc[cs_slot];
             cache.valid = true;
+            cache.bound_on_cmd = false;
             cache.pipe_layout = pipe_layout;
             cache.dsl = cs_ref.dsl;
             cache.dset = cached_dset;
@@ -1664,12 +1759,19 @@ unsafe fn bind_shader_descriptor_set_locked(
         if sc.prof_sample {
             sc.prof_desc_vk += crate::ffi_switch::arm_get_system_tick().saturating_sub(vk_t0);
         }
-        return Some((dummy_buf_hits, dummy_tex_hits));
+        return Some(ResolvedDescSet {
+            dset: cached_dset,
+            n_dyn: n_dyn as u8,
+            dyn_offsets,
+            needs_bind: true,
+            cache_slot: gfx_cache_slot,
+            dummy_buf_hits,
+            dummy_tex_hits,
+        });
     }
 
     sc.stat_dset_alloc += 1;
     let dset = allocate_and_update_desc_set_locked(sc, dev, desc_pool, cs_ref.dsl, entry_slice)?;
-    vkCmdBindDescriptorSets(sc.cmd, bind_point, pipe_layout, set_idx, 1, &dset, n_dyn as u32, dyn_ptr);
     if !entry_slice.iter().any(|e| e.a == up_buf && e.desc_type != VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC) {
         if let Some(dc) = sc.desc_cache.as_deref_mut() {
             dc.insert(desc_hash, cs_ref.dsl, dset, entry_slice);
@@ -1678,6 +1780,7 @@ unsafe fn bind_shader_descriptor_set_locked(
     if let Some(cs_slot) = gfx_cache_slot {
         let cache = &mut sc.bound_desc[cs_slot];
         cache.valid = true;
+        cache.bound_on_cmd = false;
         cache.pipe_layout = pipe_layout;
         cache.dsl = cs_ref.dsl;
         cache.dset = dset;
@@ -1689,7 +1792,15 @@ unsafe fn bind_shader_descriptor_set_locked(
     if sc.prof_sample {
         sc.prof_desc_vk += crate::ffi_switch::arm_get_system_tick().saturating_sub(vk_t0);
     }
-    Some((dummy_buf_hits, dummy_tex_hits))
+    Some(ResolvedDescSet {
+        dset,
+        n_dyn: n_dyn as u8,
+        dyn_offsets,
+        needs_bind: true,
+        cache_slot: gfx_cache_slot,
+        dummy_buf_hits,
+        dummy_tex_hits,
+    })
 }
 
 #[inline(never)]
@@ -1835,11 +1946,16 @@ unsafe fn bind_ib_dedup(sc: &mut OvkSubmitCtx, buf: VkBuffer, off: u64, idx_type
 }
 
 #[inline]
-unsafe fn lookup_pbuf_fast(sc: &mut OvkSubmitCtx, gpu_addr: u64, size: usize, align: usize) -> Option<(VkBuffer, u64)> {
+unsafe fn lookup_pbuf_fast(
+    sc: &mut OvkSubmitCtx,
+    gpu_addr: u64,
+    size: usize,
+    align: usize,
+    cur_ep: u32,
+) -> Option<(VkBuffer, u64)> {
     if !sc.shader_writes.is_empty() || size == 0 || gpu_addr == 0 {
         return None;
     }
-    let cur_ep = current_persistent_buf_epoch();
     let lk = sc.lookups.as_deref_mut()?;
     if lk.pbuf_epoch != cur_ep {
         lk.reset_pbufs(cur_ep);
@@ -1900,9 +2016,24 @@ unsafe fn bind_and_draw_one_locked(
     if sc.cur_pipe != pipe {
         vkCmdBindPipeline(sc.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
         if sc.cur_pipe_layout != pipe_layout {
-            for d in &mut sc.bound_desc {
-                d.valid = false;
+            let empty_dsl = if !sc.dev.is_null() { sc.empty_dsl } else { OVK_VK.lock().empty_dsl };
+            let vs_dsl = if !vs.is_null() && (*vs).dsl != VK_NULL_HANDLE { (*vs).dsl } else { empty_dsl };
+            let fs_dsl = if !fs.is_null() && (*fs).dsl != VK_NULL_HANDLE { (*fs).dsl } else { empty_dsl };
+            let gs_dsl = if !gs.is_null() && (*gs).dsl != VK_NULL_HANDLE { (*gs).dsl } else { empty_dsl };
+            let new_dsls = [vs_dsl, fs_dsl, gs_dsl];
+            let compat0 = sc.cur_dsls[0] != VK_NULL_HANDLE && sc.cur_dsls[0] == new_dsls[0];
+            let compat1 = compat0 && sc.cur_dsls[1] == new_dsls[1];
+            let compat2 = compat1 && sc.cur_dsls[2] == new_dsls[2];
+            if !compat0 {
+                sc.bound_desc[0].bound_on_cmd = false;
             }
+            if !compat1 {
+                sc.bound_desc[1].bound_on_cmd = false;
+            }
+            if !compat2 {
+                sc.bound_desc[2].bound_on_cmd = false;
+            }
+            sc.cur_dsls = new_dsls;
         }
         sc.cur_pipe = pipe;
         sc.cur_pipe_layout = pipe_layout;
@@ -2041,21 +2172,69 @@ unsafe fn bind_and_draw_one_locked(
 
     let mut dummy_buffers = 0;
     let mut dummy_textures = 0;
-    for (set, prog, idx, shader) in [(0, prog_vs, vs_idx, vs), (1, prog_fs, fs_idx, fs), (2, prog_gs, gs_idx, gs)] {
-        let Some((db, dt)) = bind_shader_descriptor_set_locked(
+    let mut resolved = [ResolvedDescSet::default(); 3];
+    for (set, prog, idx, shader) in [(0usize, prog_vs, vs_idx, vs), (1, prog_fs, fs_idx, fs), (2, prog_gs, gs_idx, gs)]
+    {
+        let Some(r) = resolve_shader_descriptor_set_locked(
             sc,
             st,
             prog,
             idx,
             shader,
             pipe_layout,
-            set,
+            set as u32,
             VK_PIPELINE_BIND_POINT_GRAPHICS,
         ) else {
             return false;
         };
-        dummy_buffers += db;
-        dummy_textures += dt;
+        if !sc.rp_active {
+            return false;
+        }
+        dummy_buffers += r.dummy_buf_hits;
+        dummy_textures += r.dummy_tex_hits;
+        resolved[set] = r;
+    }
+    let needs_bind = [
+        resolved[0].needs_bind && resolved[0].dset != VK_NULL_HANDLE,
+        resolved[1].needs_bind && resolved[1].dset != VK_NULL_HANDLE,
+        resolved[2].needs_bind && resolved[2].dset != VK_NULL_HANDLE,
+    ];
+    let runs = coalesce_bind_runs(needs_bind);
+    if runs[0].1 > 0 {
+        let vk_t0 = if sc.prof_sample { crate::ffi_switch::arm_get_system_tick() } else { 0 };
+        for (start, count) in runs {
+            if count == 0 {
+                break;
+            }
+            let first = start as usize;
+            let cnt = count as usize;
+            let mut dsets = [VK_NULL_HANDLE; 3];
+            let mut dyn_offs = [0u32; 3 * MAX_DYN_UBO_PER_STAGE];
+            let mut n_dyn_tot = 0usize;
+            for k in 0..cnt {
+                let r = &resolved[first + k];
+                dsets[k] = r.dset;
+                let nd = r.n_dyn as usize;
+                dyn_offs[n_dyn_tot..n_dyn_tot + nd].copy_from_slice(&r.dyn_offsets[..nd]);
+                n_dyn_tot += nd;
+                if let Some(cs_slot) = r.cache_slot {
+                    sc.bound_desc[cs_slot].bound_on_cmd = true;
+                }
+            }
+            vkCmdBindDescriptorSets(
+                sc.cmd,
+                VK_PIPELINE_BIND_POINT_GRAPHICS,
+                pipe_layout,
+                start as u32,
+                count as u32,
+                dsets.as_ptr(),
+                n_dyn_tot as u32,
+                if n_dyn_tot > 0 { dyn_offs.as_ptr() } else { null() },
+            );
+        }
+        if sc.prof_sample {
+            sc.prof_desc_vk += crate::ffi_switch::arm_get_system_tick().saturating_sub(vk_t0);
+        }
     }
     if crate::ovk_vk::hang_batch::enabled() {
         for (i, &c) in sc.cur_rt_colors.iter().take(sc.cur_num_colors).enumerate() {
@@ -2123,8 +2302,8 @@ unsafe fn bind_and_draw_one_locked(
     }
     let up_buf = if sc.upload_buf != VK_NULL_HANDLE { sc.upload_buf } else { upload_buf_handle() };
     let watch = crate::ovk_vk::cmd_capture::watch_active();
-    let cur_se = current_slice_epoch();
-    let cur_pe = current_persistent_buf_epoch();
+    let mut cur_se = current_slice_epoch();
+    let mut cur_pe = current_persistent_buf_epoch();
     let sw_len = sc.shader_writes.len() as u16;
     let mut mask = sc.cached_stream_used_mask;
     while mask != 0 {
@@ -2150,7 +2329,7 @@ unsafe fn bind_and_draw_one_locked(
                 continue;
             }
             if st.vb_size[s] != 0 {
-                if let Some((buf, off)) = lookup_pbuf_fast(sc, st.vb_addr[s], st.vb_size[s] as usize, 1) {
+                if let Some((buf, off)) = lookup_pbuf_fast(sc, st.vb_addr[s], st.vb_size[s] as usize, 1, cur_pe) {
                     bind_vb_dedup(sc, s, buf, off);
                     if s < sc.cur_vb_guest.len() {
                         sc.cur_vb_guest[s] = guest_key;
@@ -2185,9 +2364,10 @@ unsafe fn bind_and_draw_one_locked(
             if let Some((buf, off, _)) =
                 try_bind_persistent_buf_after_miss(sc, st.vb_addr[s], st.vb_size[s] as usize, 1)
             {
+                cur_pe = current_persistent_buf_epoch();
                 bind_vb_dedup(sc, s, buf, off);
                 if s < sc.cur_vb_guest.len() {
-                    sc.cur_vb_guest[s] = guest_key;
+                    sc.cur_vb_guest[s] = (st.vb_addr[s], st.vb_size[s], cur_se, cur_pe, sw_len);
                 }
                 continue;
             }
@@ -2206,6 +2386,8 @@ unsafe fn bind_and_draw_one_locked(
                 1,
                 crate::ovk_vk::upload_stats::Source::Vertex,
             );
+            cur_se = current_slice_epoch();
+            cur_pe = current_persistent_buf_epoch();
             if !sc.rp_active {
                 return false;
             }
@@ -2235,13 +2417,7 @@ unsafe fn bind_and_draw_one_locked(
         bind_vb_dedup(sc, s, vbuf, voff);
         if s < sc.cur_vb_guest.len() {
             sc.cur_vb_guest[s] = if st.vb_addr[s] != 0 && vbuf != dummy_buf {
-                (
-                    st.vb_addr[s],
-                    st.vb_size[s],
-                    current_slice_epoch(),
-                    current_persistent_buf_epoch(),
-                    sc.shader_writes.len() as u16,
-                )
+                (st.vb_addr[s], st.vb_size[s], cur_se, cur_pe, sc.shader_writes.len() as u16)
             } else {
                 (0, 0, 0, 0, 0)
             };
@@ -2311,19 +2487,14 @@ unsafe fn bind_and_draw_one_locked(
         };
         let idx_bytes = (count as usize) * elem_sz;
         let idx_type = if elem_sz == 4 { VK_INDEX_TYPE_UINT32 } else { VK_INDEX_TYPE_UINT16 };
-        let ib_key = (
-            index_addr,
-            idx_bytes,
-            elem_sz,
-            current_slice_epoch(),
-            current_persistent_buf_epoch(),
-            sc.shader_writes.len() as u16,
-        );
+        let ib_key = (index_addr, idx_bytes, elem_sz, cur_se, cur_pe, sw_len);
         if !watch && elem_sz >= 2 && idx_bytes > 0 && sc.cur_ib.0 != VK_NULL_HANDLE && sc.cur_ib_guest == ib_key {
             // Fast path: index buffer already bound for this exact guest slice with no intervening invalidation.
-        } else if let Some((buf, off)) =
-            if elem_sz >= 2 && idx_bytes > 0 { lookup_pbuf_fast(sc, index_addr, idx_bytes, elem_sz) } else { None }
-        {
+        } else if let Some((buf, off)) = if elem_sz >= 2 && idx_bytes > 0 {
+            lookup_pbuf_fast(sc, index_addr, idx_bytes, elem_sz, cur_pe)
+        } else {
+            None
+        } {
             bind_ib_dedup(sc, buf, off, idx_type);
             sc.cur_ib_guest = ib_key;
         } else {
@@ -2358,7 +2529,7 @@ unsafe fn bind_and_draw_one_locked(
                 };
                 if let Some((buf, off, _)) = persistent {
                     bind_ib_dedup(sc, buf, off, idx_type);
-                    sc.cur_ib_guest = ib_key;
+                    sc.cur_ib_guest = (index_addr, idx_bytes, elem_sz, cur_se, current_persistent_buf_epoch(), sw_len);
                 } else if elem_sz == 1 {
                     flush_ubo_shadow_range(index_addr, idx_bytes);
                     let mut avail = 0usize;
@@ -2517,7 +2688,10 @@ pub(crate) unsafe fn draw_arrays_or_elements_locked(
     }
     let dt_ptr = if st.depth == 0 {
         null_mut()
-    } else if sc.rp_active && !sc.cur_rt_depth.is_null() && (*sc.cur_rt_depth).key_obj == st.depth {
+    } else if sc.rp_active
+        && !sc.cur_rt_depth.is_null()
+        && (sc.cur_rt_depth_handle == st.depth || (*sc.cur_rt_depth).key_obj == st.depth)
+    {
         sc.cur_rt_depth
     } else {
         ovk_find_texture(st.depth as usize as *const c_void)
@@ -2529,7 +2703,7 @@ pub(crate) unsafe fn draw_arrays_or_elements_locked(
             upcoming_colors[c] = if sc.rp_active
                 && c < sc.cur_num_colors
                 && !sc.cur_rt_colors[c].is_null()
-                && (*sc.cur_rt_colors[c]).key_obj == col_handle
+                && (sc.cur_rt_color_handles[c] == col_handle || (*sc.cur_rt_colors[c]).key_obj == col_handle)
             {
                 sc.cur_rt_colors[c]
             } else {
@@ -2638,7 +2812,9 @@ pub(crate) unsafe fn draw_arrays_or_elements_locked(
                                 sc.cur_rt_layers = 1;
                                 sc.cur_num_colors = 1;
                                 sc.cur_rt_colors[0] = ct0;
+                                sc.cur_rt_color_handles[0] = st.colors[0];
                                 sc.cur_rt_depth = null_mut();
+                                sc.cur_rt_depth_handle = 0;
                                 bind_and_draw_one_locked(
                                     sc,
                                     st,
@@ -2693,8 +2869,39 @@ pub(crate) unsafe fn draw_arrays_or_elements_locked(
         {
             (sc.last_pipe, sc.last_pipe_layout)
         } else {
-            let Some((p, pl)) = get_or_create_gfx_pipe_locked(vs, fs, gs, sc.cur_rp, st, mode, sc.cur_num_colors, rows)
-            else {
+            let l1_hit = if !sc.dev.is_null() && !vs.is_null() {
+                let vs_ref = &*vs;
+                let fs_ref = if fs.is_null() { None } else { Some(&*fs) };
+                let gs_ref = if !gs.is_null() && (*gs).module != VK_NULL_HANDLE { Some(&*gs) } else { None };
+                if vs_ref.module != VK_NULL_HANDLE && fs_ref.is_none_or(|f| f.module != VK_NULL_HANDLE) {
+                    let (key, key_hash) = crate::ovk_vk::pipe::build_gfx_pipe_key(
+                        vs_ref,
+                        fs_ref,
+                        gs_ref,
+                        sc.cur_rp,
+                        st,
+                        mode,
+                        sc.cur_num_colors,
+                        sc.flip_y ^ rows,
+                        sc.depth_mode,
+                    );
+                    if let Some(hit) = sc.lookups.as_deref().and_then(|lk| lk.lookup_pipe(key_hash, &key)) {
+                        Some(hit)
+                    } else {
+                        let res =
+                            get_or_create_gfx_pipe_locked(vs, fs, gs, sc.cur_rp, st, mode, sc.cur_num_colors, rows);
+                        if let (Some((p, pl)), Some(lk)) = (res, sc.lookups.as_deref_mut()) {
+                            lk.insert_pipe(key_hash, key, p, pl);
+                        }
+                        res
+                    }
+                } else {
+                    None
+                }
+            } else {
+                get_or_create_gfx_pipe_locked(vs, fs, gs, sc.cur_rp, st, mode, sc.cur_num_colors, rows)
+            };
+            let Some((p, pl)) = l1_hit else {
                 return false;
             };
             sc.last_pipe_ver = sc.pipe_state_ver;
@@ -3152,5 +3359,14 @@ mod tests {
 
         let mut empty: [(u32, u32); 0] = [];
         sort_dyn_offsets(&mut empty);
+    }
+
+    #[test]
+    fn coalesce_bind_runs_batches_contiguous_sets() {
+        assert_eq!(coalesce_bind_runs([true, true, false]), [(0, 2), (0, 0), (0, 0)]);
+        assert_eq!(coalesce_bind_runs([true, false, true]), [(0, 1), (2, 1), (0, 0)]);
+        assert_eq!(coalesce_bind_runs([true, true, true]), [(0, 3), (0, 0), (0, 0)]);
+        assert_eq!(coalesce_bind_runs([false, false, false]), [(0, 0), (0, 0), (0, 0)]);
+        assert_eq!(coalesce_bind_runs([false, true, true]), [(1, 2), (0, 0), (0, 0)]);
     }
 }

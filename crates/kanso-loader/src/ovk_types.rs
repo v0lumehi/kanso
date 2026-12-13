@@ -5,6 +5,7 @@ use alloc::collections::BTreeMap;
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::ffi::c_void;
+use core::hash::{Hash, Hasher};
 
 use kanso_abi::OvkTexDesc;
 use kanso_vk::cmd_ir::{OvkCmd, OvkReplayState, OVK_FIF, OVK_MAX_COLOR_TARGETS, OVK_MAX_VTX_STREAMS};
@@ -247,6 +248,7 @@ pub struct CachedShader {
     pub bindings: Vec<ShaderBindingRecord>,
     pub binding_is_texel_buf: Vec<bool>,
     pub binding_texel_storage: Vec<bool>,
+    pub binding_max_ubo_read: Vec<u32>,
     pub push_const_size: u32,
     pub uses_c1: bool,
 }
@@ -264,6 +266,7 @@ impl Default for CachedShader {
             bindings: Vec::new(),
             binding_is_texel_buf: Vec::new(),
             binding_texel_storage: Vec::new(),
+            binding_max_ubo_read: Vec::new(),
             push_const_size: 0,
             uses_c1: false,
         }
@@ -399,7 +402,7 @@ impl Default for OunceCmdBuf {
 pub struct RecordedCmdBatch {
     pub owner_cb: u64,
     /// Replay keeps the immutable snapshot alive even if its handle is retired mid-submit.
-    pub cmds: alloc::sync::Arc<[OvkCmd]>,
+    pub cmds: alloc::sync::Arc<Vec<OvkCmd>>,
     /// The command and control memory the game gave the command buffer while this was recorded. NVN commands
     /// live there: when the game gives one of these blocks to a command buffer again, the handle is no longer valid.
     pub chunks: Vec<CmdMemChunk>,
@@ -407,6 +410,18 @@ pub struct RecordedCmdBatch {
     pub last_used_present: core::sync::atomic::AtomicU32,
     /// Estimated heap footprint in bytes for `cmds`.
     pub approx_bytes: usize,
+}
+
+/// Returns an uniquely owned large `Vec<OvkCmd>` capacity to the free pool for zero-alloc reuse.
+pub fn recycle_cmd_vec(pool: &mut Vec<Vec<OvkCmd>>, cmds: alloc::sync::Arc<Vec<OvkCmd>>) {
+    if pool.len() < 4 {
+        if let Ok(mut v) = alloc::sync::Arc::try_unwrap(cmds) {
+            if v.capacity() >= 1024 {
+                v.clear();
+                pool.push(v);
+            }
+        }
+    }
 }
 
 /// A block of NVN command memory (`space` = the memory pool) or control memory (`space` = 0) given to a command
@@ -424,6 +439,31 @@ impl CmdMemChunk {
             && self.start < other.start.saturating_add(other.len)
             && other.start < self.start.saturating_add(self.len)
     }
+}
+
+/// Removes the recorded batches whose memory overlaps `chunk` and returns freed command vectors to `recycle`.
+/// Batches without known memory stay. Returns `(freed_count, freed_bytes)`.
+pub fn free_batches_in_chunk_recycle(
+    batches: &mut BTreeMap<u32, RecordedCmdBatch>,
+    chunk: &CmdMemChunk,
+    recycle: &mut Vec<Vec<OvkCmd>>,
+) -> (usize, usize) {
+    let mut keys = Vec::new();
+    for (&id, b) in batches.iter() {
+        if b.chunks.iter().any(|c| c.overlaps(chunk)) {
+            keys.push(id);
+        }
+    }
+    let mut freed_count = 0usize;
+    let mut freed_bytes = 0usize;
+    for id in keys {
+        if let Some(removed) = batches.remove(&id) {
+            freed_count += 1;
+            freed_bytes = freed_bytes.saturating_add(removed.approx_bytes);
+            recycle_cmd_vec(recycle, removed.cmds);
+        }
+    }
+    (freed_count, freed_bytes)
 }
 
 /// Removes the recorded batches whose memory overlaps `chunk`, which the game gives to a command buffer again.
@@ -530,7 +570,7 @@ pub struct CachedFramebuffer {
     pub fb: VkFramebuffer,
 }
 
-#[derive(Clone, PartialEq, Eq, Hash, Default)]
+#[derive(Clone, Eq, Default)]
 pub struct OvkPipeKey {
     pub rp: VkRenderPass,
     pub vs_hash: [u8; 8],
@@ -554,6 +594,66 @@ pub struct OvkPipeKey {
     pub c1_hash: u64,
     pub extra_flags: u32,
     pub depth_bias_bits: [u32; 3],
+}
+
+impl PartialEq for OvkPipeKey {
+    #[inline]
+    fn eq(&self, other: &Self) -> bool {
+        let na = (self.vtx_attrib_count as usize).min(16);
+        let ns = (self.vtx_stream_count as usize).min(8);
+        self.rp == other.rp
+            && self.vs_hash == other.vs_hash
+            && self.gs_hash == other.gs_hash
+            && self.fs_hash == other.fs_hash
+            && self.has_gs == other.has_gs
+            && self.has_fs == other.has_fs
+            && self.num_colors == other.num_colors
+            && self.topo == other.topo
+            && self.blend_val == other.blend_val
+            && self.color_val == other.color_val
+            && self.chmask_val == other.chmask_val
+            && self.poly_val == other.poly_val
+            && self.depth_val == other.depth_val
+            && self.vtx_attrib_count == other.vtx_attrib_count
+            && self.vtx_stream_count == other.vtx_stream_count
+            && self.flip_wind == other.flip_wind
+            && self.depth_mode == other.depth_mode
+            && self.c1_hash == other.c1_hash
+            && self.extra_flags == other.extra_flags
+            && self.depth_bias_bits == other.depth_bias_bits
+            && self.vtx_attribs[..na] == other.vtx_attribs[..na]
+            && self.vtx_streams[..ns] == other.vtx_streams[..ns]
+    }
+}
+
+impl Hash for OvkPipeKey {
+    #[inline]
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        let na = (self.vtx_attrib_count as usize).min(16);
+        let ns = (self.vtx_stream_count as usize).min(8);
+        self.rp.hash(state);
+        self.vs_hash.hash(state);
+        self.gs_hash.hash(state);
+        self.fs_hash.hash(state);
+        self.has_gs.hash(state);
+        self.has_fs.hash(state);
+        self.num_colors.hash(state);
+        self.topo.hash(state);
+        self.blend_val.hash(state);
+        self.color_val.hash(state);
+        self.chmask_val.hash(state);
+        self.poly_val.hash(state);
+        self.depth_val.hash(state);
+        self.vtx_attrib_count.hash(state);
+        self.vtx_attribs[..na].hash(state);
+        self.vtx_stream_count.hash(state);
+        self.vtx_streams[..ns].hash(state);
+        self.flip_wind.hash(state);
+        self.depth_mode.hash(state);
+        self.c1_hash.hash(state);
+        self.extra_flags.hash(state);
+        self.depth_bias_bits.hash(state);
+    }
 }
 
 #[derive(Clone)]
@@ -683,6 +783,7 @@ impl Default for DescSetCache {
 #[derive(Clone, Copy)]
 pub struct BoundDescCache {
     pub valid: bool,
+    pub bound_on_cmd: bool,
     pub pipe_layout: VkPipelineLayout,
     pub dsl: VkDescriptorSetLayout,
     pub dset: VkDescriptorSet,
@@ -696,6 +797,7 @@ impl Default for BoundDescCache {
     fn default() -> Self {
         Self {
             valid: false,
+            bound_on_cmd: false,
             pipe_layout: VK_NULL_HANDLE,
             dsl: VK_NULL_HANDLE,
             dset: VK_NULL_HANDLE,
@@ -789,6 +891,15 @@ impl Default for PersistentBufCacheEntry {
 
 pub const PBUF_EPOCH_SLOTS: usize = 1024;
 pub const PBUF_BATCH_SLOTS: usize = 512;
+pub const PIPE_L1_SLOTS: usize = 64;
+
+#[derive(Clone, Default)]
+pub struct PipeL1Entry {
+    pub key_hash: u64,
+    pub key: OvkPipeKey,
+    pub pipe: VkPipeline,
+    pub layout: VkPipelineLayout,
+}
 
 pub struct BatchLookups {
     pub tex_handle_gen: u32,
@@ -802,6 +913,7 @@ pub struct BatchLookups {
     pub pbufs_epoch: Vec<PersistentBufCacheEntry>,
     pub pbuf_batch_gen: u32,
     pub pbufs_batch: Vec<PersistentBufCacheEntry>,
+    pub pipe_l1: Vec<PipeL1Entry>,
 }
 
 unsafe impl Send for BatchLookups {}
@@ -820,6 +932,7 @@ impl BatchLookups {
             pbufs_epoch: alloc::vec![PersistentBufCacheEntry::default(); PBUF_EPOCH_SLOTS],
             pbuf_batch_gen: 1,
             pbufs_batch: alloc::vec![PersistentBufCacheEntry::default(); PBUF_BATCH_SLOTS],
+            pipe_l1: alloc::vec![PipeL1Entry::default(); PIPE_L1_SLOTS],
         }
     }
 
@@ -846,6 +959,9 @@ impl BatchLookups {
         }
         if self.pbuf_epoch != cur_pbuf_epoch {
             self.reset_pbufs_epoch(cur_pbuf_epoch);
+        }
+        for e in &mut self.pipe_l1 {
+            e.pipe = VK_NULL_HANDLE;
         }
     }
 
@@ -989,6 +1105,22 @@ impl BatchLookups {
                 PersistentBufCacheEntry { gen: self.pbuf_batch_gen, gpu_addr, size, align, buf, off };
         }
     }
+
+    #[inline(always)]
+    pub fn lookup_pipe(&self, key_hash: u64, key: &OvkPipeKey) -> Option<(VkPipeline, VkPipelineLayout)> {
+        let e = &self.pipe_l1[(key_hash as usize) & (PIPE_L1_SLOTS - 1)];
+        if e.pipe != VK_NULL_HANDLE && e.key_hash == key_hash && e.key == *key {
+            Some((e.pipe, e.layout))
+        } else {
+            None
+        }
+    }
+
+    #[inline(always)]
+    pub fn insert_pipe(&mut self, key_hash: u64, key: OvkPipeKey, pipe: VkPipeline, layout: VkPipelineLayout) {
+        let slot = (key_hash as usize) & (PIPE_L1_SLOTS - 1);
+        self.pipe_l1[slot] = PipeL1Entry { key_hash, key, pipe, layout };
+    }
 }
 
 impl Default for BatchLookups {
@@ -1010,6 +1142,7 @@ pub struct OvkSubmitCtx {
     pub dummy_storage_view: VkImageView,
     pub dummy_texel_view: VkBufferView,
     pub min_ssbo_align: u64,
+    pub depth_mode: i32,
     pub window_origin_mode: i32,
     pub flip_y: bool,
     pub has_robust_buffer_access2: bool,
@@ -1026,8 +1159,10 @@ pub struct OvkSubmitCtx {
     pub cur_rt_h: u32,
     pub cur_rt_layers: u32,
     pub cur_rt_colors: [*mut OunceTexture; OVK_MAX_COLOR_TARGETS],
+    pub cur_rt_color_handles: [u64; OVK_MAX_COLOR_TARGETS],
     pub cur_color_sampled_mask: u8,
     pub cur_rt_depth: *mut OunceTexture,
+    pub cur_rt_depth_handle: u64,
     pub cur_depth_layout: VkImageLayout,
     pub cur_num_colors: usize,
     pub cur_has_depth: bool,
@@ -1064,6 +1199,7 @@ pub struct OvkSubmitCtx {
     /// The pool ranges bound as writable storage buffers in this submit (see `ovk_vk::shader_writes`).
     pub shader_writes: Vec<(u64, u64)>,
     pub bound_desc: [BoundDescCache; 3],
+    pub cur_dsls: [VkDescriptorSetLayout; 3],
     pub desc_cache: Option<Box<DescSetCache>>,
     pub desc_epoch: u32,
     pub desc_alloc_count: u32,
@@ -1090,6 +1226,7 @@ pub struct OvkSubmitCtx {
     pub stat_dset_l1_dyn: u32,
     pub stat_dset_l2_hit: u32,
     pub stat_dset_alloc: u32,
+    pub stat_ubo_sh_hit: u32,
     pub vtx_layout_ver: u64,
     pub last_stream_mask_ver: u64,
     pub cached_stream_used_mask: u32,
@@ -1126,6 +1263,7 @@ impl Default for OvkSubmitCtx {
             dummy_storage_view: VK_NULL_HANDLE,
             dummy_texel_view: VK_NULL_HANDLE,
             min_ssbo_align: 16,
+            depth_mode: 0,
             window_origin_mode: 0,
             flip_y: false,
             has_robust_buffer_access2: false,
@@ -1142,8 +1280,10 @@ impl Default for OvkSubmitCtx {
             cur_rt_h: 0,
             cur_rt_layers: 1,
             cur_rt_colors: [core::ptr::null_mut(); OVK_MAX_COLOR_TARGETS],
+            cur_rt_color_handles: [0; OVK_MAX_COLOR_TARGETS],
             cur_color_sampled_mask: 0,
             cur_rt_depth: core::ptr::null_mut(),
+            cur_rt_depth_handle: 0,
             cur_depth_layout: VK_IMAGE_LAYOUT_UNDEFINED,
             cur_num_colors: 0,
             cur_has_depth: false,
@@ -1176,6 +1316,7 @@ impl Default for OvkSubmitCtx {
             depth_bounds: None,
             shader_writes: Vec::new(),
             bound_desc: [BoundDescCache::default(); 3],
+            cur_dsls: [VK_NULL_HANDLE; 3],
             desc_cache: None,
             desc_epoch: 0,
             desc_alloc_count: 0,
@@ -1202,6 +1343,7 @@ impl Default for OvkSubmitCtx {
             stat_dset_l1_dyn: 0,
             stat_dset_l2_hit: 0,
             stat_dset_alloc: 0,
+            stat_ubo_sh_hit: 0,
             vtx_layout_ver: 1,
             last_stream_mask_ver: 0,
             cached_stream_used_mask: 0,
@@ -1427,6 +1569,7 @@ pub struct OvkNvnTables {
     pub next_samp_slot_base: u32,
     pub cmdbufs: Vec<Box<OunceCmdBuf>>,
     pub recorded_batches: BTreeMap<u32, RecordedCmdBatch>,
+    pub recycled_cmd_vecs: Vec<Vec<OvkCmd>>,
     pub next_rec_id: u32,
     pub unimpl_procs: Vec<String>,
 }
@@ -1454,6 +1597,7 @@ impl OvkNvnTables {
             next_samp_slot_base: 0,
             cmdbufs: Vec::new(),
             recorded_batches: BTreeMap::new(),
+            recycled_cmd_vecs: Vec::new(),
             next_rec_id: 1,
             unimpl_procs: Vec::new(),
         }
@@ -1551,7 +1695,7 @@ mod tests {
         use core::sync::atomic::AtomicU32;
         let make = |last_used: u32, bytes: usize| RecordedCmdBatch {
             owner_cb: 1,
-            cmds: alloc::sync::Arc::from([]),
+            cmds: alloc::sync::Arc::new(Vec::new()),
             chunks: Vec::new(),
             last_used_present: AtomicU32::new(last_used),
             approx_bytes: bytes,

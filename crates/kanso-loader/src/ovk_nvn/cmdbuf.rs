@@ -3,6 +3,7 @@
 use alloc::boxed::Box;
 use alloc::collections::BTreeMap;
 use alloc::sync::Arc;
+use alloc::vec::Vec;
 use core::ffi::c_void;
 use core::ptr::null_mut;
 
@@ -19,7 +20,7 @@ use crate::ovk_nvn::{
     cb_from_index, cb_to_index, ovk_find_cb, ovk_find_samp_pool, ovk_find_tex_pool, ovk_find_texture, NVN_TABLES,
 };
 use crate::ovk_types::{
-    evict_stale_recorded_batches, free_batches_in_chunk, CmdMemChunk, OunceCmdBuf, RecordedCmdBatch,
+    evict_stale_recorded_batches, free_batches_in_chunk_recycle, CmdMemChunk, OunceCmdBuf, RecordedCmdBatch,
 };
 use crate::shims::core::log_rust;
 
@@ -88,7 +89,7 @@ unsafe fn cb_adjust_tex_handle(c: *const OunceCmdBuf, h: u64) -> u64 {
     (tid as u64) | ((sid as u64) << 32)
 }
 
-pub(crate) fn resolve_recorded_cmds(handle: u64) -> Option<Arc<[OvkCmd]>> {
+pub(crate) fn resolve_recorded_cmds(handle: u64) -> Option<Arc<Vec<OvkCmd>>> {
     if let Some(slot) = decode_rec_handle(handle) {
         let cur = crate::ovk_vk::present::present_count();
         let tbl = NVN_TABLES.lock();
@@ -100,7 +101,7 @@ pub(crate) fn resolve_recorded_cmds(handle: u64) -> Option<Arc<[OvkCmd]>> {
     // A live command buffer can still be changed, so this compatibility path needs a snapshot.
     let guard = unsafe { crate::shims::core::kanso_shims_tls_enter() };
     let cb = unsafe { ovk_find_cb(handle as usize as *const c_void) };
-    let res = if cb.is_null() { None } else { Some(unsafe { Arc::from((*cb).cmds.as_slice()) }) };
+    let res = if cb.is_null() { None } else { Some(unsafe { Arc::new((*cb).cmds.clone()) }) };
     unsafe { crate::shims::core::kanso_shims_tls_exit(guard) };
     res
 }
@@ -149,6 +150,13 @@ unsafe extern "C" fn ovk_nvnCbBegin(cb: *mut c_void) {
     let c = find_or_alloc_cb(cb);
     if !c.is_null() {
         (*c).cmds.clear();
+        if (*c).cmds.capacity() == 0 {
+            if let Some(mut tbl) = NVN_TABLES.try_lock() {
+                if let Some(v) = tbl.recycled_cmd_vecs.pop() {
+                    (*c).cmds = v;
+                }
+            }
+        }
         (*c).rec_chunks.clear();
         (*c).rec_chunks.extend((*c).cur_cmd_chunk);
         (*c).rec_chunks.extend((*c).cur_ctrl_chunk);
@@ -169,12 +177,14 @@ unsafe extern "C" fn ovk_nvnCbEnd(cb: *mut c_void) -> u64 {
     (*c).recording = false;
     let guard = crate::shims::core::kanso_shims_tls_enter();
     let id = {
-        let cmds: Arc<[OvkCmd]> = Arc::from((*c).cmds.as_slice());
-        let approx_bytes = cmds.len().saturating_mul(core::mem::size_of::<OvkCmd>()).max(64);
         let chunks = core::mem::take(&mut (*c).rec_chunks);
         let owner_cb = (*c).key_obj;
         let cur = crate::ovk_vk::present::present_count();
         let mut tbl = NVN_TABLES.lock();
+        let next_buf = tbl.recycled_cmd_vecs.pop().unwrap_or_default();
+        let cmds_vec = core::mem::replace(&mut (*c).cmds, next_buf);
+        let approx_bytes = cmds_vec.len().saturating_mul(core::mem::size_of::<OvkCmd>()).max(64);
+        let cmds = Arc::new(cmds_vec);
         let id = tbl.next_rec_id;
         tbl.next_rec_id = tbl.next_rec_id.wrapping_add(1).max(1);
         tbl.recorded_batches.insert(
@@ -1200,8 +1210,10 @@ pub(crate) fn trim_recorded_batches_if_needed(cur_present: u32) {
 unsafe fn cb_memory_given(c: *mut OunceCmdBuf, chunk: CmdMemChunk, control: bool) {
     let guard = crate::shims::core::kanso_shims_tls_enter();
     {
-        let mut tbl = NVN_TABLES.lock();
-        let (freed_count, freed_bytes) = free_batches_in_chunk(&mut tbl.recorded_batches, &chunk);
+        let mut tbl_guard = NVN_TABLES.lock();
+        let tbl = &mut *tbl_guard;
+        let (freed_count, freed_bytes) =
+            free_batches_in_chunk_recycle(&mut tbl.recorded_batches, &chunk, &mut tbl.recycled_cmd_vecs);
         if freed_count > 0 {
             record_removed_batches(freed_count, freed_bytes);
             RECORDED_FREED.fetch_add(freed_count as u64, core::sync::atomic::Ordering::Relaxed);
@@ -1726,5 +1738,47 @@ mod tests {
         );
         // Buffer textures (target=10) never receive array layer offsets.
         assert_eq!(apply_view_layers_to_region(10, Some(&cube_view), Some(partial)), partial);
+    }
+
+    #[test]
+    fn ovk_nvn_cb_end_and_memory_given_recycle_cmd_vec() {
+        let _vk_guard = crate::ovk_nvn::TEST_OVK_VK_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
+        NVN_TABLES.lock().recycled_cmd_vecs.clear();
+
+        let mut cb_mem = [0u8; 256];
+        let cb = cb_mem.as_mut_ptr() as *mut c_void;
+        let pool = [0u8; 64];
+        let pool_p = pool.as_ptr() as *const c_void;
+        let mut ctrl = [0u8; 256];
+        let ctrl_p = ctrl.as_mut_ptr() as *mut c_void;
+        unsafe {
+            assert_eq!(ovk_nvnCbInit(cb, core::ptr::null_mut()), 1);
+            ovk_nvnCbAddCmdMem(cb, pool_p, 0x3000, 0x1000);
+            ovk_nvnCbAddCtrlMem(cb, ctrl_p, 256);
+
+            ovk_nvnCbBegin(cb);
+            for i in 0..1024u32 {
+                ovk_nvnCbReportValue(cb, i, 0x8000_0000);
+            }
+            let h1 = ovk_nvnCbEnd(cb);
+            let cap1 = resolve_recorded_cmds(h1).expect("first batch").capacity();
+            assert!(cap1 >= 1024);
+
+            // Reusing the command memory frees h1 and returns its big Vec to recycled_cmd_vecs.
+            ovk_nvnCbAddCmdMem(cb, pool_p, 0x3000, 0x1000);
+            assert!(resolve_recorded_cmds(h1).is_none());
+            assert!(!NVN_TABLES.lock().recycled_cmd_vecs.is_empty());
+
+            // Next recording pops the recycled Vec with preserved capacity.
+            ovk_nvnCbBegin(cb);
+            ovk_nvnCbReportValue(cb, 77, 0x8000_0000);
+            let h2 = ovk_nvnCbEnd(cb);
+            let b2 = resolve_recorded_cmds(h2).expect("second batch");
+            assert_eq!(b2.len(), 1);
+            assert!(b2.capacity() >= cap1);
+
+            ovk_nvnCbFinalize(cb);
+        }
+        NVN_TABLES.lock().recycled_cmd_vecs.clear();
     }
 }

@@ -19,7 +19,7 @@ pub mod gate;
 pub mod rawfile;
 
 use core::ffi::c_void;
-use core::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 
 use crate::ffi_switch::{
     arm_get_system_tick, arm_get_system_tick_freq, svcSleepThread, threadCreate, threadStart, Thread,
@@ -28,7 +28,7 @@ use crate::prof::{get_last_open, PROF_FS_BYTES, PROF_FS_CALLS, PROF_LOCK_WAITS};
 use crate::shims::core::{log_rust, log_rust_nosync};
 use crate::svc::{format_backtrace, kanso_svc_get_watchdog_counts};
 
-pub(super) const MAX_THREADS: usize = 64;
+pub(super) const MAX_THREADS: usize = 128;
 /// `last_pc` marker for a thread that can no longer be paused.
 const GONE: u64 = u64::MAX - 1;
 const TICK_NS: i64 = 2_000_000_000;
@@ -413,8 +413,42 @@ pub unsafe fn dump_process_map() {
     log_rust(format_args!("[procmap] entry module 0x{base:x}+0x{size:x}: {written} bytes -> sdmc:/kanso/hbl.bin"));
 }
 
-/// `true` when the flag file `sdmc:/kanso/thread_dump` was there at the first heartbeat.
-static THREAD_DUMP: AtomicBool = AtomicBool::new(false);
+/// Heartbeat ticks (`4 Hz`) between `sdmc:/kanso/thread_dump` dumps; `0` when disabled.
+static THREAD_DUMP_TICKS: AtomicU32 = AtomicU32::new(0);
+
+/// Parses optional interval seconds from `sdmc:/kanso/thread_dump`, clamping non-zero values to `5..=300`
+/// and defaulting to `30` when empty or invalid.
+fn parse_thread_dump_secs(bytes: &[u8]) -> u32 {
+    let Ok(s) = core::str::from_utf8(bytes) else {
+        return 30;
+    };
+    let trimmed = s.trim();
+    if trimmed.is_empty() {
+        return 30;
+    }
+    match trimmed.parse::<u32>() {
+        Ok(0) | Err(_) => 30,
+        Ok(secs) => secs.clamp(5, 300),
+    }
+}
+
+/// Reads `sdmc:/kanso/thread_dump` once at boot: `0` when missing, else heartbeat ticks (`secs * 4`).
+unsafe fn read_thread_dump_ticks() -> u32 {
+    if !crate::nso_loader::file_exists_non_dir("sdmc:/kanso/thread_dump") {
+        return 0;
+    }
+    let mut buf = [0u8; 32];
+    let mut got = 0usize;
+    let fd = crate::ffi_switch::open(c"sdmc:/kanso/thread_dump".as_ptr().cast(), crate::ffi_switch::O_RDONLY, 0u32);
+    if fd >= 0 {
+        let r = crate::ffi_switch::read(fd, buf.as_mut_ptr().cast(), buf.len());
+        if r > 0 {
+            got = (r as usize).min(buf.len());
+        }
+        let _ = crate::ffi_switch::close(fd);
+    }
+    parse_thread_dump_secs(&buf[..got]) * 4
+}
 
 /// Logs every registered game thread's position (fsync'd), resuming each one afterwards.
 /// Used by the crash report; the faulting thread itself cannot be paused and is skipped.
@@ -522,15 +556,17 @@ unsafe extern "C" fn heartbeat(_arg: *mut c_void) {
                 ));
             }
         }
-        // Flag file `sdmc:/kanso/thread_dump` (a measurement): every 30 s the place of each game thread, to see
-        // what a thread that stopped waits for. Read at the first heartbeat.
+        // Flag file `sdmc:/kanso/thread_dump` (a measurement): periodic dump of each game thread's location,
+        // defaulting to every 30 s (or an integer second interval `5..=300` stored in the file).
         if tick == 0 {
-            THREAD_DUMP.store(crate::nso_loader::file_exists_non_dir("sdmc:/kanso/thread_dump"), Ordering::Relaxed);
-            if THREAD_DUMP.load(Ordering::Relaxed) {
+            let ticks = read_thread_dump_ticks();
+            THREAD_DUMP_TICKS.store(ticks, Ordering::Relaxed);
+            if ticks > 0 {
                 crate::svc::wait_trace::enable();
             }
         }
-        if tick % 120 == 119 && THREAD_DUMP.load(Ordering::Relaxed) {
+        let td_ticks = THREAD_DUMP_TICKS.load(Ordering::Relaxed);
+        if td_ticks > 0 && tick % td_ticks == td_ticks - 1 {
             let mut svc = [0u32; 8];
             kanso_svc_get_watchdog_counts(svc.as_mut_ptr());
             crate::shims::core::log_raw(format_args!(
@@ -934,5 +970,19 @@ fn rust_heap_mib() -> i64 {
     #[cfg(not(all(not(test), target_os = "none")))]
     {
         0
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_thread_dump_secs;
+
+    #[test]
+    fn thread_dump_interval_parses_and_clamps() {
+        assert_eq!(parse_thread_dump_secs(b""), 30);
+        assert_eq!(parse_thread_dump_secs(b"5\n"), 5);
+        assert_eq!(parse_thread_dump_secs(b"1"), 5);
+        assert_eq!(parse_thread_dump_secs(b"600"), 300);
+        assert_eq!(parse_thread_dump_secs(b"bad"), 30);
     }
 }

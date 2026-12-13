@@ -162,6 +162,14 @@ unsafe extern "C" fn shim_pctl_TryBeginFreeCommunication(_show_ui: bool) -> bool
     false
 }
 
+unsafe extern "C" fn shim_pctl_IsFreeCommunicationAvailable() -> bool {
+    false
+}
+
+unsafe extern "C" fn shim_pctl_CheckFreeCommunicationPermission(_is_dialog_required: bool) -> bool {
+    false
+}
+
 // ---------------------------------------------------------------------------
 // nn::bcat
 // ---------------------------------------------------------------------------
@@ -191,6 +199,17 @@ unsafe extern "C" fn shim_bcat_DeliveryCacheFile_Read(
 /// `DeliveryCacheFile::GetSize()`: no file is open, size 0.
 unsafe extern "C" fn shim_bcat_DeliveryCacheFile_GetSize(_this: *mut c_void) -> i64 {
     0
+}
+
+/// `nn::bcat::Digest`: 16-byte MD5 digest returned in registers `x0`/`x1`.
+#[repr(C)]
+struct BcatDigest {
+    value: [u64; 2],
+}
+
+/// `DeliveryCacheFile::GetDigest()`: no file is open; returns a zero 16-byte digest in x0/x1.
+unsafe extern "C" fn shim_bcat_DeliveryCacheFile_GetDigest(_this: *mut c_void) -> BcatDigest {
+    BcatDigest { value: [0, 0] }
 }
 
 /// `DeliveryCacheDirectory::Read(int*, DeliveryCacheDirectoryEntry*, int)`: no entries, fails.
@@ -265,6 +284,7 @@ const OK_SYMS: &[&str] = &[
 /// Symbols that need the service or an applet and fail at once.
 const FAIL_SYMS: &[&str] = &[
     // friends: async requests fail immediately, so the game never waits on its AsyncContext.
+    "_ZN2nn7friends12AsyncContext14GetSystemEventEPNS_2os11SystemEventE",
     "_ZN2nn7friends25EnsureFriendListAvailableEPNS0_12AsyncContextE",
     "_ZN2nn7friends25EnsureFriendListAvailableEPNS0_12AsyncContextERKNS_7account3UidE",
     "_ZN2nn7friends30EnsureBlockedUserListAvailableEPNS0_12AsyncContextE",
@@ -303,6 +323,8 @@ const FAIL_SYMS: &[&str] = &[
     "_ZN2nn4bcat24RequestSyncDeliveryCacheEPNS0_21DeliveryCacheProgressE",
     "_ZN2nn4bcat17DeliveryCacheFile4OpenERKNS0_13DirectoryNameERKNS0_8FileNameE",
     "_ZN2nn4bcat22DeliveryCacheDirectory4OpenERKNS0_13DirectoryNameE",
+    // ssl: offline, no Connection exists.
+    "_ZN2nn3ssl10Connection19SetSessionCacheModeENS1_16SessionCacheModeE",
 ];
 
 /// Constructors, destructors and void methods that need no session.
@@ -390,6 +412,11 @@ pub fn register_online(linker: &mut Linker) {
 
     // nn::pctl
     reg("_ZN2nn4pctl25TryBeginFreeCommunicationEb", shim_pctl_TryBeginFreeCommunication as *const () as usize);
+    reg("_ZN2nn4pctl28IsFreeCommunicationAvailableEv", shim_pctl_IsFreeCommunicationAvailable as *const () as usize);
+    reg(
+        "_ZN2nn4pctl32CheckFreeCommunicationPermissionEb",
+        shim_pctl_CheckFreeCommunicationPermission as *const () as usize,
+    );
 
     // nn::bcat
     reg("_ZN2nn4bcat27UnmountDeliveryCacheStorageEv", shim_bcat_UnmountDeliveryCacheStorage as *const () as usize);
@@ -399,6 +426,7 @@ pub fn register_online(linker: &mut Linker) {
     );
     reg("_ZN2nn4bcat17DeliveryCacheFile4ReadEPmlPvm", shim_bcat_DeliveryCacheFile_Read as *const () as usize);
     reg("_ZN2nn4bcat17DeliveryCacheFile7GetSizeEv", shim_bcat_DeliveryCacheFile_GetSize as *const () as usize);
+    reg("_ZN2nn4bcat17DeliveryCacheFile9GetDigestEv", shim_bcat_DeliveryCacheFile_GetDigest as *const () as usize);
     reg(
         "_ZN2nn4bcat22DeliveryCacheDirectory4ReadEPiPNS0_27DeliveryCacheDirectoryEntryEi",
         shim_bcat_DeliveryCacheDirectory_Read as *const () as usize,
@@ -434,6 +462,7 @@ mod tests {
     const ALL: &[&str] = &[
         "_ZN2nn3ssl10Connection19GetVerifyCertErrorsEPNS_6ResultEPjS4_j",
         "_ZN2nn3ssl10Connection19SetServerCertBufferEPcj",
+        "_ZN2nn3ssl10Connection19SetSessionCacheModeENS1_16SessionCacheModeE",
         "_ZN2nn3ssl7Context15ImportClientPkiEPmPKcS4_jj",
         "_ZN2nn3ssl7Context15ImportServerPkiEPmPKcjNS0_17CertificateFormatE",
         "_ZN2nn3ssl7Context6CreateENS1_10SslVersionE",
@@ -442,6 +471,7 @@ mod tests {
         "_ZN2nn4bcat17DeliveryCacheFile4ReadEPmlPvm",
         "_ZN2nn4bcat17DeliveryCacheFile5CloseEv",
         "_ZN2nn4bcat17DeliveryCacheFile7GetSizeEv",
+        "_ZN2nn4bcat17DeliveryCacheFile9GetDigestEv",
         "_ZN2nn4bcat17DeliveryCacheFileC1Ev",
         "_ZN2nn4bcat17DeliveryCacheFileD1Ev",
         "_ZN2nn4bcat21DeliveryCacheProgress6UpdateEv",
@@ -458,6 +488,7 @@ mod tests {
         "_ZN2nn4bcat27UnmountDeliveryCacheStorageEv",
         "_ZN2nn4bcat31EnumerateDeliveryCacheDirectoryEPiPNS0_13DirectoryNameEi",
         "_ZN2nn4pctl25TryBeginFreeCommunicationEb",
+        "_ZN2nn7friends12AsyncContext14GetSystemEventEPNS_2os11SystemEventE",
         "_ZN2nn7friends12AsyncContext6CancelEv",
         "_ZN2nn7friends12AsyncContext7HasDoneEPb",
         "_ZN2nn7friends12AsyncContextC1Ev",
@@ -526,9 +557,9 @@ mod tests {
             assert!(linker.resolve_symbol(sym).1, "missing shim {sym}");
         }
         assert!(!linker.resolve_symbol("_ZN2nn7friends6FriendC1Ev").1, "Friend::Friend() stays native");
-        let count = OK_SYMS.len() + FAIL_SYMS.len() + NOTHING_SYMS.len() + 26;
+        let count = OK_SYMS.len() + FAIL_SYMS.len() + NOTHING_SYMS.len() + 27;
         assert_eq!(count, ALL.len());
-        assert_eq!(ALL.len(), 84);
+        assert_eq!(ALL.len(), 87);
     }
 
     #[test]
@@ -603,6 +634,17 @@ mod tests {
         unsafe {
             assert!(!shim_pctl_TryBeginFreeCommunication(true));
             assert!(!shim_pctl_TryBeginFreeCommunication(false));
+            assert!(!shim_pctl_IsFreeCommunicationAvailable());
+            assert!(!shim_pctl_CheckFreeCommunicationPermission(true));
+            assert!(!shim_pctl_CheckFreeCommunicationPermission(false));
+
+            let mut linker = Linker::new();
+            register_online(&mut linker);
+            for sym in
+                ["_ZN2nn4pctl28IsFreeCommunicationAvailableEv", "_ZN2nn4pctl32CheckFreeCommunicationPermissionEb"]
+            {
+                assert!(linker.resolve_symbol(sym).1, "missing pctl shim {sym}");
+            }
 
             let mut count = 3i32;
             assert_eq!(shim_bcat_EnumerateDeliveryCacheDirectory(&mut count, core::ptr::null_mut(), 8), RES_FAIL);
@@ -619,6 +661,7 @@ mod tests {
             assert_eq!(read, 0);
             assert_eq!(buf, [0xAAu8; 8], "the buffer is not written");
             assert_eq!(shim_bcat_DeliveryCacheFile_GetSize(this), 0);
+            assert_eq!(shim_bcat_DeliveryCacheFile_GetDigest(core::ptr::null_mut()).value, [0, 0]);
 
             count = 3;
             assert_eq!(shim_bcat_DeliveryCacheDirectory_Read(this, &mut count, core::ptr::null_mut(), 4), RES_FAIL);

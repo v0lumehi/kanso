@@ -51,8 +51,12 @@ impl LockKernel for Horizon {
     }
 
     fn nap(&self) {
+        self.nap_ns(1000);
+    }
+
+    fn nap_ns(&self, ns: u64) {
         // SAFETY: a system call without arguments that point anywhere.
-        unsafe { svcSleepThread(1000) };
+        unsafe { svcSleepThread(ns as i64) };
         #[cfg(not(target_os = "none"))]
         std::thread::yield_now();
     }
@@ -791,6 +795,7 @@ pub fn log_raw(args: fmt::Arguments<'_>) {
     let _ = sb.write_fmt(args);
     sb.push_bytes(b"\n");
     let b = sb.as_bytes();
+    crate::bootwd::dense::on_log_line(b);
     unsafe {
         let _ = write(fd, b.as_ptr() as *const c_void, b.len());
     }

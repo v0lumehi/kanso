@@ -199,6 +199,11 @@ unsafe extern "C" fn shim_account_ShowUserCreator() -> u32 {
     RES_OK
 }
 
+/// `PromoteQualification(const Uid&)`: our single offline user is already qualified; succeeds.
+unsafe extern "C" fn shim_account_PromoteQualification(_uid: *const c_void) -> u32 {
+    RES_OK
+}
+
 /// A plain 256x256 baseline JPEG (670 bytes; the profile image of nxkit, MIT): games decode the profile
 /// image without checking the Result, so an empty one is not an option.
 const PROFILE_JPEG_HEAD: [u8; 285] = [
@@ -523,6 +528,7 @@ fn shim_table() -> Vec<(&'static str, usize)> {
         ("_ZN2nn7account16GetUserExistenceEPbRKNS0_3UidE", shim_account_GetUserExistence as *const () as usize),
         ("_ZN2nn7account16ShowUserSelectorEPNS0_3UidERKNS0_21UserSelectionSettingsE", shim_account_ShowUserSelector as *const () as usize),
         ("_ZN2nn7account15ShowUserCreatorEv", shim_account_ShowUserCreator as *const () as usize),
+        ("_ZN2nn7account20PromoteQualificationERKNS0_3UidE", shim_account_PromoteQualification as *const () as usize),
         ("_ZN2nn7account16LoadProfileImageEPmPvmRKNS0_3UidE", shim_account_LoadProfileImage as *const () as usize),
         ("_ZN2nn7account27StoreSaveDataThumbnailImageERKNS0_3UidEPKvm", shim_account_StoreSaveDataThumbnailImage as *const () as usize),
         ("_ZN2nn7account28DeleteSaveDataThumbnailImageERKNS0_3UidE", shim_account_DeleteSaveDataThumbnailImage as *const () as usize),
@@ -605,6 +611,7 @@ mod tests {
         "_ZN2nn7account12AsyncContextaSEOS1_",
         "_ZN2nn7account13ListOpenUsersEPiPNS0_3UidEi",
         "_ZN2nn7account15ShowUserCreatorEv",
+        "_ZN2nn7account20PromoteQualificationERKNS0_3UidE",
         "_ZN2nn7account16GetUserExistenceEPbRKNS0_3UidE",
         "_ZN2nn7account16LoadProfileImageEPmPvmRKNS0_3UidE",
         "_ZN2nn7account18ListQualifiedUsersEPiPNS0_3UidEi",
@@ -667,6 +674,7 @@ mod tests {
             assert!(!exists);
 
             assert_eq!(shim_account_ShowUserCreator(), RES_OK);
+            assert_eq!(shim_account_PromoteQualification(core::ptr::null()), RES_OK);
             assert_eq!(shim_account_StoreSaveDataThumbnailImage(&me, [0u8; 4].as_ptr().cast(), 4), RES_OK);
             assert_eq!(shim_account_DeleteSaveDataThumbnailImage(&me), RES_OK);
         }

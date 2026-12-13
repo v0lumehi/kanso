@@ -82,6 +82,12 @@ unsafe extern "C" fn shim_err_ShowError_ErrorCode(code: u64) {
     log_rust(format_args!("nn::err::ShowError(ErrorCode {:04}-{:04})", cat, num));
 }
 
+/// `nn::err::ShowError(ErrorResultVariant const&)`: logs raw header word and returns cleanly.
+unsafe extern "C" fn shim_err_ShowError_Variant(variant: *const u8) {
+    let raw = if variant.is_null() { 0u64 } else { core::ptr::read_unaligned(variant as *const u64) };
+    log_rust(format_args!("nn::err::ShowError(ErrorResultVariant raw=0x{:016x})", raw));
+}
+
 /// `nn::err::ShowApplicationError(ApplicationErrorArg const&)`: logs the number and dialog message.
 unsafe extern "C" fn shim_err_ShowApplicationError(arg: *const u8) {
     if arg.is_null() {
@@ -178,6 +184,7 @@ pub fn register_err(linker: &mut Linker) {
     };
 
     reg("_ZN2nn3err9ShowErrorENS0_9ErrorCodeE", shim_err_ShowError_ErrorCode as *const () as usize);
+    reg("_ZN2nn3err9ShowErrorERKNS0_18ErrorResultVariantE", shim_err_ShowError_Variant as *const () as usize);
     reg(
         "_ZN2nn3err20ShowApplicationErrorERKNS0_19ApplicationErrorArgE",
         shim_err_ShowApplicationError as *const () as usize,
@@ -257,10 +264,15 @@ mod tests {
         unsafe {
             shim_err_ShowApplicationError(arg.as_ptr());
             shim_err_ShowApplicationError(core::ptr::null());
+            shim_err_ShowError_Variant(arg.as_ptr());
+            shim_err_ShowError_Variant(core::ptr::null());
             shim_err_ShowUnacceptableApplicationVersionError();
             shim_err_ShowUnacceptableAddOnContentVersionError();
             shim_err_ReportMultimediaError(0x1234, core::ptr::null());
         }
+        let mut linker = Linker::new();
+        register_err(&mut linker);
+        assert!(linker.resolve_symbol("_ZN2nn3err9ShowErrorERKNS0_18ErrorResultVariantE").1);
     }
 
     #[test]

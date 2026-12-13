@@ -2634,7 +2634,7 @@ mod tests {
                 slot,
                 RecordedCmdBatch {
                     owner_cb: 0,
-                    cmds: alloc::sync::Arc::from([OvkCmd::SetRenderEnable { enable: true }]),
+                    cmds: alloc::sync::Arc::new(alloc::vec![OvkCmd::SetRenderEnable { enable: true }]),
                     chunks: Vec::new(),
                     last_used_present: core::sync::atomic::AtomicU32::new(0),
                     approx_bytes: 0,

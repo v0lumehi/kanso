@@ -79,6 +79,7 @@ struct PresentSync {
     hud_win_frames: u32,
     last_compile_us: u64,
     pacing: FramePacing,
+    auto_up: kanso_vk::upscale::AutoUpscalerBudget,
     pres_us_sum: u64,
     acq_us_sum: u64,
     startup_toast: bool,
@@ -110,6 +111,7 @@ impl PresentSync {
                 worst_compile: 0,
                 worst_capture: false,
             },
+            auto_up: kanso_vk::upscale::AutoUpscalerBudget::new(),
             pres_us_sum: 0,
             acq_us_sum: 0,
             startup_toast: false,
@@ -740,6 +742,7 @@ pub(crate) unsafe fn present_frame(win: *mut OunceWindow, tex_idx: i32) {
     ) {
         let mut perf_log = None;
         let mut hud_vals = None;
+        let mut auto_step = None;
         {
             let mut pr = PRES.lock();
             let total = crate::ovk_vk::pipe_record::TOTALS.compile_us_total.load(Ordering::Relaxed);
@@ -754,6 +757,7 @@ pub(crate) unsafe fn present_frame(win: *mut OunceWindow, tex_idx: i32) {
                 pr.acq_us_sum = pr.acq_us_sum.saturating_add(acq_us);
                 pr.pres_us_sum = pr.pres_us_sum.saturating_add(pres_us);
                 pr.pacing.observe(hb_count, dt_us, compile_us, cap_saved);
+                auto_step = pr.auto_up.observe(&cfg, u64::from(hb_count), up_mode, dt_us, compile_us, cap_saved);
                 pr.fps_last_tick = now_tick;
                 pr.fps_win_frames += 1;
                 pr.hud_win_frames += 1;
@@ -778,6 +782,16 @@ pub(crate) unsafe fn present_frame(win: *mut OunceWindow, tex_idx: i32) {
                     perf_log = Some((fps, n, core::mem::take(&mut pr.pacing), pr_ms, aq_ms));
                 }
             }
+        }
+        if let Some((avg_us, thresh_us)) = auto_step {
+            crate::ovk_vk::upscale::set_auto_tensor_fallback_fsr(true);
+            log_rust(format_args!(
+                "[ouncevk] auto upscaler: Tensor3D -> FSR1 (avg {}.{}ms > {}.{}ms)",
+                avg_us / 1000,
+                (avg_us % 1000) / 100,
+                thresh_us / 1000,
+                (thresh_us % 1000) / 100,
+            ));
         }
         if let Some((hfps, dt_ms)) = hud_vals {
             hud_update(hfps, dt_ms, src_w, src_h, sw_w, sw_h);

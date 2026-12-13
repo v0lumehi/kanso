@@ -104,6 +104,12 @@ pub(crate) fn take_ubo_shadow_stats() -> (u32, u32) {
     (UBO_SHADOW_HITS.swap(0, Ordering::Relaxed), UBO_SHADOW_MISSES.swap(0, Ordering::Relaxed))
 }
 
+pub(crate) fn add_ubo_shadow_hits(hits: u32) {
+    if hits > 0 {
+        UBO_SHADOW_HITS.fetch_add(hits, Ordering::Relaxed);
+    }
+}
+
 /// Debug mode (`sdmc:/kanso/gpu_sync`): wait for every work submit and log it, so the last line
 /// before a GPU fault that takes the whole system down names the submit that caused it.
 pub(crate) static GPU_SYNC: AtomicBool = AtomicBool::new(false);
@@ -180,6 +186,7 @@ const SLICE_LARGE_MIN_BYTES: usize = 4096;
 const SLICE_BLOCK_BUCKETS: usize = 256;
 const SLICE_LINK_BLOCK: u8 = 1;
 const SLICE_LINK_CROSS: u8 = 2;
+const SLICE_NON_UBO: u8 = 4;
 
 struct SliceCache {
     keys: Vec<u64>,
@@ -268,7 +275,19 @@ impl SliceCache {
         }
     }
 
-    fn get(&self, addr: u64, size: usize, align: usize, reserve: usize) -> Option<usize> {
+    #[cfg(test)]
+    fn get(&mut self, addr: u64, size: usize, align: usize, reserve: usize) -> Option<usize> {
+        self.get_mut_mark(addr, size, align, reserve, false)
+    }
+
+    fn get_mut_mark(
+        &mut self,
+        addr: u64,
+        size: usize,
+        align: usize,
+        reserve: usize,
+        mark_non_ubo: bool,
+    ) -> Option<usize> {
         if self.live_count == 0 || self.buckets.is_empty() {
             return None;
         }
@@ -291,6 +310,9 @@ impl SliceCache {
                     return None;
                 }
                 if copied >= size as u64 && (align <= 1 || (off as usize).is_multiple_of(align)) {
+                    if mark_non_ubo && (self.link_state[idx] & SLICE_NON_UBO) == 0 {
+                        self.link_state[idx] |= SLICE_NON_UBO;
+                    }
                     return Some(off as usize);
                 }
                 return None;
@@ -312,6 +334,9 @@ impl SliceCache {
                     if start <= addr && req_end <= end {
                         let cand_off = (off as usize) + (addr - start) as usize;
                         if req_align <= 1 || cand_off.is_multiple_of(req_align) {
+                            if mark_non_ubo && (self.link_state[i] & SLICE_NON_UBO) == 0 {
+                                self.link_state[i] |= SLICE_NON_UBO;
+                            }
                             return Some(cand_off);
                         }
                     }
@@ -321,7 +346,7 @@ impl SliceCache {
         None
     }
 
-    fn insert(&mut self, addr: u64, size: usize, offset: usize, reserve: usize) {
+    fn insert(&mut self, addr: u64, size: usize, offset: usize, reserve: usize, is_non_ubo: bool) {
         if size == 0 || offset >= SLICE_DEAD as usize {
             return;
         }
@@ -340,7 +365,7 @@ impl SliceCache {
                 self.ranges.push((addr, end));
                 self.allocations.push(allocation);
                 self.next_in_block.push(SLICE_EMPTY);
-                self.link_state.push(0);
+                self.link_state.push(if is_non_ubo { SLICE_NON_UBO } else { 0 });
                 self.buckets[pos] = idx;
                 self.live_count += 1;
                 self.min_addr = self.min_addr.min(addr);
@@ -353,8 +378,16 @@ impl SliceCache {
             }
             let idx = slot as usize;
             if self.keys[idx] == addr {
-                if self.allocations[idx].0 == SLICE_DEAD {
+                let was_live = self.allocations[idx].0 != SLICE_DEAD;
+                if !was_live {
                     self.live_count += 1;
+                } else if (self.link_state[idx] & SLICE_NON_UBO) != 0 {
+                    bump_slice_epoch();
+                }
+                if is_non_ubo {
+                    self.link_state[idx] |= SLICE_NON_UBO;
+                } else {
+                    self.link_state[idx] &= !SLICE_NON_UBO;
                 }
                 self.ranges[idx] = (addr, end);
                 self.allocations[idx] = allocation;
@@ -378,6 +411,7 @@ impl SliceCache {
         if end <= self.min_addr || addr >= self.max_end {
             return;
         }
+        let mut hit_non_ubo = false;
         let b0 = addr >> 16;
         let b1 = end.saturating_sub(1) >> 16;
         if (b1 - b0) < SLICE_BLOCK_BUCKETS as u64 && !self.block_heads.is_empty() {
@@ -391,6 +425,9 @@ impl SliceCache {
                     let dead = self.allocations[i].0 == SLICE_DEAD;
                     let hit = !dead && self.ranges[i].0 < end && addr < self.ranges[i].1;
                     if hit {
+                        if (self.link_state[i] & SLICE_NON_UBO) != 0 {
+                            hit_non_ubo = true;
+                        }
                         self.ranges[i] = (0, 0);
                         self.allocations[i].0 = SLICE_DEAD;
                         self.live_count -= 1;
@@ -402,7 +439,7 @@ impl SliceCache {
                             self.next_in_block[prev as usize] = next;
                         }
                         self.next_in_block[i] = SLICE_EMPTY;
-                        self.link_state[i] &= !SLICE_LINK_BLOCK;
+                        self.link_state[i] &= !(SLICE_LINK_BLOCK | SLICE_NON_UBO);
                     } else {
                         prev = cur;
                     }
@@ -415,12 +452,15 @@ impl SliceCache {
                 let dead = self.allocations[i].0 == SLICE_DEAD;
                 let hit = !dead && self.ranges[i].0 < end && addr < self.ranges[i].1;
                 if hit {
+                    if (self.link_state[i] & SLICE_NON_UBO) != 0 {
+                        hit_non_ubo = true;
+                    }
                     self.ranges[i] = (0, 0);
                     self.allocations[i].0 = SLICE_DEAD;
                     self.live_count -= 1;
                 }
                 if dead || hit {
-                    self.link_state[i] &= !SLICE_LINK_CROSS;
+                    self.link_state[i] &= !(SLICE_LINK_CROSS | SLICE_NON_UBO);
                     self.cross_block_slices.swap_remove(k);
                 } else {
                     k += 1;
@@ -429,8 +469,12 @@ impl SliceCache {
         } else {
             for (i, r) in self.ranges.iter_mut().enumerate() {
                 if self.allocations[i].0 != SLICE_DEAD && r.0 < end && addr < r.1 {
+                    if (self.link_state[i] & SLICE_NON_UBO) != 0 {
+                        hit_non_ubo = true;
+                    }
                     *r = (0, 0);
                     self.allocations[i].0 = SLICE_DEAD;
+                    self.link_state[i] &= !SLICE_NON_UBO;
                     self.live_count -= 1;
                 }
             }
@@ -439,7 +483,9 @@ impl SliceCache {
             self.min_addr = u64::MAX;
             self.max_end = 0;
         }
-        bump_slice_epoch();
+        if hit_non_ubo {
+            bump_slice_epoch();
+        }
     }
 
     fn clear(&mut self) {
@@ -467,6 +513,8 @@ const POOL_FLAG_CPU_UNCACHED: i32 = 0x2;
 const STATIC_BUF_MIN_BYTES: usize = 1024;
 const STATIC_BUF_CAP: usize = 4096;
 const STATIC_PROBE_THRESHOLD: u32 = 8;
+const STATIC_PROBE_STRIDE_THRESHOLD: u32 = 32;
+const STATIC_PROBE_STRIDE: u32 = 4;
 const STATIC_FULL_RECHECK_PERIOD: u32 = 64;
 const STATIC_DYNAMIC_CHURN_LIMIT: u8 = 2;
 const STATIC_BUCKETS: usize = 8192;
@@ -746,6 +794,10 @@ struct UboShadowEntry {
     dirty_end: usize,
     valid: bool,
     last_use: u32,
+    last_upload_off: usize,
+    last_upload_rel: usize,
+    last_upload_len: usize,
+    last_upload_reserve: usize,
 }
 
 impl UboShadowEntry {
@@ -769,6 +821,7 @@ struct UboShadowCache {
     entries: Vec<UboShadowEntry>,
     valid_count: usize,
     use_seq: u32,
+    last_hits: [usize; 2],
     upd_pages: [u64; UBO_UPD_PAGE_CAP],
     upd_page_len: usize,
     upd_page_next: usize,
@@ -780,6 +833,7 @@ impl UboShadowCache {
             entries: Vec::new(),
             valid_count: 0,
             use_seq: 0,
+            last_hits: [usize::MAX; 2],
             upd_pages: [0; UBO_UPD_PAGE_CAP],
             upd_page_len: 0,
             upd_page_next: 0,
@@ -844,8 +898,10 @@ impl UboShadowCache {
         for e in &mut self.entries {
             e.valid = false;
             e.dp_base = null_mut();
+            e.last_upload_off = usize::MAX;
         }
         self.valid_count = 0;
+        self.last_hits = [usize::MAX; 2];
     }
 
     unsafe fn invalidate_range(&mut self, addr: u64, size: usize) {
@@ -858,6 +914,7 @@ impl UboShadowCache {
                 e.flush_dp();
                 e.valid = false;
                 e.dp_base = null_mut();
+                e.last_upload_off = usize::MAX;
                 self.valid_count -= 1;
             }
         }
@@ -868,10 +925,26 @@ impl UboShadowCache {
             return None;
         }
         let end = addr.checked_add(size as u64)?;
-        let idx = self
-            .entries
-            .iter()
-            .position(|e| e.valid && e.addr <= addr && end <= e.end && e.data.len() == (e.end - e.addr) as usize)?;
+        let covers = |e: &UboShadowEntry| -> bool {
+            e.valid && e.addr <= addr && end <= e.end && e.data.len() == (e.end - e.addr) as usize
+        };
+        let mut hit = None;
+        for &cand in &self.last_hits {
+            if let Some(e) = self.entries.get(cand) {
+                if covers(e) {
+                    hit = Some(cand);
+                    break;
+                }
+            }
+        }
+        let idx = match hit {
+            Some(i) => i,
+            None => self.entries.iter().position(covers)?,
+        };
+        if idx != self.last_hits[0] {
+            self.last_hits[1] = self.last_hits[0];
+            self.last_hits[0] = idx;
+        }
         self.use_seq = self.use_seq.wrapping_add(1);
         self.entries[idx].last_use = self.use_seq;
         Some(&mut self.entries[idx])
@@ -889,6 +962,7 @@ impl UboShadowCache {
                 e.flush_dp();
                 e.valid = false;
                 e.dp_base = null_mut();
+                e.last_upload_off = usize::MAX;
                 self.valid_count -= 1;
             }
         }
@@ -906,6 +980,10 @@ impl UboShadowCache {
                 dirty_end: 0,
                 valid: false,
                 last_use: 0,
+                last_upload_off: usize::MAX,
+                last_upload_rel: 0,
+                last_upload_len: 0,
+                last_upload_reserve: 0,
             });
             self.entries.len() - 1
         } else {
@@ -921,6 +999,7 @@ impl UboShadowCache {
         e.dirty_start = usize::MAX;
         e.dirty_end = 0;
         e.last_use = seq;
+        e.last_upload_off = usize::MAX;
         if !e.valid {
             e.valid = true;
             self.valid_count += 1;
@@ -1074,6 +1153,7 @@ unsafe fn apply_sub_run_locked(
         if sh.dp_base.is_null() && rel == 0 {
             sh.dp_base = dp;
         }
+        let mut set_dirty_flag = false;
         let mut off = 0usize;
         for c in cmds {
             let kanso_vk::cmd_ir::OvkCmd::UpdateUbo { size, data, .. } = c else {
@@ -1089,12 +1169,22 @@ unsafe fn apply_sub_run_locked(
                 } else {
                     sh.dirty_start = sh.dirty_start.min(rel + off);
                     sh.dirty_end = sh.dirty_end.max(rel + off + sz);
-                    UBO_SHADOW_HAS_DIRTY.store(true, Ordering::Relaxed);
+                    set_dirty_flag = true;
                 }
                 dirty_start = dirty_start.min(off);
                 dirty_end = off + sz;
             }
             off += sz;
+        }
+        if set_dirty_flag {
+            UBO_SHADOW_HAS_DIRTY.store(true, Ordering::Relaxed);
+        }
+        if dirty_end > dirty_start && sh.last_upload_off != usize::MAX {
+            let mod_start = rel + dirty_start;
+            let mod_end = rel + dirty_end;
+            if mod_start < sh.last_upload_rel.saturating_add(sh.last_upload_len) && sh.last_upload_rel < mod_end {
+                sh.last_upload_off = usize::MAX;
+            }
         }
     } else {
         ws.ubo_shadows.invalidate_range(start_addr, total_sz);
@@ -1671,7 +1761,7 @@ pub(crate) unsafe fn try_bind_persistent_buf_locked(
         let mut cand = None;
         let mut known_ph = None;
         if let Some(idx) = ws.static_bufs.find_slot(gpu_addr) {
-            let e = &ws.static_bufs.entries[idx];
+            let e = &mut ws.static_bufs.entries[idx];
             if e.dynamic {
                 return None;
             }
@@ -1680,12 +1770,22 @@ pub(crate) unsafe fn try_bind_persistent_buf_locked(
             }
             if e.len == len {
                 known_ph = Some(e.probe_hash);
-                if e.synced
-                    && e.vk_buf != VK_NULL_HANDLE
-                    && e.stable_hits >= STATIC_PROBE_THRESHOLD
-                    && (batch.wrapping_add(idx as u32) & (STATIC_FULL_RECHECK_PERIOD - 1)) != 0
-                {
-                    cand = Some((e.probe_hash, e.vk_buf, e.poff));
+                if e.synced && e.vk_buf != VK_NULL_HANDLE {
+                    if e.stable_hits >= STATIC_PROBE_STRIDE_THRESHOLD
+                        && (batch.wrapping_add(idx as u32) & (STATIC_PROBE_STRIDE - 1)) != 0
+                    {
+                        e.last_batch = batch;
+                        e.stable_hits = e.stable_hits.saturating_add(1);
+                        let hit_buf = e.vk_buf;
+                        let hit_off = e.poff;
+                        ws.static_bufs.note_batch_synced(batch, idx as u32);
+                        return Some((hit_buf, hit_off, len, false));
+                    }
+                    if e.stable_hits >= STATIC_PROBE_THRESHOLD
+                        && (batch.wrapping_add(idx as u32) & (STATIC_FULL_RECHECK_PERIOD - 1)) != 0
+                    {
+                        cand = Some((e.probe_hash, e.vk_buf, e.poff));
+                    }
                 }
             }
         }
@@ -2457,7 +2557,9 @@ pub(crate) unsafe fn flush_work_cmd_locked(sc: &mut OvkSubmitCtx, reset_desc_poo
     }
     for d in &mut sc.bound_desc {
         d.valid = false;
+        d.bound_on_cmd = false;
     }
+    sc.cur_dsls = [VK_NULL_HANDLE; 3];
     sc.dyn_vp_set = false;
     sc.dyn_sc_set = false;
     sc.last_vp_sc_ver = 0;
@@ -2557,7 +2659,7 @@ pub(crate) fn try_get_cached_slice(gpu_addr: u64, size: usize, cache_align: usiz
     if requested == 0 {
         return None;
     }
-    WORK_STATE.lock().slices.get(gpu_addr, requested, cache_align, min_alloc)
+    WORK_STATE.lock().slices.get_mut_mark(gpu_addr, requested, cache_align, min_alloc, true)
 }
 
 pub(crate) fn flush_ubo_upload_acc(sc: &mut OvkSubmitCtx) {
@@ -2605,25 +2707,36 @@ pub(crate) unsafe fn upload_slice_cached_locked(
 ) -> Option<usize> {
     // An explicit range already copied into this batch needs no pool lookup or guest read.
     // A zero size means the rest of the pool, which must be resolved first.
+    let is_non_ubo = site != crate::ovk_vk::upload_stats::Source::Ubo;
     let requested = size.min(8 * 1024 * 1024);
     if requested != 0 {
         let shadow_real_sz = requested.max(min_alloc);
         let shadow_aligned = align_up_usize(if shadow_real_sz > 0 { shadow_real_sz } else { 256 }, 256);
         let mut ws = WORK_STATE.lock();
-        if let Some(off) = ws.slices.get(gpu_addr, requested, cache_align, min_alloc) {
-            return Some(off);
-        }
         if site == crate::ovk_vk::upload_stats::Source::Ubo && requested <= UBO_SHADOW_MAX_BYTES {
             let ws_ref = &mut *ws;
-            if shadow_aligned <= ws_ref.upload_limit.saturating_sub(ws_ref.upload_base)
-                && ws_ref.upload_off + shadow_aligned <= ws_ref.upload_limit
-            {
-                if let Some(sh) = ws_ref.ubo_shadows.get(gpu_addr, requested) {
-                    UBO_SHADOW_HITS.fetch_add(1, Ordering::Relaxed);
+            if let Some(sh) = ws_ref.ubo_shadows.find_covering_mut(gpu_addr, requested) {
+                let rel = (gpu_addr - sh.addr) as usize;
+                if sh.last_upload_off != usize::MAX
+                    && sh.last_upload_rel == rel
+                    && sh.last_upload_len >= requested
+                    && sh.last_upload_reserve >= min_alloc
+                    && !(min_alloc > requested && sh.last_upload_len != requested)
+                    && (cache_align <= 1 || sh.last_upload_off.is_multiple_of(cache_align))
+                {
+                    return Some(sh.last_upload_off);
+                }
+                if shadow_aligned <= ws_ref.upload_limit.saturating_sub(ws_ref.upload_base)
+                    && ws_ref.upload_off + shadow_aligned <= ws_ref.upload_limit
+                {
                     let off = ws_ref.upload_off;
                     let mut copied_bytes = requested;
                     if !ws_ref.upload_ptr.is_null() {
-                        core::ptr::copy_nonoverlapping(sh.as_ptr(), ws_ref.upload_ptr.add(off), requested);
+                        core::ptr::copy_nonoverlapping(
+                            sh.data.as_ptr().add(rel),
+                            ws_ref.upload_ptr.add(off),
+                            requested,
+                        );
                         if shadow_real_sz > requested {
                             let zlen = (shadow_real_sz - requested).min(crate::ovk_vk::uniform_space::ZERO_TAIL);
                             core::ptr::write_bytes(ws_ref.upload_ptr.add(off + requested), 0, zlen);
@@ -2632,13 +2745,18 @@ pub(crate) unsafe fn upload_slice_cached_locked(
                     } else {
                         copied_bytes = 0;
                     }
+                    sh.last_upload_off = off;
+                    sh.last_upload_rel = rel;
+                    sh.last_upload_len = requested;
+                    sh.last_upload_reserve = shadow_real_sz;
                     ws_ref.upload_off += shadow_aligned;
                     sync_upload_remaining(ws_ref);
-                    ws_ref.slices.insert(gpu_addr, requested, off, min_alloc);
                     drop(ws);
                     if let Some(sc_ref) = sc.as_deref_mut() {
+                        sc_ref.stat_ubo_sh_hit = sc_ref.stat_ubo_sh_hit.saturating_add(1);
                         record_ubo_upload_acc(sc_ref, gpu_addr, shadow_aligned, copied_bytes);
                     } else {
+                        UBO_SHADOW_HITS.fetch_add(1, Ordering::Relaxed);
                         if copied_bytes > 0 {
                             crate::ovk_vk::upload_stats::STATS.copied(copied_bytes as u64);
                         }
@@ -2649,6 +2767,9 @@ pub(crate) unsafe fn upload_slice_cached_locked(
                     return Some(off);
                 }
             }
+        }
+        if let Some(off) = ws.slices.get_mut_mark(gpu_addr, requested, cache_align, min_alloc, is_non_ubo) {
+            return Some(off);
         }
         if UBO_SHADOW_HAS_DIRTY.load(Ordering::Relaxed) {
             ws.ubo_shadows.flush_overlapping(gpu_addr, requested);
@@ -2666,7 +2787,8 @@ pub(crate) unsafe fn upload_slice_cached_locked(
         copy_sz = 8 * 1024 * 1024;
     }
     if copy_sz != requested {
-        if let Some(off) = WORK_STATE.lock().slices.get(gpu_addr, copy_sz, cache_align, min_alloc) {
+        if let Some(off) = WORK_STATE.lock().slices.get_mut_mark(gpu_addr, copy_sz, cache_align, min_alloc, is_non_ubo)
+        {
             return Some(off);
         }
     }
@@ -2707,7 +2829,7 @@ pub(crate) unsafe fn upload_slice_cached_locked(
                         crate::ovk_vk::upload_stats::STATS.copied(zlen as u64);
                     }
                 }
-                ws_ref.slices.insert(gpu_addr, copy_sz, off, min_alloc);
+                ws_ref.slices.insert(gpu_addr, copy_sz, off, min_alloc, is_non_ubo);
                 return Some(off);
             }
             true
@@ -2743,7 +2865,7 @@ pub(crate) unsafe fn upload_slice_cached_locked(
                 crate::ovk_vk::upload_stats::STATS.copied(zlen as u64);
             }
         }
-        ws_ref.slices.insert(gpu_addr, copy_sz, off, min_alloc);
+        ws_ref.slices.insert(gpu_addr, copy_sz, off, min_alloc, is_non_ubo);
         Some(off)
     })?;
     Some(off)
@@ -3292,7 +3414,7 @@ mod tests {
     #[test]
     fn uniform_reuse_requires_the_same_data_length_and_enough_zero_padding() {
         let mut cache = SliceCache::new();
-        cache.insert(0x4000, 576, 0, 4352);
+        cache.insert(0x4000, 576, 0, 4352, false);
         // A shorter uniform at the same address must not see the old payload in its zero tail.
         assert_eq!(cache.get(0x4000, 144, 256, 4352), None);
         assert_eq!(cache.get(0x4000, 576, 256, 4864), None);
@@ -3310,7 +3432,7 @@ mod tests {
         let mut cache = SliceCache::new();
         for i in 0..500u64 {
             let addr = 0x1_0000_0000 + i * 0x10000;
-            cache.insert(addr, 4096, (i as usize) * 256, 4096);
+            cache.insert(addr, 4096, (i as usize) * 256, 4096, true);
         }
         for i in 0..500u64 {
             let addr = 0x1_0000_0000 + i * 0x10000;
@@ -3318,7 +3440,7 @@ mod tests {
         }
 
         // Alignment mismatch rejects hit, smaller align hits.
-        cache.insert(0x2_0000_0000, 1024, 128, 1024);
+        cache.insert(0x2_0000_0000, 1024, 128, 1024, true);
         assert_eq!(cache.get(0x2_0000_0000, 1024, 256, 1024), None);
         assert_eq!(cache.get(0x2_0000_0000, 1024, 128, 1024), Some(128));
 
@@ -3331,7 +3453,7 @@ mod tests {
 
         // Re-inserting an invalidated address reuses its slot in-place.
         let keys_before = cache.keys.len();
-        cache.insert(0x1_0000_0000 + 10 * 0x10000, 4096, 0xABC00, 4096);
+        cache.insert(0x1_0000_0000 + 10 * 0x10000, 4096, 0xABC00, 4096, true);
         assert_eq!(cache.keys.len(), keys_before);
         assert_eq!(cache.get(0x1_0000_0000 + 10 * 0x10000, 4096, 256, 4096), Some(0xABC00));
     }
@@ -3517,7 +3639,7 @@ mod tests {
         let mut sc = SliceCache::new_preallocated();
         let base = 0x102ba_0000u64;
         let total = 64 * 1024;
-        sc.insert(base, total, 0x1000, 1);
+        sc.insert(base, total, 0x1000, 1, true);
 
         // Sub-ranges inside the uploaded 64 KiB slice hit with their relative offset.
         assert_eq!(sc.get(base + 0x8c0, total - 0x8c0, 1, 1), Some(0x1000 + 0x8c0));
@@ -3734,9 +3856,9 @@ mod tests {
     fn slice_cache_block_invalidation_handles_single_cross_reinsert_and_huge_ranges() {
         let mut sc = SliceCache::new_preallocated();
         // Single-block entries in block 0x10_0000 and block 0x10_0001.
-        sc.insert(0x10_0000_0100, 256, 100, 256);
-        sc.insert(0x10_0000_0400, 256, 200, 256);
-        sc.insert(0x10_0001_0100, 256, 300, 256);
+        sc.insert(0x10_0000_0100, 256, 100, 256, true);
+        sc.insert(0x10_0000_0400, 256, 200, 256, true);
+        sc.insert(0x10_0001_0100, 256, 300, 256, true);
         assert_eq!(sc.live_count, 3);
 
         // Partial invalidation in block 0x10_0000 evicts only the overlapping slice.
@@ -3747,14 +3869,14 @@ mod tests {
         assert_eq!(sc.live_count, 2);
 
         // Cross-block entry crossing 0x10_0002_FF00..0x10_0003_0100.
-        sc.insert(0x10_0002_FF00, 512, 400, 512);
+        sc.insert(0x10_0002_FF00, 512, 400, 512, true);
         assert_eq!(sc.live_count, 3);
         sc.invalidate_range(0x10_0003_0000, 64);
         assert_eq!(sc.get(0x10_0002_FF00, 512, 1, 512), None);
         assert_eq!(sc.live_count, 2);
 
         // Re-inserting an existing key after upgrading single-block -> cross-block must never double-decrement live_count.
-        sc.insert(0x10_0000_0400, 0x2_0000, 500, 0x2_0000);
+        sc.insert(0x10_0000_0400, 0x2_0000, 500, 0x2_0000, true);
         assert_eq!(sc.live_count, 2);
         sc.invalidate_range(0x10_0000_0400, 64);
         assert_eq!(sc.get(0x10_0000_0400, 0x2_0000, 1, 0x2_0000), None);
@@ -3766,6 +3888,31 @@ mod tests {
         assert_eq!(sc.live_count, 0);
         assert_eq!(sc.min_addr, u64::MAX);
         assert_eq!(sc.max_end, 0);
+    }
+
+    #[test]
+    fn ubo_only_slice_invalidation_preserves_slice_epoch() {
+        let _vk_guard = crate::ovk_nvn::TEST_OVK_VK_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
+        let mut sc = SliceCache::new_preallocated();
+        let e0 = current_slice_epoch();
+
+        // UBO-only slice invalidation must not bump SLICE_EPOCH.
+        sc.insert(0x20_0000_0000, 256, 100, 256, false);
+        sc.invalidate_range(0x20_0000_0000, 256);
+        assert_eq!(current_slice_epoch(), e0);
+
+        // Non-UBO slice invalidation must bump SLICE_EPOCH.
+        sc.insert(0x20_0000_1000, 256, 200, 256, true);
+        sc.invalidate_range(0x20_0000_1000, 256);
+        let e1 = current_slice_epoch();
+        assert!(e1 > e0);
+
+        // A UBO slice subsequently read via get_mut_mark(..., true) (VB/IB reuse) becomes non-UBO and bumps on invalidation.
+        sc.insert(0x20_0000_2000, 256, 300, 256, false);
+        assert_eq!(sc.get_mut_mark(0x20_0000_2000, 256, 1, 256, true), Some(300));
+        sc.invalidate_range(0x20_0000_2000, 256);
+        let e2 = current_slice_epoch();
+        assert!(e2 > e1);
     }
 
     #[test]
@@ -3892,5 +4039,53 @@ mod tests {
         }
         assert!(!cache.is_ubo_upd_addr(1 << 16));
         assert!(cache.is_ubo_upd_addr(((UBO_UPD_PAGE_CAP as u64) + 4) << 16));
+    }
+
+    #[test]
+    fn ubo_shadow_inline_upload_cache_reuses_and_invalidates_cleanly() {
+        let _vk_guard = crate::ovk_nvn::TEST_OVK_VK_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
+        invalidate_slice_cache();
+
+        let base = 0x6_0000_0000u64;
+        let mut guest = [0u8; 1024];
+        {
+            let mut ws = WORK_STATE.lock();
+            ws.upload_base = 0;
+            ws.upload_limit = 64 * 1024;
+            ws.upload_off = 0;
+            ws.ubo_shadows.note_ubo_upd_addr(base);
+            unsafe {
+                ws.ubo_shadows.insert_from_raw(base, 1024, guest.as_ptr());
+            }
+        }
+
+        unsafe {
+            let off1 = upload_slice_cached_locked(None, base, 256, 256, 256, crate::ovk_vk::upload_stats::Source::Ubo)
+                .unwrap();
+            assert_eq!(off1, 0);
+
+            // Second read without intervening update reuses inline upload offset without advancing upload_off.
+            let off2 = upload_slice_cached_locked(None, base, 256, 256, 256, crate::ovk_vk::upload_stats::Source::Ubo)
+                .unwrap();
+            assert_eq!(off2, off1);
+            assert_eq!(WORK_STATE.lock().upload_off, 256);
+
+            // Non-overlapping update past [0..256) keeps inline upload offset valid.
+            let tail_cmds =
+                [kanso_vk::cmd_ir::OvkCmd::UpdateUbo { dst_addr: base + 512, size: 64, data: [0x22u8; 64] }];
+            let _ = apply_ubo_updates_locked(base + 512, guest[512..].as_mut_ptr(), 512, &tail_cmds);
+            let off3 = upload_slice_cached_locked(None, base, 256, 256, 256, crate::ovk_vk::upload_stats::Source::Ubo)
+                .unwrap();
+            assert_eq!(off3, off1);
+
+            // Overlapping update within [0..256) invalidates inline upload offset, so next upload allocates fresh.
+            let head_cmds = [kanso_vk::cmd_ir::OvkCmd::UpdateUbo { dst_addr: base, size: 64, data: [0x33u8; 64] }];
+            let _ = apply_ubo_updates_locked(base, guest.as_mut_ptr(), 256, &head_cmds);
+            let off4 = upload_slice_cached_locked(None, base, 256, 256, 256, crate::ovk_vk::upload_stats::Source::Ubo)
+                .unwrap();
+            assert_eq!(off4, 256);
+            assert_eq!(WORK_STATE.lock().upload_off, 512);
+        }
+        invalidate_slice_cache();
     }
 }

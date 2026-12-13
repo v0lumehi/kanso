@@ -81,6 +81,22 @@ pub fn upscale_select_mode(
     swap_w: u32,
     swap_h: u32,
 ) -> UpscaleMode {
+    upscale_select_mode_with_fallback(cfg, up_ready, fsr_ready, tensor_ready, crop_w, crop_h, swap_w, swap_h, false)
+}
+
+/// Selects the per-frame upscaler mode, allowing `Auto` + `Auto` to step down from `Tensor3D` to `Fsr1`.
+#[allow(clippy::too_many_arguments)]
+pub fn upscale_select_mode_with_fallback(
+    cfg: &RuntimeConfig,
+    up_ready: bool,
+    fsr_ready: bool,
+    tensor_ready: bool,
+    crop_w: i32,
+    crop_h: i32,
+    swap_w: u32,
+    swap_h: u32,
+    tensor_fallback_fsr: bool,
+) -> UpscaleMode {
     if !up_ready || crop_w <= 0 || crop_h <= 0 || swap_w == 0 || swap_h == 0 {
         return UpscaleMode::Off;
     }
@@ -131,7 +147,7 @@ pub fn upscale_select_mode(
             }
         }
         _ => {
-            if tensor_ready {
+            if tensor_ready && !tensor_fallback_fsr {
                 UpscaleMode::Tensor3D
             } else if fsr_ready {
                 UpscaleMode::Fsr1
@@ -273,5 +289,140 @@ pub fn calc_tex_extent(
         TexExtentOutput { width: sw, height: sh, scaled: true }
     } else {
         unscaled
+    }
+}
+
+/// Tracks sustained `Auto` (`Tensor3D`) frame times and latches fallback to `FSR1` when GPU+CPU time misses target FPS.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub struct AutoUpscalerBudget {
+    window_frames: u32,
+    window_dt_us: u64,
+    slow_windows: u8,
+    fallback_fsr: bool,
+}
+
+impl AutoUpscalerBudget {
+    pub const BOOT_GRACE_FRAMES: u64 = 60;
+    pub const WINDOW_FRAMES: u32 = 30;
+    pub const SLOW_WINDOWS_REQUIRED: u8 = 2;
+    pub const SPIKE_CAP_US: u64 = 100_000;
+
+    pub const fn new() -> Self {
+        Self { window_frames: 0, window_dt_us: 0, slow_windows: 0, fallback_fsr: false }
+    }
+
+    pub fn is_fallback_fsr(&self) -> bool {
+        self.fallback_fsr
+    }
+
+    pub fn observe(
+        &mut self,
+        cfg: &RuntimeConfig,
+        frame_num: u64,
+        mode: UpscaleMode,
+        dt_us: u64,
+        compile_us: u64,
+        captured: bool,
+    ) -> Option<(u64, u64)> {
+        if self.fallback_fsr
+            || frame_num < Self::BOOT_GRACE_FRAMES
+            || mode != UpscaleMode::Tensor3D
+            || cfg.custom_upscaler != CustomUpscaler::Auto
+            || cfg.gfx_preset != GraphicsPreset::Auto
+            || compile_us > 0
+            || captured
+            || dt_us == 0
+            || dt_us > Self::SPIKE_CAP_US
+        {
+            return None;
+        }
+        let threshold_us = if cfg.pack.present_interval >= 2 || (cfg.pack.target_fps > 0 && cfg.pack.target_fps <= 35) {
+            35_000
+        } else {
+            17_350
+        };
+        self.window_dt_us = self.window_dt_us.saturating_add(dt_us);
+        self.window_frames += 1;
+        if self.window_frames < Self::WINDOW_FRAMES {
+            return None;
+        }
+        let avg_dt_us = self.window_dt_us / u64::from(self.window_frames);
+        self.window_frames = 0;
+        self.window_dt_us = 0;
+        if avg_dt_us > threshold_us {
+            self.slow_windows = self.slow_windows.saturating_add(1);
+            if self.slow_windows >= Self::SLOW_WINDOWS_REQUIRED {
+                self.fallback_fsr = true;
+                return Some((avg_dt_us, threshold_us));
+            }
+        } else {
+            self.slow_windows = 0;
+        }
+        None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn auto_upscaler_budget_steps_down_after_two_slow_windows_at_60fps() {
+        let mut cfg = RuntimeConfig::default();
+        cfg.custom_upscaler = CustomUpscaler::Auto;
+        cfg.gfx_preset = GraphicsPreset::Auto;
+        cfg.pack.target_fps = 60;
+        cfg.pack.present_interval = 1;
+
+        let mut budget = AutoUpscalerBudget::new();
+        for f in 60..89 {
+            assert_eq!(budget.observe(&cfg, f, UpscaleMode::Tensor3D, 18_100, 0, false), None);
+        }
+        // End of window 1 (frame 89 = 30th sample): slow_windows = 1, not tripped yet.
+        assert_eq!(budget.observe(&cfg, 89, UpscaleMode::Tensor3D, 18_100, 0, false), None);
+        assert!(!budget.is_fallback_fsr());
+
+        for f in 90..119 {
+            assert_eq!(budget.observe(&cfg, f, UpscaleMode::Tensor3D, 18_100, 0, false), None);
+        }
+        // End of window 2 (frame 119 = 60th sample): trips fallback.
+        assert_eq!(budget.observe(&cfg, 119, UpscaleMode::Tensor3D, 18_100, 0, false), Some((18_100, 17_350)));
+        assert!(budget.is_fallback_fsr());
+        assert_eq!(
+            upscale_select_mode_with_fallback(&cfg, true, true, true, 1280, 720, 1920, 1080, true),
+            UpscaleMode::Fsr1
+        );
+
+        let mut pinned = cfg;
+        pinned.custom_upscaler = CustomUpscaler::Tensor3D;
+        assert_eq!(
+            upscale_select_mode_with_fallback(&pinned, true, true, true, 1280, 720, 1920, 1080, true),
+            UpscaleMode::Tensor3D
+        );
+    }
+
+    #[test]
+    fn auto_upscaler_budget_ignores_compiles_captures_spikes_and_30fps_targets() {
+        let mut cfg = RuntimeConfig::default();
+        cfg.custom_upscaler = CustomUpscaler::Auto;
+        cfg.gfx_preset = GraphicsPreset::Auto;
+        cfg.pack.present_interval = 2;
+
+        let mut budget_30 = AutoUpscalerBudget::new();
+        for f in 60..140 {
+            assert_eq!(budget_30.observe(&cfg, f, UpscaleMode::Tensor3D, 18_100, 0, false), None);
+        }
+        assert!(!budget_30.is_fallback_fsr());
+
+        cfg.pack.present_interval = 1;
+        cfg.pack.target_fps = 60;
+        let mut budget_60 = AutoUpscalerBudget::new();
+        for f in 60..200 {
+            // Compile, capture, and >100ms stall frames must all be ignored cleanly.
+            assert_eq!(budget_60.observe(&cfg, f, UpscaleMode::Tensor3D, 25_000, 500, false), None);
+            assert_eq!(budget_60.observe(&cfg, f, UpscaleMode::Tensor3D, 160_000, 0, true), None);
+            assert_eq!(budget_60.observe(&cfg, f, UpscaleMode::Tensor3D, 120_000, 0, false), None);
+        }
+        assert!(!budget_60.is_fallback_fsr());
     }
 }

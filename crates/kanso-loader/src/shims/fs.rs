@@ -812,6 +812,38 @@ unsafe extern "C" fn shim_fs_EnsureSaveData(_uid: *const AccountUid) -> u32 {
     RES_OK
 }
 
+unsafe extern "C" fn shim_fs_MountDeviceSaveData(name: *const c_char) -> u32 {
+    shim_fs_MountSaveData(name, core::ptr::null())
+}
+
+unsafe extern "C" fn shim_fs_MountDeviceSaveData_app(name: *const c_char, _app_id: u64) -> u32 {
+    shim_fs_MountSaveData(name, core::ptr::null())
+}
+
+unsafe extern "C" fn shim_fs_ExtendDeviceSaveData(_save_size: i64, _journal_size: i64) -> u32 {
+    RES_OK
+}
+
+unsafe extern "C" fn shim_fs_GetDeviceSaveDataSize(out_save_size: *mut i64, out_journal_size: *mut i64) -> u32 {
+    const DEFAULT_DEVICE_SAVE_SIZE: i64 = 64 << 20;
+    if !out_save_size.is_null() {
+        *out_save_size = DEFAULT_DEVICE_SAVE_SIZE;
+    }
+    if !out_journal_size.is_null() {
+        *out_journal_size = DEFAULT_DEVICE_SAVE_SIZE;
+    }
+    RES_OK
+}
+
+unsafe extern "C" fn shim_fs_GetSaveDataRestoreFlag(out_flag: *mut bool, _name: *const c_char) -> u32 {
+    if !out_flag.is_null() {
+        *out_flag = false;
+    }
+    RES_OK
+}
+
+unsafe extern "C" fn shim_fs_SetPriorityOnCurrentThread(_priority: c_int) {}
+
 /// `nn::fs::Unmount(name)`. A name the RomFS was mounted under stops being one; `rom` itself stays, and the
 /// other mounts (save data, cache, temporary storage) keep their directories.
 unsafe extern "C" fn shim_fs_Unmount(name: *const c_char) {
@@ -1434,6 +1466,19 @@ pub fn register_fs(linker: &mut Linker) {
         shim_fs_MountSaveData_app as *const () as usize,
     );
     reg("_ZN2nn2fs14EnsureSaveDataERKNS_7account3UidE", shim_fs_EnsureSaveData as *const () as usize);
+    reg("_ZN2nn2fs19MountDeviceSaveDataEPKc", shim_fs_MountDeviceSaveData as *const () as usize);
+    reg("_ZN2nn2fs19MountDeviceSaveDataEPKcNS_13ApplicationIdE", shim_fs_MountDeviceSaveData_app as *const () as usize);
+    reg(
+        "_ZN2nn2fs19MountDeviceSaveDataEPKcNS_3ncm13ApplicationIdE",
+        shim_fs_MountDeviceSaveData_app as *const () as usize,
+    );
+    reg("_ZN2nn2fs20ExtendDeviceSaveDataEll", shim_fs_ExtendDeviceSaveData as *const () as usize);
+    reg("_ZN2nn2fs21GetDeviceSaveDataSizeEPlS1_", shim_fs_GetDeviceSaveDataSize as *const () as usize);
+    reg("_ZN2nn2fs22GetSaveDataRestoreFlagEPbPKc", shim_fs_GetSaveDataRestoreFlag as *const () as usize);
+    reg(
+        "_ZN2nn2fs26SetPriorityOnCurrentThreadENS0_8PriorityE",
+        shim_fs_SetPriorityOnCurrentThread as *const () as usize,
+    );
     reg("_ZN2nn2fs7UnmountEPKc", shim_fs_Unmount as *const () as usize);
     reg("_ZN2nn2fs6CommitEPKc", shim_fs_Commit as *const () as usize);
     reg("_ZN2nn2fs6CommitEPKcRKNS0_12CommitOptionE", shim_fs_Commit_opt as *const () as usize);
@@ -1632,6 +1677,36 @@ mod tests {
             "_ZN2nn2fs30QueryMountTemporaryStorageSizeEPm",
         ] {
             assert_eq!(linker.resolve_symbol(sym).1, true, "missing fs shim {sym}");
+        }
+    }
+
+    #[test]
+    fn device_save_data_and_priority_shims_resolve_and_report_defaults() {
+        let mut linker = Linker::new();
+        register_fs(&mut linker);
+        for sym in [
+            "_ZN2nn2fs19MountDeviceSaveDataEPKc",
+            "_ZN2nn2fs19MountDeviceSaveDataEPKcNS_13ApplicationIdE",
+            "_ZN2nn2fs19MountDeviceSaveDataEPKcNS_3ncm13ApplicationIdE",
+            "_ZN2nn2fs20ExtendDeviceSaveDataEll",
+            "_ZN2nn2fs21GetDeviceSaveDataSizeEPlS1_",
+            "_ZN2nn2fs22GetSaveDataRestoreFlagEPbPKc",
+            "_ZN2nn2fs26SetPriorityOnCurrentThreadENS0_8PriorityE",
+        ] {
+            assert_eq!(linker.resolve_symbol(sym).1, true, "missing fs shim {sym}");
+        }
+
+        unsafe {
+            let mut save_size = 0i64;
+            let mut journal_size = 0i64;
+            assert_eq!(shim_fs_GetDeviceSaveDataSize(&mut save_size, &mut journal_size), RES_OK);
+            assert_eq!(save_size, 64 << 20);
+            assert_eq!(journal_size, 64 << 20);
+            assert_eq!(shim_fs_ExtendDeviceSaveData(64 << 20, 64 << 20), RES_OK);
+
+            let mut restore = true;
+            assert_eq!(shim_fs_GetSaveDataRestoreFlag(&mut restore, c"save".as_ptr()), RES_OK);
+            assert!(!restore);
         }
     }
 

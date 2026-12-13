@@ -8,9 +8,10 @@
 //! wait for.
 
 use core::ffi::c_void;
+use core::sync::atomic::{AtomicU32, Ordering};
 
 use crate::elf_link::Linker;
-use crate::ffi_switch::{plGetSharedFontByType, plInitialize, PlFontData};
+use crate::ffi_switch::{plGetSharedFont, plGetSharedFontByType, plInitialize, PlFontData};
 use crate::prof::SpinLock;
 use crate::shims::core::{kanso_shims_tls_enter, kanso_shims_tls_exit, log_rust};
 
@@ -112,6 +113,113 @@ unsafe extern "C" fn shim_pl_GetSharedFontSize(font_type: u32) -> usize {
     font(font_type).1
 }
 
+/// Switch 1 SDK `nn::pl::SharedFontData` layout (24 bytes: `u32 fontType`, padding, `const void *address`, `size_t size`).
+#[repr(C)]
+struct NnPlSharedFontData {
+    font_type: u32,
+    _pad: u32,
+    address: *const c_void,
+    size: usize,
+}
+
+const _: () = assert!(core::mem::size_of::<NnPlSharedFontData>() == 24);
+const _: () = assert!(core::mem::offset_of!(NnPlSharedFontData, font_type) == 0);
+const _: () = assert!(core::mem::offset_of!(NnPlSharedFontData, address) == 8);
+const _: () = assert!(core::mem::offset_of!(NnPlSharedFontData, size) == 16);
+
+fn shared_fonts_for_language(language_code: u64) -> ([PlFontData; FONT_TYPES], usize, u32) {
+    static LOG_BUDGET: AtomicU32 = AtomicU32::new(0);
+    let guard = unsafe { kanso_shims_tls_enter() };
+    let service = { FONTS.lock().service_rc };
+    let init_rc = service.unwrap_or_else(|| unsafe { plInitialize(PL_USER) });
+    if service.is_none() {
+        FONTS.lock().service_rc = Some(init_rc);
+    }
+    let mut out = [PlFontData { font_type: 0, offset: 0, size: 0, address: core::ptr::null_mut() }; FONT_TYPES];
+    let mut total: i32 = 0;
+    let got = if init_rc == 0 {
+        unsafe { plGetSharedFont(language_code, out.as_mut_ptr(), FONT_TYPES as i32, &mut total) }
+    } else {
+        init_rc
+    };
+    let count = if got == 0 && total > 0 { (total as usize).min(FONT_TYPES) } else { 0 };
+    if LOG_BUDGET.fetch_add(1, Ordering::Relaxed) < 8 {
+        log_rust(format_args!("[pl] GetSharedFont lang=0x{language_code:x}: rc=0x{got:x} total={total} count={count}"));
+    }
+    unsafe { kanso_shims_tls_exit(guard) };
+    (out, count, if init_rc != 0 { init_rc } else { got })
+}
+
+/// `nn::pl::GetSharedFont(int*, nn::pl::SharedFontData*, int, nn::settings::LanguageCode)`.
+unsafe extern "C" fn shim_pl_GetSharedFont(
+    out_count: *mut i32,
+    out_data: *mut NnPlSharedFontData,
+    max_count: i32,
+    language_code: u64,
+) -> u8 {
+    let (fonts, count, rc) = shared_fonts_for_language(language_code);
+    if rc != 0 || count == 0 {
+        if !out_count.is_null() {
+            *out_count = 0;
+        }
+        return 0;
+    }
+    if !out_count.is_null() {
+        *out_count = count as i32;
+    }
+    if !out_data.is_null() && max_count > 0 {
+        let n = count.min(max_count as usize);
+        for (i, f) in fonts.iter().take(n).enumerate() {
+            core::ptr::write(
+                out_data.add(i),
+                NnPlSharedFontData {
+                    font_type: f.font_type,
+                    _pad: 0,
+                    address: f.address as *const c_void,
+                    size: f.size as usize,
+                },
+            );
+        }
+    }
+    1
+}
+
+/// `nn::pl::GetSharedFontInOrderOfPriority(int*, SharedFontType*, const void**, size_t*, int, nn::settings::LanguageCode)`.
+unsafe extern "C" fn shim_pl_GetSharedFontInOrderOfPriority(
+    out_count: *mut i32,
+    out_types: *mut u32,
+    out_addrs: *mut *const c_void,
+    out_sizes: *mut usize,
+    max_count: i32,
+    language_code: u64,
+) -> u8 {
+    let (fonts, count, rc) = shared_fonts_for_language(language_code);
+    if rc != 0 || count == 0 {
+        if !out_count.is_null() {
+            *out_count = 0;
+        }
+        return 0;
+    }
+    if !out_count.is_null() {
+        *out_count = count as i32;
+    }
+    if max_count > 0 {
+        let n = count.min(max_count as usize);
+        for (i, f) in fonts.iter().take(n).enumerate() {
+            if !out_types.is_null() {
+                core::ptr::write(out_types.add(i), f.font_type);
+            }
+            if !out_addrs.is_null() {
+                core::ptr::write(out_addrs.add(i), f.address as *const c_void);
+            }
+            if !out_sizes.is_null() {
+                core::ptr::write(out_sizes.add(i), f.size as usize);
+            }
+        }
+    }
+    1
+}
+
 /// For Switch 1 games only (a Switch 2 game's SDK uses the console's own commands).
 pub fn register_pl(linker: &mut Linker) {
     linker.register_shim(
@@ -129,6 +237,14 @@ pub fn register_pl(linker: &mut Linker) {
     linker.register_shim(
         "_ZN2nn2pl17GetSharedFontSizeENS0_14SharedFontTypeE",
         shim_pl_GetSharedFontSize as *const () as usize,
+    );
+    linker.register_shim(
+        "_ZN2nn2pl13GetSharedFontEPiPNS0_14SharedFontDataEiNS_8settings12LanguageCodeE",
+        shim_pl_GetSharedFont as *const () as usize,
+    );
+    linker.register_shim(
+        "_ZN2nn2pl30GetSharedFontInOrderOfPriorityEPiPNS0_14SharedFontTypeEPPKvPmiNS_8settings12LanguageCodeE",
+        shim_pl_GetSharedFontInOrderOfPriority as *const () as usize,
     );
 }
 
@@ -152,6 +268,8 @@ mod tests {
             "_ZN2nn2pl22GetSharedFontLoadStateENS0_14SharedFontTypeE",
             "_ZN2nn2pl20GetSharedFontAddressENS0_14SharedFontTypeE",
             "_ZN2nn2pl17GetSharedFontSizeENS0_14SharedFontTypeE",
+            "_ZN2nn2pl13GetSharedFontEPiPNS0_14SharedFontDataEiNS_8settings12LanguageCodeE",
+            "_ZN2nn2pl30GetSharedFontInOrderOfPriorityEPiPNS0_14SharedFontTypeEPPKvPmiNS_8settings12LanguageCodeE",
         ] {
             assert!(l.resolve_symbol(s).1, "{s}");
         }

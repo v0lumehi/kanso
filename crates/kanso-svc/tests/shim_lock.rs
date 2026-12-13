@@ -29,6 +29,7 @@ struct FakeKernel {
     /// Handles the kernel does not know.
     closed: Mutex<Vec<u32>>,
     naps: AtomicU64,
+    nap_durations: Mutex<Vec<u64>>,
 }
 
 impl LockKernel for FakeKernel {
@@ -72,6 +73,12 @@ impl LockKernel for FakeKernel {
     }
 
     fn nap(&self) {
+        self.naps.fetch_add(1, Ordering::Relaxed);
+        std::thread::yield_now();
+    }
+
+    fn nap_ns(&self, ns: u64) {
+        self.nap_durations.lock().unwrap().push(ns);
         self.naps.fetch_add(1, Ordering::Relaxed);
         std::thread::yield_now();
     }
@@ -235,4 +242,34 @@ fn the_lock_from_the_kernel_carries_the_new_owners_handle() {
     assert_eq!(seen.load(Ordering::SeqCst), 0x8202);
     assert_eq!(lock.word(), LOCK_FREE);
     assert_eq!(lock.stats().kernel_waits, 1);
+}
+
+#[test]
+fn busy_waiter_backs_off_nap_duration_to_one_millisecond() {
+    let lock = Arc::new(ShimLock::new());
+    let kernel = Arc::new(FakeKernel::default());
+    CURRENT.with(|c| c.set(0x8101));
+    assert!(lock.try_acquire());
+    let waiter = {
+        let (lock, kernel) = (lock.clone(), kernel.clone());
+        std::thread::spawn(move || {
+            CURRENT.with(|c| c.set(0x8202));
+            lock.acquire_slow(&*kernel, || 0x8202);
+            lock.publish(0x8202);
+            lock.release(&*kernel);
+        })
+    };
+    while kernel.nap_durations.lock().unwrap().iter().filter(|&&d| d == 1_000_000).count() < 2 {
+        std::thread::yield_now();
+    }
+    lock.release(&*kernel);
+    waiter.join().unwrap();
+    let durs = kernel.nap_durations.lock().unwrap().clone();
+    assert!(durs.len() >= 12, "expected exponential backoff up to 1 ms, got {durs:?}");
+    assert_eq!(durs[0], 1_000);
+    for (i, w) in durs.windows(2).enumerate() {
+        let expected = (w[0] * 2).min(1_000_000);
+        assert_eq!(w[1], expected, "step {i}: {durs:?}");
+    }
+    assert_eq!(lock.word(), LOCK_FREE);
 }

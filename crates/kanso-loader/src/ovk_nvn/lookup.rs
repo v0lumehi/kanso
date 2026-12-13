@@ -47,6 +47,23 @@ impl KeyIndex {
         (place & !1, place | 1)
     }
 
+    /// Probes only the two cached slots for `key` without falling back to a linear scan.
+    pub fn peek<T>(&self, table: &[T], key: u64, is_live: impl Fn(&T) -> bool) -> Option<usize> {
+        if key == 0 {
+            return None;
+        }
+        let (first, second) = Self::places(key);
+        for place in [first, second] {
+            if self.keys[place].load(Ordering::Relaxed) == key {
+                let at = self.at[place].load(Ordering::Relaxed) as usize;
+                if table.get(at).is_some_and(&is_live) {
+                    return Some(at);
+                }
+            }
+        }
+        None
+    }
+
     /// The index of the entry of `key` in `table`. `is_live(entry)` says whether an entry is in use and has that
     /// key.
     ///

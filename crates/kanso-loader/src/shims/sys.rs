@@ -234,6 +234,35 @@ unsafe extern "C" fn shim_oe_SetCpuBoostMode(_mode: c_int) {}
 unsafe extern "C" fn shim_oe_Noop() {}
 unsafe extern "C" fn shim_oe_NoopBool(_v: bool) {}
 unsafe extern "C" fn shim_oe_NoopU32(_v: u32) {}
+
+static OE_INACTIVITY_EXTENDED: AtomicBool = AtomicBool::new(false);
+
+unsafe extern "C" fn shim_oe_SetUserInactivityDetectionTimeExtended(extended: bool) {
+    OE_INACTIVITY_EXTENDED.store(extended, Ordering::Relaxed);
+}
+
+unsafe extern "C" fn shim_oe_IsUserInactivityDetectionTimeExtended() -> bool {
+    OE_INACTIVITY_EXTENDED.load(Ordering::Relaxed)
+}
+
+fn region_code_from_lang(lang: u64) -> c_int {
+    let bytes = lang.to_le_bytes();
+    let end = bytes.iter().position(|&b| b == 0).unwrap_or(bytes.len());
+    let s = &bytes[..end];
+    if s == b"ja" {
+        0 // RegionCode_Japan
+    } else if s == b"en-US" || s == b"fr-CA" || s == b"es-419" || s == b"pt-BR" {
+        1 // RegionCode_America
+    } else if s == b"ko" || s.starts_with(b"zh-") {
+        4 // RegionCode_HongKongTaiwanKorea
+    } else {
+        2 // RegionCode_Europe
+    }
+}
+
+unsafe extern "C" fn shim_oe_GetRegionCode() -> c_int {
+    region_code_from_lang(cached_lang_code())
+}
 /// `nn::pl::GetCurrentIlluminance()`: lux, as float.
 unsafe extern "C" fn shim_pl_GetCurrentIlluminance() -> f32 {
     0.0
@@ -376,6 +405,27 @@ unsafe extern "C" fn shim_oe_GetNotificationMessageEvent() -> *mut c_void {
 }
 
 unsafe extern "C" fn shim_album_SaveScreenshot(_buf: *const c_void, _sz: usize, _a: c_int, _b: c_int) -> u32 {
+    RES_OK
+}
+unsafe extern "C" fn shim_album_SaveAndShareScreenshot(
+    _out_id: *mut c_void,
+    _buf: *const c_void,
+    _sz: usize,
+    _img_sz: c_int,
+    _opt: c_int,
+    _uid: *const c_void,
+    _text: *const c_char,
+) -> u32 {
+    RES_OK
+}
+unsafe extern "C" fn shim_album_GetSharePostedLastUrl(
+    out_url: *mut c_char,
+    out_size: usize,
+    _share_id: *const c_void,
+) -> u32 {
+    if !out_url.is_null() && out_size > 0 {
+        *out_url = 0;
+    }
     RES_OK
 }
 unsafe extern "C" fn shim_prepo_SaveOk() -> u32 {
@@ -902,8 +952,19 @@ pub fn register_sys(linker: &mut Linker, is_switch2: bool) {
         reg("_ZN2nn2oe27EndAutoSleepDisabledSectionEv", shim_oe_Noop as *const () as usize);
         reg("_ZN2nn2oe23BeginBlockingHomeButtonEv", shim_oe_Noop as *const () as usize);
         reg("_ZN2nn2oe21EndBlockingHomeButtonEv", shim_oe_Noop as *const () as usize);
-        reg("_ZN2nn2oe38SetUserInactivityDetectionTimeExtendedEb", shim_oe_NoopBool as *const () as usize);
-        reg("_ZN2nn2oe44SetUserInactivityDetectionTimeExtendedUnsafeEb", shim_oe_NoopBool as *const () as usize);
+        reg(
+            "_ZN2nn2oe38SetUserInactivityDetectionTimeExtendedEb",
+            shim_oe_SetUserInactivityDetectionTimeExtended as *const () as usize,
+        );
+        reg(
+            "_ZN2nn2oe44SetUserInactivityDetectionTimeExtendedUnsafeEb",
+            shim_oe_SetUserInactivityDetectionTimeExtended as *const () as usize,
+        );
+        reg(
+            "_ZN2nn2oe37IsUserInactivityDetectionTimeExtendedEv",
+            shim_oe_IsUserInactivityDetectionTimeExtended as *const () as usize,
+        );
+        reg("_ZN2nn2oe13GetRegionCodeEv", shim_oe_GetRegionCode as *const () as usize);
         reg("_ZN2nn2oe21TryPopLaunchParameterEPmPvm", shim_oe_TryPopLaunchParameter as *const () as usize);
         reg("_ZN2nn2oe23GetPreviousProgramIndexEv", shim_oe_GetPreviousProgramIndex as *const () as usize);
         reg("_ZN2nn2oe14ExecuteProgramEiPKvm", shim_oe_ExecuteProgram as *const () as usize);
@@ -916,6 +977,14 @@ pub fn register_sys(linker: &mut Linker, is_switch2: bool) {
         reg(
             "_ZN2nn5album14SaveScreenshotEPKvmNS0_9ImageSizeENS0_16ImageOrientationENS0_17AlbumReportOptionE",
             shim_album_SaveScreenshot as *const () as usize,
+        );
+        reg(
+            "_ZN2nn5album22SaveAndShareScreenshotEPNS0_7ShareIdEPKvmNS0_9ImageSizeENS0_17AlbumReportOptionERKNS_7account3UidEPKc",
+            shim_album_SaveAndShareScreenshot as *const () as usize,
+        );
+        reg(
+            "_ZN2nn5album21GetSharePostedLastUrlEPcmRKNS0_7ShareIdE",
+            shim_album_GetSharePostedLastUrl as *const () as usize,
         );
         reg("_ZN2nn5prepo10PlayReport4SaveERKNS_7account3UidE", shim_prepo_SaveOk as *const () as usize);
         reg("_ZN2nn5prepo10PlayReport4SaveEv", shim_prepo_SaveOk as *const () as usize);
@@ -1146,6 +1215,37 @@ mod tests {
             "_ZN2nn2oe29IsDevelopmentParameterEnabledEv",
             "_ZN2nn3ssl10InitializeEv",
             "_ZN2nn3ssl8FinalizeEv",
+        ] {
+            assert!(linker.resolve_symbol(sym).1, "missing shim {sym}");
+        }
+    }
+
+    #[test]
+    fn oe_inactivity_region_and_album_shims_work() {
+        let lang_u64 = |s: &[u8]| -> u64 {
+            let mut b = [0u8; 8];
+            b[..s.len()].copy_from_slice(s);
+            u64::from_le_bytes(b)
+        };
+        assert_eq!(region_code_from_lang(lang_u64(b"ja")), 0);
+        assert_eq!(region_code_from_lang(lang_u64(b"en-US")), 1);
+        assert_eq!(region_code_from_lang(lang_u64(b"de")), 2);
+        assert_eq!(region_code_from_lang(lang_u64(b"zh-Hans")), 4);
+
+        unsafe {
+            shim_oe_SetUserInactivityDetectionTimeExtended(true);
+            assert!(shim_oe_IsUserInactivityDetectionTimeExtended());
+            shim_oe_SetUserInactivityDetectionTimeExtended(false);
+            assert!(!shim_oe_IsUserInactivityDetectionTimeExtended());
+        }
+
+        let mut linker = Linker::new();
+        register_sys(&mut linker, false);
+        for sym in [
+            "_ZN2nn2oe37IsUserInactivityDetectionTimeExtendedEv",
+            "_ZN2nn2oe13GetRegionCodeEv",
+            "_ZN2nn5album22SaveAndShareScreenshotEPNS0_7ShareIdEPKvmNS0_9ImageSizeENS0_17AlbumReportOptionERKNS_7account3UidEPKc",
+            "_ZN2nn5album21GetSharePostedLastUrlEPcmRKNS0_7ShareIdE",
         ] {
             assert!(linker.resolve_symbol(sym).1, "missing shim {sym}");
         }

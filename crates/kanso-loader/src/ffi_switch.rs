@@ -656,6 +656,12 @@ unsafe extern "C" {
     pub fn swkbdShow(c: *mut c_void, out_string: *mut c_char, out_string_size: usize) -> ResultCode;
     pub fn plInitialize(service_type: u32) -> ResultCode;
     pub fn plGetSharedFontByType(font: *mut PlFontData, font_type: u32) -> ResultCode;
+    pub fn plGetSharedFont(
+        language_code: u64,
+        fonts: *mut PlFontData,
+        max_fonts: i32,
+        total_fonts: *mut i32,
+    ) -> ResultCode;
 
     pub fn svcQueryMemory(meminfo_ptr: *mut MemoryInfo, pageinfo: *mut u32, addr: u64) -> ResultCode;
     pub fn svcSetHeapSize(out_addr: *mut *mut c_void, size: u64) -> ResultCode;
@@ -944,6 +950,17 @@ mod host_stubs {
         1
     }
     pub unsafe fn plGetSharedFontByType(_font: *mut PlFontData, _font_type: u32) -> ResultCode {
+        1
+    }
+    pub unsafe fn plGetSharedFont(
+        _language_code: u64,
+        _fonts: *mut PlFontData,
+        _max_fonts: i32,
+        total_fonts: *mut i32,
+    ) -> ResultCode {
+        if !total_fonts.is_null() {
+            *total_fonts = 0;
+        }
         1
     }
 
