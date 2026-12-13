@@ -1135,8 +1135,16 @@ pub(crate) unsafe fn ensure_nvn_device() -> bool {
             (vk.sw_w, vk.sw_h, vk.sw_img_cnt)
         };
         log_rust(format_args!(
-            "[ouncevk] ready: gpu=\"{}\" swap={}x{} ({} imgs) fp16={} coop={} dcc={} gs={}",
-            dname, sw_w, sw_h, sw_img_cnt, fp16_ok as u8, coop_ok as u8, dcc_ok as u8, dev_feats.geometryShader
+            "[ouncevk] ready: gpu=\"{}\" swap={}x{} ({} imgs) fp16={} coop={} dcc={} gs={} dyn_ubo_max={}",
+            dname,
+            sw_w,
+            sw_h,
+            sw_img_cnt,
+            fp16_ok as u8,
+            coop_ok as u8,
+            dcc_ok as u8,
+            dev_feats.geometryShader,
+            props.limits.maxDescriptorSetUniformBuffersDynamic
         ));
     }
     let _ = (

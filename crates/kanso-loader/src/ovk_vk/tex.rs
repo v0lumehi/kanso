@@ -580,6 +580,7 @@ pub(crate) unsafe fn texel_buffer_view_locked(t: *mut OunceTexture) -> Result<Vk
     }
     if tex.vk_buf_view != VK_NULL_HANDLE {
         vkDestroyBufferView(dev, tex.vk_buf_view, null());
+        crate::ovk_vk::core::bump_desc_epoch();
         tex.vk_buf_view = VK_NULL_HANDLE;
         tex.vk_buf_view_fmt = 0;
     }
@@ -978,6 +979,7 @@ pub(crate) unsafe fn destroy_slot_view_locked(slot_idx: usize) {
     if old_view != VK_NULL_HANDLE && !dev.is_null() {
         invalidate_fbs_for_view_locked(old_view);
         vkDestroyImageView(dev, old_view, null());
+        crate::ovk_vk::core::bump_desc_epoch();
     }
 }
 
@@ -993,30 +995,39 @@ pub(crate) unsafe fn destroy_texture_work_locked(t: *mut OunceTexture) {
     }
     let dev = OVK_VK.lock().dev;
     if !dev.is_null() {
+        let mut destroyed_desc_view = false;
         for &(_, _, sv) in &tex.slice_views {
             if sv != VK_NULL_HANDLE {
                 invalidate_fbs_for_view_locked(sv);
                 vkDestroyImageView(dev, sv, null());
+                destroyed_desc_view = true;
             }
         }
         tex.slice_views.clear();
         if tex.vk_rt_view != VK_NULL_HANDLE && tex.vk_rt_view != tex.vk_sample_view {
             invalidate_fbs_for_view_locked(tex.vk_rt_view);
             vkDestroyImageView(dev, tex.vk_rt_view, null());
+            destroyed_desc_view = true;
         }
         if tex.vk_view != VK_NULL_HANDLE && tex.vk_view != tex.vk_sample_view {
             invalidate_fbs_for_view_locked(tex.vk_view);
             vkDestroyImageView(dev, tex.vk_view, null());
+            destroyed_desc_view = true;
         }
         if tex.vk_sample_view != VK_NULL_HANDLE {
             invalidate_fbs_for_view_locked(tex.vk_sample_view);
             vkDestroyImageView(dev, tex.vk_sample_view, null());
+            destroyed_desc_view = true;
         }
         if tex.vk_img != VK_NULL_HANDLE {
             vkDestroyImage(dev, tex.vk_img, null());
         }
         if tex.vk_buf_view != VK_NULL_HANDLE {
             vkDestroyBufferView(dev, tex.vk_buf_view, null());
+            destroyed_desc_view = true;
+        }
+        if destroyed_desc_view {
+            crate::ovk_vk::core::bump_desc_epoch();
         }
         if tex.vk_mem != VK_NULL_HANDLE {
             mem_free_image_locked(tex.vk_slab_idx, tex.vk_mem, tex.vk_slab_off, tex.vk_slab_size);
@@ -1041,13 +1052,18 @@ const RETIRED_BUF_VIEWS_MAX: usize = 1024;
 /// Destroys the retired buffer views that no frame in flight can use. The caller holds the shim lock.
 unsafe fn destroy_free_buf_views_locked() {
     let dev = OVK_VK.lock().dev;
+    let mut destroyed = false;
     loop {
         let Some(view) = RETIRED_BUF_VIEWS.lock().pop_free() else {
-            return;
+            break;
         };
         if !dev.is_null() && view != VK_NULL_HANDLE {
             vkDestroyBufferView(dev, view, null());
+            destroyed = true;
         }
+    }
+    if destroyed {
+        crate::ovk_vk::core::bump_desc_epoch();
     }
 }
 

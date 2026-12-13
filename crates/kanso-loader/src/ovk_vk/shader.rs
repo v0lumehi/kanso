@@ -8,7 +8,8 @@ use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use kanso_vk::spv::{
     desc_type_for_kind, detect_spv_execution_model, patch_spv_descriptor_set, resolve_texture_bindings,
     vk_shader_stage_bit, ShaderBindingRecord, TexSlot, SPV_EXEC_FRAGMENT, SPV_EXEC_GEOMETRY, SPV_EXEC_GL_COMPUTE,
-    SPV_EXEC_VERTEX, VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER, VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER,
+    SPV_EXEC_VERTEX, VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC,
+    VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER,
 };
 
 static MAX_SHADER_BINDS_SEEN: AtomicU32 = AtomicU32::new(0);
@@ -68,7 +69,7 @@ pub(crate) unsafe fn get_or_create_shader(_code_cpu: &[u8], hash: [u8; 8], _stag
         }
     }
 
-    let (dev, empty_dsl, lookup_data) = {
+    let (dev, empty_dsl, max_dyn_ubo, lookup_data) = {
         let mut vk = OVK_VK.lock();
         if vk.dev.is_null() {
             return null_mut();
@@ -93,7 +94,7 @@ pub(crate) unsafe fn get_or_create_shader(_code_cpu: &[u8], hash: [u8; 8], _stag
                 hash[0], hash[1], hash[2], hash[3], hash[4], hash[5], hash[6], hash[7]
             ));
         }
-        (vk.dev, vk.empty_dsl, res)
+        (vk.dev, vk.empty_dsl, vk.phys_props.limits.maxDescriptorSetUniformBuffersDynamic, res)
     };
 
     let Some((pack_stage, bcnt, bbytes, push_cnt, mut words)) = lookup_data else {
@@ -132,7 +133,10 @@ pub(crate) unsafe fn get_or_create_shader(_code_cpu: &[u8], hash: [u8; 8], _stag
         kanso_vk::spv::fix_legacy_adjacency_slots(hash, &mut bindings);
     }
     let texel_bufs = resolve_texture_bindings(&words, &mut bindings);
-    for rec in &bindings {
+    let dyn_budget = if stage == 5 { max_dyn_ubo.min(16) } else { (max_dyn_ubo / 3).min(16) };
+    let mut dyn_ubo_mask = 0u64;
+    let mut dyn_used = 0u32;
+    for (bidx, rec) in bindings.iter().enumerate() {
         if rec.nvn_slot == 1 && rec.kind == 0 {
             uses_c1 = true;
         }
@@ -143,12 +147,17 @@ pub(crate) unsafe fn get_or_create_shader(_code_cpu: &[u8], hash: [u8; 8], _stag
         if is_tb {
             texel_hit_cnt += 1;
         }
+        let is_dyn_ubo = !is_tb && rec.kind == 0 && rec.nvn_slot >= 3 && bidx < 64 && dyn_used < dyn_budget;
         let dtype = if is_tb {
             if is_tb_stor {
                 VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER
             } else {
                 VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER
             }
+        } else if is_dyn_ubo {
+            dyn_ubo_mask |= 1u64 << bidx;
+            dyn_used += 1;
+            VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC
         } else {
             desc_type_for_kind(rec.kind)
         };
@@ -254,6 +263,7 @@ pub(crate) unsafe fn get_or_create_shader(_code_cpu: &[u8], hash: [u8; 8], _stag
         vk_stage,
         module,
         dsl,
+        dyn_ubo_mask,
         bindings,
         binding_is_texel_buf,
         binding_texel_storage,
@@ -296,6 +306,7 @@ pub(crate) unsafe fn destroy_shader_cache_locked() {
         if !dev.is_null() {
             if s.dsl != VK_NULL_HANDLE && s.dsl != empty_dsl {
                 vkDestroyDescriptorSetLayout(dev, s.dsl, null());
+                crate::ovk_vk::core::bump_desc_epoch();
             }
             if s.module != VK_NULL_HANDLE {
                 vkDestroyShaderModule(dev, s.module, null());

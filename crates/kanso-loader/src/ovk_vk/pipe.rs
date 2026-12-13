@@ -1118,6 +1118,7 @@ pub(crate) unsafe fn destroy_pipe_caches_locked() {
     for smp in vk.samplers.drain(..) {
         if smp.sampler != VK_NULL_HANDLE {
             vkDestroySampler(dev, smp.sampler, null());
+            crate::ovk_vk::core::bump_desc_epoch();
         }
     }
 }

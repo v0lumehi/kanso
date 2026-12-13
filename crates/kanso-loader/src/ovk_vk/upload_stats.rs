@@ -183,6 +183,34 @@ impl UploadStats {
         self.tex_reason[i].store(bucket, Ordering::Relaxed);
     }
 
+    /// Accounts for `count` uploads from the same `source` and `key` without toggling `current` per item.
+    pub fn record_batch(&self, source: Source, key: u64, alloc_bytes: u64, copied_bytes: u64, count: u32) {
+        if alloc_bytes == 0 && copied_bytes == 0 && count == 0 {
+            return;
+        }
+        let bucket = (source as u8).min((BUCKETS - 1) as u8);
+        self.bytes[usize::from(bucket)].fetch_add(alloc_bytes, Ordering::Relaxed);
+        self.window.fetch_add(alloc_bytes, Ordering::Relaxed);
+        if copied_bytes > 0 {
+            self.copied.fetch_add(copied_bytes, Ordering::Relaxed);
+        }
+        if key != 0 && count > 0 {
+            let i = match self.tex_key.iter().position(|k| k.load(Ordering::Relaxed) == key) {
+                Some(i) => i,
+                None => {
+                    let i = (0..SLOTS).min_by_key(|&i| self.tex_bytes[i].load(Ordering::Relaxed)).unwrap_or(0);
+                    self.tex_key[i].store(key, Ordering::Relaxed);
+                    self.tex_bytes[i].store(0, Ordering::Relaxed);
+                    self.tex_count[i].store(0, Ordering::Relaxed);
+                    i
+                }
+            };
+            self.tex_bytes[i].fetch_add(alloc_bytes, Ordering::Relaxed);
+            self.tex_count[i].fetch_add(count, Ordering::Relaxed);
+            self.tex_reason[i].store(bucket, Ordering::Relaxed);
+        }
+    }
+
     /// Back to [`Source::Other`].
     pub fn clear_source(&self) {
         self.current.store(Source::Other as u8, Ordering::Relaxed);

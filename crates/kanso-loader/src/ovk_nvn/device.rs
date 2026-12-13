@@ -1189,7 +1189,7 @@ unsafe extern "C" fn ovk_nvnQueueInit(q: *mut c_void, _b: *const NvnQueueBuilder
 unsafe extern "C" fn ovk_nvnQueueNoop() {}
 unsafe extern "C" fn ovk_nvnQueueFlush(_q: *mut c_void) {
     vwatch_step(true);
-    crate::ovk_vk::core::flush_pending_reports();
+    crate::ovk_vk::core::poll_completed_reports();
 }
 unsafe extern "C" fn ovk_nvnQueueFinish(_q: *mut c_void) {
     crate::ovk_vk::core::drain_work_all();
@@ -1301,6 +1301,7 @@ unsafe extern "C" fn ovk_nvnEventGetValue(e: *const NvnEventShadow) -> u32 {
     if e.is_null() {
         0
     } else {
+        crate::ovk_vk::core::poll_completed_reports();
         event_value(e)
     }
 }

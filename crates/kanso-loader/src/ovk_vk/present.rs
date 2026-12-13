@@ -462,6 +462,8 @@ pub(crate) unsafe fn present_frame(win: *mut OunceWindow, tex_idx: i32) {
     let mut did_cap = false;
     let mut src_w = 0;
     let mut src_h = 0;
+    let mut cap_w = 0;
+    let mut cap_h = 0;
     let mut up_mode = UpscaleMode::Off;
 
     if !src.is_null() && (*src).vk_img != VK_NULL_HANDLE && phys_w > 0 && phys_h > 0 && !(*src).is_depth {
@@ -490,11 +492,13 @@ pub(crate) unsafe fn present_frame(win: *mut OunceWindow, tex_idx: i32) {
                     baseArrayLayer: 0,
                     layerCount: 1,
                 },
-                imageOffset: VkOffset3D { x: 0, y: 0, z: 0 },
-                imageExtent: VkExtent3D { width: phys_w as u32, height: phys_h as u32, depth: 1 },
+                imageOffset: VkOffset3D { x: cx, y: cy, z: 0 },
+                imageExtent: VkExtent3D { width: cw as u32, height: ch as u32, depth: 1 },
             };
             vkCmdCopyImageToBuffer(pcmd, (*src).vk_img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, cap_buf, 1, &bic);
             did_cap = true;
+            cap_w = cw;
+            cap_h = ch;
         }
 
         let src_view = (*src).vk_sample_view;
@@ -620,6 +624,8 @@ pub(crate) unsafe fn present_frame(win: *mut OunceWindow, tex_idx: i32) {
 
     let mut cap_saved = false;
     let mut cap_name = alloc::string::String::new();
+    let cap_bmp_w = if cap_w > 0 { cap_w } else { src_w };
+    let cap_bmp_h = if cap_h > 0 { cap_h } else { src_h };
     if did_cap && sub_rc == VK_SUCCESS {
         if let Some((cap_ptr, _)) = cap_info {
             if vkWaitForFences(dev, 1, &pfence, VK_TRUE, 1_000_000_000) == VK_SUCCESS {
@@ -633,8 +639,8 @@ pub(crate) unsafe fn present_frame(win: *mut OunceWindow, tex_idx: i32) {
                     run_logs::path("frame.tmp").as_bytes_with_nul(),
                     cap_name.as_bytes(),
                     cap_ptr,
-                    src_w,
-                    src_h,
+                    cap_bmp_w,
+                    cap_bmp_h,
                     cap_bgra,
                 );
             }
@@ -647,6 +653,7 @@ pub(crate) unsafe fn present_frame(win: *mut OunceWindow, tex_idx: i32) {
     }
     OVK_VK.lock().frame_count = hb_count;
     kanso_shims_tls_exit(guard);
+    crate::ovk_vk::core::try_poll_completed_reports();
     crate::ovk_vk::diag_frame::on_present(hb_count, src);
 
     if cap_saved {
@@ -654,8 +661,8 @@ pub(crate) unsafe fn present_frame(win: *mut OunceWindow, tex_idx: i32) {
             "[ouncevk] captured frame #{} -> {} ({}x{})",
             hb_count,
             cap_name.trim_end_matches('\0'),
-            src_w,
-            src_h
+            cap_bmp_w,
+            cap_bmp_h
         ));
     }
     if did_blit && !FIRST_BLIT_LOGGED.swap(true, Ordering::Relaxed) {

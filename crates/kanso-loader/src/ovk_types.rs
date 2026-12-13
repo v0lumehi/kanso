@@ -7,15 +7,15 @@ use alloc::vec::Vec;
 use core::ffi::c_void;
 
 use kanso_abi::OvkTexDesc;
-use kanso_vk::cmd_ir::{OvkCmd, OvkReplayState, OVK_FIF, OVK_MAX_COLOR_TARGETS};
+use kanso_vk::cmd_ir::{OvkCmd, OvkReplayState, OVK_FIF, OVK_MAX_COLOR_TARGETS, OVK_MAX_VTX_STREAMS};
 use kanso_vk::config::{CapsInfo, RuntimeConfig, SettingsConfig};
 use kanso_vk::nvn_shadow::{NvnSamplerParams, NvnTexViewShadow};
 use kanso_vk::origin::ClearKeeps;
-use kanso_vk::spv::ShaderBindingRecord;
+use kanso_vk::spv::{ShaderBindingRecord, MAX_SHADER_BINDINGS};
 
 use crate::vk_ffi::{
-    VkBuffer, VkBufferView, VkCommandBuffer, VkCommandPool, VkDescriptorPool, VkDescriptorSetLayout, VkDevice,
-    VkDeviceMemory, VkFence, VkFormat, VkFramebuffer, VkImage, VkImageLayout, VkImageView, VkInstance,
+    VkBuffer, VkBufferView, VkCommandBuffer, VkCommandPool, VkDescriptorPool, VkDescriptorSet, VkDescriptorSetLayout,
+    VkDevice, VkDeviceMemory, VkFence, VkFormat, VkFramebuffer, VkImage, VkImageLayout, VkImageView, VkInstance,
     VkPhysicalDevice, VkPhysicalDeviceMemoryProperties, VkPhysicalDeviceProperties, VkPipeline, VkPipelineCache,
     VkPipelineLayout, VkQueryPool, VkQueue, VkRenderPass, VkSampler, VkSemaphore, VkShaderModule, VkSurfaceKHR,
     VkSwapchainKHR, VK_IMAGE_LAYOUT_UNDEFINED, VK_NULL_HANDLE,
@@ -243,6 +243,7 @@ pub struct CachedShader {
     pub vk_stage: u32,
     pub module: VkShaderModule,
     pub dsl: VkDescriptorSetLayout,
+    pub dyn_ubo_mask: u64,
     pub bindings: Vec<ShaderBindingRecord>,
     pub binding_is_texel_buf: Vec<bool>,
     pub binding_texel_storage: Vec<bool>,
@@ -259,6 +260,7 @@ impl Default for CachedShader {
             vk_stage: 0,
             module: VK_NULL_HANDLE,
             dsl: VK_NULL_HANDLE,
+            dyn_ubo_mask: 0,
             bindings: Vec::new(),
             binding_is_texel_buf: Vec::new(),
             binding_texel_storage: Vec::new(),
@@ -511,6 +513,426 @@ pub struct CachedSampler {
     pub sampler: VkSampler,
 }
 
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub struct BoundDescEntry {
+    pub binding: u32,
+    pub desc_type: u32,
+    pub a: u64,
+    pub b: u64,
+    pub c: u64,
+}
+
+pub const DESC_CACHE_BUCKETS: usize = 2048;
+pub const DESC_CACHE_SLOTS: usize = DESC_CACHE_BUCKETS * 2;
+pub const DESC_CACHE_POOL_CAP: usize = 65536;
+
+#[derive(Clone, Copy)]
+pub struct DescCacheSlot {
+    pub gen: u32,
+    pub hash: u64,
+    pub dsl: VkDescriptorSetLayout,
+    pub dset: VkDescriptorSet,
+    pub start: u32,
+    pub len: u8,
+}
+
+impl Default for DescCacheSlot {
+    fn default() -> Self {
+        Self { gen: 0, hash: 0, dsl: VK_NULL_HANDLE, dset: VK_NULL_HANDLE, start: 0, len: 0 }
+    }
+}
+
+pub struct DescSetCache {
+    pub gen: u32,
+    pub evict_toggle: u8,
+    pub slots: Vec<DescCacheSlot>,
+    pub pool: Vec<BoundDescEntry>,
+}
+
+impl DescSetCache {
+    pub fn new() -> Self {
+        Self {
+            gen: 1,
+            evict_toggle: 0,
+            slots: alloc::vec![DescCacheSlot::default(); DESC_CACHE_SLOTS],
+            pool: Vec::with_capacity(512),
+        }
+    }
+
+    pub fn reset(&mut self) {
+        self.gen = self.gen.wrapping_add(1);
+        if self.gen == 0 {
+            self.gen = 1;
+            for s in &mut self.slots {
+                s.gen = 0;
+            }
+        }
+        self.pool.clear();
+    }
+
+    #[inline]
+    pub fn lookup(&self, hash: u64, dsl: VkDescriptorSetLayout, entries: &[BoundDescEntry]) -> Option<VkDescriptorSet> {
+        let base = ((hash as usize) & (DESC_CACHE_BUCKETS - 1)) * 2;
+        for way in 0..2 {
+            let s = &self.slots[base + way];
+            if s.gen == self.gen && s.hash == hash && s.dsl == dsl && s.len as usize == entries.len() {
+                let start = s.start as usize;
+                let end = start + entries.len();
+                if end <= self.pool.len() && &self.pool[start..end] == entries {
+                    return Some(s.dset);
+                }
+            }
+        }
+        None
+    }
+
+    pub fn insert(&mut self, hash: u64, dsl: VkDescriptorSetLayout, dset: VkDescriptorSet, entries: &[BoundDescEntry]) {
+        if entries.is_empty()
+            || entries.len() > MAX_SHADER_BINDINGS
+            || dset == VK_NULL_HANDLE
+            || self.pool.len() + entries.len() > DESC_CACHE_POOL_CAP
+        {
+            return;
+        }
+        let base = ((hash as usize) & (DESC_CACHE_BUCKETS - 1)) * 2;
+        let slot_idx = if self.slots[base].gen != self.gen {
+            base
+        } else if self.slots[base + 1].gen != self.gen {
+            base + 1
+        } else {
+            let way = (self.evict_toggle & 1) as usize;
+            self.evict_toggle = self.evict_toggle.wrapping_add(1);
+            base + way
+        };
+        let start = self.pool.len() as u32;
+        self.pool.extend_from_slice(entries);
+        self.slots[slot_idx] = DescCacheSlot { gen: self.gen, hash, dsl, dset, start, len: entries.len() as u8 };
+    }
+}
+
+impl Default for DescSetCache {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct BoundDescCache {
+    pub valid: bool,
+    pub pipe_layout: VkPipelineLayout,
+    pub dsl: VkDescriptorSetLayout,
+    pub dset: VkDescriptorSet,
+    pub count: u8,
+    pub n_dyn: u8,
+    pub dyn_offsets: [u32; 16],
+    pub entries: [BoundDescEntry; MAX_SHADER_BINDINGS],
+}
+
+impl Default for BoundDescCache {
+    fn default() -> Self {
+        Self {
+            valid: false,
+            pipe_layout: VK_NULL_HANDLE,
+            dsl: VK_NULL_HANDLE,
+            dset: VK_NULL_HANDLE,
+            count: 0,
+            n_dyn: 0,
+            dyn_offsets: [0; 16],
+            entries: [BoundDescEntry::default(); MAX_SHADER_BINDINGS],
+        }
+    }
+}
+
+#[inline(always)]
+fn bump_gen(gen: &mut u32) -> bool {
+    *gen = gen.wrapping_add(1);
+    if *gen == 0 {
+        *gen = 1;
+        true
+    } else {
+        false
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct TexHandleCacheEntry {
+    pub gen: u32,
+    pub need_sampler: bool,
+    pub has_view: bool,
+    pub handle: u64,
+    pub tex: *mut OunceTexture,
+    pub slot_idx: Option<usize>,
+    pub slot_view: VkImageView,
+    pub smp: VkSampler,
+}
+
+impl Default for TexHandleCacheEntry {
+    fn default() -> Self {
+        Self {
+            gen: 0,
+            need_sampler: false,
+            has_view: false,
+            handle: 0,
+            tex: core::ptr::null_mut(),
+            slot_idx: None,
+            slot_view: VK_NULL_HANDLE,
+            smp: VK_NULL_HANDLE,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct TidTexCacheEntry {
+    pub gen: u32,
+    pub tid: usize,
+    pub tex: *mut OunceTexture,
+}
+
+impl Default for TidTexCacheEntry {
+    fn default() -> Self {
+        Self { gen: 0, tid: 0, tex: core::ptr::null_mut() }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct ProgCacheEntry {
+    pub gen: u32,
+    pub key: u64,
+    pub prog: *mut OunceProgram,
+}
+
+impl Default for ProgCacheEntry {
+    fn default() -> Self {
+        Self { gen: 0, key: 0, prog: core::ptr::null_mut() }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct PersistentBufCacheEntry {
+    pub gen: u32,
+    pub gpu_addr: u64,
+    pub size: usize,
+    pub align: usize,
+    pub buf: VkBuffer,
+    pub off: u64,
+}
+
+impl Default for PersistentBufCacheEntry {
+    fn default() -> Self {
+        Self { gen: 0, gpu_addr: 0, size: 0, align: 0, buf: VK_NULL_HANDLE, off: 0 }
+    }
+}
+
+pub const PBUF_EPOCH_SLOTS: usize = 1024;
+pub const PBUF_BATCH_SLOTS: usize = 512;
+
+pub struct BatchLookups {
+    pub tex_handle_gen: u32,
+    pub tex_handles: Vec<TexHandleCacheEntry>,
+    pub tid_tex_gen: u32,
+    pub tid_texs: Vec<TidTexCacheEntry>,
+    pub prog_gen: u32,
+    pub progs: Vec<ProgCacheEntry>,
+    pub pbuf_epoch_gen: u32,
+    pub pbuf_epoch: u32,
+    pub pbufs_epoch: Vec<PersistentBufCacheEntry>,
+    pub pbuf_batch_gen: u32,
+    pub pbufs_batch: Vec<PersistentBufCacheEntry>,
+}
+
+unsafe impl Send for BatchLookups {}
+
+impl BatchLookups {
+    pub fn new() -> Self {
+        Self {
+            tex_handle_gen: 1,
+            tex_handles: alloc::vec![TexHandleCacheEntry::default(); 256],
+            tid_tex_gen: 1,
+            tid_texs: alloc::vec![TidTexCacheEntry::default(); 256],
+            prog_gen: 1,
+            progs: alloc::vec![ProgCacheEntry::default(); 64],
+            pbuf_epoch_gen: 1,
+            pbuf_epoch: 0,
+            pbufs_epoch: alloc::vec![PersistentBufCacheEntry::default(); PBUF_EPOCH_SLOTS],
+            pbuf_batch_gen: 1,
+            pbufs_batch: alloc::vec![PersistentBufCacheEntry::default(); PBUF_BATCH_SLOTS],
+        }
+    }
+
+    pub fn reset_batch(&mut self, cur_pbuf_epoch: u32) {
+        if bump_gen(&mut self.tex_handle_gen) {
+            for e in &mut self.tex_handles {
+                e.gen = 0;
+            }
+        }
+        if bump_gen(&mut self.tid_tex_gen) {
+            for e in &mut self.tid_texs {
+                e.gen = 0;
+            }
+        }
+        if bump_gen(&mut self.prog_gen) {
+            for e in &mut self.progs {
+                e.gen = 0;
+            }
+        }
+        if bump_gen(&mut self.pbuf_batch_gen) {
+            for e in &mut self.pbufs_batch {
+                e.gen = 0;
+            }
+        }
+        if self.pbuf_epoch != cur_pbuf_epoch {
+            self.reset_pbufs_epoch(cur_pbuf_epoch);
+        }
+    }
+
+    pub fn reset_pbufs(&mut self, new_epoch: u32) {
+        if bump_gen(&mut self.pbuf_batch_gen) {
+            for e in &mut self.pbufs_batch {
+                e.gen = 0;
+            }
+        }
+        self.reset_pbufs_epoch(new_epoch);
+    }
+
+    fn reset_pbufs_epoch(&mut self, new_epoch: u32) {
+        if bump_gen(&mut self.pbuf_epoch_gen) {
+            for e in &mut self.pbufs_epoch {
+                e.gen = 0;
+            }
+        }
+        self.pbuf_epoch = new_epoch;
+    }
+
+    #[inline(always)]
+    fn tex_handle_slot(handle: u64, need_sampler: bool) -> usize {
+        let k = handle ^ (handle >> 32) ^ if need_sampler { 0x9E37_79B9 } else { 0 };
+        ((k.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 56) as usize) & 255
+    }
+
+    #[inline(always)]
+    pub fn lookup_tex_handle(
+        &self,
+        handle: u64,
+        need_sampler: bool,
+    ) -> Option<(*mut OunceTexture, Option<usize>, bool, VkImageView, VkSampler)> {
+        let e = &self.tex_handles[Self::tex_handle_slot(handle, need_sampler)];
+        if e.gen == self.tex_handle_gen && e.handle == handle && e.need_sampler == need_sampler {
+            Some((e.tex, e.slot_idx, e.has_view, e.slot_view, e.smp))
+        } else {
+            None
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    #[inline(always)]
+    pub fn insert_tex_handle(
+        &mut self,
+        handle: u64,
+        need_sampler: bool,
+        tex: *mut OunceTexture,
+        slot_idx: Option<usize>,
+        has_view: bool,
+        slot_view: VkImageView,
+        smp: VkSampler,
+    ) {
+        let slot = Self::tex_handle_slot(handle, need_sampler);
+        self.tex_handles[slot] = TexHandleCacheEntry {
+            gen: self.tex_handle_gen,
+            need_sampler,
+            has_view,
+            handle,
+            tex,
+            slot_idx,
+            slot_view,
+            smp,
+        };
+    }
+
+    #[inline(always)]
+    fn tid_slot(tid: usize) -> usize {
+        ((tid as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 56) as usize & 255
+    }
+
+    #[inline(always)]
+    pub fn lookup_tid_tex(&self, tid: usize) -> Option<*mut OunceTexture> {
+        let e = &self.tid_texs[Self::tid_slot(tid)];
+        (e.gen == self.tid_tex_gen && e.tid == tid).then_some(e.tex)
+    }
+
+    #[inline(always)]
+    pub fn insert_tid_tex(&mut self, tid: usize, tex: *mut OunceTexture) {
+        let slot = Self::tid_slot(tid);
+        self.tid_texs[slot] = TidTexCacheEntry { gen: self.tid_tex_gen, tid, tex };
+    }
+
+    #[inline(always)]
+    fn prog_slot(key: u64) -> usize {
+        ((key.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 58) as usize) & 63
+    }
+
+    #[inline(always)]
+    pub fn lookup_prog(&self, key: u64) -> Option<*mut OunceProgram> {
+        let e = &self.progs[Self::prog_slot(key)];
+        (e.gen == self.prog_gen && e.key == key).then_some(e.prog)
+    }
+
+    #[inline(always)]
+    pub fn insert_prog(&mut self, key: u64, prog: *mut OunceProgram) {
+        let slot = Self::prog_slot(key);
+        self.progs[slot] = ProgCacheEntry { gen: self.prog_gen, key, prog };
+    }
+
+    #[inline(always)]
+    fn pbuf_epoch_slot(gpu_addr: u64) -> usize {
+        ((gpu_addr.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 54) as usize) & (PBUF_EPOCH_SLOTS - 1)
+    }
+
+    #[inline(always)]
+    fn pbuf_batch_slot(gpu_addr: u64) -> usize {
+        ((gpu_addr.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 55) as usize) & (PBUF_BATCH_SLOTS - 1)
+    }
+
+    #[inline(always)]
+    pub fn lookup_pbuf(&self, gpu_addr: u64, size: usize, align: usize) -> Option<(VkBuffer, u64)> {
+        let e = &self.pbufs_epoch[Self::pbuf_epoch_slot(gpu_addr)];
+        if e.gen == self.pbuf_epoch_gen && e.gpu_addr == gpu_addr && e.size >= size && e.align >= align {
+            return Some((e.buf, e.off));
+        }
+        let b = &self.pbufs_batch[Self::pbuf_batch_slot(gpu_addr)];
+        if b.gen == self.pbuf_batch_gen && b.gpu_addr == gpu_addr && b.size >= size && b.align >= align {
+            return Some((b.buf, b.off));
+        }
+        None
+    }
+
+    #[inline(always)]
+    pub fn insert_pbuf(
+        &mut self,
+        gpu_addr: u64,
+        size: usize,
+        align: usize,
+        buf: VkBuffer,
+        off: u64,
+        cross_batch: bool,
+    ) {
+        if cross_batch {
+            let slot = Self::pbuf_epoch_slot(gpu_addr);
+            self.pbufs_epoch[slot] =
+                PersistentBufCacheEntry { gen: self.pbuf_epoch_gen, gpu_addr, size, align, buf, off };
+        } else {
+            let slot = Self::pbuf_batch_slot(gpu_addr);
+            self.pbufs_batch[slot] =
+                PersistentBufCacheEntry { gen: self.pbuf_batch_gen, gpu_addr, size, align, buf, off };
+        }
+    }
+}
+
+impl Default for BatchLookups {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 pub struct OvkSubmitCtx {
     pub slot: usize,
     pub cmd: VkCommandBuffer,
@@ -577,6 +999,48 @@ pub struct OvkSubmitCtx {
     pub depth_bounds: Option<crate::ovk_vk::depth_bounds::DepthBounds>,
     /// The pool ranges bound as writable storage buffers in this submit (see `ovk_vk::shader_writes`).
     pub shader_writes: Vec<(u64, u64)>,
+    pub bound_desc: [BoundDescCache; 3],
+    pub desc_cache: Option<Box<DescSetCache>>,
+    pub desc_epoch: u32,
+    pub desc_alloc_count: u32,
+    pub lookups: Option<Box<BatchLookups>>,
+    pub cur_vb: [(VkBuffer, u64); OVK_MAX_VTX_STREAMS],
+    pub cur_ib: (VkBuffer, u64, u32),
+    pub last_ubo_pool: *mut OuncePool,
+    pub last_ubo_base: u64,
+    pub last_ubo_end: u64,
+    pub last_ubo_cpu: *mut u8,
+    pub prof_sample: bool,
+    pub prof_wait: u64,
+    pub prof_ubo_upd: u64,
+    pub prof_tex_sync: u64,
+    pub prof_pipe: u64,
+    pub prof_dyn_state: u64,
+    pub prof_desc_res: u64,
+    pub prof_desc_vk: u64,
+    pub prof_vtx_draw: u64,
+    pub prof_submit: u64,
+    pub stat_dset_l1_skip: u32,
+    pub stat_dset_l1_dyn: u32,
+    pub stat_dset_l2_hit: u32,
+    pub stat_dset_alloc: u32,
+    pub vtx_layout_ver: u64,
+    pub last_stream_mask_ver: u64,
+    pub cached_stream_used_mask: u32,
+    pub vp_sc_ver: u64,
+    pub last_vp_sc_ver: u64,
+    pub ubo_upload_acc: [(u64, u64, u64, u32); 8],
+    pub pipe_state_ver: u64,
+    pub last_pipe_ver: u64,
+    pub last_pipe_rp: VkRenderPass,
+    pub last_pipe_vs: *const CachedShader,
+    pub last_pipe_fs: *const CachedShader,
+    pub last_pipe_gs: *const CachedShader,
+    pub last_pipe_mode: i32,
+    pub last_pipe_rows: bool,
+    pub last_pipe_num_colors: usize,
+    pub last_pipe: VkPipeline,
+    pub last_pipe_layout: VkPipelineLayout,
 }
 
 unsafe impl Send for OvkSubmitCtx {}
@@ -645,6 +1109,48 @@ impl Default for OvkSubmitCtx {
             flush_count: 0,
             depth_bounds: None,
             shader_writes: Vec::new(),
+            bound_desc: [BoundDescCache::default(); 3],
+            desc_cache: None,
+            desc_epoch: 0,
+            desc_alloc_count: 0,
+            lookups: None,
+            cur_vb: [(VK_NULL_HANDLE, 0); OVK_MAX_VTX_STREAMS],
+            cur_ib: (VK_NULL_HANDLE, 0, u32::MAX),
+            last_ubo_pool: core::ptr::null_mut(),
+            last_ubo_base: 0,
+            last_ubo_end: 0,
+            last_ubo_cpu: core::ptr::null_mut(),
+            prof_sample: false,
+            prof_wait: 0,
+            prof_ubo_upd: 0,
+            prof_tex_sync: 0,
+            prof_pipe: 0,
+            prof_dyn_state: 0,
+            prof_desc_res: 0,
+            prof_desc_vk: 0,
+            prof_vtx_draw: 0,
+            prof_submit: 0,
+            stat_dset_l1_skip: 0,
+            stat_dset_l1_dyn: 0,
+            stat_dset_l2_hit: 0,
+            stat_dset_alloc: 0,
+            vtx_layout_ver: 1,
+            last_stream_mask_ver: 0,
+            cached_stream_used_mask: 0,
+            vp_sc_ver: 1,
+            last_vp_sc_ver: 0,
+            ubo_upload_acc: [(0, 0, 0, 0); 8],
+            pipe_state_ver: 1,
+            last_pipe_ver: 0,
+            last_pipe_rp: VK_NULL_HANDLE,
+            last_pipe_vs: core::ptr::null(),
+            last_pipe_fs: core::ptr::null(),
+            last_pipe_gs: core::ptr::null(),
+            last_pipe_mode: 0,
+            last_pipe_rows: false,
+            last_pipe_num_colors: 0,
+            last_pipe: VK_NULL_HANDLE,
+            last_pipe_layout: VK_NULL_HANDLE,
         }
     }
 }
@@ -654,6 +1160,9 @@ pub struct OvkWorkSlot {
     pub cmd: VkCommandBuffer,
     pub fence: VkFence,
     pub desc_pool: VkDescriptorPool,
+    pub desc_cache: Option<Box<DescSetCache>>,
+    pub desc_epoch: u32,
+    pub desc_alloc_count: u32,
     pub upload_buf: VkBuffer,
     pub upload_mem: VkDeviceMemory,
     pub upload_ptr: *mut u8,
@@ -674,6 +1183,9 @@ impl Default for OvkWorkSlot {
             cmd: core::ptr::null_mut(),
             fence: VK_NULL_HANDLE,
             desc_pool: VK_NULL_HANDLE,
+            desc_cache: None,
+            desc_epoch: 0,
+            desc_alloc_count: 0,
             upload_buf: VK_NULL_HANDLE,
             upload_mem: VK_NULL_HANDLE,
             upload_ptr: core::ptr::null_mut(),
@@ -750,6 +1262,7 @@ pub struct OvkVkCore {
     pub pipeline_buckets: Vec<u32>,
     pub compute_pipelines: Vec<CachedComputePipeline>,
     pub samplers: Vec<CachedSampler>,
+    pub batch_lookups: Option<Box<BatchLookups>>,
     pub query_pool: VkQueryPool,
     pub has_timestamps: bool,
     pub timestamp_period: f32,
@@ -822,6 +1335,7 @@ impl Default for OvkVkCore {
             pipeline_buckets: Vec::new(),
             compute_pipelines: Vec::new(),
             samplers: Vec::new(),
+            batch_lookups: None,
             query_pool: VK_NULL_HANDLE,
             has_timestamps: false,
             timestamp_period: 1.0,
@@ -875,5 +1389,92 @@ impl OvkNvnTables {
             next_rec_id: 1,
             unimpl_procs: Vec::new(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn desc_set_cache_hits_evicts_and_resets_cleanly() {
+        let mut cache = DescSetCache::new();
+        let entries_a = [BoundDescEntry { binding: 0, desc_type: 6, a: 10, b: 0, c: 256 }];
+        let entries_b = [BoundDescEntry { binding: 0, desc_type: 6, a: 20, b: 0, c: 512 }];
+        let entries_c = [BoundDescEntry { binding: 0, desc_type: 6, a: 30, b: 0, c: 1024 }];
+
+        // Same bucket hash to test 2-way associativity & eviction.
+        let h0 = 0x0042u64;
+        let h1 = 0x1042u64;
+        let h2 = 0x2042u64;
+        let dsl = 0xABCDu64;
+
+        assert_eq!(cache.lookup(h0, dsl, &entries_a), None);
+        cache.insert(h0, dsl, 0x1111, &entries_a);
+        cache.insert(h1, dsl, 0x2222, &entries_b);
+        assert_eq!(cache.lookup(h0, dsl, &entries_a), Some(0x1111));
+        assert_eq!(cache.lookup(h1, dsl, &entries_b), Some(0x2222));
+
+        // 3rd entry in same bucket evicts way 0 (toggle starts at 0) while preserving way 1.
+        cache.insert(h2, dsl, 0x3333, &entries_c);
+        assert_eq!(cache.lookup(h0, dsl, &entries_a), None);
+        assert_eq!(cache.lookup(h1, dsl, &entries_b), Some(0x2222));
+        assert_eq!(cache.lookup(h2, dsl, &entries_c), Some(0x3333));
+
+        // Different DSL misses even on identical hash and entries.
+        assert_eq!(cache.lookup(h2, dsl + 1, &entries_c), None);
+
+        // Reset invalidates previous generation entries without reallocating pool.
+        cache.reset();
+        assert_eq!(cache.lookup(h1, dsl, &entries_b), None);
+        assert_eq!(cache.lookup(h2, dsl, &entries_c), None);
+        assert!(cache.pool.is_empty());
+    }
+
+    #[test]
+    fn batch_lookups_caches_and_resets_cleanly() {
+        assert!(core::mem::size_of::<DescSetCache>() <= 128);
+        assert!(core::mem::size_of::<BatchLookups>() <= 256);
+        let mut lk = BatchLookups::new();
+        let tex_ptr = 0x1000usize as *mut OunceTexture;
+        let prog_ptr = 0x2000usize as *mut OunceProgram;
+
+        lk.insert_tex_handle(0x1234_0001, true, tex_ptr, Some(1), true, 0x33, 0x44);
+        assert_eq!(lk.lookup_tex_handle(0x1234_0001, true), Some((tex_ptr, Some(1), true, 0x33, 0x44)));
+        assert_eq!(lk.lookup_tex_handle(0x1234_0001, false), None);
+
+        lk.insert_tid_tex(7, tex_ptr);
+        assert_eq!(lk.lookup_tid_tex(7), Some(tex_ptr));
+
+        lk.insert_prog(0xABCD, prog_ptr);
+        assert_eq!(lk.lookup_prog(0xABCD), Some(prog_ptr));
+
+        lk.reset_batch(10);
+        assert_eq!(lk.pbuf_epoch, 10);
+        assert_eq!(lk.lookup_tex_handle(0x1234_0001, true), None);
+        assert_eq!(lk.lookup_tid_tex(7), None);
+        assert_eq!(lk.lookup_prog(0xABCD), None);
+
+        lk.insert_pbuf(0x8000_0000, 1024, 16, 0x555, 128, true);
+        lk.insert_pbuf(0x9000_0000, 2048, 32, 0x666, 256, false);
+        assert_eq!(lk.lookup_pbuf(0x8000_0000, 512, 16), Some((0x555, 128)));
+        assert_eq!(lk.lookup_pbuf(0x8000_0000, 2048, 16), None);
+        assert_eq!(lk.lookup_pbuf(0x8000_0000, 512, 32), None);
+        assert_eq!(lk.lookup_pbuf(0x9000_0000, 1024, 32), Some((0x666, 256)));
+
+        // Unchanged epoch keeps pbufs_epoch across reset_batch while clearing pbufs_batch.
+        lk.reset_batch(10);
+        assert_eq!(lk.lookup_pbuf(0x8000_0000, 512, 16), Some((0x555, 128)));
+        assert_eq!(lk.lookup_pbuf(0x9000_0000, 1024, 32), None);
+
+        // Changed epoch clears both.
+        lk.reset_batch(11);
+        assert_eq!(lk.pbuf_epoch, 11);
+        assert_eq!(lk.lookup_pbuf(0x8000_0000, 512, 16), None);
+
+        lk.insert_pbuf(0x8000_0000, 1024, 16, 0x555, 128, true);
+        lk.reset_pbufs(12);
+        assert_eq!(lk.pbuf_epoch, 12);
+        assert_eq!(lk.lookup_pbuf(0x8000_0000, 512, 16), None);
     }
 }

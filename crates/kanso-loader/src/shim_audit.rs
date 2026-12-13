@@ -219,6 +219,18 @@ mod tests {
     }
 
     #[test]
+    fn ori_controller_support_is_shimmed_in_switch1_mode_only() {
+        let sym = "_ZN2nn3hid21ShowControllerSupportERKNS0_20ControllerSupportArgE";
+        let mut s1 = Linker::new();
+        crate::shims::register_all(&mut s1, false);
+        assert!(s1.resolve_symbol(sym).1);
+
+        let mut s2 = Linker::new();
+        crate::shims::register_all(&mut s2, true);
+        assert!(!s2.resolve_symbol(sym).1);
+    }
+
+    #[test]
     fn the_octopath_ii_event_is_shimmed() {
         let mut l = Linker::new();
         crate::shims::register_all(&mut l, true);

@@ -125,6 +125,9 @@ struct TensorState {
     qp: VkQueryPool,
     ts_ns: f32,
     qp_valid: [bool; OVK_FIF],
+    ts_sum: [u64; 5],
+    ts_frames: u32,
+    ts_logged: bool,
 }
 
 unsafe impl Send for TensorState {}
@@ -161,6 +164,9 @@ impl TensorState {
             qp: VK_NULL_HANDLE,
             ts_ns: 0.0,
             qp_valid: [false; OVK_FIF],
+            ts_sum: [0; 5],
+            ts_frames: 0,
+            ts_logged: false,
         }
     }
 }
@@ -1263,7 +1269,7 @@ pub(crate) unsafe fn tensor_record_locked(
     let qbase = (slot as u32) * 5;
     if st.qp != VK_NULL_HANDLE && st.qp_valid[slot] {
         let mut ts = [0u64; 5];
-        let _ = vkGetQueryPoolResults(
+        if vkGetQueryPoolResults(
             dev,
             st.qp,
             qbase,
@@ -1272,7 +1278,35 @@ pub(crate) unsafe fn tensor_record_locked(
             ts.as_mut_ptr() as *mut c_void,
             8,
             VK_QUERY_RESULT_64_BIT,
-        );
+        ) == VK_SUCCESS
+            && st.ts_ns > 0.0
+            && ts[1] >= ts[0]
+            && ts[2] >= ts[1]
+            && ts[3] >= ts[2]
+            && ts[4] >= ts[3]
+        {
+            st.ts_sum[0] += ts[4] - ts[0];
+            st.ts_sum[1] += ts[1] - ts[0];
+            st.ts_sum[2] += ts[2] - ts[1];
+            st.ts_sum[3] += ts[3] - ts[2];
+            st.ts_sum[4] += ts[4] - ts[3];
+            st.ts_frames += 1;
+            if (!st.ts_logged && st.ts_frames >= 60) || st.ts_frames >= 300 {
+                let scale = (st.ts_ns as f64) / (1_000_000.0 * (st.ts_frames as f64));
+                log_rust_locked(format_args!(
+                    "[ouncevk] tensor gpu: total={:.2}ms (c0={:.2} mid={:.2} last={:.2} disp={:.2}) n={}",
+                    (st.ts_sum[0] as f64) * scale,
+                    (st.ts_sum[1] as f64) * scale,
+                    (st.ts_sum[2] as f64) * scale,
+                    (st.ts_sum[3] as f64) * scale,
+                    (st.ts_sum[4] as f64) * scale,
+                    st.ts_frames,
+                ));
+                st.ts_sum = [0; 5];
+                st.ts_frames = 0;
+                st.ts_logged = true;
+            }
+        }
     }
     if st.qp != VK_NULL_HANDLE {
         vkCmdResetQueryPool(cmd, st.qp, qbase, 5);

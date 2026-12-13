@@ -7,6 +7,7 @@ pub mod diag;
 pub mod err;
 pub mod fs;
 pub mod fs_dir;
+pub mod hid_applet;
 pub mod online;
 pub mod pl;
 pub mod run_logs;
@@ -555,6 +556,7 @@ pub fn register_all(linker: &mut Linker, is_switch2: bool) {
         swkbd::register_swkbd(linker);
         pl::register_pl(linker);
         web::register_web(linker);
+        hid_applet::register_hid_applet(linker);
     }
 
     if !is_switch2 {

@@ -116,6 +116,12 @@ pub fn commands_done(count: usize) {
     CMD_DONE.fetch_add(count as u32, Ordering::Relaxed);
 }
 
+/// Set the completed command count directly without an atomic read-modify-write.
+#[inline]
+pub fn set_commands_done(done: u32) {
+    CMD_DONE.store(done, Ordering::Relaxed);
+}
+
 /// The batch is done. Returns its duration in milliseconds.
 pub fn batch_end() -> u64 {
     IN_BATCH.store(false, Ordering::Relaxed);
@@ -130,6 +136,19 @@ pub fn batch_end() -> u64 {
 pub fn uploaded(bytes: usize) {
     UPLOAD_BYTES.fetch_add(bytes as u64, Ordering::Relaxed);
     crate::ovk_vk::upload_stats::STATS.add(bytes as u64);
+}
+
+/// Account for `count` uploads accumulated for a single source and key in one batch update.
+#[inline]
+pub fn uploaded_batch(
+    source: crate::ovk_vk::upload_stats::Source,
+    key: u64,
+    alloc_bytes: u64,
+    copied_bytes: u64,
+    count: u32,
+) {
+    UPLOAD_BYTES.fetch_add(alloc_bytes, Ordering::Relaxed);
+    crate::ovk_vk::upload_stats::STATS.record_batch(source, key, alloc_bytes, copied_bytes, count);
 }
 
 /// The size of the program table, seen at a lookup.
