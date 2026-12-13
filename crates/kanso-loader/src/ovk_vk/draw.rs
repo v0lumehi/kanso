@@ -9,7 +9,7 @@ use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use crate::ovk_vk::shader_writes;
 
-use kanso_vk::bitpack::ovk_unpack32;
+use kanso_vk::bitpack::{ovk_unpack32, ovk_unpack64};
 use kanso_vk::cmd_ir::{
     map_nvn_stage_slot, OvkCmd, OvkReplayState, OVK_MAX_COLOR_TARGETS, OVK_MAX_IMG_BINDS, OVK_MAX_SEP_SAMP,
     OVK_MAX_SSBOS, OVK_MAX_TEX_BINDS, OVK_MAX_UBOS, OVK_MAX_VTX_ATTRIBS, OVK_MAX_VTX_STREAMS, OVK_UPLOAD_CAP,
@@ -87,6 +87,15 @@ pub(crate) fn ro_depth_sample_draws_seen() -> u32 {
 
 pub(crate) fn support_buf_binds_seen() -> u64 {
     SUPPORT_BUF_BINDS.load(Ordering::Relaxed)
+}
+
+#[inline(always)]
+fn effective_ubo_upload_size(usz: usize, max_read: usize) -> usize {
+    if max_read > 0 && max_read < usz {
+        crate::ovk_vk::core::align_up_usize(max_read, 256).min(usz)
+    } else {
+        usz
+    }
 }
 
 #[inline]
@@ -266,6 +275,7 @@ pub(crate) unsafe fn end_rp_locked(sc: &mut OvkSubmitCtx) {
         let sample_rt0 = sc.cur_rt_colors[0];
         if !sc.cmd.is_null() {
             vkCmdEndRenderPass(sc.cmd);
+            crate::ovk_vk::gpu_prof::on_rp_end(sc.slot, sc.cmd);
         }
         sc.rp_active = false;
         sc.cur_rp = VK_NULL_HANDLE;
@@ -865,6 +875,7 @@ pub(crate) unsafe fn ensure_pass_locked(
         clearValueCount: u32::from(clear.is_some()),
         pClearValues: if clear.is_some() { &clear_value } else { null() },
     };
+    crate::ovk_vk::gpu_prof::on_rp_begin(sc.slot, sc.cmd, min_w, min_h, n_cols as u8, has_depth, dlay);
     vkCmdBeginRenderPass(sc.cmd, &rpbi, VK_SUBPASS_CONTENTS_INLINE);
     if clear.is_some() {
         *pending_depth = None;
@@ -1350,7 +1361,7 @@ unsafe fn resolve_shader_descriptor_set_locked(
                     }
                     if !bound_persistent_ssbo {
                         let max_read = cs_ref.binding_max_ubo_read.get(bidx).copied().unwrap_or(0) as usize;
-                        let eff_usz = if b.kind == 0 && max_read > 0 && max_read < usz { max_read } else { usz };
+                        let eff_usz = if b.kind == 0 { effective_ubo_upload_size(usz, max_read) } else { usz };
                         let eff_declared = if b.kind == 0 && max_read > 0 {
                             if b.size_bytes > 0 {
                                 max_read.min(b.size_bytes as usize)
@@ -2288,16 +2299,20 @@ unsafe fn bind_and_draw_one_locked(
     let vtx_t0 = if sc.prof_sample { crate::ffi_switch::arm_get_system_tick() } else { 0 };
     if sc.last_stream_mask_ver != sc.vtx_layout_ver {
         let mut mask = 0u32;
+        let mut attrib_end = [0u32; OVK_MAX_VTX_STREAMS];
         let n_att = (st.num_attribs as usize).min(OVK_MAX_VTX_ATTRIBS);
         let n_str = (st.num_streams as usize).min(OVK_MAX_VTX_STREAMS);
         for &w in st.attribs.iter().take(n_att) {
             let fmt = ovk_unpack32(w, 0, 8);
+            let off = ovk_unpack32(w, 8, 19);
             let s = ovk_unpack32(w, 27, 5) as usize;
             if fmt != 0 && s < n_str {
                 mask |= 1u32 << s;
+                attrib_end[s] = attrib_end[s].max(off.saturating_add(16));
             }
         }
         sc.cached_stream_used_mask = mask;
+        sc.cached_stream_attrib_end = attrib_end;
         sc.last_stream_mask_ver = sc.vtx_layout_ver;
     }
     let up_buf = if sc.upload_buf != VK_NULL_HANDLE { sc.upload_buf } else { upload_buf_handle() };
@@ -2309,7 +2324,26 @@ unsafe fn bind_and_draw_one_locked(
     while mask != 0 {
         let s = mask.trailing_zeros() as usize;
         mask &= mask - 1;
-        let guest_key = (st.vb_addr[s], st.vb_size[s], cur_se, cur_pe, sw_len);
+        let sw = st.streams[s];
+        let stride = (sw & 0xFFFF_FFFF) as usize;
+        let divisor = (sw >> 32) as usize;
+        let mut eff_vb_size = st.vb_size[s] as usize;
+        if let Some(span) = compute_draw_vertex_span(
+            is_indexed,
+            first_or_idxtype,
+            count,
+            first_inst,
+            inst_cnt,
+            stride,
+            divisor,
+            sc.cached_stream_attrib_end[s] as usize,
+        ) {
+            if eff_vb_size == 0 || span < eff_vb_size {
+                eff_vb_size = span;
+            }
+        }
+        let eff_vb_size_u64 = eff_vb_size as u64;
+        let guest_key = (st.vb_addr[s], eff_vb_size_u64, cur_se, cur_pe, sw_len);
         if !watch
             && st.vb_addr[s] != 0
             && s < sc.cur_vb.len()
@@ -2321,15 +2355,15 @@ unsafe fn bind_and_draw_one_locked(
         let mut vbuf = dummy_buf;
         let mut voff = 0u64;
         if st.vb_addr[s] != 0 {
-            if let Some((buf, off)) = shader_written_vertex_buffer(sc, st.vb_addr[s], st.vb_size[s]) {
+            if let Some((buf, off)) = shader_written_vertex_buffer(sc, st.vb_addr[s], eff_vb_size_u64) {
                 bind_vb_dedup(sc, s, buf, off);
                 if s < sc.cur_vb_guest.len() {
                     sc.cur_vb_guest[s] = guest_key;
                 }
                 continue;
             }
-            if st.vb_size[s] != 0 {
-                if let Some((buf, off)) = lookup_pbuf_fast(sc, st.vb_addr[s], st.vb_size[s] as usize, 1, cur_pe) {
+            if eff_vb_size != 0 {
+                if let Some((buf, off)) = lookup_pbuf_fast(sc, st.vb_addr[s], eff_vb_size, 1, cur_pe) {
                     bind_vb_dedup(sc, s, buf, off);
                     if s < sc.cur_vb_guest.len() {
                         sc.cur_vb_guest[s] = guest_key;
@@ -2337,12 +2371,12 @@ unsafe fn bind_and_draw_one_locked(
                     continue;
                 }
                 if let Some(off) =
-                    crate::ovk_vk::core::try_get_cached_slice(st.vb_addr[s], st.vb_size[s] as usize, 1, 1)
+                    crate::ovk_vk::core::try_get_cached_slice(st.vb_addr[s], eff_vb_size, 1, 1)
                 {
                     if watch {
                         let mut avail = 0usize;
                         let guest = ovk_cpu_ptr_range(st.vb_addr[s], &mut avail);
-                        let len = (st.vb_size[s] as usize).min(avail);
+                        let len = eff_vb_size.min(avail);
                         crate::ovk_vk::cmd_capture::watch_input(
                             sc,
                             "vertex",
@@ -2362,17 +2396,17 @@ unsafe fn bind_and_draw_one_locked(
                 }
             }
             if let Some((buf, off, _)) =
-                try_bind_persistent_buf_after_miss(sc, st.vb_addr[s], st.vb_size[s] as usize, 1)
+                try_bind_persistent_buf_after_miss(sc, st.vb_addr[s], eff_vb_size, 1)
             {
                 cur_pe = current_persistent_buf_epoch();
                 bind_vb_dedup(sc, s, buf, off);
                 if s < sc.cur_vb_guest.len() {
-                    sc.cur_vb_guest[s] = (st.vb_addr[s], st.vb_size[s], cur_se, cur_pe, sw_len);
+                    sc.cur_vb_guest[s] = (st.vb_addr[s], eff_vb_size_u64, cur_se, cur_pe, sw_len);
                 }
                 continue;
             }
             if GPU_WRITTEN_SSBOS_LEN.load(Ordering::Relaxed) > 0 {
-                let (a, n) = (st.vb_addr[s], st.vb_size[s].max(1));
+                let (a, n) = (st.vb_addr[s], eff_vb_size_u64.max(1));
                 let vk = OVK_VK.lock();
                 if vk.gpu_written_ssbos.iter().any(|r| r.overlaps_live(a, n)) {
                     VTX_OLD_GPU_DATA.fetch_add(1, Ordering::Relaxed);
@@ -2381,7 +2415,7 @@ unsafe fn bind_and_draw_one_locked(
             let uoff = upload_slice_cached_locked(
                 Some(sc),
                 st.vb_addr[s],
-                st.vb_size[s] as usize,
+                eff_vb_size,
                 1,
                 1,
                 crate::ovk_vk::upload_stats::Source::Vertex,
@@ -2397,7 +2431,7 @@ unsafe fn bind_and_draw_one_locked(
                 if watch {
                     let mut avail = 0usize;
                     let guest = ovk_cpu_ptr_range(st.vb_addr[s], &mut avail);
-                    let len = match st.vb_size[s] as usize {
+                    let len = match eff_vb_size {
                         0 => avail,
                         n => n.min(avail),
                     };
@@ -2417,7 +2451,7 @@ unsafe fn bind_and_draw_one_locked(
         bind_vb_dedup(sc, s, vbuf, voff);
         if s < sc.cur_vb_guest.len() {
             sc.cur_vb_guest[s] = if st.vb_addr[s] != 0 && vbuf != dummy_buf {
-                (st.vb_addr[s], st.vb_size[s], cur_se, cur_pe, sc.shader_writes.len() as u16)
+                (st.vb_addr[s], eff_vb_size_u64, cur_se, cur_pe, sc.shader_writes.len() as u16)
             } else {
                 (0, 0, 0, 0, 0)
             };
@@ -2605,6 +2639,12 @@ unsafe fn bind_and_draw_one_locked(
     }
 
     sc.draw_count += 1;
+    let vs_hash = if vs.is_null() { 0 } else { u64::from_be_bytes((*vs).hash) };
+    let fs_hash = if fs.is_null() { 0 } else { u64::from_be_bytes((*fs).hash) };
+    let dw = ovk_unpack64(st.depth_state, 1, 1) != 0;
+    let sw = ovk_unpack64(st.depth_state, 6, 1) != 0;
+    let verts = (count.max(0) as u64).saturating_mul(inst_cnt.max(1) as u64);
+    crate::ovk_vk::gpu_prof::on_draw(sc.slot, vs_hash, fs_hash, dw, sw, verts);
     if sc.prof_sample {
         sc.prof_vtx_draw += crate::ffi_switch::arm_get_system_tick().saturating_sub(vtx_t0);
     }
@@ -2612,6 +2652,53 @@ unsafe fn bind_and_draw_one_locked(
         flush_work_cmd_locked(sc, false);
     }
     true
+}
+
+#[inline]
+fn is_noop_unqueried_draw(
+    st: &OvkReplayState,
+    vs_has_writable_bindings: bool,
+    has_fs: bool,
+    has_gs: bool,
+    has_pending_clear: bool,
+) -> bool {
+    if has_pending_clear || has_fs || has_gs || vs_has_writable_bindings {
+        return false;
+    }
+    let depth_write = ovk_unpack64(st.depth_state, 1, 1) != 0;
+    let stencil_test = ovk_unpack64(st.depth_state, 6, 1) != 0;
+    if depth_write || stencil_test {
+        return false;
+    }
+    let n_cols = st.num_colors.min(OVK_MAX_COLOR_TARGETS);
+    (0..n_cols).all(|c| ((st.chmask >> (c * 4)) & 0xF) == 0)
+}
+
+#[inline]
+pub(crate) fn compute_draw_vertex_span(
+    is_indexed: bool,
+    first_or_idxtype: i32,
+    count: i32,
+    first_inst: u32,
+    inst_cnt: u32,
+    stride: usize,
+    divisor: usize,
+    attrib_end: usize,
+) -> Option<usize> {
+    if divisor > 0 {
+        let last_inst = (first_inst as usize).saturating_add((inst_cnt as usize).saturating_sub(1));
+        let span = last_inst.saturating_mul(stride).saturating_add(attrib_end.max(stride));
+        (span > 0).then_some(span)
+    } else if !is_indexed {
+        if first_or_idxtype < 0 || count <= 0 {
+            return None;
+        }
+        let last_vtx = (first_or_idxtype as usize).saturating_add((count as usize).saturating_sub(1));
+        let span = last_vtx.saturating_mul(stride).saturating_add(attrib_end.max(stride));
+        (span > 0).then_some(span)
+    } else {
+        None
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2680,6 +2767,23 @@ pub(crate) unsafe fn draw_arrays_or_elements_locked(
     };
     if crate::ovk_vk::cmd_capture::watch_skip_draw(sc, !fs.is_null()) {
         return;
+    }
+    if fs.is_null()
+        && gs.is_null()
+        && !crate::ovk_vk::cmd_capture::watch_active()
+        && !crate::ovk_vk::diag_frame::is_capturing()
+        && !crate::ovk_vk::hang_batch::enabled()
+    {
+        let vs_writes = (*vs).bindings.iter().any(|b| matches!(b.kind, 1 | 5 | 6));
+        if is_noop_unqueried_draw(
+            st,
+            vs_writes,
+            false,
+            false,
+            sc.pending_depth_clear || sc.pending_stencil_clear,
+        ) {
+            return;
+        }
     }
 
     if current_upload_remaining() < 8 * 1024 * 1024 {
@@ -2803,6 +2907,7 @@ pub(crate) unsafe fn draw_arrays_or_elements_locked(
                                 if sc.cmd.is_null() {
                                     return false;
                                 }
+                                crate::ovk_vk::gpu_prof::on_rp_begin(sc.slot, sc.cmd, w, h, 1, false, 0);
                                 vkCmdBeginRenderPass(sc.cmd, &rpbi, VK_SUBPASS_CONTENTS_INLINE);
                                 sc.rp_active = true;
                                 sc.cur_rp = rp;
@@ -3050,9 +3155,12 @@ pub(crate) unsafe fn dispatch_compute_locked(sc: &mut OvkSubmitCtx, st: &OvkRepl
     }) {
         return;
     }
+    let cs_hash = u64::from_be_bytes(cs_ref.hash);
+    let prof_idx = crate::ovk_vk::gpu_prof::on_dispatch_begin(sc.slot, sc.cmd, gx, gy, gz, cs_hash);
     set_ovk_abort_ctx_fmt(format_args!("vkCmdDispatch {}x{}x{}", gx, gy, gz));
     vkCmdDispatch(sc.cmd, gx, gy, gz);
     clear_ovk_abort_ctx();
+    crate::ovk_vk::gpu_prof::on_dispatch_end(sc.slot, sc.cmd, prof_idx);
     let mb = VkMemoryBarrier {
         sType: VK_STRUCTURE_TYPE_MEMORY_BARRIER,
         pNext: null(),
@@ -3368,5 +3476,62 @@ mod tests {
         assert_eq!(coalesce_bind_runs([true, true, true]), [(0, 3), (0, 0), (0, 0)]);
         assert_eq!(coalesce_bind_runs([false, false, false]), [(0, 0), (0, 0), (0, 0)]);
         assert_eq!(coalesce_bind_runs([false, true, true]), [(1, 2), (0, 0), (0, 0)]);
+    }
+
+    #[test]
+    fn compute_draw_vertex_span_clamps_non_indexed_and_instanced_draws() {
+        // Instanced stream (divisor > 0): 1 instance at first_inst=0, stride=48, attrib_end=48 -> 48 bytes.
+        assert_eq!(compute_draw_vertex_span(true, 1, 300, 0, 1, 48, 1, 48), Some(48));
+        // Instanced stream with first_inst=2, inst_cnt=3, stride=32, attrib_end=28 -> last_inst=4 -> 4*32 + 32 = 160.
+        assert_eq!(compute_draw_vertex_span(true, 1, 300, 2, 3, 32, 1, 28), Some(160));
+        // Non-indexed per-vertex stream (divisor == 0): first=10, count=4, stride=24, attrib_end=32 -> 13*24 + 32 = 344.
+        assert_eq!(compute_draw_vertex_span(false, 10, 4, 0, 1, 24, 0, 32), Some(344));
+        // Non-indexed with negative first vertex or non-positive count -> None.
+        assert_eq!(compute_draw_vertex_span(false, -1, 4, 0, 1, 24, 0, 32), None);
+        assert_eq!(compute_draw_vertex_span(false, 0, 0, 0, 1, 24, 0, 32), None);
+        // Indexed per-vertex stream -> None (uses full vb_size).
+        assert_eq!(compute_draw_vertex_span(true, 1, 300, 0, 1, 24, 0, 32), None);
+    }
+
+    #[test]
+    fn effective_ubo_upload_size_rounds_max_read_to_256_within_bound_size() {
+        // Different shader stages reading 1808 vs 1936 bytes of the same 4096-byte UBO both round up to 2048.
+        assert_eq!(effective_ubo_upload_size(4096, 1808), 2048);
+        assert_eq!(effective_ubo_upload_size(4096, 1936), 2048);
+        // Never reads past the bound size usz.
+        assert_eq!(effective_ubo_upload_size(192, 128), 192);
+        // 0 or >= usz preserves usz.
+        assert_eq!(effective_ubo_upload_size(4096, 0), 4096);
+        assert_eq!(effective_ubo_upload_size(1024, 2048), 1024);
+    }
+
+    #[test]
+    fn is_noop_unqueried_draw_only_elides_side_effect_free_draws() {
+        let mut st = OvkReplayState::new();
+        st.num_colors = 0;
+        st.depth_state = 1; // depthTestEnable=1, depthWrite=0, stencilTest=0
+        st.chmask = 0xFFFF_FFFF;
+        assert!(is_noop_unqueried_draw(&st, false, false, false, false));
+
+        // Color target bound with channel mask == 0 is still a no-op.
+        st.num_colors = 1;
+        st.chmask = 0;
+        assert!(is_noop_unqueried_draw(&st, false, false, false, false));
+
+        // Any active color channel write keeps the draw.
+        st.chmask = 0xF;
+        assert!(!is_noop_unqueried_draw(&st, false, false, false, false));
+        st.num_colors = 0;
+
+        // Depth write, stencil test, FS, GS, VS writable bindings, or pending clear keep the draw.
+        st.depth_state = 1 | (1 << 1);
+        assert!(!is_noop_unqueried_draw(&st, false, false, false, false));
+        st.depth_state = 1 | (1 << 6);
+        assert!(!is_noop_unqueried_draw(&st, false, false, false, false));
+        st.depth_state = 1;
+        assert!(!is_noop_unqueried_draw(&st, false, true, false, false));
+        assert!(!is_noop_unqueried_draw(&st, false, false, true, false));
+        assert!(!is_noop_unqueried_draw(&st, true, false, false, false));
+        assert!(!is_noop_unqueried_draw(&st, false, false, false, true));
     }
 }

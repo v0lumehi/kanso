@@ -29,7 +29,7 @@ Last update: Kanso 0.2.10, 2026-12-13.
 | Animal Crossing: New Horizons | `01006f8002326000` | Playable | 30 fps. |
 | Pokémon Scarlet | `0100a3d008c5c000` | Not tested | The shader pack builds completely with nxkit 0.18.2. |
 | Hades | `0100535012974000` | Not tested | |
-| Octopath Traveler | `010057d006492000` | Not tested | |
+| Octopath Traveler | `010057d006492000` | Playable | 30 fps. |
 | Super Mario Galaxy 2 | `0100fd8022daa000` | Not tested | |
 
 ## Switch 2 games

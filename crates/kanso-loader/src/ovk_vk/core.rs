@@ -3,7 +3,7 @@
 use alloc::vec;
 use alloc::vec::Vec;
 use core::ptr::{null, null_mut};
-use core::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 
 use kanso_vk::cmd_ir::{make_counter_report_for_kind, OVK_FIF, OVK_MAX_VTX_STREAMS, OVK_UPLOAD_CAP};
 
@@ -61,10 +61,17 @@ use crate::vk_ffi::{
 
 static WORK_LOCK: AtomicBool = AtomicBool::new(false);
 static SUBMITTED_REPORT_SLOTS: AtomicU32 = AtomicU32::new(0);
+static LAST_SLEEP_REPORT_POLL_TICK: AtomicU64 = AtomicU64::new(0);
+const SLEEP_REPORT_POLL_HZ: u64 = 2000;
 static UPLOAD_REMAINING: AtomicUsize = AtomicUsize::new(0);
 static WORK_ERR_LOGS: AtomicU32 = AtomicU32::new(0);
 static UBO_SHADOW_HITS: AtomicU32 = AtomicU32::new(0);
 static UBO_SHADOW_MISSES: AtomicU32 = AtomicU32::new(0);
+static GPU_DONE_TICKS: AtomicU64 = AtomicU64::new(0);
+static GPU_DONE_COUNT: AtomicU32 = AtomicU32::new(0);
+static REP_VAL_COUNT: AtomicU32 = AtomicU32::new(0);
+static REP_TS_COUNT: AtomicU32 = AtomicU32::new(0);
+static REP_IMM_COUNT: AtomicU32 = AtomicU32::new(0);
 static UBO_SHADOW_HAS_DIRTY: AtomicBool = AtomicBool::new(false);
 static DESC_EPOCH: AtomicU32 = AtomicU32::new(1);
 static PERSISTENT_BUF_EPOCH: AtomicU32 = AtomicU32::new(1);
@@ -108,6 +115,16 @@ pub(crate) fn add_ubo_shadow_hits(hits: u32) {
     if hits > 0 {
         UBO_SHADOW_HITS.fetch_add(hits, Ordering::Relaxed);
     }
+}
+
+pub(crate) fn take_gpu_report_stats() -> (u64, u32, u32, u32, u32) {
+    (
+        GPU_DONE_TICKS.swap(0, Ordering::Relaxed),
+        GPU_DONE_COUNT.swap(0, Ordering::Relaxed),
+        REP_VAL_COUNT.swap(0, Ordering::Relaxed),
+        REP_TS_COUNT.swap(0, Ordering::Relaxed),
+        REP_IMM_COUNT.swap(0, Ordering::Relaxed),
+    )
 }
 
 /// Debug mode (`sdmc:/kanso/gpu_sync`): wait for every work submit and log it, so the last line
@@ -178,11 +195,15 @@ pub(crate) fn fill_default_support_buffer(buf: &mut [u8]) {
     }
 }
 
-const SLICE_CACHE_CAP: usize = 2048;
-const SLICE_BUCKETS: usize = 4096;
+const SLICE_CACHE_CAP: usize = 8192;
+const SLICE_BUCKETS: usize = 16384;
 const SLICE_EMPTY: u32 = u32::MAX;
 const SLICE_DEAD: u32 = u32::MAX;
 const SLICE_LARGE_MIN_BYTES: usize = 4096;
+const SLICE_READAHEAD_MIN_SZ: usize = 4096;
+const SLICE_READAHEAD_MAX_SRC_SZ: usize = 128 * 1024;
+const SLICE_READAHEAD_EXTRA: usize = 256 * 1024;
+const SLICE_READAHEAD_MAX_TOTAL: usize = 384 * 1024;
 const SLICE_BLOCK_BUCKETS: usize = 256;
 const SLICE_LINK_BLOCK: u8 = 1;
 const SLICE_LINK_CROSS: u8 = 2;
@@ -253,7 +274,7 @@ impl SliceCache {
 
     #[inline(always)]
     fn hash_addr(addr: u64) -> usize {
-        ((addr.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 52) as usize) & (SLICE_BUCKETS - 1)
+        ((addr.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 50) as usize) & (SLICE_BUCKETS - 1)
     }
 
     #[inline(always)]
@@ -511,13 +532,13 @@ impl SliceCache {
 
 const POOL_FLAG_CPU_UNCACHED: i32 = 0x2;
 const STATIC_BUF_MIN_BYTES: usize = 1024;
-const STATIC_BUF_CAP: usize = 4096;
+const STATIC_BUF_CAP: usize = 16384;
 const STATIC_PROBE_THRESHOLD: u32 = 8;
 const STATIC_PROBE_STRIDE_THRESHOLD: u32 = 32;
 const STATIC_PROBE_STRIDE: u32 = 4;
 const STATIC_FULL_RECHECK_PERIOD: u32 = 64;
 const STATIC_DYNAMIC_CHURN_LIMIT: u8 = 2;
-const STATIC_BUCKETS: usize = 8192;
+const STATIC_BUCKETS: usize = 32768;
 const STATIC_EMPTY: u32 = u32::MAX;
 const CONST_SLAB_MIN_BYTES: usize = 4 * 1024 * 1024;
 
@@ -608,7 +629,13 @@ impl StaticBufCache {
     /// A matching guest hash does not prove the mirror still holds the data:
     /// another buffer can have reused part of the same pool since the copy.
     fn note_mirror_write(&mut self, addr: u64, size: usize) {
+        if size == 0 || self.live_count == 0 {
+            return;
+        }
         let end = addr.saturating_add(size as u64);
+        if end <= self.min_addr || addr >= self.max_end {
+            return;
+        }
         for e in &mut self.entries {
             if e.synced && e.gpu_addr != addr && e.gpu_addr < end && addr < e.end {
                 e.synced = false;
@@ -639,7 +666,7 @@ impl StaticBufCache {
 
     #[inline(always)]
     fn hash_key(addr: u64) -> usize {
-        ((addr.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 51) as usize) & (STATIC_BUCKETS - 1)
+        ((addr.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 49) as usize) & (STATIC_BUCKETS - 1)
     }
 
     fn find_slot(&self, addr: u64) -> Option<usize> {
@@ -665,10 +692,89 @@ impl StaticBufCache {
         Some(&mut self.entries[idx])
     }
 
+    fn compact_evict(&mut self, cur_batch: u32) -> bool {
+        let mut evicted_synced = false;
+        self.entries.retain(|e| {
+            let keep = e.live
+                && ((e.synced && e.vk_buf != VK_NULL_HANDLE)
+                    || cur_batch.wrapping_sub(e.last_batch) <= 1
+                    || (e.dynamic && cur_batch.wrapping_sub(e.last_batch) <= 8));
+            if !keep && e.synced {
+                evicted_synced = true;
+            }
+            keep
+        });
+        if self.entries.len() >= (STATIC_BUF_CAP * 3) / 4 {
+            let mut ages: Vec<u32> = self.entries.iter().map(|e| cur_batch.wrapping_sub(e.last_batch)).collect();
+            ages.sort_unstable();
+            let cutoff = ages[ages.len() / 2];
+            if ages[0] < cutoff {
+                self.entries.retain(|e| {
+                    let keep = cur_batch.wrapping_sub(e.last_batch) < cutoff;
+                    if !keep && e.synced {
+                        evicted_synced = true;
+                    }
+                    keep
+                });
+            }
+            if self.entries.len() >= (STATIC_BUF_CAP * 3) / 4 {
+                let target = STATIC_BUF_CAP / 2;
+                let synced_total = self.entries.iter().filter(|e| e.synced && e.vk_buf != VK_NULL_HANDLE).count();
+                let other_total = self.entries.len().saturating_sub(synced_total);
+                let other_budget = target.saturating_sub(synced_total);
+                let skip_other = other_total.saturating_sub(other_budget);
+                let mut kept_synced = 0usize;
+                let mut seen_other = 0usize;
+                self.entries.retain(|e| {
+                    let is_s = e.synced && e.vk_buf != VK_NULL_HANDLE;
+                    let keep = if is_s {
+                        if kept_synced < target {
+                            kept_synced += 1;
+                            true
+                        } else {
+                            false
+                        }
+                    } else {
+                        let k = seen_other >= skip_other;
+                        seen_other += 1;
+                        k
+                    };
+                    if !keep && e.synced {
+                        evicted_synced = true;
+                    }
+                    keep
+                });
+            }
+        }
+        self.ensure_allocated();
+        self.buckets.fill(STATIC_EMPTY);
+        self.live_count = 0;
+        self.min_addr = u64::MAX;
+        self.max_end = 0;
+        self.block_bloom = [0; 64];
+        self.bloom_overflow = false;
+        self.batch_synced_large.clear();
+        self.batch_synced_gen = 0;
+        for idx in 0..self.entries.len() {
+            let addr = self.entries[idx].gpu_addr;
+            let end = self.entries[idx].end;
+            let mut pos = Self::hash_key(addr);
+            while self.buckets[pos] != STATIC_EMPTY {
+                pos = (pos + 1) & (STATIC_BUCKETS - 1);
+            }
+            self.buckets[pos] = idx as u32;
+            self.live_count += 1;
+            self.track_range(addr, end);
+        }
+        evicted_synced
+    }
+
     fn upsert(&mut self, entry: StaticBufEntry) {
         if self.entries.len() >= STATIC_BUF_CAP && self.find_slot(entry.gpu_addr).is_none() {
-            // Reset once capacity is reached so new regions/scenes never starve from promotion.
-            self.clear();
+            // Compact stale transient entries before capacity starves promoted buffers.
+            if self.compact_evict(entry.last_batch) {
+                bump_persistent_buf_epoch();
+            }
         }
         let (addr, end) = (entry.gpu_addr, entry.end);
         self.ensure_allocated();
@@ -948,6 +1054,14 @@ impl UboShadowCache {
         self.use_seq = self.use_seq.wrapping_add(1);
         self.entries[idx].last_use = self.use_seq;
         Some(&mut self.entries[idx])
+    }
+
+    fn has_overlap(&self, addr: u64, size: usize) -> bool {
+        if self.valid_count == 0 || size == 0 {
+            return false;
+        }
+        let end = addr.saturating_add(size as u64);
+        self.entries.iter().any(|e| e.valid && e.addr < end && addr < e.end)
     }
 
     fn get(&mut self, addr: u64, size: usize) -> Option<&[u8]> {
@@ -2176,16 +2290,29 @@ unsafe fn land_pending_reports(reports: &[PendingCounterReport]) {
     }
 }
 
+fn is_immediate_query_report(r: &PendingCounterReport) -> bool {
+    matches!(
+        r.kind,
+        Some(k)
+            if k != kanso_vk::cmd_ir::NVN_COUNTER_TYPE_TIMESTAMP
+                && k != kanso_vk::cmd_ir::NVN_COUNTER_TYPE_TIMESTAMP_TOP
+    )
+}
+
 fn update_submitted_report_slots(slots: &[crate::ovk_types::OvkWorkSlot]) {
     let n = slots.iter().filter(|s| s.submitted && !s.pending_reports.is_empty()).count() as u32;
+    if n == 0 {
+        LAST_SLEEP_REPORT_POLL_TICK.store(0, Ordering::Relaxed);
+    }
     SUBMITTED_REPORT_SLOTS.store(n, Ordering::Release);
 }
 
 pub(crate) unsafe fn finish_completed_slot_locked(slot_idx: usize) {
-    let (dev, seq, reports, bufs, mems) = {
+    let (dev, seq, submit_tick, reports, bufs, mems) = {
         let mut vk = OVK_VK.lock();
         let dev = vk.dev;
         let seq = vk.slots[slot_idx].seq;
+        let submit_tick = core::mem::take(&mut vk.slots[slot_idx].submit_tick);
         if seq > vk.last_completed_seq {
             vk.last_completed_seq = seq;
         }
@@ -2194,13 +2321,18 @@ pub(crate) unsafe fn finish_completed_slot_locked(slot_idx: usize) {
         let bufs = core::mem::take(&mut vk.slots[slot_idx].cleanup_bufs);
         let mems = core::mem::take(&mut vk.slots[slot_idx].cleanup_mems);
         update_submitted_report_slots(&vk.slots);
-        (dev, seq, reports, bufs, mems)
+        (dev, seq, submit_tick, reports, bufs, mems)
     };
     let _ = seq;
+    if submit_tick != 0 {
+        GPU_DONE_TICKS.fetch_add(arm_get_system_tick().saturating_sub(submit_tick), Ordering::Relaxed);
+        GPU_DONE_COUNT.fetch_add(1, Ordering::Relaxed);
+    }
     if !reports.is_empty() {
         land_pending_reports(&reports);
     }
     if !dev.is_null() {
+        crate::ovk_vk::gpu_prof::on_slot_completed(slot_idx, dev);
         if !bufs.is_empty() {
             for b in bufs {
                 if b != VK_NULL_HANDLE {
@@ -2360,6 +2492,14 @@ pub(crate) unsafe fn poll_completed_reports() {
     work_unlock();
 }
 
+fn should_poll_reports_now(now: u64, min_ticks: u64, last: &AtomicU64) -> bool {
+    let prev = last.load(Ordering::Relaxed);
+    if prev != 0 && now.wrapping_sub(prev) < min_ticks {
+        return false;
+    }
+    last.compare_exchange(prev, now, Ordering::AcqRel, Ordering::Relaxed).is_ok()
+}
+
 pub(crate) unsafe fn try_poll_completed_reports() {
     if DEVICE_LOST.load(Ordering::Acquire) || SUBMITTED_REPORT_SLOTS.load(Ordering::Acquire) == 0 {
         return;
@@ -2369,6 +2509,17 @@ pub(crate) unsafe fn try_poll_completed_reports() {
     }
     poll_completed_report_slots_unlocked();
     work_unlock();
+}
+
+pub(crate) unsafe fn try_poll_completed_reports_throttled() {
+    if DEVICE_LOST.load(Ordering::Acquire) || SUBMITTED_REPORT_SLOTS.load(Ordering::Acquire) == 0 {
+        return;
+    }
+    let min_ticks = (crate::ffi_switch::arm_get_system_tick_freq() / SLEEP_REPORT_POLL_HZ).max(1);
+    if !should_poll_reports_now(arm_get_system_tick(), min_ticks, &LAST_SLEEP_REPORT_POLL_TICK) {
+        return;
+    }
+    try_poll_completed_reports();
 }
 
 pub(crate) unsafe fn wait_for_seq_and_drain(target_seq: u64) {
@@ -2421,6 +2572,7 @@ pub(crate) unsafe fn begin_work_cmd_locked(slot: usize) -> VkCommandBuffer {
     };
     vkResetCommandBuffer(cmd, 0);
     vkBeginCommandBuffer(cmd, &bi);
+    crate::ovk_vk::gpu_prof::on_batch_begin(slot, cmd);
     cmd
 }
 
@@ -2469,18 +2621,44 @@ pub(crate) unsafe fn submit_work_cmd_sync_locked(slot: usize) {
 }
 
 pub(crate) unsafe fn submit_work_slot_async_locked(sc: &mut OvkSubmitCtx) -> i32 {
+    let all_reports = core::mem::take(&mut sc.pending_reports);
+    let mut immediate_reports = Vec::new();
+    let mut deferred_reports = Vec::new();
+    let (mut val_cnt, mut ts_cnt) = (0u32, 0u32);
+    for r in all_reports {
+        if is_immediate_query_report(&r) {
+            immediate_reports.push(r);
+        } else {
+            if r.kind.is_none() {
+                val_cnt += 1;
+            } else {
+                ts_cnt += 1;
+            }
+            deferred_reports.push(r);
+        }
+    }
+    if val_cnt > 0 {
+        REP_VAL_COUNT.fetch_add(val_cnt, Ordering::Relaxed);
+    }
+    if ts_cnt > 0 {
+        REP_TS_COUNT.fetch_add(ts_cnt, Ordering::Relaxed);
+    }
+    if !immediate_reports.is_empty() {
+        REP_IMM_COUNT.fetch_add(immediate_reports.len() as u32, Ordering::Relaxed);
+    }
     let (q, cmd, fence, seq) = {
         let mut vk = OVK_VK.lock();
         let next_seq = vk.submit_seq.wrapping_add(1).max(1);
         vk.submit_seq = next_seq;
         let s = sc.slot;
         vk.slots[s].seq = next_seq;
-        vk.slots[s].pending_reports = core::mem::take(&mut sc.pending_reports);
+        vk.slots[s].pending_reports = deferred_reports;
         vk.slots[s].cleanup_bufs = core::mem::take(&mut sc.cleanup_bufs);
         vk.slots[s].cleanup_mems = core::mem::take(&mut sc.cleanup_mems);
         (vk.q, vk.slots[s].cmd, vk.slots[s].fence, next_seq)
     };
     let _ = seq;
+    crate::ovk_vk::gpu_prof::on_batch_end(sc.slot, cmd, seq);
     vkEndCommandBuffer(cmd);
     let si = VkSubmitInfo {
         sType: VK_STRUCTURE_TYPE_SUBMIT_INFO,
@@ -2504,13 +2682,22 @@ pub(crate) unsafe fn submit_work_slot_async_locked(sc: &mut OvkSubmitCtx) -> i32
         gpu_sync_wait_log(dev, fence, "async");
     }
     if sub_rc == VK_SUCCESS {
+        let submit_tick = arm_get_system_tick();
         let mut vk = OVK_VK.lock();
+        vk.slots[sc.slot].submit_tick = submit_tick;
         vk.slots[sc.slot].submitted = true;
         vk.cur_slot = (sc.slot + 1) % OVK_FIF;
         update_submitted_report_slots(&vk.slots);
+        drop(vk);
+        if !immediate_reports.is_empty() {
+            land_pending_reports(&immediate_reports);
+        }
     } else {
         if WORK_ERR_LOGS.fetch_add(1, Ordering::Relaxed) < 16 {
             log_rust_locked(format_args!("[ouncevk] work async submit ERROR sub={}", sub_rc));
+        }
+        if !immediate_reports.is_empty() {
+            land_pending_reports(&immediate_reports);
         }
         finish_completed_slot_locked(sc.slot);
     }
@@ -2696,6 +2883,45 @@ pub(crate) fn record_ubo_upload_acc(sc: &mut OvkSubmitCtx, key: u64, alloc_bytes
     sc.ubo_upload_acc[0] = (key, alloc_bytes as u64, copied_bytes as u64, 1);
 }
 
+unsafe fn commit_slice_upload_locked(
+    ws: &mut WorkBufState,
+    addr: u64,
+    src: *const u8,
+    copy_sz: usize,
+    zero_pad_to: usize,
+    aligned: usize,
+    min_alloc: usize,
+    is_non_ubo: bool,
+    site: crate::ovk_vk::upload_stats::Source,
+) -> usize {
+    crate::ovk_vk::progress::uploaded(aligned);
+    let off = ws.upload_off;
+    ws.upload_off += aligned;
+    sync_upload_remaining(ws);
+    let src_cached = if site == crate::ovk_vk::upload_stats::Source::Ubo
+        && copy_sz > 0
+        && copy_sz <= UBO_SHADOW_MAX_BYTES
+        && ws.ubo_shadows.is_ubo_upd_addr(addr)
+    {
+        ws.ubo_shadows.insert_from_raw(addr, copy_sz, src).map(|s| s.as_ptr())
+    } else {
+        None
+    };
+    if !ws.upload_ptr.is_null() {
+        if copy_sz > 0 {
+            core::ptr::copy_nonoverlapping(src_cached.unwrap_or(src), ws.upload_ptr.add(off), copy_sz);
+            crate::ovk_vk::upload_stats::STATS.copied(copy_sz as u64);
+        }
+        if zero_pad_to > copy_sz {
+            let zlen = (zero_pad_to - copy_sz).min(crate::ovk_vk::uniform_space::ZERO_TAIL);
+            core::ptr::write_bytes(ws.upload_ptr.add(off + copy_sz), 0, zlen);
+            crate::ovk_vk::upload_stats::STATS.copied(zlen as u64);
+        }
+    }
+    ws.slices.insert(addr, copy_sz, off, min_alloc, is_non_ubo);
+    off
+}
+
 /// Copies `size` bytes at `gpu_addr` into the upload buffer, taking at least `min_alloc` bytes, or gives the offset
 /// of the copy made earlier in this slot. `cache_align` is the alignment a copy made earlier must have to be used.
 /// `site` names what the draw reads the slice as (`upload_stats`).
@@ -2797,42 +3023,67 @@ pub(crate) unsafe fn upload_slice_cached_locked(
     if site == crate::ovk_vk::upload_stats::Source::Ubo {
         UBO_SHADOW_MISSES.fetch_add(1, Ordering::Relaxed);
     }
+
+    // Coalesce medium-large transient Vertex/Index ring-buffer reads so advancing sub-slices
+    // hit SliceCache's sub-range path instead of re-copying overlapping windows.
+    let mut cand_addr = gpu_addr;
+    let mut cand_src = src;
+    let mut cand_copy_sz = copy_sz;
+    let mut cand_lead = 0usize;
+    if matches!(
+        site,
+        crate::ovk_vk::upload_stats::Source::Vertex | crate::ovk_vk::upload_stats::Source::Index
+    ) && copy_sz >= SLICE_READAHEAD_MIN_SZ
+        && copy_sz <= SLICE_READAHEAD_MAX_SRC_SZ
+        && min_alloc <= copy_sz
+        && avail > copy_sz
+        && crate::ovk_vk::draw::GPU_WRITTEN_SSBOS_LEN.load(Ordering::Relaxed) == 0
+        && !UBO_SHADOW_HAS_DIRTY.load(Ordering::Relaxed)
+    {
+        let mut cand_avail = avail;
+        let lead = (gpu_addr & 15) as usize;
+        if lead != 0 && (cache_align <= 1 || lead.is_multiple_of(cache_align)) {
+            let mut a_avail = 0usize;
+            let aligned_addr = gpu_addr - lead as u64;
+            let a_src = ovk_cpu_ptr_range(aligned_addr, &mut a_avail);
+            if !a_src.is_null() && a_avail >= lead + copy_sz && a_src.add(lead) == src {
+                cand_addr = aligned_addr;
+                cand_src = a_src;
+                cand_avail = a_avail;
+                cand_lead = lead;
+            }
+        }
+        cand_copy_sz = (cand_lead + copy_sz + SLICE_READAHEAD_EXTRA)
+            .min(SLICE_READAHEAD_MAX_TOTAL)
+            .max(cand_lead + copy_sz)
+            .min(cand_avail);
+    }
+
     let off = crate::ovk_vk::upload_stats::with_source(site, 0, gpu_addr, || {
-        let real_sz = copy_sz.max(min_alloc);
-        let aligned = align_up_usize(if real_sz > 0 { real_sz } else { 256 }, 256);
+        let base_real_sz = copy_sz.max(min_alloc);
+        let base_aligned = align_up_usize(if base_real_sz > 0 { base_real_sz } else { 256 }, 256);
+        let cand_aligned = align_up_usize(cand_copy_sz.max(min_alloc).max(1), 256);
+        let pick_params = |ws: &WorkBufState| {
+            let use_cand = cand_copy_sz > copy_sz
+                && !ws.ubo_shadows.has_overlap(cand_addr, cand_copy_sz)
+                && ws.upload_off + cand_aligned <= ws.upload_limit;
+            if use_cand {
+                (cand_addr, cand_src, cand_copy_sz, cand_copy_sz, cand_aligned, 1, cand_lead)
+            } else {
+                (gpu_addr, src, copy_sz, base_real_sz, base_aligned, min_alloc, 0)
+            }
+        };
         let need_flush = {
             let mut ws = WORK_STATE.lock();
-            if aligned > ws.upload_limit.saturating_sub(ws.upload_base) {
+            if base_aligned > ws.upload_limit.saturating_sub(ws.upload_base) {
                 return None;
             }
-            if ws.upload_off + aligned <= ws.upload_limit {
-                crate::ovk_vk::progress::uploaded(aligned);
-                let ws_ref = &mut *ws;
-                let off = ws_ref.upload_off;
-                ws_ref.upload_off += aligned;
-                sync_upload_remaining(ws_ref);
-                let src_cached = if site == crate::ovk_vk::upload_stats::Source::Ubo
-                    && copy_sz > 0
-                    && copy_sz <= UBO_SHADOW_MAX_BYTES
-                    && ws_ref.ubo_shadows.is_ubo_upd_addr(gpu_addr)
-                {
-                    ws_ref.ubo_shadows.insert_from_raw(gpu_addr, copy_sz, src).map(|s| s.as_ptr())
-                } else {
-                    None
-                };
-                if !ws_ref.upload_ptr.is_null() {
-                    if copy_sz > 0 {
-                        core::ptr::copy_nonoverlapping(src_cached.unwrap_or(src), ws_ref.upload_ptr.add(off), copy_sz);
-                        crate::ovk_vk::upload_stats::STATS.copied(copy_sz as u64);
-                    }
-                    if real_sz > copy_sz {
-                        let zlen = (real_sz - copy_sz).min(crate::ovk_vk::uniform_space::ZERO_TAIL);
-                        core::ptr::write_bytes(ws_ref.upload_ptr.add(off + copy_sz), 0, zlen);
-                        crate::ovk_vk::upload_stats::STATS.copied(zlen as u64);
-                    }
-                }
-                ws_ref.slices.insert(gpu_addr, copy_sz, off, min_alloc, is_non_ubo);
-                return Some(off);
+            if ws.upload_off + base_aligned <= ws.upload_limit {
+                let (e_addr, e_src, e_copy, e_zero, e_aligned, e_min, e_lead) = pick_params(&ws);
+                let base_off = commit_slice_upload_locked(
+                    &mut ws, e_addr, e_src, e_copy, e_zero, e_aligned, e_min, is_non_ubo, site,
+                );
+                return Some(base_off + e_lead);
             }
             true
         };
@@ -2841,34 +3092,11 @@ pub(crate) unsafe fn upload_slice_cached_locked(
             crate::ovk_vk::upload_stats::STATS.ring_flush();
             flush_work_cmd_locked(sc_ref, false);
         }
-        crate::ovk_vk::progress::uploaded(aligned);
         let mut ws = WORK_STATE.lock();
-        let ws_ref = &mut *ws;
-        let off = ws_ref.upload_off;
-        ws_ref.upload_off += aligned;
-        sync_upload_remaining(ws_ref);
-        let src_cached = if site == crate::ovk_vk::upload_stats::Source::Ubo
-            && copy_sz > 0
-            && copy_sz <= UBO_SHADOW_MAX_BYTES
-            && ws_ref.ubo_shadows.is_ubo_upd_addr(gpu_addr)
-        {
-            ws_ref.ubo_shadows.insert_from_raw(gpu_addr, copy_sz, src).map(|s| s.as_ptr())
-        } else {
-            None
-        };
-        if !ws_ref.upload_ptr.is_null() {
-            if copy_sz > 0 {
-                core::ptr::copy_nonoverlapping(src_cached.unwrap_or(src), ws_ref.upload_ptr.add(off), copy_sz);
-                crate::ovk_vk::upload_stats::STATS.copied(copy_sz as u64);
-            }
-            if real_sz > copy_sz {
-                let zlen = (real_sz - copy_sz).min(crate::ovk_vk::uniform_space::ZERO_TAIL);
-                core::ptr::write_bytes(ws_ref.upload_ptr.add(off + copy_sz), 0, zlen);
-                crate::ovk_vk::upload_stats::STATS.copied(zlen as u64);
-            }
-        }
-        ws_ref.slices.insert(gpu_addr, copy_sz, off, min_alloc, is_non_ubo);
-        Some(off)
+        let (e_addr, e_src, e_copy, e_zero, e_aligned, e_min, e_lead) = pick_params(&ws);
+        let base_off =
+            commit_slice_upload_locked(&mut ws, e_addr, e_src, e_copy, e_zero, e_aligned, e_min, is_non_ubo, site);
+        Some(base_off + e_lead)
     })?;
     Some(off)
 }
@@ -3750,6 +3978,53 @@ mod tests {
     }
 
     #[test]
+    fn static_buf_compact_evict_preserves_promoted_entries_under_transient_flood() {
+        let mut sbc = StaticBufCache::new();
+        let promoted_count = 64u64;
+        for i in 0..promoted_count {
+            let addr = 0x1_0000_0000 + i * 0x1000;
+            sbc.upsert(StaticBufEntry {
+                gpu_addr: addr,
+                end: addr + 0x800,
+                len: 0x800,
+                stable_hits: 10,
+                last_batch: 5,
+                synced: true,
+                live: true,
+                vk_buf: 0xABCD,
+                ..StaticBufEntry::default()
+            });
+        }
+        for j in 0..(STATIC_BUF_CAP as u64 + 128) {
+            let addr = 0x2_0000_0000 + j * 0x1000;
+            let batch = if j < STATIC_BUF_CAP as u64 - 64 { 1 } else { 5 };
+            sbc.upsert(StaticBufEntry {
+                gpu_addr: addr,
+                end: addr + 0x400,
+                len: 0x400,
+                stable_hits: 1,
+                last_batch: batch,
+                synced: false,
+                live: true,
+                ..StaticBufEntry::default()
+            });
+        }
+        assert!(sbc.entries.len() < STATIC_BUF_CAP);
+        assert_eq!(sbc.live_count, sbc.entries.len());
+        for i in 0..promoted_count {
+            let addr = 0x1_0000_0000 + i * 0x1000;
+            let idx = sbc.find_slot(addr).expect("promoted entry must survive transient flood");
+            assert!(sbc.entries[idx].synced);
+            assert_eq!(sbc.entries[idx].vk_buf, 0xABCD);
+        }
+        // Stale transient 1-hit entries from batch 1 were compacted out.
+        assert!(sbc.find_slot(0x2_0000_0000).is_none());
+        // Most recent transient entry still present.
+        let last_addr = 0x2_0000_0000 + (STATIC_BUF_CAP as u64 + 127) * 0x1000;
+        assert!(sbc.find_slot(last_addr).is_some());
+    }
+
+    #[test]
     fn submitted_report_slots_and_try_work_lock_reflect_state() {
         let _vk_guard = crate::ovk_nvn::TEST_OVK_VK_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
         while !try_work_lock() {}
@@ -3782,6 +4057,21 @@ mod tests {
         slots[1].pending_reports.clear();
         update_submitted_report_slots(&slots);
         assert_eq!(SUBMITTED_REPORT_SLOTS.load(Ordering::Acquire), 0);
+    }
+
+    #[test]
+    fn try_poll_completed_reports_is_noop_when_no_slots_have_reports_even_under_work_lock() {
+        let _vk_guard = crate::ovk_nvn::TEST_OVK_VK_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
+        let slots: [crate::ovk_types::OvkWorkSlot; OVK_FIF] = core::array::from_fn(|_| Default::default());
+        update_submitted_report_slots(&slots);
+        assert_eq!(SUBMITTED_REPORT_SLOTS.load(Ordering::Acquire), 0);
+
+        while !try_work_lock() {}
+        unsafe {
+            try_poll_completed_reports();
+        }
+        assert!(!try_work_lock());
+        work_unlock();
     }
 
     #[test]
@@ -4091,5 +4381,193 @@ mod tests {
             assert_eq!(WORK_STATE.lock().upload_off, 512);
         }
         invalidate_slice_cache();
+    }
+
+    struct ScopedTestPool {
+        pool_idx: usize,
+        _backing: Vec<u8>,
+    }
+
+    impl ScopedTestPool {
+        fn new(gpu_base: u64, size: usize) -> Self {
+            let mut backing = vec![0x5Au8; size];
+            let pool_idx = {
+                let mut tbl = NVN_TABLES.lock();
+                tbl.pools.push(Box::new(OuncePool {
+                    in_use: true,
+                    gpu_base,
+                    size,
+                    cpu: backing.as_mut_ptr(),
+                    ..OuncePool::default()
+                }));
+                tbl.pools.len() - 1
+            };
+            Self { pool_idx, _backing: backing }
+        }
+    }
+
+    impl Drop for ScopedTestPool {
+        fn drop(&mut self) {
+            let mut tbl = NVN_TABLES.lock();
+            if let Some(p) = tbl.pools.get_mut(self.pool_idx) {
+                **p = OuncePool::default();
+            }
+        }
+    }
+
+    #[test]
+    fn vertex_readahead_coalesces_advancing_ring_slices() {
+        let _vk_guard = crate::ovk_nvn::TEST_OVK_VK_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
+        invalidate_slice_cache();
+        let base = 0x10_D000_0000u64;
+        let _pool = ScopedTestPool::new(base, 512 * 1024);
+        {
+            let mut ws = WORK_STATE.lock();
+            ws.upload_base = 0;
+            ws.upload_limit = 1024 * 1024;
+            ws.upload_off = 0;
+        }
+
+        unsafe {
+            let off0 = upload_slice_cached_locked(
+                None,
+                base,
+                64 * 1024,
+                1,
+                1,
+                crate::ovk_vk::upload_stats::Source::Vertex,
+            )
+            .unwrap();
+            assert_eq!(off0, 0);
+            // Coalesced 64 KiB + 256 KiB = 320 KiB read-ahead window.
+            assert_eq!(WORK_STATE.lock().upload_off, 320 * 1024);
+
+            // Advancing +0x60, +0xC0, and +0x30000 sub-ranges all hit SliceCache with 0 extra bytes copied.
+            assert_eq!(try_get_cached_slice(base + 0x60, 64 * 1024, 1, 1), Some(off0 + 0x60));
+            assert_eq!(try_get_cached_slice(base + 0xC0, 64 * 1024, 1, 1), Some(off0 + 0xC0));
+            assert_eq!(try_get_cached_slice(base + 0x3_0000, 64 * 1024, 1, 1), Some(off0 + 0x3_0000));
+            assert_eq!(WORK_STATE.lock().upload_off, 320 * 1024);
+        }
+        invalidate_slice_cache();
+    }
+
+    #[test]
+    fn vertex_readahead_aligns_unaligned_start_for_16b_subhits() {
+        let _vk_guard = crate::ovk_nvn::TEST_OVK_VK_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
+        invalidate_slice_cache();
+        let base = 0x10_E000_0000u64;
+        let _pool = ScopedTestPool::new(base, 512 * 1024);
+        {
+            let mut ws = WORK_STATE.lock();
+            ws.upload_base = 0;
+            ws.upload_limit = 1024 * 1024;
+            ws.upload_off = 0;
+        }
+
+        unsafe {
+            let off_unaligned = upload_slice_cached_locked(
+                None,
+                base + 4,
+                64 * 1024,
+                1,
+                1,
+                crate::ovk_vk::upload_stats::Source::Vertex,
+            )
+            .unwrap();
+            // Coalesced from `base` (lead=4), so returned offset is 4 and subsequent 16B-aligned sub-hit is aligned.
+            assert_eq!(off_unaligned, 4);
+            let sub = try_get_cached_slice(base + 0x20, 64 * 1024, 1, 1).unwrap();
+            assert_eq!(sub, 0x20);
+            assert_eq!(sub & 15, 0);
+        }
+        invalidate_slice_cache();
+    }
+
+    #[test]
+    fn vertex_readahead_falls_back_when_upload_space_tight_or_ubo_shadow_overlaps() {
+        let _vk_guard = crate::ovk_nvn::TEST_OVK_VK_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
+        invalidate_slice_cache();
+        let base = 0x10_F000_0000u64;
+        let _pool = ScopedTestPool::new(base, 512 * 1024);
+
+        // 1. Upload space fits 64 KiB but not 320 KiB -> falls back to exact 64 KiB without failing.
+        {
+            let mut ws = WORK_STATE.lock();
+            ws.upload_base = 0;
+            ws.upload_limit = 128 * 1024;
+            ws.upload_off = 0;
+        }
+        unsafe {
+            let off1 = upload_slice_cached_locked(
+                None,
+                base,
+                64 * 1024,
+                1,
+                1,
+                crate::ovk_vk::upload_stats::Source::Vertex,
+            )
+            .unwrap();
+            assert_eq!(off1, 0);
+            assert_eq!(WORK_STATE.lock().upload_off, 64 * 1024);
+        }
+
+        // 2. Live UboShadowEntry overlaps the read-ahead tail -> falls back to exact 64 KiB.
+        invalidate_slice_cache();
+        let ubo_mem = [0u8; 512];
+        {
+            let mut ws = WORK_STATE.lock();
+            ws.upload_base = 0;
+            ws.upload_limit = 1024 * 1024;
+            ws.upload_off = 0;
+            unsafe {
+                ws.ubo_shadows.insert_from_raw(base + 128 * 1024, 512, ubo_mem.as_ptr());
+            }
+        }
+        unsafe {
+            let off2 = upload_slice_cached_locked(
+                None,
+                base,
+                64 * 1024,
+                1,
+                1,
+                crate::ovk_vk::upload_stats::Source::Vertex,
+            )
+            .unwrap();
+            assert_eq!(off2, 0);
+            assert_eq!(WORK_STATE.lock().upload_off, 64 * 1024);
+        }
+        invalidate_slice_cache();
+    }
+
+    #[test]
+    fn should_poll_reports_now_throttles_within_window_and_resets_cleanly() {
+        let last = AtomicU64::new(0);
+        let min_ticks = 9600u64;
+        // First call after reset (last == 0) always polls immediately.
+        assert!(should_poll_reports_now(100_000, min_ticks, &last));
+        assert_eq!(last.load(Ordering::Relaxed), 100_000);
+
+        // Calls within min_ticks are throttled out.
+        assert!(!should_poll_reports_now(100_001, min_ticks, &last));
+        assert!(!should_poll_reports_now(100_000 + min_ticks - 1, min_ticks, &last));
+        assert_eq!(last.load(Ordering::Relaxed), 100_000);
+
+        // Once min_ticks elapse, polling resumes and updates last.
+        assert!(should_poll_reports_now(100_000 + min_ticks, min_ticks, &last));
+        assert_eq!(last.load(Ordering::Relaxed), 100_000 + min_ticks);
+
+        // Resetting to 0 (as update_submitted_report_slots does on n == 0) allows immediate poll again.
+        last.store(0, Ordering::Relaxed);
+        assert!(should_poll_reports_now(100_000 + min_ticks + 5, min_ticks, &last));
+    }
+
+    #[test]
+    fn is_immediate_query_report_defers_values_and_timestamps_only() {
+        let mk = |kind| PendingCounterReport { kind, val: 1, counter: 1, addr: 0x1000 };
+        assert!(!is_immediate_query_report(&mk(None)));
+        assert!(!is_immediate_query_report(&mk(Some(kanso_vk::cmd_ir::NVN_COUNTER_TYPE_TIMESTAMP))));
+        assert!(!is_immediate_query_report(&mk(Some(kanso_vk::cmd_ir::NVN_COUNTER_TYPE_TIMESTAMP_TOP))));
+        assert!(is_immediate_query_report(&mk(Some(1))));
+        assert!(is_immediate_query_report(&mk(Some(2))));
     }
 }

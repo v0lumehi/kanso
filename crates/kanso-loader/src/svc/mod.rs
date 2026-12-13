@@ -524,6 +524,13 @@ unsafe fn refuse_unlisted(r: *mut u64, n: u32) -> c_int {
 /// `r` must point to the saved register frame of [`kanso_svc_dispatch`].
 unsafe fn dispatch_arms(r: *mut u64, n: u32, is_switch2: bool, verbose_on: bool) -> c_int {
     match n {
+        svc_id::SLEEP_THREAD => {
+            if !is_switch2 && crate::shims::core::shim_lock_state().0 == 0 {
+                crate::ovk_vk::core::try_poll_completed_reports_throttled();
+            }
+            0
+        }
+
         svc_id::SEND_SYNC_REQUEST => ipc::handle_sync_request(r, verbose_on),
 
         // A session of the emulated `nvdrv` with the message in a buffer of the client.

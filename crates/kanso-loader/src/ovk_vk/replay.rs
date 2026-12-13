@@ -48,8 +48,8 @@ use crate::ovk_vk::core::{
     current_desc_epoch, current_persistent_buf_epoch, ensure_cap_buffer_locked, find_pool_range_for_gpu,
     flush_ubo_shadow_range, flush_ubo_shadows, flush_ubo_upload_acc, flush_work_cmd_locked, init_resources,
     invalidate_buffer_range, invalidate_slice_cache, invalidate_static_buf_range, is_res_ready, pool_mark_dirty_pages,
-    submit_work_cmd_sync_locked, submit_work_slot_async_locked, take_ubo_shadow_stats, upload_buf_handle,
-    upload_ptr_base, work_acquire_slot_unlocked, work_lock, work_unlock, DEVICE_LOST,
+    submit_work_cmd_sync_locked, submit_work_slot_async_locked, take_gpu_report_stats, take_ubo_shadow_stats,
+    upload_buf_handle, upload_ptr_base, work_acquire_slot_unlocked, work_lock, work_unlock, DEVICE_LOST,
 };
 use crate::ovk_vk::draw::{
     current_scissor_rect, dispatch_compute_locked, draw_arrays_or_elements_locked, draw_texture_locked, end_rp_locked,
@@ -1675,6 +1675,8 @@ pub(crate) unsafe fn execute_cmdbufs(handles: &[u64]) {
         let l2_hit = PROF_DSET_L2_HIT.swap(0, Ordering::Relaxed) / 320;
         let d_alloc = PROF_DSET_ALLOC.swap(0, Ordering::Relaxed) / 320;
         let (sh_hit, sh_miss) = take_ubo_shadow_stats();
+        let (gpu_ticks, gpu_n, rep_v, rep_ts, rep_imm) = take_gpu_report_stats();
+        let gpu_us = if gpu_n > 0 { gpu_ticks.saturating_mul(1_000_000) / (u64::from(gpu_n) * freq) } else { 0 };
         let us_per = |ticks: u64| ticks.saturating_mul(1_000_000) / (20 * freq);
         let (w_ms, u_ms, tx_ms, p_ms, dy_ms, dr_ms, dv_ms, v_ms, s_ms) = (
             us_per(t_wait),
@@ -1688,7 +1690,7 @@ pub(crate) unsafe fn execute_cmdbufs(handles: &[u64]) {
             us_per(t_sub),
         );
         log_rust(format_args!(
-            "[ouncevk] exec profile (n=20): wait={}.{:02}ms ubo_upd={}.{:02}ms tex_sync={}.{:02}ms pipe={}.{:02}ms dyn={}.{:02}ms desc_res={}.{:02}ms desc_vk={}.{:02}ms vtx_draw={}.{:02}ms sub={}.{:02}ms | dset l1_skip={} l1_dyn={} l2_hit={} alloc={} | ubo_sh hit={} miss={}",
+            "[ouncevk] exec profile (n=20): wait={}.{:02}ms ubo_upd={}.{:02}ms tex_sync={}.{:02}ms pipe={}.{:02}ms dyn={}.{:02}ms desc_res={}.{:02}ms desc_vk={}.{:02}ms vtx_draw={}.{:02}ms sub={}.{:02}ms | dset l1_skip={} l1_dyn={} l2_hit={} alloc={} | ubo_sh hit={} miss={} | gpu={}.{:02}ms rep={}/{}/{}",
             w_ms / 1000, (w_ms % 1000) / 10,
             u_ms / 1000, (u_ms % 1000) / 10,
             tx_ms / 1000, (tx_ms % 1000) / 10,
@@ -1699,7 +1701,9 @@ pub(crate) unsafe fn execute_cmdbufs(handles: &[u64]) {
             v_ms / 1000, (v_ms % 1000) / 10,
             s_ms / 1000, (s_ms % 1000) / 10,
             l1_skip, l1_dyn, l2_hit, d_alloc,
-            sh_hit / 320, sh_miss / 320
+            sh_hit / 320, sh_miss / 320,
+            gpu_us / 1000, (gpu_us % 1000) / 10,
+            rep_v, rep_ts, rep_imm
         ));
     }
     if let Some(us) = arm_get_system_tick().saturating_sub(t0).saturating_mul(1_000_000).checked_div(freq) {

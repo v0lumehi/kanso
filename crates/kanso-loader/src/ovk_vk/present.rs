@@ -679,6 +679,7 @@ pub(crate) unsafe fn present_frame(win: *mut OunceWindow, tex_idx: i32) {
     kanso_shims_tls_exit(guard);
     crate::ovk_vk::core::try_poll_completed_reports();
     crate::ovk_vk::diag_frame::on_present(hb_count, src);
+    crate::ovk_vk::gpu_prof::on_present(hb_count);
 
     if cap_saved {
         log_rust(format_args!(
