@@ -4,7 +4,7 @@ This list shows the games that were started with Kanso on a Switch 2, and how fa
 test runs. A game that is not in the list was not tested. To add a game or change a status, open a
 [game report](https://github.com/v0lumehi/kanso/issues/new?template=game_report.yml).
 
-Last update: Kanso 0.2.14, 2026-12-14.
+Last update: Kanso 0.2.15, 2026-12-14.
 
 ## Status levels
 
@@ -32,6 +32,7 @@ Last update: Kanso 0.2.14, 2026-12-14.
 | Hades | `0100535012974000` | Not tested | |
 | Octopath Traveler | `010057d006492000` | Playable | 30 fps. |
 | Super Mario Galaxy 2 | `0100fd8022daa000` | Playable | Vulkan title. 60 fps. |
+| Minecraft | `0100d71004694000` | Playable | Vulkan title. 60 fps. |
 
 ## Switch 2 games
 
