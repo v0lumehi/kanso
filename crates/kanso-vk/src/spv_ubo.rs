@@ -443,13 +443,17 @@ pub fn clamp_ubo_dynamic_indices(words: &mut Vec<u32>) -> u32 {
                                 break;
                             };
                             cur_ty = next_ty;
-                        } else if let Some(&(_, elem_ty, len_const_id)) = array_tys.iter().find(|&&(aid, _, _)| aid == cur_ty) {
+                        } else if let Some(&(_, elem_ty, len_const_id)) =
+                            array_tys.iter().find(|&&(aid, _, _)| aid == cur_ty)
+                        {
                             if let Some(array_len) = const_val(len_const_id) {
                                 if array_len > 0 && const_val(idx_id).is_none() {
                                     let idx_ty = val_int_ty.get(idx_id as usize).copied().unwrap_or(0);
                                     if idx_ty != 0 {
                                         let mut max_idx = array_len - 1;
-                                        if let Some(&(_, stride)) = array_strides.iter().find(|&&(aid, _)| aid == cur_ty) {
+                                        if let Some(&(_, stride)) =
+                                            array_strides.iter().find(|&&(aid, _)| aid == cur_ty)
+                                        {
                                             if stride > 0 {
                                                 let max_hw = 65536u32.saturating_sub(stride) / stride;
                                                 max_idx = max_idx.min(max_hw);
@@ -466,7 +470,9 @@ pub fn clamp_ubo_dynamic_indices(words: &mut Vec<u32>) -> u32 {
                                 }
                             }
                             cur_ty = elem_ty;
-                        } else if let Some(&(_, elem_ty, comp_count)) = vec_tys.iter().find(|&&(vid, _, _)| vid == cur_ty) {
+                        } else if let Some(&(_, elem_ty, comp_count)) =
+                            vec_tys.iter().find(|&&(vid, _, _)| vid == cur_ty)
+                        {
                             if comp_count > 0 && const_val(idx_id).is_none() {
                                 let idx_ty = val_int_ty.get(idx_id as usize).copied().unwrap_or(0);
                                 if idx_ty != 0 {

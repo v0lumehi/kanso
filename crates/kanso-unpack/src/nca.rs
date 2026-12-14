@@ -8,6 +8,7 @@ use alloc::vec::Vec;
 use core::cell::RefCell;
 
 use crate::bktr::{bucket_parse_relocs, BktrReloc};
+use crate::compress::NcaCompressionInfo;
 use crate::crypto::{aes128_ctr_apply, xts_decrypt_nintendo, zeroize_bytes, Aes128Ctx};
 use crate::error::{CancelToken, ProgressSink, UnpackError, UnpackProgress};
 use crate::keystore::{make_sd_path, KeyStore, MAX_KEY_REVS};
@@ -71,6 +72,7 @@ pub struct NcaSectionInfo {
     pub upper: [u8; 8],
     pub raw: [u8; 0x200],
     pub sparse: Option<NcaSparseInfo>,
+    pub compression: Option<NcaCompressionInfo>,
 }
 
 impl Default for NcaSectionInfo {
@@ -85,6 +87,7 @@ impl Default for NcaSectionInfo {
             upper: [0u8; 8],
             raw: [0u8; 0x200],
             sparse: None,
+            compression: None,
         }
     }
 }
@@ -185,6 +188,13 @@ impl<'a, F: UnpackFs> NcaFile<'a, F> {
                     return Err(err);
                 }
             };
+            let compression = match NcaCompressionInfo::parse(&sec.raw) {
+                Ok(compression) => compression,
+                Err(err) => {
+                    zeroize_bytes(&mut h);
+                    return Err(err);
+                }
+            };
             // A sparse section's virtual range may pass the file end; only its kept data must fit.
             let stored_end = match sparse {
                 Some(sp) => sp.physical_end(),
@@ -202,6 +212,7 @@ impl<'a, F: UnpackFs> NcaFile<'a, F> {
             sec.encryption = sec.raw[4];
             sec.upper = read_u64_le(&sec.raw, 0x140)?.to_be_bytes();
             sec.sparse = sparse;
+            sec.compression = compression;
         }
 
         zeroize_bytes(&mut h);

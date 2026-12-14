@@ -3008,10 +3008,8 @@ pub(crate) unsafe fn upload_slice_cached_locked(
     } else {
         None
     };
-    let is_readahead_site = matches!(
-        site,
-        crate::ovk_vk::upload_stats::Source::Vertex | crate::ovk_vk::upload_stats::Source::Index
-    );
+    let is_readahead_site =
+        matches!(site, crate::ovk_vk::upload_stats::Source::Vertex | crate::ovk_vk::upload_stats::Source::Index);
     let mut shadow_real_sz = 0usize;
     let mut shadow_aligned = 0usize;
     if requested != 0 {
@@ -3171,11 +3169,8 @@ pub(crate) unsafe fn upload_slice_cached_locked(
             .min(cand_avail);
     }
 
-    let base_real_sz = if copy_sz == requested && shadow_real_sz != 0 {
-        shadow_real_sz
-    } else {
-        copy_sz.max(min_alloc)
-    };
+    let base_real_sz =
+        if copy_sz == requested && shadow_real_sz != 0 { shadow_real_sz } else { copy_sz.max(min_alloc) };
     let base_aligned = if copy_sz == requested && shadow_aligned != 0 {
         shadow_aligned
     } else {
@@ -3385,11 +3380,9 @@ pub(crate) unsafe fn init_resources() -> bool {
     if crate::ovk_vk::xfb::enabled() {
         dummy_usage |= crate::vk_ffi::VK_BUFFER_USAGE_TRANSFORM_FEEDBACK_BUFFER_BIT_EXT;
     }
-    let Some((dummy_buf, dummy_mem)) = create_buffer(
-        65536,
-        dummy_usage,
-        VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
-    ) else {
+    let Some((dummy_buf, dummy_mem)) =
+        create_buffer(65536, dummy_usage, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT)
+    else {
         kanso_shims_tls_exit(guard);
         return false;
     };
@@ -4564,15 +4557,9 @@ mod tests {
         }
 
         unsafe {
-            let off0 = upload_slice_cached_locked(
-                None,
-                base,
-                64 * 1024,
-                1,
-                1,
-                crate::ovk_vk::upload_stats::Source::Vertex,
-            )
-            .unwrap();
+            let off0 =
+                upload_slice_cached_locked(None, base, 64 * 1024, 1, 1, crate::ovk_vk::upload_stats::Source::Vertex)
+                    .unwrap();
             assert_eq!(off0, 0);
             // Coalesced 64 KiB + 256 KiB = 320 KiB read-ahead window.
             assert_eq!(WORK_STATE.lock().upload_off, 320 * 1024);
@@ -4633,15 +4620,9 @@ mod tests {
             ws.upload_off = 0;
         }
         unsafe {
-            let off1 = upload_slice_cached_locked(
-                None,
-                base,
-                64 * 1024,
-                1,
-                1,
-                crate::ovk_vk::upload_stats::Source::Vertex,
-            )
-            .unwrap();
+            let off1 =
+                upload_slice_cached_locked(None, base, 64 * 1024, 1, 1, crate::ovk_vk::upload_stats::Source::Vertex)
+                    .unwrap();
             assert_eq!(off1, 0);
             assert_eq!(WORK_STATE.lock().upload_off, 64 * 1024);
         }
@@ -4659,15 +4640,9 @@ mod tests {
             }
         }
         unsafe {
-            let off2 = upload_slice_cached_locked(
-                None,
-                base,
-                64 * 1024,
-                1,
-                1,
-                crate::ovk_vk::upload_stats::Source::Vertex,
-            )
-            .unwrap();
+            let off2 =
+                upload_slice_cached_locked(None, base, 64 * 1024, 1, 1, crate::ovk_vk::upload_stats::Source::Vertex)
+                    .unwrap();
             assert_eq!(off2, 0);
             assert_eq!(WORK_STATE.lock().upload_off, 64 * 1024);
         }

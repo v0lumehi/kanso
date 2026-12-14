@@ -901,7 +901,8 @@ pub(crate) unsafe fn get_or_create_cube_view_locked(t: *mut OunceTexture, view_t
     if tex.vk_storage_ok && tex.swizzle == [2, 3, 4, 5] {
         usage |= VK_IMAGE_USAGE_STORAGE_BIT;
     }
-    let vuci = VkImageViewUsageCreateInfo { sType: VK_STRUCTURE_TYPE_IMAGE_VIEW_USAGE_CREATE_INFO, pNext: null(), usage };
+    let vuci =
+        VkImageViewUsageCreateInfo { sType: VK_STRUCTURE_TYPE_IMAGE_VIEW_USAGE_CREATE_INFO, pNext: null(), usage };
     let ivci = VkImageViewCreateInfo {
         sType: VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
         pNext: &vuci as *const _ as *const c_void,

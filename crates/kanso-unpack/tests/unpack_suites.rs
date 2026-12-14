@@ -353,3 +353,60 @@ fn test_pre_cancel_rollback() {
     assert!(!fs.exists("/out_cancel/romfs.bin"));
     assert!(!fs.exists("/out_cancel/exefs"));
 }
+
+#[test]
+fn test_compressed_romfs_lz4_none_zero() {
+    let fs = MemFs::new();
+    let zstd = TestZstdCodec;
+    fs.write_file("/prod.keys", format_test_prod_keys().as_bytes());
+
+    let raw_head = vec![0x5Au8; 0x200];
+    let lz4_src: [u8; 7] = [0x42, b'a', b'b', b'c', b'd', 1, 0]; // "abcddddddd" (10 bytes)
+    let lz4_phys = 0x200u64;
+    let tbl_off = 0x400u64;
+    let virtual_end = 0x60Au64;
+
+    let mut comp_tbl = vec![0u8; 0x4000 + 16 + 3 * 0x18];
+    w_u32le(&mut comp_tbl, 4, 1);
+    w_u64le(&mut comp_tbl, 8, virtual_end);
+    w_u32le(&mut comp_tbl, 0x4004, 3);
+    w_u64le(&mut comp_tbl, 0x4008, virtual_end);
+    let entries =
+        [(0u64, 0u64, 0u8, u32::MAX), (0x200u64, 0x200u64, 1u8, 0u32), (0x600u64, lz4_phys, 3u8, lz4_src.len() as u32)];
+    for (i, &(v, ph, ct, psz)) in entries.iter().enumerate() {
+        let e = 0x4010 + i * 0x18;
+        w_u64le(&mut comp_tbl, e, v);
+        w_u64le(&mut comp_tbl, e + 8, ph);
+        comp_tbl[e + 16] = ct;
+        w_u32le(&mut comp_tbl, e + 20, psz);
+    }
+
+    let mut phys_sec1 = vec![0u8; tbl_off as usize + comp_tbl.len()];
+    phys_sec1[..0x200].copy_from_slice(&raw_head);
+    phys_sec1[lz4_phys as usize..lz4_phys as usize + lz4_src.len()].copy_from_slice(&lz4_src);
+    phys_sec1[tbl_off as usize..].copy_from_slice(&comp_tbl);
+
+    let mut p_nca = make_program_nca(0x0100_1234_5678_0000, b"MAIN", &phys_sec1, None);
+    let hk1 = Aes128Ctx::new(&TEST_HK[..16].try_into().unwrap());
+    let hk2 = Aes128Ctx::new(&TEST_HK[16..].try_into().unwrap());
+    xts_decrypt_nintendo(&hk1, &hk2, &mut p_nca[..0xC00], 0x200, 0);
+    w_u64le(&mut p_nca, 0x600 + 0x178, tbl_off);
+    w_u64le(&mut p_nca, 0x600 + 0x180, comp_tbl.len() as u64);
+    p_nca[0x600 + 0x188..0x600 + 0x18C].copy_from_slice(b"BKTR");
+    w_u32le(&mut p_nca, 0x600 + 0x18C, 1);
+    w_u32le(&mut p_nca, 0x600 + 0x190, entries.len() as u32);
+    xts_encrypt_nintendo(&TEST_HK, &mut p_nca[..0xC00], 0x200, 0);
+
+    fs.write_file("/game.nsp", &build_pfs0(&[("a.nca", &p_nca)]));
+
+    let mut prog = UnpackProgress::default();
+    let cancel = CancelToken::new();
+    run_unpack("/game.nsp", None, "/out_comp", None, "", &fs, &zstd, &mut prog, &cancel)
+        .expect("compressed RomFS unpack must succeed");
+
+    let mut expected = raw_head;
+    expected.extend_from_slice(&vec![0u8; 0x400]);
+    expected.extend_from_slice(b"abcddddddd");
+    assert_eq!(prog.state, UnpackState::Done);
+    assert_eq!(fs.read_file("/out_comp/romfs.bin").as_deref(), Some(expected.as_slice()));
+}

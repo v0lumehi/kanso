@@ -14,7 +14,6 @@
 use core::sync::atomic::{AtomicU32, Ordering};
 
 use crate::bootwd::{get_thread_context3, ThreadContext};
-use crate::shims::core::kanso_shims_log;
 
 /// One of Kanso's own stacks: `slots` stacks of the same size, one after the other, from `lo`.
 #[derive(Clone, Copy)]
@@ -86,16 +85,10 @@ pub(crate) unsafe fn get_context_for_game(out: *mut ThreadContext, handle: u32) 
     if fixed != sp {
         (*out).sp = fixed;
         if REPORTED.fetch_add(1, Ordering::Relaxed) < 8 {
-            kanso_shims_log(
-                c"[svc] GetThreadContext3: thread 0x%x is on a Kanso stack, sp 0x%llx reported as 0x%llx".as_ptr(),
-                u64::from(handle),
-                sp,
-                fixed,
-                0,
-                0,
-                0,
-                0,
-            );
+            crate::shims::core::log_rust_try(format_args!(
+                "[svc] GetThreadContext3: thread 0x{:x} is on a Kanso stack, sp 0x{:x} reported as 0x{:x}",
+                handle, sp, fixed
+            ));
         }
     }
     rc

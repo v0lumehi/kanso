@@ -956,14 +956,8 @@ pub fn register_sys(linker: &mut Linker, is_switch2: bool) {
     );
     reg("_ZN2nn2fs25EnableGlobalFileDataCacheEPvm", shim_fs_EnableDefaultGlobalFileDataCache as *const () as usize);
     reg("_ZN2nn2fs26DisableGlobalFileDataCacheEv", shim_fs_DisableGlobalFileDataCache as *const () as usize);
-    reg(
-        "_ZN2nn2fs29EnableIndividualFileDataCacheEPKcPvm",
-        shim_fs_EnableIndividualFileDataCache as *const () as usize,
-    );
-    reg(
-        "_ZN2nn2fs30DisableIndividualFileDataCacheEPKc",
-        shim_fs_DisableIndividualFileDataCache as *const () as usize,
-    );
+    reg("_ZN2nn2fs29EnableIndividualFileDataCacheEPKcPvm", shim_fs_EnableIndividualFileDataCache as *const () as usize);
+    reg("_ZN2nn2fs30DisableIndividualFileDataCacheEPKc", shim_fs_DisableIndividualFileDataCache as *const () as usize);
     reg(
         "_ZN2nn3pdm30QueryApplicationPlayStatisticsEPNS0_25ApplicationPlayStatisticsEPKNS_13ApplicationIdEi",
         shim_pdm_QueryApplicationPlayStatistics_3 as *const () as usize,
@@ -1349,12 +1343,8 @@ mod tests {
             assert_eq!(shim_fs_EnableIndividualFileDataCache(core::ptr::null(), core::ptr::null_mut(), 0), RES_OK);
             shim_fs_DisableIndividualFileDataCache(core::ptr::null());
             let mut stats = [0xFFu8; 24];
-            let n = shim_pdm_QueryApplicationPlayStatistics_4(
-                stats.as_mut_ptr(),
-                core::ptr::null(),
-                core::ptr::null(),
-                1,
-            );
+            let n =
+                shim_pdm_QueryApplicationPlayStatistics_4(stats.as_mut_ptr(), core::ptr::null(), core::ptr::null(), 1);
             assert_eq!(n, 0);
             assert!(stats.iter().all(|&b| b == 0));
         }

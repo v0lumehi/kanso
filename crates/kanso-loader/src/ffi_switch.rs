@@ -531,7 +531,7 @@ const _: () = {
 /// # Safety
 /// Returns the current thread's `tpidrro_el0` TLS pointer on AArch64.
 pub unsafe fn arm_get_tls() -> *mut u8 {
-#[cfg(all(target_arch = "aarch64", target_os = "none"))]
+    #[cfg(all(target_arch = "aarch64", target_os = "none"))]
     {
         let tls: usize;
         core::arch::asm!("mrs {}, tpidrro_el0", out(reg) tls, options(nostack, readonly, preserves_flags));
@@ -546,7 +546,7 @@ pub unsafe fn arm_get_tls() -> *mut u8 {
 
 #[inline(always)]
 pub fn arm_get_system_tick() -> u64 {
-#[cfg(all(target_arch = "aarch64", target_os = "none"))]
+    #[cfg(all(target_arch = "aarch64", target_os = "none"))]
     unsafe {
         let tick: u64;
         core::arch::asm!("mrs {}, cntpct_el0", out(reg) tick, options(nostack, readonly, preserves_flags));
@@ -560,7 +560,7 @@ pub fn arm_get_system_tick() -> u64 {
 
 #[inline(always)]
 pub fn arm_get_system_tick_freq() -> u64 {
-#[cfg(all(target_arch = "aarch64", target_os = "none"))]
+    #[cfg(all(target_arch = "aarch64", target_os = "none"))]
     unsafe {
         let freq: u64;
         core::arch::asm!("mrs {}, cntfrq_el0", out(reg) freq, options(nostack, readonly, preserves_flags));

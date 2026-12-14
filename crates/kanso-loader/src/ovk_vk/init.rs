@@ -1102,7 +1102,10 @@ pub(crate) unsafe fn ensure_nvn_device() -> bool {
     let r2_ok = query_robustness2_locked(pdev);
     log_rust_locked(format_args!("[ouncevk] robustBufferAccess2 (VK_EXT_robustness2): {}", r2_ok as u8));
     let (xfb_ok, xfb_gs) = query_transform_feedback_locked(pdev);
-    log_rust_locked(format_args!("[ouncevk] VK_EXT_transform_feedback supported: {} (geom_streams={})", xfb_ok as u8, xfb_gs as u8));
+    log_rust_locked(format_args!(
+        "[ouncevk] VK_EXT_transform_feedback supported: {} (geom_streams={})",
+        xfb_ok as u8, xfb_gs as u8
+    ));
     let r2_next = if dczo_ok { &mut dczo_f as *mut _ as *mut c_void } else { &mut sdp_f as *mut _ as *mut c_void };
     let mut r2_f = crate::vk_ffi::VkPhysicalDeviceRobustness2FeaturesEXT {
         sType: crate::vk_ffi::VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ROBUSTNESS_2_FEATURES_EXT,

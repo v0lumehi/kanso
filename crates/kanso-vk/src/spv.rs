@@ -135,7 +135,16 @@ impl ShaderBindingRecord {
         if stage == 1 && set == 0 {
             set = 1;
         }
-        Some(Self { set, binding, kind, writable, nvn_slot, sampler_slot, size_bytes, expected_view: EXPECTED_VIEW_ANY })
+        Some(Self {
+            set,
+            binding,
+            kind,
+            writable,
+            nvn_slot,
+            sampler_slot,
+            size_bytes,
+            expected_view: EXPECTED_VIEW_ANY,
+        })
     }
 
     /// Where the binding reads its texture.

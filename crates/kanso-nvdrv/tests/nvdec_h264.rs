@@ -186,3 +186,29 @@ fn bad_values_do_not_panic() {
     rig.execute();
     assert!(rig.frames.is_empty());
 }
+
+#[test]
+fn sps_and_pps_clamp_high_ref_counts_to_four() {
+    let info = H264PicInfo {
+        width_mbs: 80,
+        height_mbs: 45,
+        pic_order_cnt_type: 2,
+        direct_8x8_inference: true,
+        num_ref_idx_l0_active_minus1: 8,
+        deblocking_filter_control_present: true,
+        pic_init_qp_minus26: -8,
+        chroma_qp_index_offset: -2,
+        second_chroma_qp_index_offset: -2,
+        ..H264PicInfo::default()
+    };
+    let mut sps = Vec::new();
+    write_sps(&info, &mut sps).unwrap();
+    assert_eq!(
+        sps,
+        [0, 0, 0, 1, 0x67, 0x64, 0x00, 0x29, 0xAC, 0xB2, 0x80, 0xA0, 0x0B, 0x74, 0x03, 0xC2, 0x03, 0x25, 0x80]
+    );
+
+    let mut pps = Vec::new();
+    write_pps(&info, 0, &mut pps);
+    assert_eq!(pps, [0, 0, 0, 1, 0x68, 0xC9, 0x20, 0x23, 0x2C, 0x0B]);
+}

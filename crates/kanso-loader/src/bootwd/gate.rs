@@ -17,6 +17,11 @@ static GAME_HELD: AtomicU32 = AtomicU32::new(0);
 /// The watchdog has threads paused now.
 static WD_IN: AtomicBool = AtomicBool::new(false);
 
+/// Whether the game currently holds any thread paused via [`game_set_activity`].
+pub(crate) fn game_holds_paused() -> bool {
+    GAME_HELD.load(Ordering::Acquire) != 0
+}
+
 /// How long the watchdog waits for the game to let its threads run. A count that stays above 0 (a paused thread
 /// that the game closed) must not stop the watchdog for good.
 const WD_WAIT_MS: u64 = 200;
@@ -111,21 +116,26 @@ mod tests {
     #[test]
     fn the_watchdog_pauses_threads_only_while_the_game_holds_none() {
         reset_for_test();
+        assert!(!game_holds_paused());
         let ok = |_h: u32, _p: bool| 0u32;
         let refused = |_h: u32, _p: bool| 0xe401u32;
 
         // The collector pauses two threads: the watchdog must wait.
         assert_eq!(game_set_activity(1, true, ok, || {}), 0);
+        assert!(game_holds_paused());
         assert_eq!(game_set_activity(2, true, ok, || {}), 0);
+        assert!(game_holds_paused());
         assert!(WatchdogSection::try_enter().is_none());
         // A pause that the kernel refuses holds nothing.
         assert_eq!(game_set_activity(3, true, refused, || {}), 0xe401);
         assert_eq!(game_set_activity(1, false, ok, || {}), 0);
+        assert!(game_holds_paused());
         assert!(WatchdogSection::try_enter().is_none());
         // A resume that the kernel refuses lets nothing go.
         assert_eq!(game_set_activity(2, false, refused, || {}), 0xe401);
         assert!(WatchdogSection::try_enter().is_none());
         assert_eq!(game_set_activity(2, false, ok, || {}), 0);
+        assert!(!game_holds_paused());
 
         // Now the watchdog may: while it is in its section, a pause of the game waits.
         let s = WatchdogSection::try_enter().expect("the game holds no thread");

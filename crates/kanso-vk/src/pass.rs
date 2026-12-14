@@ -510,17 +510,11 @@ pub const fn plan_tex_slot_view(
         1
     };
     let mut bl = if (view.flags & OVK_VIEW_HAS_LEVELS) != 0 { view.min_level as u32 } else { 0 };
-    let mut nl = if (view.flags & OVK_VIEW_HAS_LEVELS) != 0 && view.num_levels != 0 {
-        view.num_levels as u32
-    } else {
-        max_lv
-    };
+    let mut nl =
+        if (view.flags & OVK_VIEW_HAS_LEVELS) != 0 && view.num_levels != 0 { view.num_levels as u32 } else { max_lv };
     let mut by = if (view.flags & OVK_VIEW_HAS_LAYERS) != 0 { view.min_layer as u32 } else { 0 };
-    let mut ny = if (view.flags & OVK_VIEW_HAS_LAYERS) != 0 && view.num_layers != 0 {
-        view.num_layers as u32
-    } else {
-        max_ly
-    };
+    let mut ny =
+        if (view.flags & OVK_VIEW_HAS_LAYERS) != 0 && view.num_layers != 0 { view.num_layers as u32 } else { max_ly };
     if bl >= max_lv {
         bl = max_lv - 1;
     }

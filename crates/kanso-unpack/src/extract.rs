@@ -92,7 +92,7 @@ pub(crate) fn try_solid_ncz_direct_extract<F: UnpackFs, Z: ZstdCodec, P: Progres
     }
     let s0 = &nca.sections[0];
     let s1 = &nca.sections[1];
-    if !s0.valid || !s1.valid || s0.hash_type != 2 {
+    if !s0.valid || !s1.valid || s0.hash_type != 2 || s1.compression.is_some() {
         return Ok(false);
     }
     let (Ok(ex_doff), Ok(ex_dsize)) = (read_u64_le(&s0.raw, 0x40), read_u64_le(&s0.raw, 0x48)) else {

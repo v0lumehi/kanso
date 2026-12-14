@@ -12,11 +12,10 @@ use crate::ovk_nvn::OVK_VK;
 use crate::prof::SpinLock;
 use crate::shims::core::{kanso_shims_tls_enter, kanso_shims_tls_exit, log_rust, log_rust_locked};
 use crate::vk_ffi::{
-    vkCmdResetQueryPool, vkCmdWriteTimestamp, vkCreateQueryPool, vkGetPhysicalDeviceProperties,
-    vkGetQueryPoolResults, VkCommandBuffer, VkDevice, VkPhysicalDeviceProperties, VkQueryPool,
-    VkQueryPoolCreateInfo, VK_NULL_HANDLE, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,
-    VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_QUERY_RESULT_64_BIT, VK_QUERY_TYPE_TIMESTAMP,
-    VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO, VK_SUCCESS,
+    vkCmdResetQueryPool, vkCmdWriteTimestamp, vkCreateQueryPool, vkGetPhysicalDeviceProperties, vkGetQueryPoolResults,
+    VkCommandBuffer, VkDevice, VkPhysicalDeviceProperties, VkQueryPool, VkQueryPoolCreateInfo, VK_NULL_HANDLE,
+    VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_QUERY_RESULT_64_BIT,
+    VK_QUERY_TYPE_TIMESTAMP, VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO, VK_SUCCESS,
 };
 
 const QUERIES_PER_SLOT: u32 = 256;
@@ -487,7 +486,16 @@ mod tests {
     fn summarize_spans_sorts_descending_and_accounts_for_rp_cs_and_gap() {
         let ts = [1000u64, 1500, 4000, 5000, 12_000, 13_000];
         let spans = [
-            GpuSpan { is_compute: false, q_start: 1, q_end: 2, w: 1280, h: 720, cols: 1, draws: 12, ..Default::default() },
+            GpuSpan {
+                is_compute: false,
+                q_start: 1,
+                q_end: 2,
+                w: 1280,
+                h: 720,
+                cols: 1,
+                draws: 12,
+                ..Default::default()
+            },
             GpuSpan { is_compute: true, q_start: 3, q_end: 4, gx: 80, gy: 45, gz: 1, draws: 1, ..Default::default() },
         ];
         // 1000 ticks/ms when ts_ns = 1000.0

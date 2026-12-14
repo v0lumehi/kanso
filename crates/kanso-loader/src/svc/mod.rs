@@ -13,8 +13,8 @@ use crate::ffi_switch::{
     r_succeeded, svcConnectToNamedPort, svcCreateThread, svcCreateTransferMemory, svcExitProcess, svcGetInfo,
     svcMapMemory, svcMapPhysicalMemory, svcMapSharedMemory, svcQueryMemory, svcSetHeapSize, svcSetMemoryAttribute,
     svcSetMemoryPermission, svcSetThreadCoreMask, svcSleepThread, svcUnmapMemory, svcUnmapPhysicalMemory,
-    svcWaitSynchronization,
-    AccountUid, MemoryInfo, CUR_PROCESS_HANDLE, INFO_TYPE_CORE_MASK, INFO_TYPE_HEAP_REGION_ADDRESS,
+    svcWaitSynchronization, AccountUid, MemoryInfo, CUR_PROCESS_HANDLE, INFO_TYPE_CORE_MASK,
+    INFO_TYPE_HEAP_REGION_ADDRESS,
 };
 use crate::prof::SpinLock;
 use crate::shims::core::{kanso_shims_force_log, kanso_shims_log};
@@ -1102,11 +1102,22 @@ unsafe fn dispatch_arms(r: *mut u64, n: u32, is_switch2: bool, verbose_on: bool)
         }
 
         // Unity's collector pauses every thread and reads its registers. The pause goes through the gate, so that
-        // it never meets a pause of the watchdog (`bootwd::gate`); the register read goes to the kernel as it is.
+        // it never meets a pause of the watchdog (`bootwd::gate`); if the target holds `SHIM_LOCK`, give it a
+        // short chance to finish its shim call before pausing it.
         svc_id::SET_THREAD_ACTIVITY => {
+            let handle = *r as u32;
+            let paused = *r.add(1) != 0;
+            if paused && kanso_svc::shim_lock::is_thread_handle(handle) {
+                for _ in 0..200 {
+                    if crate::shims::core::shim_lock_owner_handle() != handle {
+                        break;
+                    }
+                    svcSleepThread(50_000);
+                }
+            }
             *r = u64::from(crate::bootwd::gate::game_set_activity(
-                *r as u32,
-                *r.add(1) != 0,
+                handle,
+                paused,
                 |h, p| crate::bootwd::set_thread_activity(h, p),
                 || {
                     svcSleepThread(50_000);

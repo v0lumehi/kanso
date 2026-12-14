@@ -351,7 +351,7 @@ pub unsafe fn kanso_shims_init_game_heap(
                 st.pool_base = aligned_base;
                 st.pool_size = target;
                 st.pool_used = 0;
-    GAME_HEAP_USED_BYTES.store(0, Ordering::Relaxed);
+                GAME_HEAP_USED_BYTES.store(0, Ordering::Relaxed);
                 st.heap_limit = target;
                 if let Some(out) = out_allocated_bytes {
                     *out = target;

@@ -70,12 +70,7 @@ pub struct TfLayout {
 impl TfLayout {
     /// Returns `1 + highest buffer index` with `stride > 0`, or `0` if empty.
     pub fn max_buffer_count(&self) -> usize {
-        self.buffers
-            .iter()
-            .enumerate()
-            .rev()
-            .find(|(_, b)| b.stride > 0)
-            .map_or(0, |(i, _)| i + 1)
+        self.buffers.iter().enumerate().rev().find(|(_, b)| b.stride > 0).map_or(0, |(i, _)| i + 1)
     }
 }
 
@@ -158,7 +153,13 @@ fn inst_word(op: u16, wc: usize) -> u32 {
 fn is_debug_op(op: u16) -> bool {
     matches!(
         op,
-        OP_SOURCE_CONTINUED | OP_SOURCE | OP_SOURCE_EXTENSION | OP_NAME | OP_MEMBER_NAME | OP_STRING | OP_MODULE_PROCESSED
+        OP_SOURCE_CONTINUED
+            | OP_SOURCE
+            | OP_SOURCE_EXTENSION
+            | OP_NAME
+            | OP_MEMBER_NAME
+            | OP_STRING
+            | OP_MODULE_PROCESSED
     )
 }
 
@@ -322,9 +323,7 @@ pub fn inject_transform_feedback(words: &mut Vec<u32>, tf: &TfLayout) -> bool {
                             let (scalar_ty, comp_count) =
                                 if (val_ty as usize) < bound_len && is_scalar32[val_ty as usize] {
                                     (val_ty, 1)
-                                } else if let Some(&(_, elem, cnt)) =
-                                    vec_types.iter().find(|&&(v, _, _)| v == val_ty)
-                                {
+                                } else if let Some(&(_, elem, cnt)) = vec_types.iter().find(|&&(v, _, _)| v == val_ty) {
                                     if (elem as usize) < bound_len && is_scalar32[elem as usize] {
                                         (elem, cnt)
                                     } else {
@@ -431,15 +430,20 @@ pub fn inject_transform_feedback(words: &mut Vec<u32>, tf: &TfLayout) -> bool {
         for k in 0..usize::from(buf.count) {
             let loc = buf.locs[k];
             let n = buf.sizes[k];
-            let orig_idx = vars
-                .iter()
-                .position(|v| !v.has_builtin && !v.has_component && v.has_location && v.location == loc && v.comp_count > 0);
+            let orig_idx = vars.iter().position(|v| {
+                !v.has_builtin && !v.has_component && v.has_location && v.location == loc && v.comp_count > 0
+            });
             if let Some(idx) = orig_idx {
                 if !vars[idx].xfb_bound && vars[idx].comp_count == n {
                     let var_id = vars[idx].var_id;
                     vars[idx].xfb_bound = true;
                     new_decs.extend_from_slice(&[inst_word(SPV_OP_DECORATE, 4), var_id, DEC_XFB_BUFFER, b as u32]);
-                    new_decs.extend_from_slice(&[inst_word(SPV_OP_DECORATE, 4), var_id, DEC_XFB_STRIDE, u32::from(buf.stride)]);
+                    new_decs.extend_from_slice(&[
+                        inst_word(SPV_OP_DECORATE, 4),
+                        var_id,
+                        DEC_XFB_STRIDE,
+                        u32::from(buf.stride),
+                    ]);
                     new_decs.extend_from_slice(&[inst_word(SPV_OP_DECORATE, 4), var_id, DEC_OFFSET, offset]);
                     offset += u32::from(n) * 4;
                     continue;
@@ -461,7 +465,12 @@ pub fn inject_transform_feedback(words: &mut Vec<u32>, tf: &TfLayout) -> bool {
 
             new_decs.extend_from_slice(&[inst_word(SPV_OP_DECORATE, 4), xfb_var, DEC_LOCATION, u32::from(free_loc)]);
             new_decs.extend_from_slice(&[inst_word(SPV_OP_DECORATE, 4), xfb_var, DEC_XFB_BUFFER, b as u32]);
-            new_decs.extend_from_slice(&[inst_word(SPV_OP_DECORATE, 4), xfb_var, DEC_XFB_STRIDE, u32::from(buf.stride)]);
+            new_decs.extend_from_slice(&[
+                inst_word(SPV_OP_DECORATE, 4),
+                xfb_var,
+                DEC_XFB_STRIDE,
+                u32::from(buf.stride),
+            ]);
             new_decs.extend_from_slice(&[inst_word(SPV_OP_DECORATE, 4), xfb_var, DEC_OFFSET, offset]);
 
             match orig {
@@ -563,7 +572,13 @@ pub fn inject_transform_feedback(words: &mut Vec<u32>, tf: &TfLayout) -> bool {
                         ex
                     } else {
                         let shuf = alloc_id();
-                        out.extend_from_slice(&[inst_word(OP_VECTOR_SHUFFLE, 5 + usize::from(dst_n)), dst_ty, shuf, loaded, loaded]);
+                        out.extend_from_slice(&[
+                            inst_word(OP_VECTOR_SHUFFLE, 5 + usize::from(dst_n)),
+                            dst_ty,
+                            shuf,
+                            loaded,
+                            loaded,
+                        ]);
                         out.extend(0..u32::from(dst_n));
                         shuf
                     };

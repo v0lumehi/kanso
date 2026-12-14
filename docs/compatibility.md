@@ -4,7 +4,7 @@ This list shows the games that were started with Kanso on a Switch 2, and how fa
 test runs. A game that is not in the list was not tested. To add a game or change a status, open a
 [game report](https://github.com/v0lumehi/kanso/issues/new?template=game_report.yml).
 
-Last update: Kanso 0.2.20, 2026-12-14.
+Last update: Kanso 0.2.21, 2026-12-14.
 
 ## Status levels
 
@@ -36,6 +36,7 @@ Last update: Kanso 0.2.20, 2026-12-14.
 | Pikmin 4 | `0100b7c00933a000` | Playable | 30 fps. |
 | Balatro | `0100cd801ce5e000` | Playable | OpenGL/EGL title (via `libouncevk-gl.so.1`). 60 fps. |
 | Pokémon Sword | `0100abf008968000` | Playable | 30 fps. |
+| Hollow Knight | `0100633007d48000` | Playable | 60 fps. |
 
 ## Switch 2 games
 

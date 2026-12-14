@@ -42,11 +42,12 @@ fn sps_level_idc(info: &H264PicInfo) -> u32 {
     }
 }
 
-/// Picks `max_num_ref_frames` / `max_dec_frame_buffering`: covers the active reference counts while staying
-/// strictly below Switch 2 GSV1's `VIDDEC_MAX_IMAGES = 8` surface pool so DPB allocation never deadlocks.
-fn sps_max_ref_frames(info: &H264PicInfo) -> u32 {
-    let active = (info.num_ref_idx_l0_active_minus1 + 1).max(info.num_ref_idx_l1_active_minus1 + 1);
-    active.clamp(4, 6)
+/// Maximum DPB reference frame count accepted reliably by Switch 2 GSV1 (`VIDDEC_MAX_IMAGES = 8`).
+const MAX_REF_FRAMES: u32 = 4;
+
+/// Clamps `max_num_ref_frames` / `max_dec_frame_buffering` to [`MAX_REF_FRAMES`] so GSV1 DPB allocation never overflows.
+fn sps_max_ref_frames(_info: &H264PicInfo) -> u32 {
+    MAX_REF_FRAMES
 }
 
 /// The largest picture that the engine accepts, in macroblocks per side (8192 pixels).
@@ -73,7 +74,7 @@ const ZIGZAG_8X8: [u8; 64] = [
 /// Appends the SPS (id 0) of the picture to `out`, as an Annex B NAL unit.
 ///
 /// Values that the picture info does not have:
-/// - profile High, resolution-matched level (4.1 / 4.2 / 5.1) and 4–6 reference frames (see [`sps_level_idc`] and [`sps_max_ref_frames`]);
+/// - profile High, resolution-matched level (4.1 / 4.2 / 5.1) and 4 reference frames (see [`sps_level_idc`] and [`sps_max_ref_frames`]);
 /// - no cropping: the picture has the size of its macroblocks (1920x1088 for a 1080p stream). The user of
 ///   the frame (VIC) cuts it with its own source rectangle;
 /// - `pic_order_cnt_type` 1: the offsets are 0 and the cycle is empty, like Ryujinx;
@@ -196,8 +197,8 @@ pub fn write_pps(info: &H264PicInfo, pps_id: u32, out: &mut Vec<u8>) {
     w.put_bit(info.entropy_coding_mode);
     w.put_bit(info.pic_order_present); // bottom_field_pic_order_in_frame_present_flag
     w.put_ue(0); // num_slice_groups_minus1
-    w.put_ue(info.num_ref_idx_l0_active_minus1.min(31));
-    w.put_ue(info.num_ref_idx_l1_active_minus1.min(31));
+    w.put_ue(info.num_ref_idx_l0_active_minus1.min(MAX_REF_FRAMES - 1));
+    w.put_ue(info.num_ref_idx_l1_active_minus1.min(MAX_REF_FRAMES - 1));
     w.put_bit(info.weighted_pred);
     w.put_bits(info.weighted_bipred_idc, 2);
     w.put_se(info.pic_init_qp_minus26);

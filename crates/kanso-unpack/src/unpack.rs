@@ -5,6 +5,7 @@ use alloc::string::String;
 use alloc::vec;
 
 use crate::bktr::BktrView;
+use crate::compress::extract_compressed_romfs;
 use crate::error::{CancelToken, ProgressSink, UnpackError, UnpackProgress, UnpackState};
 use crate::extract::{extract_exefs_from_nca, try_extract_control_nacp, try_solid_ncz_direct_extract};
 use crate::keystore::{join_path, make_sd_path, KeyStore};
@@ -31,6 +32,7 @@ fn extract_romfs_to_file<'a, F: UnpackFs, Z: ZstdCodec, P: ProgressSink>(
         if upd.sections[1].valid && upd.sections[1].encryption == 4 {
             let (ivfc_off, ivfc_size) = ivfc_data_span(&upd.sections[1], false)
                 .ok_or_else(|| UnpackError::InvalidFormat(String::from("Update RomFS missing IVFC tree")))?;
+            let comp = upd.sections[1].compression;
             prog_state.phase = String::from("Preparing Base + Update merge");
             progress.on_progress(prog_state);
 
@@ -40,6 +42,19 @@ fn extract_romfs_to_file<'a, F: UnpackFs, Z: ZstdCodec, P: ProgressSink>(
             }
 
             let mut wf = fs.open(&rom_path, OpenMode::WriteTruncate)?;
+            if let Some(comp) = comp {
+                extract_compressed_romfs(
+                    comp,
+                    ivfc_size,
+                    &mut |off, slice, p, ps| bktr.read(ivfc_off + off, slice, zstd, cancel, p, ps),
+                    &mut wf,
+                    cancel,
+                    progress,
+                    prog_state,
+                )?;
+                return Ok(());
+            }
+
             let mut buf = vec![0u8; ROMFS_CHUNK];
             prog_state.bytes_total = ivfc_size;
             prog_state.bytes_done = 0;
@@ -70,8 +85,22 @@ fn extract_romfs_to_file<'a, F: UnpackFs, Z: ZstdCodec, P: ProgressSink>(
     }
     let (ivfc_off, ivfc_size) = ivfc_data_span(&base_prog.sections[1], true)
         .ok_or_else(|| UnpackError::InvalidFormat(String::from("Base RomFS missing IVFC tree")))?;
+    let comp = base_prog.sections[1].compression;
 
     let mut wf = fs.open(&rom_path, OpenMode::WriteTruncate)?;
+    if let Some(comp) = comp {
+        extract_compressed_romfs(
+            comp,
+            ivfc_size,
+            &mut |off, slice, p, ps| base_prog.read_section_plain(1, ks, ivfc_off + off, slice, zstd, cancel, p, ps),
+            &mut wf,
+            cancel,
+            progress,
+            prog_state,
+        )?;
+        return Ok(());
+    }
+
     let mut buf = vec![0u8; ROMFS_CHUNK];
     prog_state.bytes_total = ivfc_size;
     prog_state.bytes_done = 0;

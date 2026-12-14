@@ -19,22 +19,10 @@ const SOURCES: [&str; 4] =
 
 /// Registered names that are not in the NVN list, and why. Every other registered name must be in the list.
 const NOT_IN_LIST: &[(&str, &str)] = &[
-    (
-        "nvnTextureGetStorageAlignment",
-        "registered by Kanso for the SDK, but the shared NVN list has no entry for it",
-    ),
-    (
-        "nvnSyncGetNvRmSyncNVX",
-        "Switch 1 NvRm NVX extension used by nn::movie, not in the shared NVN list",
-    ),
-    (
-        "nvnSyncInitializeFromNvRmSyncNVX",
-        "Switch 1 NvRm NVX extension used by nn::movie, not in the shared NVN list",
-    ),
-    (
-        "nvnTextureGetNvRmSurfaceNVX",
-        "Switch 1 NvRm NVX extension used by nn::movie, not in the shared NVN list",
-    ),
+    ("nvnTextureGetStorageAlignment", "registered by Kanso for the SDK, but the shared NVN list has no entry for it"),
+    ("nvnSyncGetNvRmSyncNVX", "Switch 1 NvRm NVX extension used by nn::movie, not in the shared NVN list"),
+    ("nvnSyncInitializeFromNvRmSyncNVX", "Switch 1 NvRm NVX extension used by nn::movie, not in the shared NVN list"),
+    ("nvnTextureGetNvRmSurfaceNVX", "Switch 1 NvRm NVX extension used by nn::movie, not in the shared NVN list"),
 ];
 
 /// Object names of the NVN API, used to group a function name. A longer name is tried before a shorter one.

@@ -643,6 +643,16 @@ pub(crate) unsafe fn close_log_fd_locked() {
     }
 }
 
+/// Never block on `SHIM_LOCK` while the game's GC holds another thread paused, since that paused
+/// thread could own the lock and deadlock the collector or logger.
+unsafe fn shim_enter_for_log() -> Option<KansoTlsGuard> {
+    if crate::bootwd::gate::game_holds_paused() {
+        kanso_shims_tls_try_enter()
+    } else {
+        Some(kanso_shims_tls_enter())
+    }
+}
+
 pub fn log_rust(args: fmt::Arguments<'_>) {
     if !LOG_ENABLED.load(Ordering::Acquire) {
         return;
@@ -650,7 +660,9 @@ pub fn log_rust(args: fmt::Arguments<'_>) {
     let mut sb = StackBuf::<1024>::new();
     let _ = sb.write_fmt(args);
     unsafe {
-        let guard = kanso_shims_tls_enter();
+        let Some(guard) = shim_enter_for_log() else {
+            return;
+        };
         write_log_line_locked(sb.as_bytes());
         kanso_shims_tls_exit(guard);
     }
@@ -682,7 +694,9 @@ pub fn log_rust_nosync(args: fmt::Arguments<'_>) {
     let mut sb = StackBuf::<1024>::new();
     let _ = sb.write_fmt(args);
     unsafe {
-        let guard = kanso_shims_tls_enter();
+        let Some(guard) = shim_enter_for_log() else {
+            return;
+        };
         write_log_line(sb.as_bytes(), false);
         kanso_shims_tls_exit(guard);
     }
@@ -756,7 +770,9 @@ pub unsafe extern "C" fn kanso_shims_log(
     }
     let mut buf = [0u8; 1024];
     let n = format_printf_args(&mut buf, fmt, &[a0, a1, a2, a3, a4, a5, a6]);
-    let guard = kanso_shims_tls_enter();
+    let Some(guard) = shim_enter_for_log() else {
+        return;
+    };
     write_log_line_locked(&buf[..n]);
     kanso_shims_tls_exit(guard);
 }
@@ -816,6 +832,11 @@ pub fn shim_lock_waits() -> (u64, u64, u32) {
 /// The shim lock's owner (a thread's TLS address, 0 when free) and its recursion depth.
 pub fn shim_lock_state() -> (usize, u32) {
     (SHIM_OWNER.load(Ordering::Relaxed), SHIM_DEPTH.load(Ordering::Relaxed))
+}
+
+/// Thread handle currently holding `SHIM_LOCK` (0 if free or unpublished).
+pub(crate) fn shim_lock_owner_handle() -> u32 {
+    SHIM_LOCK.word() & !kanso_svc::shim_lock::LOCK_WAITERS
 }
 
 #[cfg(test)]

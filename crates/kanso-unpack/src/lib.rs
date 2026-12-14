@@ -8,6 +8,7 @@
 extern crate alloc;
 
 pub mod bktr;
+pub mod compress;
 pub mod crypto;
 pub mod error;
 mod extract;

@@ -17,8 +17,8 @@ use core::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
 use crate::elf_link::Linker;
 use crate::ffi_switch::{
-    arm_get_system_tick, arm_get_system_tick_freq, dlerror, dlopen, dlsym, nwindowGetDefault,
-    nwindowSetModeDimensions, setenv, RTLD_NOW,
+    arm_get_system_tick, arm_get_system_tick_freq, dlerror, dlopen, dlsym, nwindowGetDefault, nwindowSetModeDimensions,
+    setenv, RTLD_NOW,
 };
 use crate::ovk_vk::guard_thunk::guard;
 use crate::ovk_vk::pass_capture::wanted_locked;
@@ -287,9 +287,7 @@ unsafe extern "C" fn pass_eglGetPlatformDisplay(
     let dpy = pass_eglGetDisplay(EGL_DEFAULT_DISPLAY);
     log_rust(format_args!(
         "[gl-pass] eglGetPlatformDisplay(plat=0x{:x}, disp=0x{:x}) -> 0x{:x}",
-        platform,
-        native_display as usize,
-        dpy as usize
+        platform, native_display as usize, dpy as usize
     ));
     dpy
 }
@@ -632,11 +630,8 @@ unsafe extern "C" fn pass_eglGetProcAddress(name: *const c_char) -> *mut c_void 
         return null_mut();
     }
     let gp = FN_GET_PROC_ADDR.load(Ordering::Acquire);
-    let mut raw_addr = if gp != 0 {
-        call_fn_locked!(gp, (name: *const c_char = name), *mut c_void, null_mut()) as usize
-    } else {
-        0
-    };
+    let mut raw_addr =
+        if gp != 0 { call_fn_locked!(gp, (name: *const c_char = name), *mut c_void, null_mut()) as usize } else { 0 };
     if raw_addr == 0 {
         raw_addr = dlsym_locked(handle, name);
     }

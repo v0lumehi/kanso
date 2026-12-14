@@ -239,17 +239,10 @@ fn inject_transform_feedback_adds_xfb_cap_mode_decorations_and_return_copies() {
                 bytes.extend_from_slice(&w.to_le_bytes());
             }
             std::fs::write(&tmp, &bytes).unwrap();
-            let val_out = std::process::Command::new("spirv-val")
-                .args(["--target-env", "vulkan1.2"])
-                .arg(&tmp)
-                .output()
-                .unwrap();
+            let val_out =
+                std::process::Command::new("spirv-val").args(["--target-env", "vulkan1.2"]).arg(&tmp).output().unwrap();
             let _ = std::fs::remove_file(&tmp);
-            assert!(
-                val_out.status.success(),
-                "spirv-val failed: {}",
-                String::from_utf8_lossy(&val_out.stderr)
-            );
+            assert!(val_out.status.success(), "spirv-val failed: {}", String::from_utf8_lossy(&val_out.stderr));
         }
     }
 }

@@ -141,10 +141,7 @@ pub(crate) unsafe extern "C" fn ovk_nvnTextureGetNvRmSurfaceNVX(
         let slice_size = (page_off as usize).saturating_add(tex_layout.size.max(0x1000));
         let aligned_size = ((slice_size.saturating_add(0xFFF)) & !0xFFF).min(u32::MAX as usize) as u32;
 
-        if existing_handle != 0
-            && existing_cpu_addr == page_base
-            && existing_cpu_size >= u64::from(aligned_size)
-        {
+        if existing_handle != 0 && existing_cpu_addr == page_base && existing_cpu_size >= u64::from(aligned_size) {
             h_mem = existing_handle;
         } else if let Some(new_handle) = crate::nvdrv::register_external_mem(page_base, aligned_size, 0x1000, kind_u8) {
             if existing_handle != 0 {

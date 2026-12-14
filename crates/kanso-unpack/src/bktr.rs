@@ -489,6 +489,7 @@ mod tests {
                 upper,
                 raw: raw_hdr,
                 sparse: None,
+                compression: None,
             };
             NcaFile {
                 src,

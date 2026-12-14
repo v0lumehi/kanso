@@ -65,10 +65,10 @@ use crate::vk_ffi::{
     VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
     VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
     VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_VIEW_TYPE_CUBE,
-    VK_IMAGE_VIEW_TYPE_CUBE_ARRAY, VK_INDEX_TYPE_UINT16, VK_INDEX_TYPE_UINT32,
-    VK_NULL_HANDLE, VK_PIPELINE_BIND_POINT_COMPUTE, VK_PIPELINE_BIND_POINT_GRAPHICS,
-    VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_STENCIL_FACE_BACK_BIT,
-    VK_STENCIL_FACE_FRONT_BIT, VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO, VK_STRUCTURE_TYPE_MEMORY_BARRIER,
+    VK_IMAGE_VIEW_TYPE_CUBE_ARRAY, VK_INDEX_TYPE_UINT16, VK_INDEX_TYPE_UINT32, VK_NULL_HANDLE,
+    VK_PIPELINE_BIND_POINT_COMPUTE, VK_PIPELINE_BIND_POINT_GRAPHICS, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+    VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_STENCIL_FACE_BACK_BIT, VK_STENCIL_FACE_FRONT_BIT,
+    VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO, VK_STRUCTURE_TYPE_MEMORY_BARRIER,
     VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO, VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, VK_SUBPASS_CONTENTS_INLINE,
     VK_SUCCESS,
 };
@@ -790,7 +790,8 @@ pub(crate) unsafe fn ensure_pass_locked(
 
     // A pass whose targets all have more than one layer draws to all these layers: each target then gets
     // the view of all its layers. When one such view cannot be made, the pass binds one layer of each target.
-    let mut rt_layers = pass_layers(col_layer_counts.iter().take(n_cols).copied().filter(|&n| n > 0).chain(depth_layer_count));
+    let mut rt_layers =
+        pass_layers(col_layer_counts.iter().take(n_cols).copied().filter(|&n| n > 0).chain(depth_layer_count));
     if rt_layers > 1 {
         let mut all_views = col_views;
         let mut all_depth = depth_view;
@@ -983,7 +984,11 @@ unsafe fn shader_written_vertex_buffer(sc: &OvkSubmitCtx, addr: u64, size: u64) 
             if !(*pool).cpu.is_null() {
                 for (ga, gl) in gaps {
                     let at = poff + (ga - addr) as usize;
-                    core::ptr::copy_nonoverlapping((*pool).cpu.add(at), ((*pool).mapped as *mut u8).add(at), gl as usize);
+                    core::ptr::copy_nonoverlapping(
+                        (*pool).cpu.add(at),
+                        ((*pool).mapped as *mut u8).add(at),
+                        gl as usize,
+                    );
                 }
             }
             return Some(((*pool).vk_buf, poff as u64));
@@ -1015,7 +1020,13 @@ unsafe fn ensure_tf_active_for_draw_locked(
     vs: *const CachedShader,
     dummy_buf: VkBuffer,
 ) {
-    if !st.tf_active || !crate::ovk_vk::xfb::enabled() || vs.is_null() || !(*vs).has_xfb || sc.tf_vk_active || sc.cmd.is_null() {
+    if !st.tf_active
+        || !crate::ovk_vk::xfb::enabled()
+        || vs.is_null()
+        || !(*vs).has_xfb
+        || sc.tf_vk_active
+        || sc.cmd.is_null()
+    {
         return;
     }
     let Some(last) = (0..4).rev().find(|&b| st.tf_addr[b] != 0) else {
@@ -2610,9 +2621,7 @@ unsafe fn bind_and_draw_one_locked(
                     }
                     continue;
                 }
-                if let Some(off) =
-                    crate::ovk_vk::core::try_get_cached_slice(st.vb_addr[s], eff_vb_size, 1, 1)
-                {
+                if let Some(off) = crate::ovk_vk::core::try_get_cached_slice(st.vb_addr[s], eff_vb_size, 1, 1) {
                     if watch {
                         let mut avail = 0usize;
                         let guest = ovk_cpu_ptr_range(st.vb_addr[s], &mut avail);
@@ -2635,9 +2644,7 @@ unsafe fn bind_and_draw_one_locked(
                     continue;
                 }
             }
-            if let Some((buf, off, _)) =
-                try_bind_persistent_buf_after_miss(sc, st.vb_addr[s], eff_vb_size, 1)
-            {
+            if let Some((buf, off, _)) = try_bind_persistent_buf_after_miss(sc, st.vb_addr[s], eff_vb_size, 1) {
                 cur_pe = current_persistent_buf_epoch();
                 bind_vb_dedup(sc, s, buf, off);
                 if s < sc.cur_vb_guest.len() {
@@ -3103,13 +3110,7 @@ pub(crate) unsafe fn draw_arrays_or_elements_locked(
         && !crate::ovk_vk::hang_batch::enabled()
     {
         let vs_writes = (*vs).bindings.iter().any(|b| matches!(b.kind, 1 | 5 | 6));
-        if is_noop_unqueried_draw(
-            st,
-            vs_writes,
-            false,
-            false,
-            sc.pending_depth_clear || sc.pending_stencil_clear,
-        ) {
+        if is_noop_unqueried_draw(st, vs_writes, false, false, sc.pending_depth_clear || sc.pending_stencil_clear) {
             return;
         }
     }

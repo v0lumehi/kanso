@@ -974,12 +974,7 @@ mod tests {
         let uid = AccountUid { uid: [1, 2] };
         assert_eq!(
             unsafe {
-                shim_account_LoadCachedNintendoAccountInfo(
-                    core::ptr::null_mut(),
-                    &uid,
-                    core::ptr::null_mut(),
-                    0,
-                )
+                shim_account_LoadCachedNintendoAccountInfo(core::ptr::null_mut(), &uid, core::ptr::null_mut(), 0)
             },
             RES_OFFLINE
         );
