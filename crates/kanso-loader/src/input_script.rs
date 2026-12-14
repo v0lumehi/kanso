@@ -381,10 +381,10 @@ mod device {
 
     use super::{pack_stick, Step, BUTTONS, CAPTURE, CHANGED, IDS_SEEN, READS, STEPS, STICK, STICK_ON};
     use crate::ffi_switch::{svcSleepThread, threadCreate, threadStart, Thread};
-    use crate::shims::core::log_rust;
+    use crate::shims::core::{log_raw, log_rust};
 
     static mut THREAD: Thread = unsafe { core::mem::zeroed() };
-    #[repr(C, align(16))]
+    #[repr(C, align(4096))]
     struct Stack([u8; 0x8000]);
     static mut STACK: Stack = Stack([0; 0x8000]);
     static NEXT_PICTURE: AtomicU32 = AtomicU32::new(1);
@@ -412,7 +412,7 @@ mod device {
         }
         let steps = &*core::ptr::addr_of!(STEPS);
         for (i, step) in steps.iter().enumerate() {
-            log_rust(format_args!(
+            log_raw(format_args!(
                 "[input] step {}/{}: {step:?} (frame {}, reads {} changed {} ids 0x{:x})",
                 i + 1,
                 steps.len(),
@@ -450,16 +450,16 @@ mod device {
                 Step::Capture => {
                     let k = NEXT_PICTURE.fetch_add(1, Ordering::Relaxed);
                     CAPTURE.store(k, Ordering::Release);
-                    log_rust(format_args!("[input] picture frame_{k}.bmp asked for"));
+                    log_raw(format_args!("[input] picture frame_{k}.bmp asked for"));
                     sleep_ms(200);
                 }
-                Step::Log(text) => log_rust(format_args!("[input] {text}")),
+                Step::Log(text) => log_raw(format_args!("[input] {text}")),
             }
         }
         BUTTONS.store(0, Ordering::Relaxed);
         set_stick(0, 0, 0, false);
         set_stick(1, 0, 0, false);
-        log_rust(format_args!(
+        log_raw(format_args!(
             "[input] script done at frame {} (reads {} changed {} ids 0x{:x})",
             present_count(),
             READS.load(Ordering::Relaxed),
@@ -473,12 +473,18 @@ mod device {
         if (*core::ptr::addr_of!(STEPS)).is_empty() {
             return;
         }
+        let thr = core::ptr::addr_of_mut!(THREAD);
         let stack = core::ptr::addr_of_mut!(STACK).cast::<c_void>();
-        let rc = threadCreate(core::ptr::addr_of_mut!(THREAD), run, core::ptr::null_mut(), stack, 0x8000, 0x2C, -2);
-        let rc = if rc == 0 { threadStart(core::ptr::addr_of_mut!(THREAD)) } else { rc };
-        if rc != 0 {
-            log_rust(format_args!("[input] script thread failed: rc=0x{rc:x}"));
+        let mut rc = 1;
+        for prio in [0x1C, 0x2C, 0x3B] {
+            rc = threadCreate(thr, run, core::ptr::null_mut(), stack, 0x8000, prio, -2);
+            if rc == 0 {
+                rc = threadStart(thr);
+                break;
+            }
         }
+        let cores_rc = if rc == 0 { crate::bootwd::allow_all_cores(thr) } else { 0 };
+        log_rust(format_args!("[input] script thread rc=0x{rc:x} cores_rc=0x{cores_rc:x}"));
     }
 }
 
