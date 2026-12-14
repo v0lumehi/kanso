@@ -1679,6 +1679,7 @@ pub(crate) unsafe fn execute_cmdbufs(handles: &[u64]) {
     PROF_DSET_L2_HIT.fetch_add(sc.stat_dset_l2_hit, Ordering::Relaxed);
     PROF_DSET_ALLOC.fetch_add(sc.stat_dset_alloc, Ordering::Relaxed);
     crate::ovk_vk::core::add_ubo_shadow_hits(sc.stat_ubo_sh_hit);
+    crate::ovk_vk::core::add_ubo_shadow_misses(sc.stat_ubo_sh_miss);
     if sc.prof_sample {
         PROF_WAIT.fetch_add(sc.prof_wait, Ordering::Relaxed);
         PROF_UBO_UPD.fetch_add(sc.prof_ubo_upd, Ordering::Relaxed);

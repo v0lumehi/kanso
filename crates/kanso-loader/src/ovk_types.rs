@@ -944,6 +944,9 @@ pub struct BatchLookups {
     pub pbuf_batch_gen: u32,
     pub pbufs_batch: Vec<PersistentBufCacheEntry>,
     pub pipe_l1: Vec<PipeL1Entry>,
+    pub cpu_pool_epoch: u32,
+    pub cpu_pool_count: u8,
+    pub cpu_pools: alloc::boxed::Box<[(u64, u64, *const u8); 8]>,
 }
 
 unsafe impl Send for BatchLookups {}
@@ -963,6 +966,9 @@ impl BatchLookups {
             pbuf_batch_gen: 1,
             pbufs_batch: alloc::vec![PersistentBufCacheEntry::default(); PBUF_BATCH_SLOTS],
             pipe_l1: alloc::vec![PipeL1Entry::default(); PIPE_L1_SLOTS],
+            cpu_pool_epoch: 0,
+            cpu_pool_count: 0,
+            cpu_pools: alloc::boxed::Box::new([(0, 0, core::ptr::null()); 8]),
         }
     }
 
@@ -993,6 +999,7 @@ impl BatchLookups {
         for e in &mut self.pipe_l1 {
             e.pipe = VK_NULL_HANDLE;
         }
+        self.cpu_pool_count = 0;
     }
 
     pub fn reset_pbufs(&mut self, new_epoch: u32) {
@@ -1151,6 +1158,53 @@ impl BatchLookups {
         let slot = (key_hash as usize) & (PIPE_L1_SLOTS - 1);
         self.pipe_l1[slot] = PipeL1Entry { key_hash, key, pipe, layout };
     }
+
+    #[inline(always)]
+    pub fn lookup_cpu_pool(&mut self, gpu_addr: u64, cur_epoch: u32) -> Option<(*const u8, usize)> {
+        if self.cpu_pool_epoch != cur_epoch {
+            self.cpu_pool_epoch = cur_epoch;
+            self.cpu_pool_count = 0;
+            return None;
+        }
+        let n = (self.cpu_pool_count as usize).min(self.cpu_pools.len());
+        for i in 0..n {
+            let (base, end, cpu) = self.cpu_pools[i];
+            if gpu_addr >= base && gpu_addr < end {
+                if i > 0 {
+                    self.cpu_pools.swap(0, i);
+                }
+                return Some((unsafe { cpu.add((gpu_addr - base) as usize) }, (end - gpu_addr) as usize));
+            }
+        }
+        None
+    }
+
+    #[inline(always)]
+    pub fn insert_cpu_pool(&mut self, cur_epoch: u32, base: u64, end: u64, cpu: *const u8) {
+        if base == 0 || end <= base || cpu.is_null() {
+            return;
+        }
+        if self.cpu_pool_epoch != cur_epoch {
+            self.cpu_pool_epoch = cur_epoch;
+            self.cpu_pool_count = 0;
+        }
+        let n = (self.cpu_pool_count as usize).min(self.cpu_pools.len());
+        for i in 0..n {
+            if self.cpu_pools[i].0 == base {
+                self.cpu_pools[i] = (base, end, cpu);
+                if i > 0 {
+                    self.cpu_pools.swap(0, i);
+                }
+                return;
+            }
+        }
+        let new_n = (n + 1).min(self.cpu_pools.len());
+        for i in (1..new_n).rev() {
+            self.cpu_pools[i] = self.cpu_pools[i - 1];
+        }
+        self.cpu_pools[0] = (base, end, cpu);
+        self.cpu_pool_count = new_n as u8;
+    }
 }
 
 impl Default for BatchLookups {
@@ -1258,6 +1312,7 @@ pub struct OvkSubmitCtx {
     pub stat_dset_l2_hit: u32,
     pub stat_dset_alloc: u32,
     pub stat_ubo_sh_hit: u32,
+    pub stat_ubo_sh_miss: u32,
     pub vtx_layout_ver: u64,
     pub last_stream_mask_ver: u64,
     pub cached_stream_used_mask: u32,
@@ -1377,6 +1432,7 @@ impl Default for OvkSubmitCtx {
             stat_dset_l2_hit: 0,
             stat_dset_alloc: 0,
             stat_ubo_sh_hit: 0,
+            stat_ubo_sh_miss: 0,
             vtx_layout_ver: 1,
             last_stream_mask_ver: 0,
             cached_stream_used_mask: 0,
@@ -1860,6 +1916,33 @@ mod tests {
         lk.reset_pbufs(12);
         assert_eq!(lk.pbuf_epoch, 12);
         assert_eq!(lk.lookup_pbuf(0x8000_0000, 512, 16), None);
+    }
+
+    #[test]
+    fn batch_lookups_cpu_pool_cache_hits_and_invalidates_on_epoch() {
+        let mut lk = BatchLookups::new();
+        let buf_a = [0x11u8; 64];
+        let buf_b = [0x22u8; 64];
+
+        assert_eq!(lk.lookup_cpu_pool(0x1000_0010, 1), None);
+        lk.insert_cpu_pool(1, 0x1000_0000, 0x1000_0040, buf_a.as_ptr());
+        lk.insert_cpu_pool(1, 0x2000_0000, 0x2000_0040, buf_b.as_ptr());
+
+        let (ptr_a, avail_a) = lk.lookup_cpu_pool(0x1000_0010, 1).unwrap();
+        assert_eq!(ptr_a, unsafe { buf_a.as_ptr().add(0x10) });
+        assert_eq!(avail_a, 0x30);
+        // Promoted to MRU slot 0 on hit.
+        assert_eq!(lk.cpu_pools[0].0, 0x1000_0000);
+
+        // Unchanged epoch keeps entries; epoch change invalidates cleanly.
+        assert!(lk.lookup_cpu_pool(0x2000_0008, 1).is_some());
+        assert_eq!(lk.lookup_cpu_pool(0x1000_0010, 2), None);
+        assert_eq!(lk.cpu_pool_count, 0);
+
+        lk.insert_cpu_pool(2, 0x1000_0000, 0x1000_0040, buf_a.as_ptr());
+        assert!(lk.lookup_cpu_pool(0x1000_0000, 2).is_some());
+        lk.reset_batch(10);
+        assert_eq!(lk.lookup_cpu_pool(0x1000_0000, 2), None);
     }
 
     #[test]

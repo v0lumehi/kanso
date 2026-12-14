@@ -555,6 +555,7 @@ fn update_pool_gpu_ranges(
         let pos = tbl.pool_gpu_ranges.partition_point(|&(b, _, _)| b < gpu_base);
         tbl.pool_gpu_ranges.insert(pos, (gpu_base, end, idx));
     }
+    crate::ovk_nvn::bump_cpu_pool_epoch();
 }
 
 fn invalidate_gpu_written_range(addr: u64, len: u64) {
@@ -598,6 +599,7 @@ unsafe extern "C" fn ovk_nvnPoolFinalize(pool_obj: *mut c_void) {
             tbl.pools[slot_idx].in_use = false;
             tbl.pools[slot_idx].synced_pages.clear();
             tbl.pool_gpu_ranges.retain(|&(_, _, i)| i != slot_idx);
+            crate::ovk_nvn::bump_cpu_pool_epoch();
         }
     }
     kanso_shims_tls_exit(guard);

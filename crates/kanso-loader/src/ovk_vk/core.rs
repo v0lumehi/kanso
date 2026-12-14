@@ -117,6 +117,12 @@ pub(crate) fn add_ubo_shadow_hits(hits: u32) {
     }
 }
 
+pub(crate) fn add_ubo_shadow_misses(misses: u32) {
+    if misses > 0 {
+        UBO_SHADOW_MISSES.fetch_add(misses, Ordering::Relaxed);
+    }
+}
+
 pub(crate) fn take_gpu_report_stats() -> (u64, u32, u32, u32, u32) {
     (
         GPU_DONE_TICKS.swap(0, Ordering::Relaxed),
@@ -220,6 +226,8 @@ struct SliceCache {
     link_state: Vec<u8>,
     cross_block_slices: Vec<u32>,
     large_slices: Vec<u32>,
+    large_min_addr: u64,
+    large_max_end: u64,
     live_count: usize,
     min_addr: u64,
     max_end: u64,
@@ -237,6 +245,8 @@ impl SliceCache {
             link_state: Vec::new(),
             cross_block_slices: Vec::new(),
             large_slices: Vec::new(),
+            large_min_addr: u64::MAX,
+            large_max_end: 0,
             live_count: 0,
             min_addr: u64::MAX,
             max_end: 0,
@@ -254,6 +264,8 @@ impl SliceCache {
             link_state: Vec::with_capacity(SLICE_CACHE_CAP),
             cross_block_slices: Vec::new(),
             large_slices: Vec::new(),
+            large_min_addr: u64::MAX,
+            large_max_end: 0,
             live_count: 0,
             min_addr: u64::MAX,
             max_end: 0,
@@ -341,9 +353,9 @@ impl SliceCache {
             pos = (pos + 1) & (SLICE_BUCKETS - 1);
         }
         // Sub-range containment hit for large uploaded ring buffers bound at advancing sub-offsets.
-        if size > 0 && reserve <= size && addr >= self.min_addr {
+        if size > 0 && reserve <= size && !self.large_slices.is_empty() && addr >= self.large_min_addr {
             let req_end = addr.saturating_add(size as u64);
-            if req_end <= self.max_end {
+            if req_end <= self.large_max_end {
                 let req_align = if align > 1 { align } else { 1usize << (addr.trailing_zeros().min(4)) };
                 for &idx in &self.large_slices {
                     let i = idx as usize;
@@ -393,6 +405,8 @@ impl SliceCache {
                 self.max_end = self.max_end.max(end);
                 if size >= SLICE_LARGE_MIN_BYTES {
                     self.large_slices.push(idx);
+                    self.large_min_addr = self.large_min_addr.min(addr);
+                    self.large_max_end = self.large_max_end.max(end);
                 }
                 self.link_entry(idx as usize, addr, end);
                 return;
@@ -414,8 +428,12 @@ impl SliceCache {
                 self.allocations[idx] = allocation;
                 self.min_addr = self.min_addr.min(addr);
                 self.max_end = self.max_end.max(end);
-                if size >= SLICE_LARGE_MIN_BYTES && !self.large_slices.contains(&slot) {
-                    self.large_slices.push(slot);
+                if size >= SLICE_LARGE_MIN_BYTES {
+                    self.large_min_addr = self.large_min_addr.min(addr);
+                    self.large_max_end = self.large_max_end.max(end);
+                    if !self.large_slices.contains(&slot) {
+                        self.large_slices.push(slot);
+                    }
                 }
                 self.link_entry(idx, addr, end);
                 return;
@@ -517,6 +535,8 @@ impl SliceCache {
         self.link_state.clear();
         self.cross_block_slices.clear();
         self.large_slices.clear();
+        self.large_min_addr = u64::MAX;
+        self.large_max_end = 0;
         if !self.buckets.is_empty() {
             self.buckets.fill(SLICE_EMPTY);
         }
@@ -2896,8 +2916,7 @@ unsafe fn commit_slice_upload_locked(
     min_alloc: usize,
     is_non_ubo: bool,
     site: crate::ovk_vk::upload_stats::Source,
-) -> usize {
-    crate::ovk_vk::progress::uploaded(aligned);
+) -> (usize, usize) {
     let off = ws.upload_off;
     ws.upload_off += aligned;
     sync_upload_remaining(ws);
@@ -2910,19 +2929,39 @@ unsafe fn commit_slice_upload_locked(
     } else {
         None
     };
+    let mut copied_bytes = 0usize;
     if !ws.upload_ptr.is_null() {
         if copy_sz > 0 {
             core::ptr::copy_nonoverlapping(src_cached.unwrap_or(src), ws.upload_ptr.add(off), copy_sz);
-            crate::ovk_vk::upload_stats::STATS.copied(copy_sz as u64);
+            copied_bytes += copy_sz;
         }
         if zero_pad_to > copy_sz {
             let zlen = (zero_pad_to - copy_sz).min(crate::ovk_vk::uniform_space::ZERO_TAIL);
             core::ptr::write_bytes(ws.upload_ptr.add(off + copy_sz), 0, zlen);
-            crate::ovk_vk::upload_stats::STATS.copied(zlen as u64);
+            copied_bytes += zlen;
         }
     }
     ws.slices.insert(addr, copy_sz, off, min_alloc, is_non_ubo);
-    off
+    (off, copied_bytes)
+}
+
+#[inline]
+fn finish_slice_upload_stats(
+    sc: &mut Option<&mut OvkSubmitCtx>,
+    site: crate::ovk_vk::upload_stats::Source,
+    gpu_addr: u64,
+    aligned: usize,
+    copied_bytes: usize,
+) {
+    if site == crate::ovk_vk::upload_stats::Source::Ubo {
+        if let Some(sc_ref) = sc.as_deref_mut() {
+            sc_ref.stat_ubo_sh_miss = sc_ref.stat_ubo_sh_miss.saturating_add(1);
+            record_ubo_upload_acc(sc_ref, gpu_addr & !0xFFFF, aligned, copied_bytes);
+            return;
+        }
+        UBO_SHADOW_MISSES.fetch_add(1, Ordering::Relaxed);
+    }
+    crate::ovk_vk::progress::uploaded_batch(site, gpu_addr, aligned as u64, copied_bytes as u64, 1);
 }
 
 /// Copies `size` bytes at `gpu_addr` into the upload buffer, taking at least `min_alloc` bytes, or gives the offset
@@ -2940,9 +2979,24 @@ pub(crate) unsafe fn upload_slice_cached_locked(
     // A zero size means the rest of the pool, which must be resolved first.
     let is_non_ubo = site != crate::ovk_vk::upload_stats::Source::Ubo;
     let requested = size.min(8 * 1024 * 1024);
+    let cur_cpu_epoch = crate::ovk_nvn::current_cpu_pool_epoch();
+    let rg_on = crate::ovk_nvn::read_guard::ON.load(Ordering::Relaxed);
+    let fast_cpu = if requested != 0 && !rg_on {
+        sc.as_deref_mut()
+            .and_then(|s| s.lookups.as_deref_mut())
+            .and_then(|lk| lk.lookup_cpu_pool(gpu_addr, cur_cpu_epoch))
+    } else {
+        None
+    };
+    let is_readahead_site = matches!(
+        site,
+        crate::ovk_vk::upload_stats::Source::Vertex | crate::ovk_vk::upload_stats::Source::Index
+    );
+    let mut shadow_real_sz = 0usize;
+    let mut shadow_aligned = 0usize;
     if requested != 0 {
-        let shadow_real_sz = requested.max(min_alloc);
-        let shadow_aligned = align_up_usize(if shadow_real_sz > 0 { shadow_real_sz } else { 256 }, 256);
+        shadow_real_sz = requested.max(min_alloc);
+        shadow_aligned = align_up_usize(if shadow_real_sz > 0 { shadow_real_sz } else { 256 }, 256);
         let mut ws = WORK_STATE.lock();
         if site == crate::ovk_vk::upload_stats::Source::Ubo && requested <= UBO_SHADOW_MAX_BYTES {
             let ws_ref = &mut *ws;
@@ -2985,15 +3039,16 @@ pub(crate) unsafe fn upload_slice_cached_locked(
                     drop(ws);
                     if let Some(sc_ref) = sc.as_deref_mut() {
                         sc_ref.stat_ubo_sh_hit = sc_ref.stat_ubo_sh_hit.saturating_add(1);
-                        record_ubo_upload_acc(sc_ref, gpu_addr, shadow_aligned, copied_bytes);
+                        record_ubo_upload_acc(sc_ref, gpu_addr & !0xFFFF, shadow_aligned, copied_bytes);
                     } else {
                         UBO_SHADOW_HITS.fetch_add(1, Ordering::Relaxed);
-                        if copied_bytes > 0 {
-                            crate::ovk_vk::upload_stats::STATS.copied(copied_bytes as u64);
-                        }
-                        crate::ovk_vk::upload_stats::with_source(site, 0, gpu_addr, || {
-                            crate::ovk_vk::progress::uploaded(shadow_aligned);
-                        });
+                        crate::ovk_vk::progress::uploaded_batch(
+                            site,
+                            gpu_addr,
+                            shadow_aligned as u64,
+                            copied_bytes as u64,
+                            1,
+                        );
                     }
                     return Some(off);
                 }
@@ -3005,11 +3060,50 @@ pub(crate) unsafe fn upload_slice_cached_locked(
         if UBO_SHADOW_HAS_DIRTY.load(Ordering::Relaxed) {
             ws.ubo_shadows.flush_overlapping(gpu_addr, requested);
         }
+        if let Some((src, avail)) = fast_cpu {
+            let wants_readahead = is_readahead_site
+                && requested >= SLICE_READAHEAD_MIN_SZ
+                && requested <= SLICE_READAHEAD_MAX_SRC_SZ
+                && min_alloc <= requested
+                && avail > requested
+                && crate::ovk_vk::draw::GPU_WRITTEN_SSBOS_LEN.load(Ordering::Relaxed) == 0
+                && !UBO_SHADOW_HAS_DIRTY.load(Ordering::Relaxed);
+            if !wants_readahead
+                && avail >= requested
+                && shadow_aligned <= ws.upload_limit.saturating_sub(ws.upload_base)
+                && ws.upload_off + shadow_aligned <= ws.upload_limit
+            {
+                let (off, copied_bytes) = commit_slice_upload_locked(
+                    &mut ws,
+                    gpu_addr,
+                    src,
+                    requested,
+                    shadow_real_sz,
+                    shadow_aligned,
+                    min_alloc,
+                    is_non_ubo,
+                    site,
+                );
+                drop(ws);
+                finish_slice_upload_stats(&mut sc, site, gpu_addr, shadow_aligned, copied_bytes);
+                return Some(off);
+            }
+        }
     } else if UBO_SHADOW_HAS_DIRTY.load(Ordering::Relaxed) {
         flush_ubo_shadow_range(gpu_addr, usize::MAX);
     }
     let mut avail = 0usize;
-    let src = ovk_cpu_ptr_range(gpu_addr, &mut avail);
+    let (src, pool_range) = if let Some((f_src, f_avail)) = fast_cpu {
+        avail = f_avail;
+        (f_src, None)
+    } else {
+        crate::ovk_nvn::ovk_cpu_ptr_range_with_pool(gpu_addr, &mut avail)
+    };
+    if let (Some((base, end, cpu)), Some(sc_ref)) = (pool_range, sc.as_deref_mut()) {
+        if let Some(lk) = sc_ref.lookups.as_deref_mut() {
+            lk.insert_cpu_pool(cur_cpu_epoch, base, end, cpu);
+        }
+    }
     if src.is_null() || avail == 0 {
         return None;
     }
@@ -3023,9 +3117,6 @@ pub(crate) unsafe fn upload_slice_cached_locked(
             return Some(off);
         }
     }
-    if site == crate::ovk_vk::upload_stats::Source::Ubo {
-        UBO_SHADOW_MISSES.fetch_add(1, Ordering::Relaxed);
-    }
 
     // Coalesce medium-large transient Vertex/Index ring-buffer reads so advancing sub-slices
     // hit SliceCache's sub-range path instead of re-copying overlapping windows.
@@ -3033,10 +3124,8 @@ pub(crate) unsafe fn upload_slice_cached_locked(
     let mut cand_src = src;
     let mut cand_copy_sz = copy_sz;
     let mut cand_lead = 0usize;
-    if matches!(
-        site,
-        crate::ovk_vk::upload_stats::Source::Vertex | crate::ovk_vk::upload_stats::Source::Index
-    ) && copy_sz >= SLICE_READAHEAD_MIN_SZ
+    if is_readahead_site
+        && copy_sz >= SLICE_READAHEAD_MIN_SZ
         && copy_sz <= SLICE_READAHEAD_MAX_SRC_SZ
         && min_alloc <= copy_sz
         && avail > copy_sz
@@ -3062,46 +3151,64 @@ pub(crate) unsafe fn upload_slice_cached_locked(
             .min(cand_avail);
     }
 
-    let off = crate::ovk_vk::upload_stats::with_source(site, 0, gpu_addr, || {
-        let base_real_sz = copy_sz.max(min_alloc);
-        let base_aligned = align_up_usize(if base_real_sz > 0 { base_real_sz } else { 256 }, 256);
-        let cand_aligned = align_up_usize(cand_copy_sz.max(min_alloc).max(1), 256);
-        let pick_params = |ws: &WorkBufState| {
-            let use_cand = cand_copy_sz > copy_sz
-                && !ws.ubo_shadows.has_overlap(cand_addr, cand_copy_sz)
-                && ws.upload_off + cand_aligned <= ws.upload_limit;
-            if use_cand {
-                (cand_addr, cand_src, cand_copy_sz, cand_copy_sz, cand_aligned, 1, cand_lead)
-            } else {
-                (gpu_addr, src, copy_sz, base_real_sz, base_aligned, min_alloc, 0)
-            }
-        };
-        let need_flush = {
-            let mut ws = WORK_STATE.lock();
-            if base_aligned > ws.upload_limit.saturating_sub(ws.upload_base) {
-                return None;
-            }
-            if ws.upload_off + base_aligned <= ws.upload_limit {
-                let (e_addr, e_src, e_copy, e_zero, e_aligned, e_min, e_lead) = pick_params(&ws);
-                let base_off = commit_slice_upload_locked(
-                    &mut ws, e_addr, e_src, e_copy, e_zero, e_aligned, e_min, is_non_ubo, site,
-                );
-                return Some(base_off + e_lead);
-            }
-            true
-        };
-        if need_flush {
-            let sc_ref = sc?;
+    let base_real_sz = if copy_sz == requested && shadow_real_sz != 0 {
+        shadow_real_sz
+    } else {
+        copy_sz.max(min_alloc)
+    };
+    let base_aligned = if copy_sz == requested && shadow_aligned != 0 {
+        shadow_aligned
+    } else {
+        align_up_usize(if base_real_sz > 0 { base_real_sz } else { 256 }, 256)
+    };
+    let cand_aligned = align_up_usize(cand_copy_sz.max(min_alloc).max(1), 256);
+    let pick_params = |ws: &WorkBufState| {
+        let use_cand = cand_copy_sz > copy_sz
+            && !ws.ubo_shadows.has_overlap(cand_addr, cand_copy_sz)
+            && ws.upload_off + cand_aligned <= ws.upload_limit;
+        if use_cand {
+            (cand_addr, cand_src, cand_copy_sz, cand_copy_sz, cand_aligned, 1, cand_lead)
+        } else {
+            (gpu_addr, src, copy_sz, base_real_sz, base_aligned, min_alloc, 0)
+        }
+    };
+    enum FastCommit {
+        Done(usize, usize, usize),
+        NeedFlush,
+        TooBig,
+    }
+    let res = {
+        let mut ws = WORK_STATE.lock();
+        if base_aligned > ws.upload_limit.saturating_sub(ws.upload_base) {
+            FastCommit::TooBig
+        } else if ws.upload_off + base_aligned <= ws.upload_limit {
+            let (e_addr, e_src, e_copy, e_zero, e_aligned, e_min, e_lead) = pick_params(&ws);
+            let (base_off, copied_bytes) =
+                commit_slice_upload_locked(&mut ws, e_addr, e_src, e_copy, e_zero, e_aligned, e_min, is_non_ubo, site);
+            FastCommit::Done(base_off + e_lead, e_aligned, copied_bytes)
+        } else {
+            FastCommit::NeedFlush
+        }
+    };
+    match res {
+        FastCommit::TooBig => None,
+        FastCommit::Done(off, e_aligned, copied_bytes) => {
+            finish_slice_upload_stats(&mut sc, site, gpu_addr, e_aligned, copied_bytes);
+            Some(off)
+        }
+        FastCommit::NeedFlush => {
+            let sc_ref = sc.as_deref_mut()?;
             crate::ovk_vk::upload_stats::STATS.ring_flush();
             flush_work_cmd_locked(sc_ref, false);
+            let mut ws = WORK_STATE.lock();
+            let (e_addr, e_src, e_copy, e_zero, e_aligned, e_min, e_lead) = pick_params(&ws);
+            let (base_off, copied_bytes) =
+                commit_slice_upload_locked(&mut ws, e_addr, e_src, e_copy, e_zero, e_aligned, e_min, is_non_ubo, site);
+            drop(ws);
+            finish_slice_upload_stats(&mut sc, site, gpu_addr, e_aligned, copied_bytes);
+            Some(base_off + e_lead)
         }
-        let mut ws = WORK_STATE.lock();
-        let (e_addr, e_src, e_copy, e_zero, e_aligned, e_min, e_lead) = pick_params(&ws);
-        let base_off =
-            commit_slice_upload_locked(&mut ws, e_addr, e_src, e_copy, e_zero, e_aligned, e_min, is_non_ubo, site);
-        Some(base_off + e_lead)
-    })?;
-    Some(off)
+    }
 }
 
 pub(crate) unsafe fn ensure_cap_buffer_locked(needed: usize) -> Option<(*mut u8, VkBuffer)> {
@@ -4577,5 +4684,23 @@ mod tests {
         assert!(!is_immediate_query_report(&mk(Some(kanso_vk::cmd_ir::NVN_COUNTER_TYPE_TIMESTAMP_TOP))));
         assert!(is_immediate_query_report(&mk(Some(1))));
         assert!(is_immediate_query_report(&mk(Some(2))));
+    }
+
+    #[test]
+    fn slice_cache_large_bounds_skip_disjoint_range() {
+        let mut sc = SliceCache::new_preallocated();
+        sc.insert(0x2000_0000, 8192, 0x100, 8192, true);
+        assert_eq!(sc.large_min_addr, 0x2000_0000);
+        assert_eq!(sc.large_max_end, 0x2000_2000);
+
+        // Inside range hits sub-slice containment.
+        assert_eq!(sc.get(0x2000_0400, 256, 16, 256), Some(0x500));
+        // Completely below large_min_addr or above large_max_end misses without scanning.
+        assert_eq!(sc.get(0x1000_0400, 256, 16, 256), None);
+        assert_eq!(sc.get(0x2000_3000, 256, 16, 256), None);
+
+        sc.clear();
+        assert_eq!(sc.large_min_addr, u64::MAX);
+        assert_eq!(sc.large_max_end, 0);
     }
 }

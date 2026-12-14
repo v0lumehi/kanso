@@ -17,7 +17,7 @@ use alloc::collections::BTreeMap;
 use alloc::string::String;
 use core::ffi::{c_char, c_void};
 use core::ptr::null_mut;
-use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 
 use kanso_abi::OvkProcEntry;
 use kanso_nvn::state::fill_state_procs;
@@ -415,61 +415,79 @@ pub(crate) unsafe fn ovk_find_cb(key: *const c_void) -> *mut OunceCmdBuf {
 }
 
 static LAST_CPU_POOL_IDX: AtomicUsize = AtomicUsize::new(0);
+static CPU_POOL_EPOCH: AtomicU32 = AtomicU32::new(1);
+
+/// Returns the current CPU physical pool mapping epoch.
+#[inline]
+pub(crate) fn current_cpu_pool_epoch() -> u32 {
+    CPU_POOL_EPOCH.load(Ordering::Acquire)
+}
+
+/// Bumps the CPU physical pool mapping epoch whenever pool GPU ranges change.
+#[inline]
+pub(crate) fn bump_cpu_pool_epoch() {
+    CPU_POOL_EPOCH.fetch_add(1, Ordering::Release);
+}
+
+#[inline(always)]
+unsafe fn resolve_in_pool(p: &OuncePool, gpu_addr: u64) -> Option<(*const u8, usize, (u64, u64, *const u8))> {
+    if p.in_use && !p.is_virtual && !p.cpu.is_null() && p.gpu_base != 0 && p.size != 0 {
+        let end = p.gpu_base.saturating_add(p.size as u64);
+        if gpu_addr >= p.gpu_base && gpu_addr < end {
+            let off = (gpu_addr - p.gpu_base) as usize;
+            let (ptr, avail) = read_guard::check(gpu_addr, p.cpu.add(off), p.size - off, read_guard::Source::Pool);
+            return Some((ptr, avail, (p.gpu_base, end, p.cpu as *const u8)));
+        }
+    }
+    None
+}
 
 /// Resolve a simulated NVN GPU VA into a host CPU pointer + remaining byte span,
-/// checking physical memory pools first and then `kanso_nvn::vspace::with_global_vspace`.
-pub(crate) unsafe fn ovk_cpu_ptr_range(gpu_addr: u64, out_avail: *mut usize) -> *const u8 {
+/// also returning `(gpu_base, gpu_end, cpu_base)` when backed by a non-virtual physical pool
+/// and `read_guard` is disabled.
+pub(crate) unsafe fn ovk_cpu_ptr_range_with_pool(
+    gpu_addr: u64,
+    out_avail: *mut usize,
+) -> (*const u8, Option<(u64, u64, *const u8)>) {
     if gpu_addr == 0 {
         if !out_avail.is_null() {
             *out_avail = 0;
         }
-        return core::ptr::null();
+        return (core::ptr::null(), None);
     }
+    let rg_on = read_guard::ON.load(Ordering::Relaxed);
     {
         let tbl = NVN_TABLES.lock();
         let hint = LAST_CPU_POOL_IDX.load(Ordering::Relaxed);
         if let Some(p) = tbl.pools.get(hint) {
-            if p.in_use && !p.is_virtual && !p.cpu.is_null() && p.gpu_base != 0 && p.size != 0 {
-                let end = p.gpu_base.saturating_add(p.size as u64);
-                if gpu_addr >= p.gpu_base && gpu_addr < end {
-                    let off = (gpu_addr - p.gpu_base) as usize;
-                    let (ptr, avail) =
-                        read_guard::check(gpu_addr, p.cpu.add(off), p.size - off, read_guard::Source::Pool);
-                    if !out_avail.is_null() {
-                        *out_avail = avail;
-                    }
-                    return ptr;
+            if let Some((ptr, avail, pool_range)) = resolve_in_pool(p, gpu_addr) {
+                if !out_avail.is_null() {
+                    *out_avail = avail;
                 }
+                return (ptr, (!rg_on).then_some(pool_range));
             }
         }
         if let Some((base, _, i)) = crate::ovk_vk::core::lookup_sorted_pool_range(&tbl.pool_gpu_ranges, gpu_addr) {
             if let Some(p) = tbl.pools.get(i) {
-                if p.in_use && !p.is_virtual && !p.cpu.is_null() && p.gpu_base == base && p.size != 0 {
-                    LAST_CPU_POOL_IDX.store(i, Ordering::Relaxed);
-                    let off = (gpu_addr - p.gpu_base) as usize;
-                    let (ptr, avail) =
-                        read_guard::check(gpu_addr, p.cpu.add(off), p.size - off, read_guard::Source::Pool);
-                    if !out_avail.is_null() {
-                        *out_avail = avail;
+                if p.gpu_base == base {
+                    if let Some((ptr, avail, pool_range)) = resolve_in_pool(p, gpu_addr) {
+                        LAST_CPU_POOL_IDX.store(i, Ordering::Relaxed);
+                        if !out_avail.is_null() {
+                            *out_avail = avail;
+                        }
+                        return (ptr, (!rg_on).then_some(pool_range));
                     }
-                    return ptr;
                 }
             }
         }
         #[cfg(test)]
         for (i, p) in tbl.pools.iter().enumerate() {
-            if !p.in_use || p.is_virtual || p.cpu.is_null() || p.gpu_base == 0 || p.size == 0 {
-                continue;
-            }
-            let end = p.gpu_base.saturating_add(p.size as u64);
-            if gpu_addr >= p.gpu_base && gpu_addr < end {
+            if let Some((ptr, avail, pool_range)) = resolve_in_pool(p, gpu_addr) {
                 LAST_CPU_POOL_IDX.store(i, Ordering::Relaxed);
-                let off = (gpu_addr - p.gpu_base) as usize;
-                let (ptr, avail) = read_guard::check(gpu_addr, p.cpu.add(off), p.size - off, read_guard::Source::Pool);
                 if !out_avail.is_null() {
                     *out_avail = avail;
                 }
-                return ptr;
+                return (ptr, (!rg_on).then_some(pool_range));
             }
         }
     }
@@ -478,12 +496,18 @@ pub(crate) unsafe fn ovk_cpu_ptr_range(gpu_addr: u64, out_avail: *mut usize) -> 
         if !out_avail.is_null() {
             *out_avail = avail;
         }
-        return ptr;
+        return (ptr, None);
     }
     if !out_avail.is_null() {
         *out_avail = 0;
     }
-    core::ptr::null()
+    (core::ptr::null(), None)
+}
+
+/// Resolve a simulated NVN GPU VA into a host CPU pointer + remaining byte span,
+/// checking physical memory pools first and then `kanso_nvn::vspace::with_global_vspace`.
+pub(crate) unsafe fn ovk_cpu_ptr_range(gpu_addr: u64, out_avail: *mut usize) -> *const u8 {
+    ovk_cpu_ptr_range_with_pool(gpu_addr, out_avail).0
 }
 
 #[cfg(test)]

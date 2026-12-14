@@ -4,7 +4,7 @@ This list shows the games that were started with Kanso on a Switch 2, and how fa
 test runs. A game that is not in the list was not tested. To add a game or change a status, open a
 [game report](https://github.com/v0lumehi/kanso/issues/new?template=game_report.yml).
 
-Last update: Kanso 0.2.12, 2026-12-14.
+Last update: Kanso 0.2.13, 2026-12-14.
 
 ## Status levels
 
@@ -28,6 +28,7 @@ Last update: Kanso 0.2.12, 2026-12-14.
 | Ori and the Will of the Wisps | `01008dd013200000` | Playable | 60 fps. |
 | Animal Crossing: New Horizons | `01006f8002326000` | Playable | 30 fps. |
 | Pokémon Scarlet | `0100a3d008c5c000` | Playable | 30–60 fps (49 fps gameplay at 1080p). |
+| Castlevania: Belmont's Curse | `0100ba4026e94000` | Playable | 53–60 fps gameplay (Paris docks). |
 | Hades | `0100535012974000` | Not tested | |
 | Octopath Traveler | `010057d006492000` | Playable | 30 fps. |
 | Super Mario Galaxy 2 | `0100fd8022daa000` | Not tested | |
