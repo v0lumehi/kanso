@@ -179,6 +179,15 @@ pub fn pass_present_count() -> u32 {
     PASS_PRES_COUNT.load(Ordering::Relaxed)
 }
 
+/// Increments the passthrough present counter (used by EGL/OpenGL passthrough too) and marks boot done.
+pub(crate) fn bump_pass_present_count() -> u32 {
+    let cnt = PASS_PRES_COUNT.fetch_add(1, Ordering::Relaxed) + 1;
+    if cnt == 1 {
+        BOOT_DONE.store(true, Ordering::Release);
+    }
+    cnt
+}
+
 pub(crate) unsafe fn on_device_created_locked(
     phys: VkPhysicalDevice,
     dev: VkDevice,

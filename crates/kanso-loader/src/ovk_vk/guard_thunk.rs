@@ -29,7 +29,7 @@ use crate::shims::core::{kanso_shims_tls_enter, kanso_shims_tls_exit, log_rust_l
 use crate::vk_ffi::VK_TIMEOUT;
 
 /// Number of jump points.
-pub const SLOTS: usize = 1024;
+pub const SLOTS: usize = 2048;
 /// Bytes of one jump point (`movz x16, #n; b kanso_vk_guard_entry`).
 const THUNK_BYTES: usize = 8;
 /// Bytes kept of each function name for the log.

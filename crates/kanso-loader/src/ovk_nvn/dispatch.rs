@@ -444,4 +444,5 @@ pub fn register_dispatch_shims(linker: &mut Linker) {
     reg("_ZN2nn2vi16ListFrameHistoryEPNS0_9FrameInfoEiPKNS0_5LayerE", shim_vi_ListFrameHistory as *const () as usize);
 
     crate::ovk_vk::pass::register_shims(linker);
+    crate::ovk_vk::gl_pass::register_shims(linker);
 }

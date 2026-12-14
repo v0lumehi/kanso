@@ -417,6 +417,13 @@ unsafe extern "C" fn shim_aoc_GetAddOnContentListChangedEventOut(out: *mut c_voi
     create_system_event_at(out);
 }
 
+/// `nn::oe::GetDefaultDisplayResolutionChangeEvent(nn::os::SystemEvent*)`: the caller passes
+/// an unattached `SystemEvent`. Unshimmed, the SDK's `oe` client faults when `oe::Initialize`
+/// was shimmed as a no-op (Balatro, `balatro-01`).
+unsafe extern "C" fn shim_oe_GetDefaultDisplayResolutionChangeEvent(out: *mut c_void) {
+    create_system_event_at(out);
+}
+
 unsafe extern "C" fn shim_oe_GetNotificationMessageEvent() -> *mut c_void {
     init_lazy_system_event(&OE_NOTIF_EVENT, &OE_NOTIF_ADDR)
 }
@@ -931,6 +938,10 @@ pub fn register_sys(linker: &mut Linker, is_switch2: bool) {
         reg("_ZN2nn2oe16GetOperationModeEv", shim_oe_GetOperationMode as *const () as usize);
         reg("_ZN2nn2oe18GetPerformanceModeEv", shim_oe_GetPerformanceMode as *const () as usize);
         reg("_ZN2nn2oe27GetDefaultDisplayResolutionEPiS1_", shim_oe_GetDefaultDisplayResolution as *const () as usize);
+        reg(
+            "_ZN2nn2oe38GetDefaultDisplayResolutionChangeEventEPNS_2os11SystemEventE",
+            shim_oe_GetDefaultDisplayResolutionChangeEvent as *const () as usize,
+        );
         reg("_ZN2nn2oe17FinishStartupLogoEv", shim_oe_FinishStartupLogo as *const () as usize);
         reg("_ZN2nn2oe18GetDesiredLanguageEv", shim_oe_GetDesiredLanguage as *const () as usize);
         reg("_ZN2nn2oe25TryPopNotificationMessageEPj", shim_oe_TryPopNotificationMessage as *const () as usize);
@@ -1271,6 +1282,7 @@ mod tests {
             "_ZN2nn2oe13GetRegionCodeEv",
             "_ZN2nn2oe27GetPerformanceConfigurationENS0_15PerformanceModeE",
             "_ZN2nn3apm27GetPerformanceConfigurationENS0_15PerformanceModeE",
+            "_ZN2nn2oe38GetDefaultDisplayResolutionChangeEventEPNS_2os11SystemEventE",
             "_ZN2nn5album22SaveAndShareScreenshotEPNS0_7ShareIdEPKvmNS0_9ImageSizeENS0_17AlbumReportOptionERKNS_7account3UidEPKc",
             "_ZN2nn5album21GetSharePostedLastUrlEPcmRKNS0_7ShareIdE",
         ] {
@@ -1286,6 +1298,9 @@ mod tests {
             assert_eq!(shim_oe_GetPerformanceConfiguration(1), 0x9222_0008u32 as c_int);
             shim_oe_SetPerformanceConfiguration(0, 0x0002_0003);
             shim_oe_SetPerformanceConfiguration(1, 0x0002_0002);
+            let mut ev_buf = [0u64; 8];
+            shim_oe_GetDefaultDisplayResolutionChangeEvent(core::ptr::null_mut());
+            shim_oe_GetDefaultDisplayResolutionChangeEvent(ev_buf.as_mut_ptr().cast());
         }
     }
 }

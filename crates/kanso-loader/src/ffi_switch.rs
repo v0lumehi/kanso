@@ -13,6 +13,7 @@ pub type Handle = u32;
 pub const INVALID_HANDLE: Handle = 0;
 pub const CUR_THREAD_HANDLE: Handle = 0xFFFF_8000;
 pub const CUR_PROCESS_HANDLE: Handle = 0xFFFF_8001;
+pub const RTLD_NOW: c_int = 0x002;
 
 pub const ACC_USER_LIST_SIZE: usize = 8;
 pub const ACCOUNT_SERVICE_TYPE_APPLICATION: u32 = 0;
@@ -530,7 +531,7 @@ const _: () = {
 /// # Safety
 /// Returns the current thread's `tpidrro_el0` TLS pointer on AArch64.
 pub unsafe fn arm_get_tls() -> *mut u8 {
-    #[cfg(all(target_arch = "aarch64", target_os = "none"))]
+#[cfg(all(target_arch = "aarch64", target_os = "none"))]
     {
         let tls: usize;
         core::arch::asm!("mrs {}, tpidrro_el0", out(reg) tls, options(nostack, readonly, preserves_flags));
@@ -545,7 +546,7 @@ pub unsafe fn arm_get_tls() -> *mut u8 {
 
 #[inline(always)]
 pub fn arm_get_system_tick() -> u64 {
-    #[cfg(all(target_arch = "aarch64", target_os = "none"))]
+#[cfg(all(target_arch = "aarch64", target_os = "none"))]
     unsafe {
         let tick: u64;
         core::arch::asm!("mrs {}, cntpct_el0", out(reg) tick, options(nostack, readonly, preserves_flags));
@@ -559,7 +560,7 @@ pub fn arm_get_system_tick() -> u64 {
 
 #[inline(always)]
 pub fn arm_get_system_tick_freq() -> u64 {
-    #[cfg(all(target_arch = "aarch64", target_os = "none"))]
+#[cfg(all(target_arch = "aarch64", target_os = "none"))]
     unsafe {
         let freq: u64;
         core::arch::asm!("mrs {}, cntfrq_el0", out(reg) freq, options(nostack, readonly, preserves_flags));
@@ -818,6 +819,10 @@ unsafe extern "C" {
     pub fn consoleInit(console: *mut c_void) -> *mut c_void;
     pub fn consoleUpdate(console: *mut c_void);
     pub fn consoleExit(console: *mut c_void);
+
+    pub fn dlopen(name: *const c_char, flags: c_int) -> *mut c_void;
+    pub fn dlsym(handle: *mut c_void, name: *const c_char) -> *mut c_void;
+    pub fn dlerror() -> *const c_char;
 
     pub fn padConfigureInput(max_players: u32, style_set: u32);
     pub fn padUpdate(pad: *mut PadState);
@@ -1228,6 +1233,16 @@ mod host_stubs {
     }
     pub unsafe fn framebufferEnd(_fb: *mut Framebuffer) {}
     pub unsafe fn framebufferClose(_fb: *mut Framebuffer) {}
+
+    pub unsafe fn dlopen(_name: *const c_char, _flags: c_int) -> *mut c_void {
+        core::ptr::null_mut()
+    }
+    pub unsafe fn dlsym(_handle: *mut c_void, _name: *const c_char) -> *mut c_void {
+        core::ptr::null_mut()
+    }
+    pub unsafe fn dlerror() -> *const c_char {
+        core::ptr::null()
+    }
 
     pub unsafe fn threadCreate(
         _t: *mut Thread,
