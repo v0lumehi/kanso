@@ -27,6 +27,7 @@ pub mod ipc;
 pub(crate) mod last_svc;
 pub(crate) mod stand_in;
 pub mod stood;
+pub(crate) mod sw2_vi2;
 pub(crate) mod wait_trace;
 
 pub use entry_asm::{

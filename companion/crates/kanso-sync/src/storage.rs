@@ -433,6 +433,14 @@ impl UsbMtpBackend {
         }
     }
 
+    pub fn storage_info(&mut self) -> Result<(u64, u64), String> {
+        match &mut self.inner {
+            UsbMtpInner::Nusb(b) => b.storage_info(),
+            #[cfg(target_os = "windows")]
+            UsbMtpInner::Wpd(_) => Err(String::from("GetStorageInfo is not implemented on Windows WPD")),
+        }
+    }
+
     pub fn remove_file(&mut self, sd_path: &str) -> Result<bool, String> {
         match &mut self.inner {
             UsbMtpInner::Nusb(b) => b.remove_file(sd_path),
@@ -741,6 +749,22 @@ impl NusbMtpBackend {
             return false;
         }
         matches!(self.recv(), Ok((2, _, _))) && matches!(self.recv(), Ok((3, 0x2001, _)))
+    }
+
+    /// Query `(max_capacity, free_space_bytes)` via MTP `GetStorageInfo` (`0x1005`).
+    pub fn storage_info(&mut self) -> Result<(u64, u64), String> {
+        self.cmd(0x1005, &[STORAGE_ID])?;
+        let (ct, code, data) = self.recv()?;
+        if ct == 3 {
+            return Err(format!("GetStorageInfo failed ({code:#06x})"));
+        }
+        let (ct_r, code_r, _) = self.recv()?;
+        if ct != 2 || ct_r != 3 || code_r != 0x2001 || data.len() < 22 {
+            return Err(format!("GetStorageInfo failed ({code_r:#06x})"));
+        }
+        let max_capacity = u64::from_le_bytes(data[6..14].try_into().unwrap());
+        let free_space_bytes = u64::from_le_bytes(data[14..22].try_into().unwrap());
+        Ok((max_capacity, free_space_bytes))
     }
 
     fn cmd(&mut self, code: u16, params: &[u32]) -> Result<u32, String> {

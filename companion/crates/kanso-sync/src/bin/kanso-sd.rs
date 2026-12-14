@@ -19,7 +19,7 @@ use std::time::Duration;
 use kanso_sync::storage::{StorageBackend, UsbMtpBackend};
 use kanso_sync::testrun::{self, WaitEnd};
 
-const USAGE: &str = "usage:\n  kanso-sd ls   <sd-dir>\n  kanso-sd pull <sd-file> [local-file]\n  kanso-sd push <local-file> <sd-file>\n  kanso-sd verify <local-file> <sd-file>\n  kanso-sd range  <sd-file> <offset> <len>\n  kanso-sd size   <sd-file>\n  kanso-sd rm   <sd-file>\n  kanso-sd rmdir <sd-dir>   delete a folder with all that is in it\n  kanso-sd wait [--timeout <s>] [--gone]   wait until the menu serves MTP (or, with --gone, until it does not); default 60 s\n  kanso-sd launch <game-dir> [--timeout <s>]   start a game folder (e.g. /games/<name>) from the menu; waits until MTP is gone, default 30 s\n  kanso-sd titles   list game folders under /games and /kanso/games: <title id> <dir>";
+const USAGE: &str = "usage:\n  kanso-sd df\n  kanso-sd ls   <sd-dir>\n  kanso-sd pull <sd-file> [local-file]\n  kanso-sd push <local-file> <sd-file>\n  kanso-sd verify <local-file> <sd-file>\n  kanso-sd range  <sd-file> <offset> <len>\n  kanso-sd size   <sd-file>\n  kanso-sd rm   <sd-file>\n  kanso-sd rmdir <sd-dir>   delete a folder with all that is in it\n  kanso-sd wait [--timeout <s>] [--gone]   wait until the menu serves MTP (or, with --gone, until it does not); default 60 s\n  kanso-sd launch <game-dir> [--timeout <s>]   start a game folder (e.g. /games/<name>) from the menu; waits until MTP is gone, default 30 s\n  kanso-sd titles   list game folders under /games and /kanso/games: <title id> <dir>";
 
 /// Takes `--timeout <s>` (and `--gone` when `allow_gone`) out of `args`; returns the other
 /// arguments, the timeout and whether `--gone` was given.
@@ -99,6 +99,16 @@ fn run(args: &[String]) -> Result<(), String> {
         };
     }
     match (cmd.as_str(), rest) {
+        ("df", []) => {
+            let (total, free) = mtp.storage_info()?;
+            let used = total.saturating_sub(free);
+            const GIB: f64 = (1024 * 1024 * 1024) as f64;
+            println!(
+                "total={} ({:.2} GiB) used={} ({:.2} GiB) free={} ({:.2} GiB)",
+                total, total as f64 / GIB, used, used as f64 / GIB, free, free as f64 / GIB
+            );
+            Ok(())
+        }
         ("titles", []) => {
             for t in testrun::list_titles(&mut mtp) {
                 println!("{} {}", testrun::format_title_id(t.title_id), t.dir);

@@ -364,6 +364,7 @@ pub(crate) unsafe fn handle_sync_request(r: *mut u64, verbose_on: bool) -> c_int
         && sfci_off.is_none()
         && msg_type >= 16
         && h != applet_sdk
+        && who != "applet.000.402.4"
         && (!verbose_on || SVC_VERBOSE.remaining() <= 0)
     {
         return 0;
@@ -468,6 +469,7 @@ pub(crate) unsafe fn handle_sync_request(r: *mut u64, verbose_on: bool) -> c_int
         None if sfci_off.is_none() && msg_type >= 16 => short_result(m),
         None => 0,
     };
+    super::sw2_vi2::note_ipc(is_switch2, who, cmd, rc, result);
     let got = if rc == 0 { first_answer_handle(m) } else { 0 };
 
     let mut logged_ipc = false;
