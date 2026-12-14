@@ -163,6 +163,18 @@ pub fn textures(entries: usize) {
     TEXTURES.store(entries as u32, Ordering::Relaxed);
 }
 
+/// MiB the loader's Rust code holds on the host heap (0 in host tests).
+fn rust_heap_mib() -> i64 {
+    #[cfg(all(not(test), target_os = "none"))]
+    {
+        crate::switch_rt::RUST_HEAP_BYTES.load(Ordering::Relaxed) >> 20
+    }
+    #[cfg(not(all(not(test), target_os = "none")))]
+    {
+        0
+    }
+}
+
 /// Writes the `[mem]` line after an `[upload]` line: the process's memory in use, to see whether memory grows before
 /// a crash (upload_stats). Only kernel calls, no allocator lock: the heartbeat thread writes it too.
 pub fn log_memory(sink: &mut dyn FnMut(core::fmt::Arguments<'_>)) {
@@ -189,8 +201,14 @@ pub fn log_memory(sink: &mut dyn FnMut(core::fmt::Arguments<'_>)) {
     let (reads, bytes, ticks, failed) = crate::ovk_vk::pack_file::read_stats();
     let ms = ticks * 1000 / crate::ffi_switch::arm_get_system_tick_freq().max(1);
     let (rec_cnt, rec_bytes, rec_ev) = crate::ovk_nvn::cmdbuf::recorded_mem_stats();
+    let rust_mib = rust_heap_mib();
+    let pool_mib = crate::ovk_vk::core::POOL_VK_BYTES.load(Ordering::Relaxed) >> 20;
+    let gblk_mib = crate::shims::game_heap_used_bytes() >> 20;
+    let rec_made = crate::ovk_nvn::cmdbuf::RECORDED_MADE.load(Ordering::Relaxed);
+    let rec_freed = crate::ovk_nvn::cmdbuf::RECORDED_FREED.load(Ordering::Relaxed);
+    let rec_fin = crate::ovk_nvn::cmdbuf::RECORDED_FINALIZED.load(Ordering::Relaxed);
     sink(format_args!(
-        "[mem] used={} of {} MiB; loader heap free={} of {} MiB; shader code reads={} ({} KiB, {} ms, failed {}); rec={}({}MiB,ev={})",
+        "[mem] used={} of {} MiB; loader heap free={} of {} MiB; shader code reads={} ({} KiB, {} ms, failed {}); rec={}({}MiB,ev={}); rust={}MiB pool={}MiB gblk={}MiB rec_ops={}/{}/{}",
         used >> 20,
         total >> 20,
         heap_free >> 20,
@@ -201,7 +219,13 @@ pub fn log_memory(sink: &mut dyn FnMut(core::fmt::Arguments<'_>)) {
         failed,
         rec_cnt,
         rec_bytes >> 20,
-        rec_ev
+        rec_ev,
+        rust_mib,
+        pool_mib,
+        gblk_mib,
+        rec_made,
+        rec_freed,
+        rec_fin
     ));
 }
 

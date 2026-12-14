@@ -13,9 +13,10 @@ use kanso_vk::origin::DepthMode;
 use kanso_vk::pipe_gaps::{check_cache_blob, CacheBlobCheck, SaveGate};
 
 use crate::ffi_switch::{
-    appletGetOperationMode, arm_get_system_tick, arm_get_system_tick_freq, nwindowGetDefault, nwindowGetVi2Display,
-    nwindowSetFrameRates, nwindowSetModeDimensions, r_succeeded, setenv, vi2QueryDisplayModeCapability,
-    vi2QueryDisplayRefreshRate, Vi2Display, Vi2DisplayModeCapability, APPLET_OP_MODE_CONSOLE,
+    appletGetOperationMode, arm_get_system_tick, arm_get_system_tick_freq, close, dup2, nwindowGetDefault,
+    nwindowGetVi2Display, nwindowSetFrameRates, nwindowSetModeDimensions, open, r_succeeded, setenv,
+    vi2QueryDisplayModeCapability, vi2QueryDisplayRefreshRate, Vi2Display, Vi2DisplayModeCapability,
+    APPLET_OP_MODE_CONSOLE, O_CREAT, O_TRUNC, O_WRONLY,
 };
 use crate::nso_loader::{file_exists_non_dir, read_file_bytes};
 use crate::ovk_nvn::OVK_VK;
@@ -825,9 +826,45 @@ unsafe fn apply_nvk_debug_flag_locked() {
             let c_value = format!("{value}\0");
             setenv(c"NVK_DEBUG".as_ptr(), c_value.as_ptr() as *const c_char, 1);
             log_rust_locked(format_args!("[ouncevk] nvk_debug: NVK_DEBUG={value}"));
+            let p = crate::shims::run_logs::path("stderr.log");
+            let fd = open(p.as_ptr(), O_WRONLY | O_CREAT | O_TRUNC, 0o644);
+            if fd >= 0 {
+                let r = dup2(fd, 2);
+                close(fd);
+                log_rust_locked(format_args!("[ouncevk] nvk_debug: stderr -> {} (dup2={})", p.as_str(), r));
+            }
         }
         None => log_rust_locked(format_args!(
             "[ouncevk] nvk_debug: the file has no usable value (small letters, digits, _ and , in the first line)"
+        )),
+    }
+}
+
+/// Flag file `sdmc:/kanso/nak_debug` for a measurement: its first line goes into the environment variable
+/// `NAK_DEBUG` of the compiler (for example `spill`, `nougpr,serial`, `print`).
+/// Redirects `stderr` to `stderr.log` only when `print` is present to avoid FAT32 slowdown.
+/// Caller holds the SHIM lock.
+unsafe fn apply_nak_debug_flag_locked() {
+    let Some(file) = read_file_bytes("sdmc:/kanso/nak_debug") else {
+        return;
+    };
+    match driver_env_value(&file) {
+        Some(value) => {
+            let c_value = format!("{value}\0");
+            setenv(c"NAK_DEBUG".as_ptr(), c_value.as_ptr() as *const c_char, 1);
+            log_rust_locked(format_args!("[ouncevk] nak_debug: NAK_DEBUG={value}"));
+            if value.split(',').any(|part| part.trim() == "print") {
+                let p = crate::shims::run_logs::path("stderr.log");
+                let fd = open(p.as_ptr(), O_WRONLY | O_CREAT | O_TRUNC, 0o644);
+                if fd >= 0 {
+                    let r = dup2(fd, 2);
+                    close(fd);
+                    log_rust_locked(format_args!("[ouncevk] nak_debug: stderr -> {} (dup2={})", p.as_str(), r));
+                }
+            }
+        }
+        None => log_rust_locked(format_args!(
+            "[ouncevk] nak_debug: the file has no usable value (small letters, digits, _ and , in the first line)"
         )),
     }
 }
@@ -933,6 +970,7 @@ pub(crate) unsafe fn ensure_nvn_device() -> bool {
     apply_shader_cache_size_locked();
     apply_mesa_cache_flags_locked();
     apply_nvk_debug_flag_locked();
+    apply_nak_debug_flag_locked();
 
     let ext0 = c"VK_KHR_surface".as_ptr();
     let ext1 = c"VK_NN_vi_surface".as_ptr();

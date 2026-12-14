@@ -14,6 +14,7 @@ use kanso_vk::cmd_ir::{
     map_nvn_stage_slot, OvkCmd, OvkReplayState, OVK_MAX_COLOR_TARGETS, OVK_MAX_IMG_BINDS, OVK_MAX_SEP_SAMP,
     OVK_MAX_SSBOS, OVK_MAX_TEX_BINDS, OVK_MAX_UBOS, OVK_MAX_VTX_ATTRIBS, OVK_MAX_VTX_STREAMS, OVK_UPLOAD_CAP,
 };
+use kanso_vk::nvn_shadow::OVK_VIEW_HAS_TARGET;
 use kanso_vk::origin::{
     compute_scissor, compute_viewport, console_rows, plan_3d_slice_draws, scissor_origin, select_3d_rt_view_type,
     ViewType3D, ViewportInput, WindowOriginMode,
@@ -23,10 +24,11 @@ use kanso_vk::pipe::{
     expand_quad_indices_non_indexed, expand_quad_indices_u16, expand_quad_indices_u32, expand_quad_indices_u8,
 };
 use kanso_vk::spv::{
-    desc_type_for_kind, ShaderBindingRecord, TexSlot, MAX_SHADER_BINDINGS, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
-    VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, VK_DESCRIPTOR_TYPE_SAMPLER, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
-    VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
-    VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER,
+    desc_type_for_kind, ShaderBindingRecord, TexSlot, EXPECTED_VIEW_ANY, EXPECTED_VIEW_CUBE, MAX_SHADER_BINDINGS,
+    VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, VK_DESCRIPTOR_TYPE_SAMPLER,
+    VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER,
+    VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC,
+    VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER,
 };
 
 use crate::ovk_nvn::{ovk_cpu_ptr_range, ovk_find_program, ovk_find_texture, NVN_TABLES, OVK_VK};
@@ -44,9 +46,9 @@ use crate::ovk_vk::pipe::{
 use crate::ovk_vk::pipe_record::{note_rp_drop, note_stage_missing, note_unresolved_in};
 use crate::ovk_vk::tex::{
     cmd_transition_tex, ensure_texel_buffer_view_locked, ensure_texture_locked,
-    get_or_create_3d_layered_rt_view_locked, get_or_create_3d_slice_view_locked, get_or_create_layered_rt_view_locked,
-    get_or_create_rt_view_locked, get_slot_view_locked, sync_buffer_tex_aliases_locked, tex_layer_count,
-    upload_from_pool_locked, vk_tex_dims,
+    get_or_create_3d_layered_rt_view_locked, get_or_create_3d_slice_view_locked, get_or_create_cube_view_locked,
+    get_or_create_layered_rt_view_locked, get_or_create_rt_view_locked, get_slot_view_locked,
+    nvn_target_to_vk_view_type, sync_buffer_tex_aliases_locked, tex_layer_count, upload_from_pool_locked, vk_tex_dims,
 };
 use crate::shims::core::log_rust_locked;
 use crate::shims::diag::{clear_ovk_abort_ctx, set_ovk_abort_ctx, set_ovk_abort_ctx_fmt};
@@ -62,7 +64,8 @@ use crate::vk_ffi::{
     VK_ACCESS_VERTEX_ATTRIBUTE_READ_BIT, VK_ATTACHMENT_LOAD_OP_LOAD, VK_FILTER_LINEAR, VK_IMAGE_ASPECT_COLOR_BIT,
     VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
     VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-    VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_UNDEFINED, VK_INDEX_TYPE_UINT16, VK_INDEX_TYPE_UINT32,
+    VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_VIEW_TYPE_CUBE,
+    VK_IMAGE_VIEW_TYPE_CUBE_ARRAY, VK_INDEX_TYPE_UINT16, VK_INDEX_TYPE_UINT32,
     VK_NULL_HANDLE, VK_PIPELINE_BIND_POINT_COMPUTE, VK_PIPELINE_BIND_POINT_GRAPHICS,
     VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_STENCIL_FACE_BACK_BIT,
     VK_STENCIL_FACE_FRONT_BIT, VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO, VK_STRUCTURE_TYPE_MEMORY_BARRIER,
@@ -1570,6 +1573,20 @@ unsafe fn resolve_shader_descriptor_set_locked(
             if binfo.buffer == dummy_buf {
                 dummy_buf_hits += 1;
             }
+            if crate::ovk_vk::hang_batch::enabled() {
+                crate::ovk_vk::hang_batch::note_detail(format_args!(
+                    "stage {} binding {} kind={} slot={} dyn={} buf=0x{:x} off={} range={} dummy={}",
+                    cs_ref.stage,
+                    b.binding,
+                    b.kind,
+                    b.nvn_slot,
+                    is_dyn_ubo,
+                    binfo.buffer,
+                    binfo.offset,
+                    binfo.range,
+                    binfo.buffer == dummy_buf
+                ));
+            }
             if is_dyn_ubo {
                 let dyn_off = u32::try_from(binfo.offset).unwrap_or(0);
                 binfo.offset = 0;
@@ -1744,6 +1761,7 @@ unsafe fn resolve_shader_descriptor_set_locked(
                             "the texture has no view"
                         };
                     }
+                    let mut view_kind = "dummy";
                     if !stex.is_null()
                         && (!is_active_color_rt_locked(sc, stex) || (*stex).vk_layout == VK_IMAGE_LAYOUT_GENERAL)
                         && matches!(
@@ -1751,23 +1769,61 @@ unsafe fn resolve_shader_descriptor_set_locked(
                             VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL | VK_IMAGE_LAYOUT_GENERAL
                         )
                     {
-                        let sv = if (*stex).vk_created {
+                        let (mut sv, mut vk_k) = if (*stex).vk_created {
                             if !has_slot_view {
-                                (*stex).vk_sample_view
+                                ((*stex).vk_sample_view, "sample")
                             } else if cached_slot_view != VK_NULL_HANDLE {
-                                cached_slot_view
+                                (cached_slot_view, "slot")
                             } else if let Some(idx) = slot_idx {
-                                get_slot_view_locked(idx).0
+                                (get_slot_view_locked(idx).0, "slot")
                             } else {
-                                (*stex).vk_sample_view
+                                ((*stex).vk_sample_view, "sample")
                             }
                         } else if let Some(idx) = slot_idx {
-                            get_slot_view_locked(idx).0
+                            (get_slot_view_locked(idx).0, "slot")
                         } else {
-                            (*stex).vk_sample_view
+                            ((*stex).vk_sample_view, "sample")
                         };
+                        if sv != VK_NULL_HANDLE && b.expected_view != EXPECTED_VIEW_ANY {
+                            let desired_vt = if b.expected_view == EXPECTED_VIEW_CUBE {
+                                VK_IMAGE_VIEW_TYPE_CUBE
+                            } else {
+                                VK_IMAGE_VIEW_TYPE_CUBE_ARRAY
+                            };
+                            let actual_vt = if has_slot_view {
+                                if let Some(idx) = slot_idx {
+                                    let tbl = NVN_TABLES.lock();
+                                    if let Some(s) = tbl.tex_slots.get(idx) {
+                                        if s.vk_view != VK_NULL_HANDLE && sv == s.vk_view {
+                                            let eff_target = if (s.view.flags & OVK_VIEW_HAS_TARGET) != 0 {
+                                                s.view.target as i32
+                                            } else {
+                                                (*stex).target
+                                            };
+                                            nvn_target_to_vk_view_type(eff_target)
+                                        } else {
+                                            nvn_target_to_vk_view_type((*stex).target)
+                                        }
+                                    } else {
+                                        nvn_target_to_vk_view_type((*stex).target)
+                                    }
+                                } else {
+                                    nvn_target_to_vk_view_type((*stex).target)
+                                }
+                            } else {
+                                nvn_target_to_vk_view_type((*stex).target)
+                            };
+                            if actual_vt != desired_vt {
+                                let cv = get_or_create_cube_view_locked(stex, desired_vt);
+                                if cv != VK_NULL_HANDLE {
+                                    sv = cv;
+                                    vk_k = "cube";
+                                }
+                            }
+                        }
                         if sv != VK_NULL_HANDLE {
                             why = "";
+                            view_kind = vk_k;
                             iinfo.imageView = sv;
                             if (*stex).vk_layout == VK_IMAGE_LAYOUT_GENERAL {
                                 iinfo.imageLayout = VK_IMAGE_LAYOUT_GENERAL;
@@ -1779,14 +1835,61 @@ unsafe fn resolve_shader_descriptor_set_locked(
                     }
                     if crate::ovk_vk::hang_batch::enabled() {
                         crate::ovk_vk::hang_batch::note_detail(format_args!(
-                            "stage {} binding {} slot {} samples {} ({}): {}",
+                            "stage {} binding {} slot {} exp={} has_v={} vk_kind={} samples {} ({}): {}",
                             cs_ref.stage,
                             b.binding,
                             b.nvn_slot,
+                            b.expected_view,
+                            has_slot_view,
+                            view_kind,
                             crate::ovk_vk::hang_batch::texture_text(stex),
                             if why.is_empty() { "its own view" } else { why },
                             if iinfo.imageView == dummy_view { "stand-in view" } else { "real view" }
                         ));
+                        let (view_copy, smp_copy) = {
+                            let tbl = NVN_TABLES.lock();
+                            let v = if has_slot_view {
+                                slot_idx.and_then(|idx| tbl.tex_slots.get(idx)).map(|s| s.view)
+                            } else {
+                                None
+                            };
+                            let sp = sampled_handle(st, ns, b)
+                                .filter(|&(_, hs)| hs)
+                                .and_then(|(h, _)| tbl.samp_slots.get((h >> 32) as usize))
+                                .filter(|s| s.has_sampler)
+                                .map(|s| s.params);
+                            (v, sp)
+                        };
+                        if let Some(v) = view_copy {
+                            crate::ovk_vk::hang_batch::note_detail(format_args!(
+                                "  view=(fl=0x{:x} tgt={} fmt={} lv={}+{} ly={}+{} sw={:?} ds={})",
+                                v.flags,
+                                v.target,
+                                v.format,
+                                v.min_level,
+                                v.num_levels,
+                                v.min_layer,
+                                v.num_layers,
+                                v.swizzle,
+                                v.depth_stencil
+                            ));
+                        }
+                        if let Some(sp) = smp_copy {
+                            crate::ovk_vk::hang_batch::note_detail(format_args!(
+                                "  smp=(min={} mag={} w={}/{}/{} cmp={}/{} lod={:.2}..{:.2} bias={:.2} aniso={:.1})",
+                                sp.min_filter,
+                                sp.mag_filter,
+                                sp.wrap_s,
+                                sp.wrap_t,
+                                sp.wrap_r,
+                                sp.compare_mode,
+                                sp.compare_func,
+                                sp.lod_min,
+                                sp.lod_max,
+                                sp.lod_bias,
+                                sp.max_anisotropy
+                            ));
+                        }
                     }
                     // In a batch that is captured, each sampled binding of each draw gets a trace line.
                     if crate::ovk_vk::cmd_capture::pass_dump_active() {
@@ -2411,19 +2514,6 @@ unsafe fn bind_and_draw_one_locked(
                 sc.cur_depth_layout
             ));
         }
-        crate::ovk_vk::hang_batch::note_draw(crate::ovk_vk::hang_batch::HangDraw {
-            vs: (*vs).hash,
-            fs: if fs.is_null() { [0; 8] } else { (*fs).hash },
-            gs: if gs.is_null() { [0; 8] } else { (*gs).hash },
-            mode,
-            indexed: is_indexed,
-            count,
-            instances: inst_cnt,
-            rt_w: sc.cur_rt_w,
-            rt_h: sc.cur_rt_h,
-            colors: sc.cur_num_colors as u32,
-            depth: sc.cur_has_depth,
-        });
     }
     if crate::ovk_vk::diag_frame::is_capturing() {
         let c0_fmt = if !sc.cur_rt_colors[0].is_null() { (*sc.cur_rt_colors[0]).vk_format } else { 0 };
@@ -2789,6 +2879,90 @@ unsafe fn bind_and_draw_one_locked(
         }
         ensure_tf_active_for_draw_locked(sc, st, vs, dummy_buf);
         vkCmdDrawIndexed(sc.cmd, count as u32, inst_cnt, 0, base_vertex, first_inst);
+    }
+    if crate::ovk_vk::hang_batch::enabled() {
+        if is_indexed {
+            crate::ovk_vk::hang_batch::note_detail(format_args!(
+                "ib=0x{:x} off={} idx_type={} count={} base_v={} inst={} first_inst={}",
+                sc.cur_ib.0, sc.cur_ib.1, sc.cur_ib.2, count, base_vertex, inst_cnt, first_inst
+            ));
+        } else {
+            crate::ovk_vk::hang_batch::note_detail(format_args!(
+                "non-indexed count={} first={} inst={} first_inst={}",
+                count, first_or_idxtype, inst_cnt, first_inst
+            ));
+        }
+        for i in 0..OVK_MAX_VTX_STREAMS {
+            if (sc.cached_stream_used_mask & (1u32 << i)) != 0 {
+                let (buf, off) = sc.cur_vb.get(i).copied().unwrap_or((VK_NULL_HANDLE, 0));
+                crate::ovk_vk::hang_batch::note_detail(format_args!(
+                    "vb[{i}] guest=0x{:x} size={} buf=0x{:x} off={}",
+                    st.vb_addr[i], st.vb_size[i], buf, off
+                ));
+            }
+        }
+        crate::ovk_vk::hang_batch::note_detail(format_args!(
+            "state poly=0x{:x} dbias=({:.2},{:.2},{:.2}) dclamp={} discard={} dstate=0x{:x} db=({},{:.3}..{:.3}) cstate=0x{:x} chm=0x{:x} blend0=0x{:x} vp=({:.1},{:.1},{:.1},{:.1},{:.2}..{:.2}) sc=({},{},{},{})",
+            st.poly,
+            st.depth_bias_factor,
+            st.depth_bias_units,
+            st.depth_bias_clamp,
+            st.depth_clamp,
+            st.rasterizer_discard,
+            st.depth_state,
+            st.depth_bounds_enable,
+            st.depth_bounds_min,
+            st.depth_bounds_max,
+            st.color_state,
+            st.chmask,
+            st.blend[0],
+            st.vp_x,
+            st.vp_y,
+            st.vp_w,
+            st.vp_h,
+            st.depth_near,
+            st.depth_far,
+            st.sc_x,
+            st.sc_y,
+            st.sc_w,
+            st.sc_h
+        ));
+        {
+            use core::fmt::Write;
+            let mut vtx_line = alloc::string::String::new();
+            let na = (st.num_attribs as usize).min(OVK_MAX_VTX_ATTRIBS);
+            let ns_v = (st.num_streams as usize).min(OVK_MAX_VTX_STREAMS);
+            let _ = write!(vtx_line, "vtx na={na} ns={ns_v}");
+            for (loc, &w) in st.attribs.iter().take(na).enumerate() {
+                let fmt = ovk_unpack32(w, 0, 8);
+                let off = ovk_unpack32(w, 8, 19);
+                let s = ovk_unpack32(w, 27, 5);
+                if fmt != 0 {
+                    let _ = write!(vtx_line, " a{loc}=(s{s},f{fmt:#x},+{off})");
+                }
+            }
+            for (si, &sw) in st.streams.iter().take(ns_v).enumerate() {
+                let stride = (sw & 0xFFFF_FFFF) as u32;
+                let div = (sw >> 32) as u32;
+                if stride != 0 || div != 0 || (sc.cached_stream_used_mask & (1u32 << si)) != 0 {
+                    let _ = write!(vtx_line, " s{si}=(st={stride},div={div})");
+                }
+            }
+            crate::ovk_vk::hang_batch::note_detail(format_args!("{vtx_line}"));
+        }
+        crate::ovk_vk::hang_batch::note_draw(crate::ovk_vk::hang_batch::HangDraw {
+            vs: (*vs).hash,
+            fs: if fs.is_null() { [0; 8] } else { (*fs).hash },
+            gs: if gs.is_null() { [0; 8] } else { (*gs).hash },
+            mode,
+            indexed: is_indexed,
+            count,
+            instances: inst_cnt,
+            rt_w: sc.cur_rt_w,
+            rt_h: sc.cur_rt_h,
+            colors: sc.cur_num_colors as u32,
+            depth: sc.cur_has_depth,
+        });
     }
 
     sc.draw_count += 1;
@@ -3482,7 +3656,16 @@ mod tests {
     }
 
     fn sampled_binding(nvn_slot: i32) -> ShaderBindingRecord {
-        ShaderBindingRecord { set: 1, binding: 1, kind: 4, writable: 0, nvn_slot, sampler_slot: -1, size_bytes: 0 }
+        ShaderBindingRecord {
+            set: 1,
+            binding: 1,
+            kind: 4,
+            writable: 0,
+            nvn_slot,
+            sampler_slot: -1,
+            size_bytes: 0,
+            expected_view: 0,
+        }
     }
 
     #[test]

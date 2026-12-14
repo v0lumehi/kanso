@@ -135,6 +135,31 @@ unsafe extern "C" fn shim_fs_EnableDefaultGlobalFileDataCache(_buf: *mut c_void,
     RES_OK
 }
 unsafe extern "C" fn shim_fs_DisableGlobalFileDataCache() {}
+unsafe extern "C" fn shim_fs_EnableIndividualFileDataCache(_path: *const c_char, _buf: *mut c_void, _sz: usize) -> u32 {
+    RES_OK
+}
+unsafe extern "C" fn shim_fs_DisableIndividualFileDataCache(_path: *const c_char) {}
+#[allow(non_snake_case)]
+unsafe extern "C" fn shim_pdm_QueryApplicationPlayStatistics_3(
+    out: *mut u8,
+    _app_ids: *const u64,
+    count: c_int,
+) -> c_int {
+    if !out.is_null() && count > 0 {
+        let n = (count as usize).min(256);
+        core::ptr::write_bytes(out, 0, n * 24);
+    }
+    0
+}
+#[allow(non_snake_case)]
+unsafe extern "C" fn shim_pdm_QueryApplicationPlayStatistics_4(
+    out: *mut u8,
+    _uid: *const c_void,
+    app_ids: *const u64,
+    count: c_int,
+) -> c_int {
+    shim_pdm_QueryApplicationPlayStatistics_3(out, app_ids, count)
+}
 
 unsafe extern "C" fn shim_os_NotifyDebugger_noop(_a: u64, _b: u64, _c: u64) {}
 
@@ -931,6 +956,22 @@ pub fn register_sys(linker: &mut Linker, is_switch2: bool) {
     );
     reg("_ZN2nn2fs25EnableGlobalFileDataCacheEPvm", shim_fs_EnableDefaultGlobalFileDataCache as *const () as usize);
     reg("_ZN2nn2fs26DisableGlobalFileDataCacheEv", shim_fs_DisableGlobalFileDataCache as *const () as usize);
+    reg(
+        "_ZN2nn2fs29EnableIndividualFileDataCacheEPKcPvm",
+        shim_fs_EnableIndividualFileDataCache as *const () as usize,
+    );
+    reg(
+        "_ZN2nn2fs30DisableIndividualFileDataCacheEPKc",
+        shim_fs_DisableIndividualFileDataCache as *const () as usize,
+    );
+    reg(
+        "_ZN2nn3pdm30QueryApplicationPlayStatisticsEPNS0_25ApplicationPlayStatisticsEPKNS_13ApplicationIdEi",
+        shim_pdm_QueryApplicationPlayStatistics_3 as *const () as usize,
+    );
+    reg(
+        "_ZN2nn3pdm30QueryApplicationPlayStatisticsEPNS0_25ApplicationPlayStatisticsERKNS_7account3UidEPKNS_13ApplicationIdEi",
+        shim_pdm_QueryApplicationPlayStatistics_4 as *const () as usize,
+    );
 
     reg("_ZN2nn2oe28RequestToRelaunchApplicationEv", shim_oe_RequestToRelaunchApplication as *const () as usize);
     if !is_switch2 && !is_switch2_mode() {
@@ -1283,6 +1324,10 @@ mod tests {
             "_ZN2nn2oe27GetPerformanceConfigurationENS0_15PerformanceModeE",
             "_ZN2nn3apm27GetPerformanceConfigurationENS0_15PerformanceModeE",
             "_ZN2nn2oe38GetDefaultDisplayResolutionChangeEventEPNS_2os11SystemEventE",
+            "_ZN2nn2fs29EnableIndividualFileDataCacheEPKcPvm",
+            "_ZN2nn2fs30DisableIndividualFileDataCacheEPKc",
+            "_ZN2nn3pdm30QueryApplicationPlayStatisticsEPNS0_25ApplicationPlayStatisticsEPKNS_13ApplicationIdEi",
+            "_ZN2nn3pdm30QueryApplicationPlayStatisticsEPNS0_25ApplicationPlayStatisticsERKNS_7account3UidEPKNS_13ApplicationIdEi",
             "_ZN2nn5album22SaveAndShareScreenshotEPNS0_7ShareIdEPKvmNS0_9ImageSizeENS0_17AlbumReportOptionERKNS_7account3UidEPKc",
             "_ZN2nn5album21GetSharePostedLastUrlEPcmRKNS0_7ShareIdE",
         ] {
@@ -1301,6 +1346,17 @@ mod tests {
             let mut ev_buf = [0u64; 8];
             shim_oe_GetDefaultDisplayResolutionChangeEvent(core::ptr::null_mut());
             shim_oe_GetDefaultDisplayResolutionChangeEvent(ev_buf.as_mut_ptr().cast());
+            assert_eq!(shim_fs_EnableIndividualFileDataCache(core::ptr::null(), core::ptr::null_mut(), 0), RES_OK);
+            shim_fs_DisableIndividualFileDataCache(core::ptr::null());
+            let mut stats = [0xFFu8; 24];
+            let n = shim_pdm_QueryApplicationPlayStatistics_4(
+                stats.as_mut_ptr(),
+                core::ptr::null(),
+                core::ptr::null(),
+                1,
+            );
+            assert_eq!(n, 0);
+            assert!(stats.iter().all(|&b| b == 0));
         }
     }
 }

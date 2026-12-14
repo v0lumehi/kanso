@@ -33,6 +33,7 @@ pub const fn vk_shader_stage_bit(stage: u8) -> u32 {
 }
 
 pub const SPV_OP_ENTRY_POINT: u16 = 15;
+pub const SPV_OP_TYPE_BOOL: u16 = 20;
 pub const SPV_OP_TYPE_INT: u16 = 21;
 pub const SPV_OP_TYPE_FLOAT: u16 = 22;
 pub const SPV_OP_TYPE_VECTOR: u16 = 23;
@@ -63,6 +64,7 @@ pub const SPV_OP_GENERIC_CAST_TO_PTR: u16 = 122;
 pub const SPV_OP_GENERIC_CAST_TO_PTR_EXPLICIT: u16 = 123;
 pub const SPV_OP_BITCAST: u16 = 124;
 pub const SPV_OP_SELECT: u16 = 169;
+pub const SPV_OP_U_LESS_THAN: u16 = 176;
 pub const SPV_OP_PHI: u16 = 245;
 pub const SPV_OP_RETURN_VALUE: u16 = 254;
 pub const SPV_OP_ARRAY_LENGTH: u16 = 257;
@@ -72,7 +74,11 @@ pub const SPV_DECORATION_ARRAY_STRIDE: u32 = 6;
 pub const SPV_DECORATION_BINDING: u32 = 33;
 pub const SPV_DECORATION_DESCRIPTOR_SET: u32 = 34;
 pub const SPV_DECORATION_OFFSET: u32 = 35;
+pub const SPV_DIM_CUBE: u32 = 3;
 pub const SPV_DIM_BUFFER: u32 = 5;
+pub const EXPECTED_VIEW_ANY: u8 = 0;
+pub const EXPECTED_VIEW_CUBE: u8 = 1;
+pub const EXPECTED_VIEW_CUBE_ARRAY: u8 = 2;
 pub const SPV_SC_UNIFORM_CONSTANT: u32 = 0;
 pub const SPV_SC_UNIFORM: u32 = 2;
 
@@ -92,6 +98,8 @@ pub struct ShaderBindingRecord {
     /// with, or -1: the record does not name one.
     pub sampler_slot: i32,
     pub size_bytes: u32,
+    /// View dimension required by the shader when sampling must not use a `2D`/`2D_ARRAY` view (`EXPECTED_VIEW_*`).
+    pub expected_view: u8,
 }
 
 /// The slot number of the first separate texture in a binding record. The packer gives a texture that the
@@ -127,7 +135,7 @@ impl ShaderBindingRecord {
         if stage == 1 && set == 0 {
             set = 1;
         }
-        Some(Self { set, binding, kind, writable, nvn_slot, sampler_slot, size_bytes })
+        Some(Self { set, binding, kind, writable, nvn_slot, sampler_slot, size_bytes, expected_view: EXPECTED_VIEW_ANY })
     }
 
     /// Where the binding reads its texture.
@@ -278,6 +286,7 @@ pub fn resolve_texture_bindings(words: &[u32], bindings: &mut [ShaderBindingReco
     let mut dec_sets: Vec<(u32, u32)> = Vec::new();
     let mut dec_bindings: Vec<(u32, u32)> = Vec::new();
     let mut buf_images: Vec<(u32, bool)> = Vec::new();
+    let mut cube_images: Vec<(u32, u8)> = Vec::new();
     let mut sampled_images: Vec<(u32, u32)> = Vec::new();
     let mut arrays: Vec<(u32, u32)> = Vec::new();
     let mut ptrs: Vec<(u32, u32)> = Vec::new();
@@ -315,9 +324,13 @@ pub fn resolve_texture_bindings(words: &[u32], bindings: &mut [ShaderBindingReco
             SPV_OP_TYPE_IMAGE if wc >= 9 => {
                 let res_id = words[i + 1];
                 let dim = words[i + 3];
+                let arrayed = words[i + 5];
                 let sampled = words[i + 7];
                 if dim == SPV_DIM_BUFFER {
                     buf_images.push((res_id, sampled == 2));
+                } else if dim == SPV_DIM_CUBE {
+                    let exp = if arrayed != 0 { EXPECTED_VIEW_CUBE_ARRAY } else { EXPECTED_VIEW_CUBE };
+                    cube_images.push((res_id, exp));
                 }
             }
             SPV_OP_TYPE_SAMPLED_IMAGE if wc >= 3 => {
@@ -361,6 +374,31 @@ pub fn resolve_texture_bindings(words: &[u32], bindings: &mut [ShaderBindingReco
                 && b.tex_slot() == TexSlot::Separate(texture)
         }) {
             rec.sampler_slot = sampler as i32;
+        }
+    }
+    if !cube_images.is_empty() && !bindings.is_empty() {
+        for &(var_id, ptr_ty_id) in &vars {
+            let Some(&(_, mut elem_ty)) = ptrs.iter().find(|&&(pid, _)| pid == ptr_ty_id) else {
+                continue;
+            };
+            if let Some(&(_, inner)) = arrays.iter().find(|&&(aid, _)| aid == elem_ty) {
+                elem_ty = inner;
+            }
+            if let Some(&(_, image)) = sampled_images.iter().find(|&&(sid, _)| sid == elem_ty) {
+                elem_ty = image;
+            }
+            let Some(&(_, exp)) = cube_images.iter().find(|&&(iid, _)| iid == elem_ty) else {
+                continue;
+            };
+            let Some(&(_, binding)) = dec_bindings.iter().find(|&&(id, _)| id == var_id) else {
+                continue;
+            };
+            let set = dec_sets.iter().find(|&&(id, _)| id == var_id).map_or(0, |&(_, s)| s);
+            for rec in bindings.iter_mut() {
+                if rec.set == set && rec.binding == binding {
+                    rec.expected_view = exp;
+                }
+            }
         }
     }
     if buf_images.is_empty() {
@@ -439,4 +477,4 @@ pub fn detect_spv_execution_model(words: &[u32]) -> Option<u32> {
     None
 }
 
-pub use crate::spv_ubo::analyze_ubo_read_bounds;
+pub use crate::spv_ubo::{analyze_ubo_read_bounds, clamp_ubo_dynamic_indices};

@@ -227,6 +227,34 @@ fn regression_find_mem_type_33_entries_and_storage_view_rules() {
 }
 
 #[test]
+fn plan_tex_slot_view_zero_ranges_and_cube_clamping() {
+    let mut v_cube = NvnTexViewShadow::default();
+    v_cube.set_target(8);
+    v_cube.set_layers(0, 0);
+    v_cube.set_levels(1, 0);
+    let plan_cube = plan_tex_slot_view(4, 1, 8, 6, IDENTITY_SWIZZLE, 0, false, false, true, false, &v_cube, false);
+    assert_eq!(plan_cube.view_type, VkImageViewType::Cube);
+    assert_eq!(plan_cube.base_mip_level, 1);
+    assert_eq!(plan_cube.level_count, 7);
+    assert_eq!(plan_cube.base_array_layer, 0);
+    assert_eq!(plan_cube.layer_count, 6);
+
+    let mut v_cube_clamp = NvnTexViewShadow::default();
+    v_cube_clamp.set_target(8);
+    let plan_cube_12 =
+        plan_tex_slot_view(4, 1, 1, 12, IDENTITY_SWIZZLE, 0, false, false, true, false, &v_cube_clamp, false);
+    assert_eq!(plan_cube_12.view_type, VkImageViewType::Cube);
+    assert_eq!(plan_cube_12.layer_count, 6);
+
+    let mut v_cube_arr = NvnTexViewShadow::default();
+    v_cube_arr.set_target(9);
+    let plan_cube_arr_14 =
+        plan_tex_slot_view(4, 1, 1, 14, IDENTITY_SWIZZLE, 0, false, false, true, false, &v_cube_arr, false);
+    assert_eq!(plan_cube_arr_14.view_type, VkImageViewType::CubeArray);
+    assert_eq!(plan_cube_arr_14.layer_count, 12);
+}
+
+#[test]
 fn a_switch1_game_is_told_the_window_of_its_operation_mode_and_gets_scaled_to_the_screen() {
     use kanso_vk::pass::report_switch1_surface_extent;
     // What the driver reports for the console's screen.

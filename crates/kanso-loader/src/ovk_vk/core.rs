@@ -149,11 +149,22 @@ const GPU_SYNC_QUIET_SLOW_US: u64 = 50_000;
 pub(crate) static GPU_SYNC_AFTER_KEYBOARD: AtomicBool = AtomicBool::new(false);
 /// Set by `shims::swkbd` when the keyboard closed.
 pub(crate) static KEYBOARD_SHOWN: AtomicBool = AtomicBool::new(false);
+/// Optional `from=<frame>` threshold in `sdmc:/kanso/gpu_sync`: per-draw waits start at `present_count >= from`.
+pub(crate) static GPU_SYNC_FROM_FRAME: AtomicU32 = AtomicU32::new(0);
+
+/// Parses `from=<frame>` from `sdmc:/kanso/gpu_sync` whitespace-separated tokens, defaulting to `0`.
+pub(crate) fn parse_gpu_sync_from_frame(bytes: &[u8]) -> u32 {
+    let Ok(text) = core::str::from_utf8(bytes) else {
+        return 0;
+    };
+    text.split_ascii_whitespace().find_map(|tok| tok.strip_prefix("from=").and_then(|n| n.parse().ok())).unwrap_or(0)
+}
 
 /// Whether each draw goes to the GPU on its own now.
 pub(crate) fn gpu_sync_each_draw() -> bool {
     GPU_SYNC_EACH_DRAW.load(Ordering::Relaxed)
         && (!GPU_SYNC_AFTER_KEYBOARD.load(Ordering::Relaxed) || KEYBOARD_SHOWN.load(Ordering::Relaxed))
+        && crate::ovk_vk::present::present_count() >= GPU_SYNC_FROM_FRAME.load(Ordering::Relaxed)
 }
 static GPU_SYNC_SEQ: AtomicU32 = AtomicU32::new(0);
 
@@ -2634,6 +2645,9 @@ pub(crate) unsafe fn submit_work_cmd_sync_locked(slot: usize) {
         vkResetFences(dev, 1, &fence);
     } else if WORK_ERR_LOGS.fetch_add(1, Ordering::Relaxed) < 16 {
         log_rust_locked(format_args!("[ouncevk] work submit/fence ERROR sub={} wait={}", sub_rc, w_rc));
+        if GPU_SYNC.load(Ordering::Relaxed) {
+            crate::ovk_vk::hang_batch::dump_locked(GPU_SYNC_SEQ.load(Ordering::Relaxed), "sync-sub-err");
+        }
     }
     finish_completed_slot_locked(slot);
     let mut ws = WORK_STATE.lock();
@@ -2717,7 +2731,13 @@ pub(crate) unsafe fn submit_work_slot_async_locked(sc: &mut OvkSubmitCtx) -> i32
         }
     } else {
         if WORK_ERR_LOGS.fetch_add(1, Ordering::Relaxed) < 16 {
-            log_rust_locked(format_args!("[ouncevk] work async submit ERROR sub={}", sub_rc));
+            log_rust_locked(format_args!(
+                "[ouncevk] work async submit ERROR sub={} draws={} flushes={}",
+                sub_rc, sc.draw_count, sc.flush_count
+            ));
+            if GPU_SYNC.load(Ordering::Relaxed) {
+                crate::ovk_vk::hang_batch::dump_locked(GPU_SYNC_SEQ.load(Ordering::Relaxed), "async-sub-err");
+            }
         }
         if !immediate_reports.is_empty() {
             land_pending_reports(&immediate_reports);
@@ -4702,5 +4722,14 @@ mod tests {
         sc.clear();
         assert_eq!(sc.large_min_addr, u64::MAX);
         assert_eq!(sc.large_max_end, 0);
+    }
+
+    #[test]
+    fn parses_gpu_sync_from_frame_token() {
+        assert_eq!(parse_gpu_sync_from_frame(b""), 0);
+        assert_eq!(parse_gpu_sync_from_frame(b"quiet draw"), 0);
+        assert_eq!(parse_gpu_sync_from_frame(b"quiet draw from=4200\n"), 4200);
+        assert_eq!(parse_gpu_sync_from_frame(b"from=123 quiet"), 123);
+        assert_eq!(parse_gpu_sync_from_frame(b"from=abc"), 0);
     }
 }

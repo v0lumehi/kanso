@@ -510,22 +510,14 @@ pub const fn plan_tex_slot_view(
         1
     };
     let mut bl = if (view.flags & OVK_VIEW_HAS_LEVELS) != 0 { view.min_level as u32 } else { 0 };
-    let mut nl = if (view.flags & OVK_VIEW_HAS_LEVELS) != 0 {
-        if view.num_levels != 0 {
-            view.num_levels as u32
-        } else {
-            1
-        }
+    let mut nl = if (view.flags & OVK_VIEW_HAS_LEVELS) != 0 && view.num_levels != 0 {
+        view.num_levels as u32
     } else {
         max_lv
     };
     let mut by = if (view.flags & OVK_VIEW_HAS_LAYERS) != 0 { view.min_layer as u32 } else { 0 };
-    let mut ny = if (view.flags & OVK_VIEW_HAS_LAYERS) != 0 {
-        if view.num_layers != 0 {
-            view.num_layers as u32
-        } else {
-            1
-        }
+    let mut ny = if (view.flags & OVK_VIEW_HAS_LAYERS) != 0 && view.num_layers != 0 {
+        view.num_layers as u32
     } else {
         max_ly
     };
@@ -540,6 +532,11 @@ pub const fn plan_tex_slot_view(
     }
     if ny > max_ly - by {
         ny = max_ly - by;
+    }
+    if matches!(view_type, VkImageViewType::Cube) && ny > 6 {
+        ny = 6;
+    } else if matches!(view_type, VkImageViewType::CubeArray) && ny >= 6 {
+        ny = (ny / 6) * 6;
     }
     let swizzle = if (view.flags & OVK_VIEW_HAS_SWIZZLE) != 0 { view.swizzle } else { tex_swizzle };
     let depth_stencil_mode = if (view.flags & OVK_VIEW_HAS_DS_MODE) != 0 { view.depth_stencil } else { tex_ds_mode };

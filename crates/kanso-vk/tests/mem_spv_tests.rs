@@ -307,6 +307,114 @@ fn octopath_legacy_light_shader_uses_the_shadow_sampler_only_for_the_cube() {
 }
 
 #[test]
+fn resolve_texture_bindings_marks_cube_and_cube_array_expected_view() {
+    use kanso_vk::spv::{resolve_texture_bindings, EXPECTED_VIEW_ANY, EXPECTED_VIEW_CUBE, EXPECTED_VIEW_CUBE_ARRAY};
+
+    // Types:
+    //   1: f32
+    //   2: OpTypeImage(f32, Dim=2D(1), arrayed=0)
+    //   3: OpTypeSampledImage(2)
+    //   4: OpTypePointer(UniformConstant=0, 3)
+    //   5: OpTypeImage(f32, Dim=Cube(3), arrayed=0)
+    //   6: OpTypeSampledImage(5)
+    //   7: OpTypePointer(UniformConstant=0, 6)
+    //   8: OpTypeImage(f32, Dim=Cube(3), arrayed=1)
+    //   9: OpTypeSampledImage(8)
+    //  10: OpTypePointer(UniformConstant=0, 9)
+    // Variables: 20 -> binding 1 (2D), 21 -> binding 2 (Cube), 22 -> binding 6 (CubeArray), all DescriptorSet 1
+    let mut words = vec![
+        SPV_MAGIC,
+        0x10500,
+        0,
+        32,
+        0,
+        (3 << 16) | 22,
+        1,
+        32, // OpTypeFloat
+        // Images (wc = 9: op, res_id, sampled_type, dim, depth, arrayed, ms, sampled, format)
+        (9 << 16) | 25,
+        2,
+        1,
+        1,
+        0,
+        0,
+        0,
+        1,
+        0, // 2D
+        (9 << 16) | 25,
+        5,
+        1,
+        3,
+        0,
+        0,
+        0,
+        1,
+        0, // Cube
+        (9 << 16) | 25,
+        8,
+        1,
+        3,
+        0,
+        1,
+        0,
+        1,
+        0, // CubeArray
+        // SampledImage
+        (3 << 16) | 27,
+        3,
+        2,
+        (3 << 16) | 27,
+        6,
+        5,
+        (3 << 16) | 27,
+        9,
+        8,
+        // Pointers (UniformConstant = 0)
+        (4 << 16) | 32,
+        4,
+        0,
+        3,
+        (4 << 16) | 32,
+        7,
+        0,
+        6,
+        (4 << 16) | 32,
+        10,
+        0,
+        9,
+        // Variables (UniformConstant = 0)
+        (4 << 16) | 59,
+        4,
+        20,
+        0,
+        (4 << 16) | 59,
+        7,
+        21,
+        0,
+        (4 << 16) | 59,
+        10,
+        22,
+        0,
+    ];
+    for (var_id, binding) in [(20u32, 1u32), (21, 2), (22, 6)] {
+        words.extend([(4 << 16) | 71, var_id, 34, 1, (4 << 16) | 71, var_id, 33, binding]);
+    }
+    let make_rec = |binding: u32, slot: i32| {
+        let mut r = [0u8; 24];
+        r[4..8].copy_from_slice(&binding.to_le_bytes());
+        r[8] = 4;
+        r[16..20].copy_from_slice(&slot.to_le_bytes());
+        ShaderBindingRecord::parse_24b(&r, 1).unwrap()
+    };
+    let mut recs = vec![make_rec(1, 0), make_rec(2, 1), make_rec(6, 4)];
+    let texel_bufs = resolve_texture_bindings(&words, &mut recs);
+    assert!(texel_bufs.is_empty());
+    assert_eq!(recs[0].expected_view, EXPECTED_VIEW_ANY);
+    assert_eq!(recs[1].expected_view, EXPECTED_VIEW_CUBE);
+    assert_eq!(recs[2].expected_view, EXPECTED_VIEW_CUBE_ARRAY);
+}
+
+#[test]
 fn regression_slab_free_u64_max_and_spv_wc1_entry_point() {
     let mut alloc = SlabAllocator::<u32>::new();
     let SlabAllocPlan::NeedNewSlab { slab_idx, size, cap, dedicated, .. } =

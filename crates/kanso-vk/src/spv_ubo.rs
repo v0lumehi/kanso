@@ -9,8 +9,8 @@ use crate::spv::{
     SPV_OP_DECORATE, SPV_OP_EXT_INST, SPV_OP_FUNCTION, SPV_OP_FUNCTION_CALL, SPV_OP_GENERIC_CAST_TO_PTR,
     SPV_OP_GENERIC_CAST_TO_PTR_EXPLICIT, SPV_OP_IN_BOUNDS_ACCESS_CHAIN, SPV_OP_IN_BOUNDS_PTR_ACCESS_CHAIN, SPV_OP_LOAD,
     SPV_OP_MEMBER_DECORATE, SPV_OP_PHI, SPV_OP_PTR_ACCESS_CHAIN, SPV_OP_PTR_CAST_TO_GENERIC, SPV_OP_RETURN_VALUE,
-    SPV_OP_SELECT, SPV_OP_STORE, SPV_OP_TYPE_ARRAY, SPV_OP_TYPE_FLOAT, SPV_OP_TYPE_INT, SPV_OP_TYPE_POINTER,
-    SPV_OP_TYPE_STRUCT, SPV_OP_TYPE_VECTOR, SPV_OP_VARIABLE, SPV_SC_UNIFORM,
+    SPV_OP_SELECT, SPV_OP_STORE, SPV_OP_TYPE_ARRAY, SPV_OP_TYPE_BOOL, SPV_OP_TYPE_FLOAT, SPV_OP_TYPE_INT,
+    SPV_OP_TYPE_POINTER, SPV_OP_TYPE_STRUCT, SPV_OP_TYPE_VECTOR, SPV_OP_U_LESS_THAN, SPV_OP_VARIABLE, SPV_SC_UNIFORM,
 };
 
 /// Analyzes `Uniform` (`Block`-decorated) SPIR-V buffers whose accesses across all function bodies use
@@ -292,86 +292,291 @@ pub fn analyze_ubo_read_bounds(words: &[u32]) -> Vec<(u32, u32, u32)> {
     out
 }
 
-#[cfg(test)]
-mod tests {
-    use alloc::vec;
-
-    use super::*;
-
-    fn emit_op(out: &mut Vec<u32>, op: u16, operands: &[u32]) {
-        let wc = (operands.len() + 1) as u32;
-        out.push((wc << 16) | u32::from(op));
-        out.extend_from_slice(operands);
+/// Clamps dynamic array and vector indices on `Uniform` (`Block`-decorated) UBO `OpAccessChain`
+/// and `OpInBoundsAccessChain` instructions to valid element bounds and `< 65536` byte offsets
+/// using unsigned `OpULessThan` + `OpSelect`.
+///
+/// Negative signed indices wrap above the unsigned upper bound and are clamped alongside positive
+/// out-of-range indices, preventing GPU fault `channel error 0xd` on NVK hardware constant-buffer loads.
+/// Returns the number of clamped index operands.
+pub fn clamp_ubo_dynamic_indices(words: &mut Vec<u32>) -> u32 {
+    if words.len() < 5 || words[0] != SPV_MAGIC {
+        return 0;
+    }
+    let mut bound = words[3];
+    if bound == 0 || bound > (1 << 22) {
+        return 0;
     }
 
-    fn header_module(body_start_fn: impl FnOnce(&mut Vec<u32>)) -> Vec<u32> {
-        let mut w = vec![SPV_MAGIC, 0x0001_0000, 0, 64, 0];
-        // Decorate UBO 0 (%18): set=0, binding=0; UBO 1 (%21): set=0, binding=1
-        emit_op(&mut w, SPV_OP_DECORATE, &[18, SPV_DECORATION_DESCRIPTOR_SET, 0]);
-        emit_op(&mut w, SPV_OP_DECORATE, &[18, SPV_DECORATION_BINDING, 0]);
-        emit_op(&mut w, SPV_OP_DECORATE, &[21, SPV_DECORATION_DESCRIPTOR_SET, 0]);
-        emit_op(&mut w, SPV_OP_DECORATE, &[21, SPV_DECORATION_BINDING, 1]);
-        // ArrayStride 16 on %12, Block on %13, MemberOffset 0 on %13.0
-        emit_op(&mut w, SPV_OP_DECORATE, &[12, SPV_DECORATION_ARRAY_STRIDE, 16]);
-        emit_op(&mut w, SPV_OP_DECORATE, &[13, SPV_DECORATION_BLOCK]);
-        emit_op(&mut w, SPV_OP_MEMBER_DECORATE, &[13, 0, SPV_DECORATION_OFFSET, 0]);
-        // Types: 1=void, 2=fn(), 3=f32, 4=v4f32, 5=i32, 6=ptr_fn_i32
-        emit_op(&mut w, 19, &[1]); // OpTypeVoid
-        emit_op(&mut w, 33, &[2, 1]); // OpTypeFunction
-        emit_op(&mut w, SPV_OP_TYPE_FLOAT, &[3, 32]);
-        emit_op(&mut w, SPV_OP_TYPE_VECTOR, &[4, 3, 4]);
-        emit_op(&mut w, SPV_OP_TYPE_INT, &[5, 32, 1]);
-        // Constants: 10=4096, 11=0, 14=5, 15=-1(0xffff_ffff), 16=dynamic_i32_var_val(loaded below)
-        emit_op(&mut w, SPV_OP_CONSTANT, &[5, 10, 4096]);
-        emit_op(&mut w, SPV_OP_CONSTANT, &[5, 11, 0]);
-        emit_op(&mut w, SPV_OP_TYPE_ARRAY, &[12, 4, 10]); // vec4[4096]
-        emit_op(&mut w, SPV_OP_TYPE_STRUCT, &[13, 12]);
-        emit_op(&mut w, SPV_OP_CONSTANT, &[5, 14, 5]);
-        emit_op(&mut w, SPV_OP_CONSTANT, &[5, 15, 0xFFFF_FFFF]);
-        // Pointer types: 17=ptr(Uniform, struct), 19=ptr(Uniform, f32), 20=ptr(Uniform, vec4), 22=ptr(Function, i32)
-        emit_op(&mut w, SPV_OP_TYPE_POINTER, &[17, SPV_SC_UNIFORM, 13]);
-        emit_op(&mut w, SPV_OP_TYPE_POINTER, &[19, SPV_SC_UNIFORM, 3]);
-        emit_op(&mut w, SPV_OP_TYPE_POINTER, &[20, SPV_SC_UNIFORM, 4]);
-        emit_op(&mut w, SPV_OP_TYPE_POINTER, &[22, 7, 5]);
-        // UBO vars: 18 (set 0 bind 0), 21 (set 0 bind 1)
-        emit_op(&mut w, SPV_OP_VARIABLE, &[17, 18, SPV_SC_UNIFORM]);
-        emit_op(&mut w, SPV_OP_VARIABLE, &[17, 21, SPV_SC_UNIFORM]);
-        // Function
-        emit_op(&mut w, SPV_OP_FUNCTION, &[1, 30, 0, 2]);
-        emit_op(&mut w, 248, &[31]); // OpLabel
-        body_start_fn(&mut w);
-        emit_op(&mut w, 253, &[]); // OpReturn
-        emit_op(&mut w, 56, &[]); // OpFunctionEnd
-        w
+    let mut bool_ty: Option<u32> = None;
+    let mut int32_tys: Vec<u32> = Vec::new();
+    let mut vec_tys: Vec<(u32, u32, u32)> = Vec::new();
+    let mut array_tys: Vec<(u32, u32, u32)> = Vec::new();
+    let mut struct_tys: Vec<(u32, Vec<u32>)> = Vec::new();
+    let mut ptr_tys: Vec<(u32, u32)> = Vec::new();
+    let mut block_structs: Vec<u32> = Vec::new();
+    let mut array_strides: Vec<(u32, u32)> = Vec::new();
+    let mut int_consts: Vec<(u32, u32, u32)> = Vec::new();
+    let mut raw_consts: Vec<(u32, u32, u32)> = Vec::new();
+    let mut raw_vars: Vec<(u32, u32)> = Vec::new();
+
+    let mut i = 5usize;
+    while i < words.len() {
+        let hdr = words[i];
+        let wc = (hdr >> 16) as usize;
+        let op = (hdr & 0xFFFF) as u16;
+        if wc == 0 || i + wc > words.len() {
+            return 0;
+        }
+        if op == SPV_OP_FUNCTION {
+            break;
+        }
+        match op {
+            SPV_OP_DECORATE => {
+                if wc == 3 && words[i + 2] == SPV_DECORATION_BLOCK {
+                    block_structs.push(words[i + 1]);
+                } else if wc == 4 && words[i + 2] == SPV_DECORATION_ARRAY_STRIDE {
+                    array_strides.push((words[i + 1], words[i + 3]));
+                }
+            }
+            SPV_OP_TYPE_BOOL if wc >= 2 => {
+                if bool_ty.is_none() {
+                    bool_ty = Some(words[i + 1]);
+                }
+            }
+            SPV_OP_TYPE_INT if wc >= 4 && words[i + 2] == 32 => {
+                int32_tys.push(words[i + 1]);
+            }
+            SPV_OP_TYPE_VECTOR if wc >= 4 => {
+                vec_tys.push((words[i + 1], words[i + 2], words[i + 3]));
+            }
+            SPV_OP_TYPE_ARRAY if wc >= 4 => {
+                array_tys.push((words[i + 1], words[i + 2], words[i + 3]));
+            }
+            SPV_OP_TYPE_STRUCT if wc >= 2 => {
+                struct_tys.push((words[i + 1], words[i + 2..i + wc].to_vec()));
+            }
+            SPV_OP_TYPE_POINTER if wc >= 4 && words[i + 2] == SPV_SC_UNIFORM => {
+                ptr_tys.push((words[i + 1], words[i + 3]));
+            }
+            SPV_OP_CONSTANT if wc == 4 => {
+                raw_consts.push((words[i + 2], words[i + 1], words[i + 3]));
+            }
+            SPV_OP_CONSTANT_NULL if wc >= 3 => {
+                raw_consts.push((words[i + 2], words[i + 1], 0));
+            }
+            SPV_OP_VARIABLE if wc >= 4 && words[i + 3] == SPV_SC_UNIFORM => {
+                raw_vars.push((words[i + 2], words[i + 1]));
+            }
+            _ => {}
+        }
+        i += wc;
     }
 
-    #[test]
-    fn ubo_bounds_static_reads_bound_max_offset() {
-        let spv = header_module(|w| {
-            // UBO 0 (%18): read vec4 index 0 and f32 comp of index 5 -> 6 * 16 = 96 bytes
-            emit_op(w, SPV_OP_ACCESS_CHAIN, &[20, 40, 18, 11, 11]);
-            emit_op(w, SPV_OP_LOAD, &[4, 41, 40]);
-            emit_op(w, SPV_OP_ACCESS_CHAIN, &[19, 42, 18, 11, 14, 11]);
-            emit_op(w, SPV_OP_LOAD, &[3, 43, 42]);
-            // UBO 1 (%21): dynamic index from local var %44 -> must NOT appear in output
-            emit_op(w, SPV_OP_VARIABLE, &[22, 44, 7]);
-            emit_op(w, SPV_OP_LOAD, &[5, 45, 44]);
-            emit_op(w, SPV_OP_ACCESS_CHAIN, &[20, 46, 21, 11, 45]);
-            emit_op(w, SPV_OP_LOAD, &[4, 47, 46]);
-        });
-        assert_eq!(analyze_ubo_read_bounds(&spv), vec![(0, 0, 96)]);
+    let first_func_idx = i;
+    if first_func_idx >= words.len() {
+        return 0;
     }
 
-    #[test]
-    fn ubo_bounds_rejects_negative_const_and_escaping_ptr() {
-        let spv = header_module(|w| {
-            // UBO 0 (%18): negative constant index 0xffff_ffff -> unbounded
-            emit_op(w, SPV_OP_ACCESS_CHAIN, &[20, 40, 18, 11, 15]);
-            emit_op(w, SPV_OP_LOAD, &[4, 41, 40]);
-            // UBO 1 (%21): valid static access chain, but passed to OpFunctionCall -> unbounded
-            emit_op(w, SPV_OP_ACCESS_CHAIN, &[20, 42, 21, 11, 14]);
-            emit_op(w, SPV_OP_FUNCTION_CALL, &[1, 43, 30, 42]);
-        });
-        assert!(analyze_ubo_read_bounds(&spv).is_empty());
+    let mut ubo_ptrs: Vec<(u32, u32)> = Vec::new();
+    for &(var_id, ptr_ty) in &raw_vars {
+        let Some(&(_, pointee_ty)) = ptr_tys.iter().find(|&&(pid, _)| pid == ptr_ty) else { continue };
+        if block_structs.contains(&pointee_ty) {
+            ubo_ptrs.push((var_id, pointee_ty));
+        }
     }
+    if ubo_ptrs.is_empty() || int32_tys.is_empty() {
+        return 0;
+    }
+
+    let mut val_int_ty = alloc::vec![0u32; bound as usize];
+    for (cid, ty_id, val) in raw_consts {
+        if int32_tys.contains(&ty_id) {
+            int_consts.push((cid, ty_id, val));
+            if (cid as usize) < val_int_ty.len() {
+                val_int_ty[cid as usize] = ty_id;
+            }
+        }
+    }
+    let const_val = |id: u32| -> Option<u32> { int_consts.iter().find(|&&(cid, _, _)| cid == id).map(|&(_, _, v)| v) };
+
+    struct PendingClamp {
+        insn_word_idx: usize,
+        op_pos: usize,
+        idx_id: u32,
+        idx_ty: u32,
+        max_idx: u32,
+    }
+    let mut clamps: Vec<PendingClamp> = Vec::new();
+
+    while i < words.len() {
+        let hdr = words[i];
+        let wc = (hdr >> 16) as usize;
+        let op = (hdr & 0xFFFF) as u16;
+        if wc == 0 || i + wc > words.len() {
+            return 0;
+        }
+        if op != SPV_OP_FUNCTION && wc >= 3 && int32_tys.contains(&words[i + 1]) {
+            let res_id = words[i + 2] as usize;
+            if res_id < val_int_ty.len() {
+                val_int_ty[res_id] = words[i + 1];
+            }
+        }
+        match op {
+            SPV_OP_COPY_OBJECT if wc >= 4 => {
+                if let Some(&(_, ty)) = ubo_ptrs.iter().find(|&&(pid, _)| pid == words[i + 3]) {
+                    ubo_ptrs.push((words[i + 2], ty));
+                }
+            }
+            SPV_OP_ACCESS_CHAIN | SPV_OP_IN_BOUNDS_ACCESS_CHAIN if wc >= 4 => {
+                let base = words[i + 3];
+                if let Some(&(_, mut cur_ty)) = ubo_ptrs.iter().find(|&&(pid, _)| pid == base) {
+                    for k in 4..wc {
+                        let idx_id = words[i + k];
+                        if let Some((_, members)) = struct_tys.iter().find(|&&(sid, _)| sid == cur_ty) {
+                            let Some(member_idx) = const_val(idx_id) else {
+                                cur_ty = 0;
+                                break;
+                            };
+                            let Some(&next_ty) = members.get(member_idx as usize) else {
+                                cur_ty = 0;
+                                break;
+                            };
+                            cur_ty = next_ty;
+                        } else if let Some(&(_, elem_ty, len_const_id)) = array_tys.iter().find(|&&(aid, _, _)| aid == cur_ty) {
+                            if let Some(array_len) = const_val(len_const_id) {
+                                if array_len > 0 && const_val(idx_id).is_none() {
+                                    let idx_ty = val_int_ty.get(idx_id as usize).copied().unwrap_or(0);
+                                    if idx_ty != 0 {
+                                        let mut max_idx = array_len - 1;
+                                        if let Some(&(_, stride)) = array_strides.iter().find(|&&(aid, _)| aid == cur_ty) {
+                                            if stride > 0 {
+                                                let max_hw = 65536u32.saturating_sub(stride) / stride;
+                                                max_idx = max_idx.min(max_hw);
+                                            }
+                                        }
+                                        clamps.push(PendingClamp {
+                                            insn_word_idx: i,
+                                            op_pos: k,
+                                            idx_id,
+                                            idx_ty,
+                                            max_idx,
+                                        });
+                                    }
+                                }
+                            }
+                            cur_ty = elem_ty;
+                        } else if let Some(&(_, elem_ty, comp_count)) = vec_tys.iter().find(|&&(vid, _, _)| vid == cur_ty) {
+                            if comp_count > 0 && const_val(idx_id).is_none() {
+                                let idx_ty = val_int_ty.get(idx_id as usize).copied().unwrap_or(0);
+                                if idx_ty != 0 {
+                                    clamps.push(PendingClamp {
+                                        insn_word_idx: i,
+                                        op_pos: k,
+                                        idx_id,
+                                        idx_ty,
+                                        max_idx: comp_count - 1,
+                                    });
+                                }
+                            }
+                            cur_ty = elem_ty;
+                        } else {
+                            cur_ty = 0;
+                            break;
+                        }
+                    }
+                    if cur_ty != 0 {
+                        ubo_ptrs.push((words[i + 2], cur_ty));
+                    }
+                }
+            }
+            _ => {}
+        }
+        i += wc;
+    }
+
+    if clamps.is_empty() {
+        return 0;
+    }
+
+    let mut extra_globals: Vec<u32> = Vec::new();
+    let bool_id = match bool_ty {
+        Some(id) => id,
+        None => {
+            let id = bound;
+            bound += 1;
+            extra_globals.push((2 << 16) | u32::from(SPV_OP_TYPE_BOOL));
+            extra_globals.push(id);
+            id
+        }
+    };
+
+    let mut max_consts: Vec<(u32, u32, u32)> = Vec::new();
+    for c in &clamps {
+        if max_consts.iter().any(|&(ty, val, _)| ty == c.idx_ty && val == c.max_idx) {
+            continue;
+        }
+        let cid = if let Some(&(existing_id, _, _)) =
+            int_consts.iter().find(|&&(_, ty, val)| ty == c.idx_ty && val == c.max_idx)
+        {
+            existing_id
+        } else {
+            let id = bound;
+            bound += 1;
+            extra_globals.push((4 << 16) | u32::from(SPV_OP_CONSTANT));
+            extra_globals.push(c.idx_ty);
+            extra_globals.push(id);
+            extra_globals.push(c.max_idx);
+            id
+        };
+        max_consts.push((c.idx_ty, c.max_idx, cid));
+    }
+
+    let mut out = Vec::with_capacity(words.len() + extra_globals.len() + clamps.len() * 11);
+    out.extend_from_slice(&words[..first_func_idx]);
+    out.extend_from_slice(&extra_globals);
+
+    let mut pos = first_func_idx;
+    let mut c_idx = 0usize;
+    while pos < words.len() {
+        let hdr = words[pos];
+        let wc = (hdr >> 16) as usize;
+        if c_idx < clamps.len() && clamps[c_idx].insn_word_idx == pos {
+            let mut patched = words[pos..pos + wc].to_vec();
+            while c_idx < clamps.len() && clamps[c_idx].insn_word_idx == pos {
+                let c = &clamps[c_idx];
+                let Some(&(_, _, max_const_id)) =
+                    max_consts.iter().find(|&&(ty, val, _)| ty == c.idx_ty && val == c.max_idx)
+                else {
+                    c_idx += 1;
+                    continue;
+                };
+                let cond_id = bound;
+                bound += 1;
+                let clamped_id = bound;
+                bound += 1;
+                out.push((5 << 16) | u32::from(SPV_OP_U_LESS_THAN));
+                out.push(bool_id);
+                out.push(cond_id);
+                out.push(c.idx_id);
+                out.push(max_const_id);
+                out.push((6 << 16) | u32::from(SPV_OP_SELECT));
+                out.push(c.idx_ty);
+                out.push(clamped_id);
+                out.push(cond_id);
+                out.push(c.idx_id);
+                out.push(max_const_id);
+                patched[c.op_pos] = clamped_id;
+                c_idx += 1;
+            }
+            out.extend_from_slice(&patched);
+        } else {
+            out.extend_from_slice(&words[pos..pos + wc]);
+        }
+        pos += wc;
+    }
+
+    out[3] = bound;
+    *words = out;
+    clamps.len() as u32
 }

@@ -76,6 +76,11 @@ pub(crate) fn nvn_target_to_vk_view_type(target: i32) -> u32 {
     }
 }
 
+#[inline]
+pub(crate) fn image_cube_compatible(target: i32, img_type: u32, w: u32, h: u32, layers: u32) -> bool {
+    target == 8 || target == 9 || (img_type == VK_IMAGE_TYPE_2D && w == h && layers >= 6)
+}
+
 pub(crate) const MAX_VK_TEX_2D: u32 = 16_384;
 pub(crate) const MAX_VK_TEX_3D: u32 = 2_048;
 
@@ -228,7 +233,7 @@ pub(crate) unsafe fn ensure_texture_locked(t: *mut OunceTexture) -> bool {
     }
 
     let mut flags = 0u32;
-    if tex.target == 8 || tex.target == 9 {
+    if image_cube_compatible(tex.target, img_type, w, h, layers) {
         flags |= VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT;
     }
     if img_type == VK_IMAGE_TYPE_3D {
@@ -855,6 +860,90 @@ pub(crate) unsafe fn get_or_create_3d_layered_rt_view_locked(t: *mut OunceTextur
     }
 }
 
+/// Returns or creates a `Cube` or `CubeArray` sampled view for a cube-compatible `2D` image (`w == h && layers >= 6`).
+pub(crate) unsafe fn get_or_create_cube_view_locked(t: *mut OunceTexture, view_type: u32) -> VkImageView {
+    static LOG_CUBE_FAILS: AtomicU32 = AtomicU32::new(0);
+    if t.is_null() {
+        return VK_NULL_HANDLE;
+    }
+    if view_type != VK_IMAGE_VIEW_TYPE_CUBE && view_type != VK_IMAGE_VIEW_TYPE_CUBE_ARRAY {
+        return VK_NULL_HANDLE;
+    }
+    let tex = &mut *t;
+    if !tex.vk_created {
+        return VK_NULL_HANDLE;
+    }
+    let (img_type, _) = nvn_target_to_vk_image_type(tex.target);
+    let (w, h, _, layers, mips) = vk_tex_dims(tex);
+    if img_type != VK_IMAGE_TYPE_2D || w != h || layers < 6 {
+        return VK_NULL_HANDLE;
+    }
+    for &(sentinel, cached_vt, v) in tex.slice_views.iter() {
+        if sentinel == u32::MAX && cached_vt == view_type && v != VK_NULL_HANDLE {
+            return v;
+        }
+    }
+    let dev = OVK_VK.lock().dev;
+    if dev.is_null() {
+        return VK_NULL_HANDLE;
+    }
+    let layer_count = if view_type == VK_IMAGE_VIEW_TYPE_CUBE { 6 } else { (layers / 6) * 6 };
+    let aspect = if tex.is_depth {
+        if tex.depth_stencil_mode == 1 && tex.has_stencil {
+            VK_IMAGE_ASPECT_STENCIL_BIT
+        } else {
+            VK_IMAGE_ASPECT_DEPTH_BIT
+        }
+    } else {
+        VK_IMAGE_ASPECT_COLOR_BIT
+    };
+    let mut usage = VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
+    if tex.vk_storage_ok && tex.swizzle == [2, 3, 4, 5] {
+        usage |= VK_IMAGE_USAGE_STORAGE_BIT;
+    }
+    let vuci = VkImageViewUsageCreateInfo { sType: VK_STRUCTURE_TYPE_IMAGE_VIEW_USAGE_CREATE_INFO, pNext: null(), usage };
+    let ivci = VkImageViewCreateInfo {
+        sType: VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
+        pNext: &vuci as *const _ as *const c_void,
+        flags: 0,
+        image: tex.vk_img,
+        viewType: view_type,
+        format: tex.vk_format,
+        components: VkComponentMapping {
+            r: nvn_swizzle_to_vk(tex.swizzle[0]),
+            g: nvn_swizzle_to_vk(tex.swizzle[1]),
+            b: nvn_swizzle_to_vk(tex.swizzle[2]),
+            a: nvn_swizzle_to_vk(tex.swizzle[3]),
+        },
+        subresourceRange: VkImageSubresourceRange {
+            aspectMask: aspect,
+            baseMipLevel: 0,
+            levelCount: mips,
+            baseArrayLayer: 0,
+            layerCount: layer_count,
+        },
+    };
+    let mut view = VK_NULL_HANDLE;
+    set_ovk_abort_ctx_fmt(format_args!(
+        "vkCreateImageView(cube) vt={} {}x{} l={} m={} fmt={:#x}",
+        view_type, w, h, layer_count, mips, tex.vk_format
+    ));
+    let rc = vkCreateImageView(dev, &ivci, null(), &mut view);
+    clear_ovk_abort_ctx();
+    if rc == VK_SUCCESS && view != VK_NULL_HANDLE {
+        tex.slice_views.push((u32::MAX, view_type, view));
+        view
+    } else {
+        if LOG_CUBE_FAILS.fetch_add(1, Ordering::Relaxed) < 16 {
+            log_rust_locked(format_args!(
+                "[ouncevk] vkCreateImageView(cube) failed rc={} vt={} tgt={} {}x{} l={} m={} fmt={:#x}",
+                rc, view_type, tex.target, w, h, layers, mips, tex.vk_format
+            ));
+        }
+        VK_NULL_HANDLE
+    }
+}
+
 #[inline]
 pub(crate) fn unviewed_slot_storage_ok(tex: &OunceTexture) -> bool {
     tex.vk_storage_ok && tex.swizzle == [2, 3, 4, 5]
@@ -960,6 +1049,25 @@ pub(crate) unsafe fn get_slot_view_locked(slot_idx: usize) -> (VkImageView, bool
         }
         (vk_view, plan.storage_ok)
     } else {
+        static LOG_SLOT_FAILS: AtomicU32 = AtomicU32::new(0);
+        if LOG_SLOT_FAILS.fetch_add(1, Ordering::Relaxed) < 16 {
+            let (w, h, d, _, _) = vk_tex_dims(tex);
+            log_rust_locked(format_args!(
+                "[ouncevk] vkCreateImageView(slot) failed rc={} vt={} tgt={} {}x{}x{} l={} bl={} nl={} by={} ny={} fmt={:#x}",
+                rc_slotv,
+                ivci.viewType,
+                tex.target,
+                w,
+                h,
+                d,
+                layers,
+                plan.base_mip_level,
+                plan.level_count,
+                plan.base_array_layer,
+                plan.layer_count,
+                ivci.format
+            ));
+        }
         (tex.vk_sample_view, false)
     }
 }
@@ -2358,6 +2466,16 @@ mod tests {
         assert_eq!(tex_layer_count(&t), 6);
         t.depth = 12;
         assert_eq!(tex_layer_count(&t), 12);
+    }
+
+    #[test]
+    fn image_cube_compatible_matches_square_layered_2d_and_cubes() {
+        assert!(image_cube_compatible(4, VK_IMAGE_TYPE_2D, 16, 16, 6));
+        assert!(!image_cube_compatible(4, VK_IMAGE_TYPE_2D, 16, 32, 6));
+        assert!(!image_cube_compatible(4, VK_IMAGE_TYPE_2D, 16, 16, 2));
+        assert!(!image_cube_compatible(2, VK_IMAGE_TYPE_3D, 16, 16, 6));
+        assert!(image_cube_compatible(8, VK_IMAGE_TYPE_2D, 16, 16, 6));
+        assert!(image_cube_compatible(9, VK_IMAGE_TYPE_2D, 16, 16, 12));
     }
 
     #[test]

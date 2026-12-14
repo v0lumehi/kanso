@@ -26,6 +26,21 @@ use crate::ovk_nvn::lookup::KeyIndex;
 use crate::ovk_nvn::{NVN_TABLES, OVK_VK};
 use crate::ovk_types::{CachedShader, OunceProgram};
 
+/// Only statically-bounded UBOs (`ubo_max > 0`) use `VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC`
+/// so their ring offsets match their statically analyzed uniform range.
+#[inline]
+fn ubo_can_be_dynamic(
+    is_tb: bool,
+    kind: u8,
+    nvn_slot: i32,
+    ubo_max: u32,
+    bidx: usize,
+    dyn_used: u32,
+    dyn_budget: u32,
+) -> bool {
+    !is_tb && kind == 0 && nvn_slot >= 3 && ubo_max > 0 && ubo_max <= 65536 && bidx < 64 && dyn_used < dyn_budget
+}
+
 static SHADER_INDEX: KeyIndex = KeyIndex::new();
 
 #[inline]
@@ -184,7 +199,8 @@ pub(crate) unsafe fn get_or_create_shader(
         if is_tb {
             texel_hit_cnt += 1;
         }
-        let is_dyn_ubo = !is_tb && rec.kind == 0 && rec.nvn_slot >= 3 && bidx < 64 && dyn_used < dyn_budget;
+        // Dynamically-indexed UBOs (`ubo_max == 0`) stay `VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER`.
+        let is_dyn_ubo = ubo_can_be_dynamic(is_tb, rec.kind, rec.nvn_slot, ubo_max, bidx, dyn_used, dyn_budget);
         let dtype = if is_tb {
             if is_tb_stor {
                 VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER
@@ -235,6 +251,8 @@ pub(crate) unsafe fn get_or_create_shader(
             bindings.len()
         ));
     }
+
+    kanso_vk::spv_ubo::clamp_ubo_dynamic_indices(&mut words);
 
     let smci = VkShaderModuleCreateInfo {
         sType: VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,
@@ -422,5 +440,17 @@ mod tests {
             resolve_program_shaders_locked(&mut p);
             assert!(p.shaders_resolved);
         }
+    }
+
+    #[test]
+    fn ubo_can_be_dynamic_requires_static_bound() {
+        assert!(!ubo_can_be_dynamic(false, 0, 4, 0, 0, 0, 16));
+        assert!(!ubo_can_be_dynamic(false, 0, 4, 65537, 0, 0, 16));
+        assert!(ubo_can_be_dynamic(false, 0, 4, 256, 0, 0, 16));
+        assert!(ubo_can_be_dynamic(false, 0, 3, 65536, 63, 15, 16));
+        assert!(!ubo_can_be_dynamic(false, 0, 2, 256, 0, 0, 16));
+        assert!(!ubo_can_be_dynamic(true, 0, 4, 256, 0, 0, 16));
+        assert!(!ubo_can_be_dynamic(false, 1, 4, 256, 0, 0, 16));
+        assert!(!ubo_can_be_dynamic(false, 0, 4, 256, 0, 16, 16));
     }
 }

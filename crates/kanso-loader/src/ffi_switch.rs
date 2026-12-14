@@ -835,6 +835,7 @@ unsafe extern "C" {
     pub fn __errno() -> *mut c_int;
     pub fn open(path: *const c_char, oflag: c_int, ...) -> c_int;
     pub fn close(fd: c_int) -> c_int;
+    pub fn dup2(oldfd: c_int, newfd: c_int) -> c_int;
     pub fn read(fd: c_int, buf: *mut c_void, count: usize) -> isize;
     pub fn write(fd: c_int, buf: *const c_void, count: usize) -> isize;
     pub fn lseek(fd: c_int, offset: i64, whence: c_int) -> i64;
@@ -1361,6 +1362,9 @@ mod host_stubs {
     }
     pub unsafe fn printf(_fmt: *const c_char) -> c_int {
         0
+    }
+    pub unsafe fn dup2(_oldfd: c_int, _newfd: c_int) -> c_int {
+        -1
     }
 }
 

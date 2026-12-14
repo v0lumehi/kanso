@@ -164,6 +164,12 @@ impl GameHeapState {
 }
 
 static GAME_HEAP: SpinLock<GameHeapState> = SpinLock::new_ranked(GameHeapState::new(), "GAME_HEAP", 35);
+static GAME_HEAP_USED_BYTES: AtomicUsize = AtomicUsize::new(0);
+
+/// Bytes currently allocated to the game via `AllocateMemoryBlock` / `SetMemoryHeapSize` pool.
+pub(crate) fn game_heap_used_bytes() -> usize {
+    GAME_HEAP_USED_BYTES.load(Ordering::Relaxed)
+}
 
 unsafe fn release_game_pool_locked(st: &mut GameHeapState) {
     for blk in st.blocks.drain(..) {
@@ -180,6 +186,7 @@ unsafe fn release_game_pool_locked(st: &mut GameHeapState) {
     st.pool_base = 0;
     st.pool_size = 0;
     st.pool_used = 0;
+    GAME_HEAP_USED_BYTES.store(0, Ordering::Relaxed);
     st.heap_limit = 0;
     st.via_svc_heap = false;
     st.svc_host_size = 0;
@@ -344,6 +351,7 @@ pub unsafe fn kanso_shims_init_game_heap(
                 st.pool_base = aligned_base;
                 st.pool_size = target;
                 st.pool_used = 0;
+    GAME_HEAP_USED_BYTES.store(0, Ordering::Relaxed);
                 st.heap_limit = target;
                 if let Some(out) = out_allocated_bytes {
                     *out = target;
@@ -368,6 +376,7 @@ pub unsafe fn kanso_shims_init_game_heap(
     st.pool_base = 0;
     st.pool_size = 0;
     st.pool_used = 0;
+    GAME_HEAP_USED_BYTES.store(0, Ordering::Relaxed);
     st.heap_limit = if requested_mb > 0 { (requested_mb as usize) << 20 } else { 0 };
     let live_free = game_view_free(heapGetFreeSize(), heapGetTotalSize()) as usize;
     if let Some(out) = out_allocated_bytes {
@@ -448,6 +457,7 @@ unsafe extern "C" fn shim_os_AllocateMemoryBlock(out_addr: *mut usize, size: usi
         }
         let ptr = st.pool_base + st.pool_used;
         st.pool_used += aligned;
+        GAME_HEAP_USED_BYTES.store(st.pool_used, Ordering::Relaxed);
         st.blocks.push(GameHeapBlock { in_use: true, addr: ptr, size: aligned, dyn_alloc: false });
         *out_addr = ptr;
         drop(st);
@@ -473,6 +483,7 @@ unsafe extern "C" fn shim_os_AllocateMemoryBlock(out_addr: *mut usize, size: usi
     }
     let ptr = raw as usize;
     st.pool_used += aligned;
+    GAME_HEAP_USED_BYTES.store(st.pool_used, Ordering::Relaxed);
     st.blocks.push(GameHeapBlock { in_use: true, addr: ptr, size: aligned, dyn_alloc: true });
     *out_addr = ptr;
     drop(st);
@@ -490,6 +501,7 @@ unsafe extern "C" fn shim_os_FreeMemoryBlock(addr: usize, _size: usize) {
         if st.blocks[pos].dyn_alloc {
             let blk = st.blocks.swap_remove(pos);
             st.pool_used = st.pool_used.saturating_sub(blk.size);
+            GAME_HEAP_USED_BYTES.store(st.pool_used, Ordering::Relaxed);
             if let Ok(layout) = Layout::from_size_align(blk.size, 0x20_0000) {
                 dealloc(blk.addr as *mut u8, layout);
             }

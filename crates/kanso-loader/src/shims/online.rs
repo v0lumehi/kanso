@@ -322,7 +322,9 @@ const FAIL_SYMS: &[&str] = &[
     "_ZN2nn4bcat25MountDeliveryCacheStorageEv",
     "_ZN2nn4bcat24RequestSyncDeliveryCacheEPNS0_21DeliveryCacheProgressE",
     "_ZN2nn4bcat17DeliveryCacheFile4OpenERKNS0_13DirectoryNameERKNS0_8FileNameE",
+    "_ZN2nn4bcat17DeliveryCacheFile4OpenEPKc",
     "_ZN2nn4bcat22DeliveryCacheDirectory4OpenERKNS0_13DirectoryNameE",
+    "_ZN2nn4bcat22DeliveryCacheDirectory4OpenEPKc",
     // ssl: offline, no Connection exists.
     "_ZN2nn3ssl10Connection19SetSessionCacheModeENS1_16SessionCacheModeE",
 ];
@@ -468,6 +470,7 @@ mod tests {
         "_ZN2nn3ssl7Context6CreateENS1_10SslVersionE",
         "_ZN2nn3ssl7Context9ImportCrlEPmPKcj",
         "_ZN2nn4bcat17DeliveryCacheFile4OpenERKNS0_13DirectoryNameERKNS0_8FileNameE",
+        "_ZN2nn4bcat17DeliveryCacheFile4OpenEPKc",
         "_ZN2nn4bcat17DeliveryCacheFile4ReadEPmlPvm",
         "_ZN2nn4bcat17DeliveryCacheFile5CloseEv",
         "_ZN2nn4bcat17DeliveryCacheFile7GetSizeEv",
@@ -478,6 +481,7 @@ mod tests {
         "_ZN2nn4bcat21DeliveryCacheProgressC1Ev",
         "_ZN2nn4bcat21DeliveryCacheProgressD1Ev",
         "_ZN2nn4bcat22DeliveryCacheDirectory4OpenERKNS0_13DirectoryNameE",
+        "_ZN2nn4bcat22DeliveryCacheDirectory4OpenEPKc",
         "_ZN2nn4bcat22DeliveryCacheDirectory4ReadEPiPNS0_27DeliveryCacheDirectoryEntryEi",
         "_ZN2nn4bcat22DeliveryCacheDirectory5CloseEv",
         "_ZN2nn4bcat22DeliveryCacheDirectory8GetCountEv",
@@ -559,7 +563,7 @@ mod tests {
         assert!(!linker.resolve_symbol("_ZN2nn7friends6FriendC1Ev").1, "Friend::Friend() stays native");
         let count = OK_SYMS.len() + FAIL_SYMS.len() + NOTHING_SYMS.len() + 27;
         assert_eq!(count, ALL.len());
-        assert_eq!(ALL.len(), 87);
+        assert_eq!(ALL.len(), 89);
     }
 
     #[test]

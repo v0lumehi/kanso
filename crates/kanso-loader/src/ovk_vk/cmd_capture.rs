@@ -2326,6 +2326,7 @@ mod tests {
                     nvn_slot: 4,
                     sampler_slot: -1,
                     size_bytes: 0x30,
+                    expected_view: 0,
                 }],
                 binding_is_texel_buf: alloc::vec![false],
                 binding_texel_storage: alloc::vec![false],

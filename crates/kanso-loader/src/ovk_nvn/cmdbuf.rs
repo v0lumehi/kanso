@@ -153,9 +153,14 @@ unsafe extern "C" fn ovk_nvnCbFinalize(cb: *mut c_void) {
     let guard = crate::shims::core::kanso_shims_tls_enter();
     {
         let mut tbl = NVN_TABLES.lock();
-        if let Some(c) = tbl.cmdbufs.iter_mut().find(|c| c.in_use && c.key_obj == key) {
-            c.cmds.clear();
+        if let Some(mut old) = tbl.cmdbufs.iter_mut().find(|c| c.in_use && c.key_obj == key).map(|c| {
             c.in_use = false;
+            core::mem::take(&mut c.cmds)
+        }) {
+            if old.capacity() >= 1024 && tbl.recycled_cmd_vecs.len() < 4 {
+                old.clear();
+                tbl.recycled_cmd_vecs.push(old);
+            }
         }
     }
     crate::shims::core::kanso_shims_tls_exit(guard);
@@ -245,9 +250,18 @@ unsafe extern "C" fn ovk_nvnCbEnd(cb: *mut c_void) -> u64 {
             record_removed_batches(freed_count, freed_bytes);
             RECORDED_FREED.fetch_add(freed_count as u64, core::sync::atomic::Ordering::Relaxed);
         }
-        let next_buf = tbl.recycled_cmd_vecs.pop().unwrap_or_default();
-        let cmds_vec = core::mem::replace(&mut (*c).cmds, next_buf);
-        let approx_bytes = cmds_vec.len().saturating_mul(core::mem::size_of::<OvkCmd>()).max(64);
+        let cmds_vec = if (*c).cmds.capacity() >= 1024 && (*c).cmds.len().saturating_mul(4) < (*c).cmds.capacity() {
+            let exact = (*c).cmds.clone();
+            let mut big = core::mem::take(&mut (*c).cmds);
+            big.clear();
+            if tbl.recycled_cmd_vecs.len() < 4 {
+                tbl.recycled_cmd_vecs.push(big);
+            }
+            exact
+        } else {
+            core::mem::take(&mut (*c).cmds)
+        };
+        let approx_bytes = cmds_vec.capacity().saturating_mul(core::mem::size_of::<OvkCmd>()).max(64);
         let cmds = Arc::new(cmds_vec);
         let id = tbl.next_rec_id;
         tbl.next_rec_id = tbl.next_rec_id.wrapping_add(1).max(1);
@@ -1583,6 +1597,7 @@ mod tests {
     /// recording threads waiting for it held Super Smash Bros. Ultimate at about 21 fps (run 2026-12-10-ssbu33).
     #[test]
     fn recording_into_a_known_command_buffer_does_not_wait_for_the_table_lock() {
+        let _vk_guard = crate::ovk_nvn::TEST_OVK_VK_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
         let cb_obj = Box::leak(Box::new([0u8; 64]));
         let cb = cb_obj.as_mut_ptr() as *mut c_void;
         let key = cb as usize;
@@ -1605,6 +1620,7 @@ mod tests {
 
     #[test]
     fn cmdbuf_add_memory_4byte_alignment_and_deferred_ir_recording() {
+        let _vk_guard = crate::ovk_nvn::TEST_OVK_VK_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
         let mut cb_obj = [0u8; 64];
         let cb = cb_obj.as_mut_ptr() as *mut c_void;
         unsafe {
@@ -1654,6 +1670,7 @@ mod tests {
 
     #[test]
     fn bind_sep_samp_decodes_bits_20_to_31_with_sampler_pool_base() {
+        let _vk_guard = crate::ovk_nvn::TEST_OVK_VK_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
         let mut cb_obj = [0u8; 64];
         let cb = cb_obj.as_mut_ptr() as *mut c_void;
         let mut sp_obj = [0u8; 64];
@@ -1695,6 +1712,7 @@ mod tests {
 
     #[test]
     fn set_render_targets_captures_views_and_depth_ranges_clear_buffer_record() {
+        let _vk_guard = crate::ovk_nvn::TEST_OVK_VK_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
         let mut cb_obj = [0u8; 64];
         let cb = cb_obj.as_mut_ptr() as *mut c_void;
         unsafe {
@@ -1760,6 +1778,7 @@ mod tests {
 
     #[test]
     fn sep_tex_and_samp_slots_up_to_127_and_new_nvn_commands_record() {
+        let _vk_guard = crate::ovk_nvn::TEST_OVK_VK_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
         let mut cb_obj = [0u8; 64];
         let cb = cb_obj.as_mut_ptr() as *mut c_void;
         unsafe {
@@ -1831,6 +1850,7 @@ mod tests {
 
     #[test]
     fn set_depth_bounds_records_and_is_registered() {
+        let _vk_guard = crate::ovk_nvn::TEST_OVK_VK_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
         let mut cb_obj = [0u8; 64];
         let cb = cb_obj.as_mut_ptr() as *mut c_void;
         unsafe {
@@ -1984,13 +2004,25 @@ mod tests {
             let b2 = resolve_recorded_cmds(h2).expect("second batch");
             assert_eq!(b2.len(), 1);
 
-            // Next recording uses the recycled Vec with preserved capacity.
+            // A tiny recording must not hoard the recycled large buffer capacity; it clones an exact-fit Vec
+            // and leaves the large capacity in `recycled_cmd_vecs` for another large recording.
             ovk_nvnCbBegin(cb);
             ovk_nvnCbReportValue(cb, 88, 0x8000_0000);
             let h3 = ovk_nvnCbEnd(cb);
             let b3 = resolve_recorded_cmds(h3).expect("third batch");
             assert_eq!(b3.len(), 1);
-            assert!(b3.capacity() >= cap1);
+            assert!(b3.capacity() < cap1);
+            assert!(!NVN_TABLES.lock().recycled_cmd_vecs.is_empty());
+
+            // A subsequent large recording reuses the recycled Vec with preserved capacity.
+            ovk_nvnCbBegin(cb);
+            for i in 0..1024u32 {
+                ovk_nvnCbReportValue(cb, i, 0x8000_0000);
+            }
+            let h4 = ovk_nvnCbEnd(cb);
+            let b4 = resolve_recorded_cmds(h4).expect("fourth batch");
+            assert_eq!(b4.len(), 1024);
+            assert!(b4.capacity() >= cap1);
 
             ovk_nvnCbFinalize(cb);
         }
