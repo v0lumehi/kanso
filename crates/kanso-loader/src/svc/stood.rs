@@ -1,7 +1,9 @@
 #![allow(dead_code)]
 
 use core::ffi::c_char;
+use core::sync::atomic::{AtomicU32, Ordering};
 
+use kanso_svc::hipc::{read_u32_le, short_result};
 use kanso_svc::{
     family_candidates_into, find_magic, first_answer_handle, is_core_service, PreselResult, PreselectedState,
     StoodOutcome, StoodTable, SM_FAMILY_SUFFIXES, TLS_MSG_SIZE,
@@ -16,11 +18,13 @@ use super::ipc::session_set;
 static PRESEL: SpinLock<PreselectedState> = SpinLock::new_ranked(PreselectedState::new(1, 0, true), "SVC_PRESEL", 38);
 static STOOD: SpinLock<StoodTable> = SpinLock::new_ranked(StoodTable::new(), "SVC_STOOD", 38);
 static REFUSED_CORE: SpinLock<[u8; 12]> = SpinLock::new_ranked([0u8; 12], "SVC_REFUSED_CORE", 38);
+static STOOD_LOGS: AtomicU32 = AtomicU32::new(0);
 
 pub(crate) fn stood_reset() {
     PRESEL.lock().reset();
     STOOD.lock().reset();
     *REFUSED_CORE.lock() = [0u8; 12];
+    STOOD_LOGS.store(0, Ordering::Relaxed);
 }
 
 pub(crate) fn presel_set_uid(lo: u64, hi: u64) {
@@ -80,6 +84,13 @@ fn bind_stood_handle(handle: u32, domain_kind: u8, index: usize, service: &str) 
 
 pub(crate) unsafe fn stood_answer(r: *mut u64, m: &mut [u8; TLS_MSG_SIZE], who: &str) {
     let handle = *r as u32;
+    let msg_type = read_u32_le(m, 0).unwrap_or(0) & 0xFFFF;
+    let sfci_off = find_magic(m, *b"SFCI");
+    let cmd = match sfci_off {
+        Some(q) => read_u32_le(m, q + 8).unwrap_or(u32::MAX),
+        None if msg_type >= 16 => msg_type - 16,
+        None => u32::MAX,
+    };
     let outcome: StoodOutcome = {
         let mut st = STOOD.lock();
         st.answer_stood(m, handle, who)
@@ -93,6 +104,16 @@ pub(crate) unsafe fn stood_answer(r: *mut u64, m: &mut [u8; TLS_MSG_SIZE], who: 
     }
     if outcome.sleep_ns_hint > 0 {
         svcSleepThread(outcome.sleep_ns_hint as i64);
+    }
+    if STOOD_LOGS.fetch_add(1, Ordering::Relaxed) < 32 {
+        let sfco_off = find_magic(m, *b"SFCO");
+        let res = sfco_off.and_then(|o| read_u32_le(m, o + 8)).unwrap_or_else(|| short_result(m));
+        let out0 = sfco_off.and_then(|o| read_u32_le(m, o + 16)).unwrap_or(0);
+        let got = first_answer_handle(m);
+        crate::shims::core::log_rust(format_args!(
+            "[svc] stood {who} cmd={cmd} (type={msg_type}) -> rc=0x{:x} res=0x{res:x} h=0x{got:x} out0=0x{out0:x}",
+            outcome.rc
+        ));
     }
     *r = u64::from(outcome.rc);
 }

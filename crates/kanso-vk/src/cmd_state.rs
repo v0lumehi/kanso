@@ -73,6 +73,9 @@ pub struct OvkReplayState {
     pub depth_bounds_enable: bool,
     pub depth_bounds_min: f32,
     pub depth_bounds_max: f32,
+    pub tf_addr: [u64; 4],
+    pub tf_size: [u64; 4],
+    pub tf_active: bool,
 }
 
 impl Default for OvkReplayState {
@@ -153,6 +156,9 @@ impl OvkReplayState {
             depth_bounds_enable: false,
             depth_bounds_min: 0.0,
             depth_bounds_max: 1.0,
+            tf_addr: [0; 4],
+            tf_size: [0; 4],
+            tf_active: false,
         }
     }
 
@@ -324,6 +330,15 @@ impl OvkReplayState {
                 self.depth_bounds_min = min;
                 self.depth_bounds_max = max;
             }
+            OvkCmd::BindTransformFeedbackBuffer { index, addr, size } => {
+                let idx = index as usize;
+                if idx < 4 {
+                    self.tf_addr[idx] = addr;
+                    self.tf_size[idx] = size;
+                }
+            }
+            OvkCmd::BeginTransformFeedback { .. } => self.tf_active = true,
+            OvkCmd::EndTransformFeedback { .. } => self.tf_active = false,
             _ => {}
         }
     }

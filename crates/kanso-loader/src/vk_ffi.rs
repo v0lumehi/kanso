@@ -138,6 +138,28 @@ pub type PFN_vkVoidFunction = Option<unsafe extern "C" fn()>;
 /// `vkCmdSetDepthBoundsTestEnableEXT` (VK_EXT_extended_dynamic_state), found with `vkGetDeviceProcAddr`.
 pub type PFN_vkCmdSetDepthBoundsTestEnable =
     unsafe extern "C" fn(commandBuffer: VkCommandBuffer, depthBoundsTestEnable: VkBool32);
+pub type PFN_vkCmdBindTransformFeedbackBuffersEXT = unsafe extern "C" fn(
+    commandBuffer: VkCommandBuffer,
+    firstBinding: u32,
+    bindingCount: u32,
+    pBuffers: *const VkBuffer,
+    pOffsets: *const VkDeviceSize,
+    pSizes: *const VkDeviceSize,
+);
+pub type PFN_vkCmdBeginTransformFeedbackEXT = unsafe extern "C" fn(
+    commandBuffer: VkCommandBuffer,
+    firstCounterBuffer: u32,
+    counterBufferCount: u32,
+    pCounterBuffers: *const VkBuffer,
+    pCounterBufferOffsets: *const VkDeviceSize,
+);
+pub type PFN_vkCmdEndTransformFeedbackEXT = unsafe extern "C" fn(
+    commandBuffer: VkCommandBuffer,
+    firstCounterBuffer: u32,
+    counterBufferCount: u32,
+    pCounterBuffers: *const VkBuffer,
+    pCounterBufferOffsets: *const VkDeviceSize,
+);
 
 pub const VK_NULL_HANDLE: u64 = 0;
 pub const VK_TRUE: VkBool32 = 1;
@@ -299,6 +321,7 @@ pub const VK_BUFFER_USAGE_STORAGE_BUFFER_BIT: VkBufferUsageFlags = 0x20;
 pub const VK_BUFFER_USAGE_INDEX_BUFFER_BIT: VkBufferUsageFlags = 0x40;
 pub const VK_BUFFER_USAGE_VERTEX_BUFFER_BIT: VkBufferUsageFlags = 0x80;
 pub const VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT: VkBufferUsageFlags = 0x100;
+pub const VK_BUFFER_USAGE_TRANSFORM_FEEDBACK_BUFFER_BIT_EXT: VkBufferUsageFlags = 0x0800;
 
 pub const VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT: VkMemoryPropertyFlags = 0x01;
 pub const VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT: VkMemoryPropertyFlags = 0x02;
@@ -427,6 +450,7 @@ pub const VK_PIPELINE_STAGE_TRANSFER_BIT: VkPipelineStageFlags = 0x1000;
 pub const VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT: VkPipelineStageFlags = 0x2000;
 pub const VK_PIPELINE_STAGE_ALL_GRAPHICS_BIT: VkPipelineStageFlags = 0x8000;
 pub const VK_PIPELINE_STAGE_ALL_COMMANDS_BIT: VkPipelineStageFlags = 0x10000;
+pub const VK_PIPELINE_STAGE_TRANSFORM_FEEDBACK_BIT_EXT: VkPipelineStageFlags = 0x0100_0000;
 
 pub const VK_ACCESS_INDIRECT_COMMAND_READ_BIT: VkAccessFlags = 0x0001;
 pub const VK_ACCESS_INDEX_READ_BIT: VkAccessFlags = 0x0002;
@@ -444,6 +468,8 @@ pub const VK_ACCESS_HOST_READ_BIT: VkAccessFlags = 0x2000;
 pub const VK_ACCESS_HOST_WRITE_BIT: VkAccessFlags = 0x4000;
 pub const VK_ACCESS_MEMORY_READ_BIT: VkAccessFlags = 0x8000;
 pub const VK_ACCESS_MEMORY_WRITE_BIT: VkAccessFlags = 0x10000;
+pub const VK_ACCESS_TRANSFORM_FEEDBACK_WRITE_BIT_EXT: VkAccessFlags = 0x0200_0000;
+pub const VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TRANSFORM_FEEDBACK_FEATURES_EXT: VkStructureType = 1000028000;
 
 pub const VK_COMMAND_POOL_CREATE_TRANSIENT_BIT: VkCommandPoolCreateFlags = 0x01;
 pub const VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT: VkCommandPoolCreateFlags = 0x02;
@@ -957,6 +983,15 @@ pub struct VkPhysicalDeviceDepthClampZeroOneFeaturesEXT {
     pub sType: VkStructureType,
     pub pNext: *mut c_void,
     pub depthClampZeroOne: VkBool32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct VkPhysicalDeviceTransformFeedbackFeaturesEXT {
+    pub sType: VkStructureType,
+    pub pNext: *mut c_void,
+    pub transformFeedback: VkBool32,
+    pub geometryStreams: VkBool32,
 }
 
 #[repr(C)]

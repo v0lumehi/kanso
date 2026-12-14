@@ -43,12 +43,12 @@ use crate::vk_ffi::{
     VkSubpassDescription, VkVertexInputAttributeDescription, VkVertexInputBindingDescription,
     VK_ACCESS_COLOR_ATTACHMENT_READ_BIT, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
     VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT, VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
-    VK_ACCESS_SHADER_READ_BIT, VK_ATTACHMENT_LOAD_OP_DONT_CARE, VK_ATTACHMENT_LOAD_OP_LOAD,
+    VK_ACCESS_SHADER_READ_BIT, VK_ATTACHMENT_LOAD_OP_DONT_CARE, VK_ATTACHMENT_LOAD_OP_LOAD, VK_ATTACHMENT_UNUSED,
     VK_ATTACHMENT_STORE_OP_DONT_CARE, VK_ATTACHMENT_STORE_OP_STORE, VK_DYNAMIC_STATE_BLEND_CONSTANTS,
     VK_DYNAMIC_STATE_SCISSOR, VK_DYNAMIC_STATE_STENCIL_COMPARE_MASK, VK_DYNAMIC_STATE_STENCIL_REFERENCE,
     VK_DYNAMIC_STATE_STENCIL_WRITE_MASK, VK_DYNAMIC_STATE_VIEWPORT, VK_FALSE, VK_FILTER_LINEAR, VK_FILTER_NEAREST,
     VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
-    VK_IMAGE_LAYOUT_GENERAL, VK_NULL_HANDLE, VK_PIPELINE_BIND_POINT_GRAPHICS,
+    VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_UNDEFINED, VK_NULL_HANDLE, VK_PIPELINE_BIND_POINT_GRAPHICS,
     VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT,
     VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT, VK_POLYGON_MODE_FILL,
     VK_PRIMITIVE_TOPOLOGY_LINE_STRIP, VK_PRIMITIVE_TOPOLOGY_LINE_STRIP_WITH_ADJACENCY,
@@ -161,27 +161,19 @@ fn rp_key_eq(a: &OvkRpKey, b: &OvkRpKey) -> bool {
         && a.color_load[..a.num_colors as usize] == b.color_load[..b.num_colors as usize]
 }
 
-pub(crate) unsafe fn get_or_create_render_pass_locked(key: &OvkRpKey) -> VkRenderPass {
-    let dev = {
-        let vk = OVK_VK.lock();
-        if vk.dev.is_null() {
-            return VK_NULL_HANDLE;
-        }
-        for entry in vk.render_passes.iter() {
-            if rp_key_eq(&entry.key, key) {
-                return entry.rp;
-            }
-        }
-        vk.dev
-    };
-
+fn build_color_attachments(
+    key: &OvkRpKey,
+    atts: &mut [VkAttachmentDescription; OVK_MAX_COLOR_TARGETS + 1],
+    col_refs: &mut [VkAttachmentReference; OVK_MAX_COLOR_TARGETS],
+) -> u32 {
     let n_cols = (key.num_colors as usize).min(OVK_MAX_COLOR_TARGETS);
-    let mut atts = [VkAttachmentDescription::default(); OVK_MAX_COLOR_TARGETS + 1];
-    let mut col_refs = [VkAttachmentReference::default(); OVK_MAX_COLOR_TARGETS];
-    let mut depth_ref = VkAttachmentReference::default();
     let mut att_cnt = 0u32;
-
     for c in 0..n_cols {
+        if key.color_fmts[c] == 0 {
+            col_refs[c].attachment = VK_ATTACHMENT_UNUSED;
+            col_refs[c].layout = VK_IMAGE_LAYOUT_UNDEFINED;
+            continue;
+        }
         let idx = att_cnt as usize;
         let clay = if (key.color_sampled_mask & (1u8 << c)) != 0 {
             VK_IMAGE_LAYOUT_GENERAL
@@ -200,6 +192,28 @@ pub(crate) unsafe fn get_or_create_render_pass_locked(key: &OvkRpKey) -> VkRende
         col_refs[c].layout = clay;
         att_cnt += 1;
     }
+    att_cnt
+}
+
+pub(crate) unsafe fn get_or_create_render_pass_locked(key: &OvkRpKey) -> VkRenderPass {
+    let dev = {
+        let vk = OVK_VK.lock();
+        if vk.dev.is_null() {
+            return VK_NULL_HANDLE;
+        }
+        for entry in vk.render_passes.iter() {
+            if rp_key_eq(&entry.key, key) {
+                return entry.rp;
+            }
+        }
+        vk.dev
+    };
+
+    let n_cols = (key.num_colors as usize).min(OVK_MAX_COLOR_TARGETS);
+    let mut atts = [VkAttachmentDescription::default(); OVK_MAX_COLOR_TARGETS + 1];
+    let mut col_refs = [VkAttachmentReference::default(); OVK_MAX_COLOR_TARGETS];
+    let mut depth_ref = VkAttachmentReference::default();
+    let mut att_cnt = build_color_attachments(key, &mut atts, &mut col_refs);
 
     let has_depth = key.depth_fmt != 0 && (key.has_depth || key.has_stencil);
     if has_depth {
@@ -272,11 +286,11 @@ pub(crate) unsafe fn get_or_create_render_pass_locked(key: &OvkRpKey) -> VkRende
         pNext: null(),
         flags: 0,
         attachmentCount: att_cnt,
-        pAttachments: atts.as_ptr(),
+        pAttachments: if att_cnt > 0 { atts.as_ptr() } else { null() },
         subpassCount: 1,
         pSubpasses: &sub,
-        dependencyCount: 1,
-        pDependencies: &dep,
+        dependencyCount: if att_cnt > 0 { 1 } else { 0 },
+        pDependencies: if att_cnt > 0 { &dep } else { null() },
     };
     let mut rp = VK_NULL_HANDLE;
     if vkCreateRenderPass(dev, &rpci, null(), &mut rp) != VK_SUCCESS || rp == VK_NULL_HANDLE {
@@ -635,6 +649,8 @@ pub(crate) fn build_gfx_pipe_key(
     let fs_hash = fs.map_or([0u8; 8], |f| f.hash);
     let topo = nvn_mode_to_vk_topo(mode);
     let (_, _, extra_flags, depth_bias_bits) = compute_pipe_extra_state(topo, st);
+    let eff_raster_discard = st.rasterizer_discard || (st.tf_active && fs.is_none() && num_colors == 0 && st.depth == 0);
+    let extra_flags = extra_flags | (eff_raster_discard as u32);
     let mut c1_hash = 0u64;
     for c in 1..OVK_MAX_COLOR_TARGETS {
         c1_hash ^= st.blend[c].rotate_left(((c * 17) & 63) as u32);
@@ -847,12 +863,14 @@ pub(crate) unsafe fn get_or_create_gfx_pipe_locked(
 
     let cull_mode = ovk_unpack32(st.poly, 0, 2);
     let front_face_bit = ovk_unpack32(st.poly, 2, 1);
+    let eff_raster_discard =
+        st.rasterizer_discard || (st.tf_active && fs_ref.is_none() && num_colors == 0 && st.depth == 0);
     let rs = VkPipelineRasterizationStateCreateInfo {
         sType: VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO,
         pNext: null(),
         flags: 0,
         depthClampEnable: if st.depth_clamp { VK_TRUE } else { VK_FALSE },
-        rasterizerDiscardEnable: if st.rasterizer_discard { VK_TRUE } else { VK_FALSE },
+        rasterizerDiscardEnable: if eff_raster_discard { VK_TRUE } else { VK_FALSE },
         polygonMode: VK_POLYGON_MODE_FILL,
         cullMode: nvn_cull_mode_to_vk(cull_mode),
         frontFace: compute_front_face(front_face_bit, flip_wind) as u32,
@@ -1397,5 +1415,34 @@ mod tests {
         assert!(rp_key_eq(&a, &b));
         b.color_sampled_mask = 1;
         assert!(!rp_key_eq(&a, &b));
+    }
+
+    #[test]
+    fn sparse_color_attachments_preserve_slots_with_unused() {
+        let sparse = OvkRpKey {
+            color_fmts: [0, 13, 0, 0, 0, 0, 0, 0],
+            color_load: [VK_ATTACHMENT_LOAD_OP_LOAD; OVK_MAX_COLOR_TARGETS],
+            color_layers: [1; OVK_MAX_COLOR_TARGETS],
+            color_sampled_mask: 0,
+            num_colors: 2,
+            depth_fmt: 0,
+            has_depth: false,
+            has_stencil: false,
+            depth_load: VK_ATTACHMENT_LOAD_OP_LOAD,
+            stencil_load: VK_ATTACHMENT_LOAD_OP_LOAD,
+            depth_layout: 0,
+        };
+        let mut atts = [VkAttachmentDescription::default(); OVK_MAX_COLOR_TARGETS + 1];
+        let mut refs = [VkAttachmentReference::default(); OVK_MAX_COLOR_TARGETS];
+        let cnt = build_color_attachments(&sparse, &mut atts, &mut refs);
+        assert_eq!(cnt, 1);
+        assert_eq!(refs[0].attachment, VK_ATTACHMENT_UNUSED);
+        assert_eq!(refs[0].layout, VK_IMAGE_LAYOUT_UNDEFINED);
+        assert_eq!(refs[1].attachment, 0);
+        assert_eq!(refs[1].layout, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+        assert_eq!(atts[0].format, 13);
+
+        let dense = OvkRpKey { color_fmts: [13, 0, 0, 0, 0, 0, 0, 0], num_colors: 1, ..sparse.clone() };
+        assert!(!rp_key_eq(&sparse, &dense));
     }
 }

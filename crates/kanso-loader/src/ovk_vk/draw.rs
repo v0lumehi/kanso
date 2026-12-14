@@ -272,7 +272,15 @@ unsafe fn resolve_sampler(handle: u64, depth: bool) -> VkSampler {
 
 pub(crate) unsafe fn end_rp_locked(sc: &mut OvkSubmitCtx) {
     if sc.rp_active {
-        let sample_rt0 = sc.cur_rt_colors[0];
+        let sample_rt0 =
+            sc.cur_rt_colors.iter().take(sc.cur_num_colors).copied().find(|p| !p.is_null()).unwrap_or(null_mut());
+        let was_tf = sc.tf_vk_active;
+        if sc.tf_vk_active {
+            if !sc.cmd.is_null() {
+                crate::ovk_vk::xfb::cmd_end_tf(sc.cmd);
+            }
+            sc.tf_vk_active = false;
+        }
         if !sc.cmd.is_null() {
             vkCmdEndRenderPass(sc.cmd);
             crate::ovk_vk::gpu_prof::on_rp_end(sc.slot, sc.cmd);
@@ -302,7 +310,7 @@ pub(crate) unsafe fn end_rp_locked(sc: &mut OvkSubmitCtx) {
         sc.dyn_blend_set = false;
         sc.dyn_stencil_set = false;
         sc.last_vp_sc_ver = 0;
-        if crate::ovk_vk::diag_frame::is_capturing() && !sample_rt0.is_null() {
+        if crate::ovk_vk::diag_frame::is_capturing() && !was_tf && !sample_rt0.is_null() {
             crate::ovk_vk::diag_frame::sample_color_target_locked(sc, sample_rt0, "end_rp");
         }
     }
@@ -655,7 +663,13 @@ pub(crate) unsafe fn ensure_pass_locked(
                             || (*sc.cur_rt_colors[i]).key_obj == st.colors[c])
                 })
         });
-        if (depth_sampled && sc.cur_depth_layout != VK_IMAGE_LAYOUT_GENERAL) || need_color_general {
+        let want_zero_att_tf = st.tf_active && crate::ovk_vk::xfb::enabled() && st.num_colors == 0 && st.depth == 0;
+        let cur_zero_att = sc.cur_num_colors == 0 && !sc.cur_has_depth;
+        if (depth_sampled && sc.cur_depth_layout != VK_IMAGE_LAYOUT_GENERAL)
+            || need_color_general
+            || (want_zero_att_tf && !cur_zero_att)
+            || (!want_zero_att_tf && cur_zero_att)
+        {
             end_rp_locked(sc);
         } else {
             return true;
@@ -671,6 +685,7 @@ pub(crate) unsafe fn ensure_pass_locked(
     }
 
     let mut n_cols = 0usize;
+    let mut active_cols = 0usize;
     let mut cols: [*mut OunceTexture; OVK_MAX_COLOR_TARGETS] = [null_mut(); OVK_MAX_COLOR_TARGETS];
     let mut col_handles = [0u64; OVK_MAX_COLOR_TARGETS];
     let mut col_fmts = [0u32; OVK_MAX_COLOR_TARGETS];
@@ -680,7 +695,7 @@ pub(crate) unsafe fn ensure_pass_locked(
     let mut min_h = u32::MAX;
     // The mip level and the number of layers that each target binds (see `kanso_vk::target_layers`).
     let mut col_mips = [0u32; OVK_MAX_COLOR_TARGETS];
-    let mut col_layer_counts = [1u32; OVK_MAX_COLOR_TARGETS];
+    let mut col_layer_counts = [0u32; OVK_MAX_COLOR_TARGETS];
 
     let want_cols = st.num_colors.min(OVK_MAX_COLOR_TARGETS);
     for (c, &col_handle) in st.colors.iter().take(want_cols).enumerate() {
@@ -692,27 +707,28 @@ pub(crate) unsafe fn ensure_pass_locked(
         if ctex.is_depth || ctex.has_stencil {
             continue;
         }
-        cols[n_cols] = ct;
-        col_handles[n_cols] = col_handle;
-        col_fmts[n_cols] = ctex.vk_format;
+        cols[c] = ct;
+        col_handles[c] = col_handle;
+        col_fmts[c] = ctex.vk_format;
         if (color_sampled_mask & (1u8 << c)) != 0 {
-            mapped_color_sampled_mask |= 1u8 << n_cols;
+            mapped_color_sampled_mask |= 1u8 << c;
         }
 
         let mip = st.color_mips[c] as u32;
         let layer = single_layer(st.color_layers[c]);
-        col_mips[n_cols] = mip;
+        col_mips[c] = mip;
         if c == 0 && ctex.target == 2 && ctex.depth > 1 && mip == 0 && layer == 0 && gs_active {
             let (vt, layers) = select_3d_rt_view_type(gs_active, ctex.depth as u32);
             if vt == ViewType3D::D2Array && layers > 1 {
-                col_views[n_cols] = get_or_create_3d_layered_rt_view_locked(ct, 0);
-                col_layer_counts[n_cols] = layers;
+                col_views[c] = get_or_create_3d_layered_rt_view_locked(ct, 0);
+                col_layer_counts[c] = layers;
             } else {
-                col_views[n_cols] = get_or_create_rt_view_locked(ct, mip, layer);
+                col_views[c] = get_or_create_rt_view_locked(ct, mip, layer);
+                col_layer_counts[c] = 1;
             }
         } else {
-            col_views[n_cols] = get_or_create_rt_view_locked(ct, mip, layer);
-            col_layer_counts[n_cols] = bound_layers(st.color_layers[c], tex_layer_count(ctex)).count;
+            col_views[c] = get_or_create_rt_view_locked(ct, mip, layer);
+            col_layer_counts[c] = bound_layers(st.color_layers[c], tex_layer_count(ctex)).count;
         }
 
         let tw = ((ctex.width.max(1) as u32) >> mip).max(1);
@@ -723,7 +739,8 @@ pub(crate) unsafe fn ensure_pass_locked(
         if th < min_h {
             min_h = th;
         }
-        n_cols += 1;
+        n_cols = c + 1;
+        active_cols += 1;
     }
 
     let mut dt = ovk_find_texture(st.depth as usize as *const c_void);
@@ -753,8 +770,13 @@ pub(crate) unsafe fn ensure_pass_locked(
         dt = null_mut();
     }
 
-    if n_cols == 0 && dt.is_null() {
-        return false;
+    if active_cols == 0 && dt.is_null() {
+        if st.tf_active && crate::ovk_vk::xfb::enabled() {
+            min_w = 1;
+            min_h = 1;
+        } else {
+            return false;
+        }
     }
     if min_w == u32::MAX || min_w == 0 {
         min_w = 1280;
@@ -765,13 +787,13 @@ pub(crate) unsafe fn ensure_pass_locked(
 
     // A pass whose targets all have more than one layer draws to all these layers: each target then gets
     // the view of all its layers. When one such view cannot be made, the pass binds one layer of each target.
-    let mut rt_layers = pass_layers(col_layer_counts.iter().take(n_cols).copied().chain(depth_layer_count));
+    let mut rt_layers = pass_layers(col_layer_counts.iter().take(n_cols).copied().filter(|&n| n > 0).chain(depth_layer_count));
     if rt_layers > 1 {
         let mut all_views = col_views;
         let mut all_depth = depth_view;
         let mut ok = true;
         for (i, &col) in cols.iter().take(n_cols).enumerate() {
-            if (*col).target != 2 {
+            if !col.is_null() && (*col).target != 2 {
                 all_views[i] = get_or_create_layered_rt_view_locked(col, col_mips[i]);
                 ok &= all_views[i] != VK_NULL_HANDLE;
             }
@@ -786,17 +808,21 @@ pub(crate) unsafe fn ensure_pass_locked(
         } else {
             rt_layers = 1;
         }
-        note_layered_pass_locked(st, ok, rt_layers, n_cols, min_w, min_h, gs_active);
+        note_layered_pass_locked(st, ok, rt_layers, active_cols, min_w, min_h, gs_active);
     } else {
         // A pass that binds one layer of a texture with more layers (one face of a cube map through a view).
         let depth_tex_layers = if dt.is_null() { 1 } else { tex_layer_count(&*dt) };
-        let colour_tex_layers = cols.iter().take(n_cols).map(|&c| tex_layer_count(&*c)).max().unwrap_or(1);
+        let colour_tex_layers =
+            cols.iter().take(n_cols).copied().filter(|c| !c.is_null()).map(|c| tex_layer_count(&*c)).max().unwrap_or(1);
         if depth_tex_layers > 1 || colour_tex_layers > 1 {
             note_one_layer_pass_locked(st, depth_tex_layers, colour_tex_layers, min_w, min_h, gs_active);
         }
     }
 
     for (i, &col) in cols.iter().take(n_cols).enumerate() {
+        if col.is_null() {
+            continue;
+        }
         if (mapped_color_sampled_mask & (1u8 << i)) != 0 {
             if (*col).content_dirty {
                 upload_from_pool_locked(sc, col);
@@ -853,8 +879,10 @@ pub(crate) unsafe fn ensure_pass_locked(
     let mut fb_views = [VK_NULL_HANDLE; OVK_MAX_COLOR_TARGETS + 1];
     let mut num_fb_views = 0u32;
     for &cv in col_views.iter().take(n_cols) {
-        fb_views[num_fb_views as usize] = cv;
-        num_fb_views += 1;
+        if cv != VK_NULL_HANDLE {
+            fb_views[num_fb_views as usize] = cv;
+            num_fb_views += 1;
+        }
     }
     if !dt.is_null() && depth_view != VK_NULL_HANDLE {
         fb_views[num_fb_views as usize] = depth_view;
@@ -875,7 +903,7 @@ pub(crate) unsafe fn ensure_pass_locked(
         clearValueCount: u32::from(clear.is_some()),
         pClearValues: if clear.is_some() { &clear_value } else { null() },
     };
-    crate::ovk_vk::gpu_prof::on_rp_begin(sc.slot, sc.cmd, min_w, min_h, n_cols as u8, has_depth, dlay);
+    crate::ovk_vk::gpu_prof::on_rp_begin(sc.slot, sc.cmd, min_w, min_h, active_cols as u8, has_depth, dlay);
     vkCmdBeginRenderPass(sc.cmd, &rpbi, VK_SUBPASS_CONTENTS_INLINE);
     if clear.is_some() {
         *pending_depth = None;
@@ -938,7 +966,8 @@ pub(crate) static RO_SSBO_CPU_EVICT: AtomicU32 = AtomicU32::new(0);
 /// `shader_writes`). The parts of the range that no shader writes are copied from the game's memory into the pool's
 /// buffer first. `None`: the draw copies the vertices from the game's memory.
 unsafe fn shader_written_vertex_buffer(sc: &OvkSubmitCtx, addr: u64, size: u64) -> Option<(VkBuffer, u64)> {
-    if sc.shader_writes.is_empty() {
+    let has_cross_batch = GPU_WRITTEN_SSBOS_LEN.load(Ordering::Relaxed) > 0;
+    if sc.shader_writes.is_empty() && !has_cross_batch {
         return None;
     }
     let (pool, poff, pavail) = find_pool_range_for_gpu(addr)?;
@@ -946,14 +975,135 @@ unsafe fn shader_written_vertex_buffer(sc: &OvkSubmitCtx, addr: u64, size: u64) 
         return None;
     }
     let len = if size == 0 { pavail as u64 } else { size.min(pavail as u64) };
-    let gaps = shader_writes::pool_gaps(&sc.shader_writes, addr, len)?;
-    if !(*pool).cpu.is_null() {
-        for (ga, gl) in gaps {
-            let at = poff + (ga - addr) as usize;
-            core::ptr::copy_nonoverlapping((*pool).cpu.add(at), ((*pool).mapped as *mut u8).add(at), gl as usize);
+    if !sc.shader_writes.is_empty() {
+        if let Some(gaps) = shader_writes::pool_gaps(&sc.shader_writes, addr, len) {
+            if !(*pool).cpu.is_null() {
+                for (ga, gl) in gaps {
+                    let at = poff + (ga - addr) as usize;
+                    core::ptr::copy_nonoverlapping((*pool).cpu.add(at), ((*pool).mapped as *mut u8).add(at), gl as usize);
+                }
+            }
+            return Some(((*pool).vk_buf, poff as u64));
         }
     }
-    Some(((*pool).vk_buf, poff as u64))
+    if has_cross_batch {
+        let mut vk = OVK_VK.lock();
+        if vk.gpu_written_ssbos.iter().any(|r| r.overlaps_live(addr, len)) {
+            let live = shader_writes::revalidate_gpu_written(
+                &mut vk.gpu_written_ssbos,
+                addr,
+                len,
+                (*pool).gpu_base,
+                (*pool).cpu,
+                (*pool).size,
+            );
+            GPU_WRITTEN_SSBOS_LEN.store(vk.gpu_written_ssbos.len() as u32, Ordering::Relaxed);
+            if live {
+                return Some(((*pool).vk_buf, poff as u64));
+            }
+        }
+    }
+    None
+}
+
+unsafe fn ensure_tf_active_for_draw_locked(
+    sc: &mut OvkSubmitCtx,
+    st: &OvkReplayState,
+    vs: *const CachedShader,
+    dummy_buf: VkBuffer,
+) {
+    if !st.tf_active || !crate::ovk_vk::xfb::enabled() || vs.is_null() || !(*vs).has_xfb || sc.tf_vk_active || sc.cmd.is_null() {
+        return;
+    }
+    let Some(last) = (0..4).rev().find(|&b| st.tf_addr[b] != 0) else {
+        return;
+    };
+    let n_tf = last + 1;
+    let mut bufs = [dummy_buf; 4];
+    let mut offs = [0u64; 4];
+    let mut sizes = [4u64; 4];
+    for b in 0..n_tf {
+        let addr = st.tf_addr[b];
+        if addr == 0 {
+            continue;
+        }
+        let Some((pool, poff, pavail)) = find_pool_range_for_gpu(addr) else {
+            continue;
+        };
+        if (*pool).vk_buf == VK_NULL_HANDLE {
+            ensure_pool_vk_buffer(pool);
+        }
+        if (*pool).vk_buf != VK_NULL_HANDLE && (poff & 3) == 0 && pavail >= 4 {
+            let range_bytes = if st.tf_size[b] > 0 { (st.tf_size[b] as usize).min(pavail) } else { pavail };
+            if range_bytes >= 4 {
+                bufs[b] = (*pool).vk_buf;
+                offs[b] = poff as u64;
+                sizes[b] = range_bytes as u64;
+                let exact_live = {
+                    let vk = OVK_VK.lock();
+                    vk.gpu_written_ssbos.iter().any(|r| r.is_exact_all_live(addr, range_bytes as u64))
+                };
+                if !exact_live {
+                    if !(*pool).mapped.is_null() && !(*pool).cpu.is_null() && range_bytes <= 16 * 1024 * 1024 {
+                        match shader_writes::pool_gaps(&sc.shader_writes, addr, range_bytes as u64) {
+                            None => {
+                                core::ptr::copy_nonoverlapping(
+                                    (*pool).cpu.add(poff),
+                                    ((*pool).mapped as *mut u8).add(poff),
+                                    range_bytes,
+                                );
+                            }
+                            Some(gaps) => {
+                                for (ga, gl) in gaps {
+                                    let at = poff + (ga - addr) as usize;
+                                    core::ptr::copy_nonoverlapping(
+                                        (*pool).cpu.add(at),
+                                        ((*pool).mapped as *mut u8).add(at),
+                                        gl as usize,
+                                    );
+                                }
+                            }
+                        }
+                    }
+                    let new_range = if !(*pool).cpu.is_null() {
+                        shader_writes::GpuWrittenRange::from_cpu_slice(
+                            addr,
+                            core::slice::from_raw_parts((*pool).cpu.add(poff), range_bytes),
+                        )
+                    } else {
+                        shader_writes::GpuWrittenRange::without_cpu(addr, range_bytes as u64)
+                    };
+                    {
+                        let mut vk = OVK_VK.lock();
+                        shader_writes::record_gpu_written(&mut vk.gpu_written_ssbos, new_range);
+                        GPU_WRITTEN_SSBOS_LEN.store(vk.gpu_written_ssbos.len() as u32, Ordering::Relaxed);
+                    }
+                    bump_persistent_buf_epoch();
+                    invalidate_static_buf_range(addr, range_bytes);
+                }
+                if !shader_writes::record(&mut sc.shader_writes, addr, range_bytes as u64)
+                    && !SHADER_WRITES_FULL.swap(true, Ordering::Relaxed)
+                {
+                    log_rust_locked(format_args!(
+                        "[ouncevk] more than {} shader-written ranges in one batch: a draw can read vertices from before the write",
+                        shader_writes::SHADER_WRITES_CAP
+                    ));
+                }
+            }
+        }
+    }
+    crate::ovk_vk::xfb::cmd_bind_tf_buffers(sc.cmd, 0, n_tf as u32, bufs.as_ptr(), offs.as_ptr(), sizes.as_ptr());
+    crate::ovk_vk::xfb::cmd_begin_tf(sc.cmd);
+    sc.tf_vk_active = true;
+    static TF_DRAW_LOG: AtomicU32 = AtomicU32::new(0);
+    if TF_DRAW_LOG.fetch_add(1, Ordering::Relaxed) < 6 {
+        log_rust_locked(format_args!(
+            "[ouncevk] tf draw vs={:016x} n_tf={} sizes={:?}",
+            u64::from_be_bytes((*vs).hash),
+            n_tf,
+            &sizes[..n_tf]
+        ));
+    }
 }
 
 #[inline]
@@ -2510,8 +2660,10 @@ unsafe fn bind_and_draw_one_locked(
         }
         bind_ib_dedup(sc, up_buf, out_off as u64, VK_INDEX_TYPE_UINT32);
         sc.cur_ib_guest = (0, 0, 0, 0, 0, 0);
+        ensure_tf_active_for_draw_locked(sc, st, vs, dummy_buf);
         vkCmdDrawIndexed(sc.cmd, out_cnt, inst_cnt, 0, if is_indexed { base_vertex } else { 0 }, first_inst);
     } else if !is_indexed {
+        ensure_tf_active_for_draw_locked(sc, st, vs, dummy_buf);
         vkCmdDraw(sc.cmd, count as u32, inst_cnt, first_or_idxtype as u32, first_inst);
     } else {
         let elem_sz = match first_or_idxtype {
@@ -2635,6 +2787,7 @@ unsafe fn bind_and_draw_one_locked(
                 }
             }
         }
+        ensure_tf_active_for_draw_locked(sc, st, vs, dummy_buf);
         vkCmdDrawIndexed(sc.cmd, count as u32, inst_cnt, 0, base_vertex, first_inst);
     }
 
@@ -2770,6 +2923,7 @@ pub(crate) unsafe fn draw_arrays_or_elements_locked(
     }
     if fs.is_null()
         && gs.is_null()
+        && !(st.tf_active && crate::ovk_vk::xfb::enabled() && (*vs).has_xfb)
         && !crate::ovk_vk::cmd_capture::watch_active()
         && !crate::ovk_vk::diag_frame::is_capturing()
         && !crate::ovk_vk::hang_batch::enabled()
@@ -2951,6 +3105,18 @@ pub(crate) unsafe fn draw_arrays_or_elements_locked(
                     }
                 }
                 return;
+            }
+        }
+    }
+
+    if st.tf_active && crate::ovk_vk::xfb::enabled() && (*vs).has_xfb {
+        for b in 0..4 {
+            if st.tf_addr[b] != 0 {
+                if let Some((pool, _, _)) = find_pool_range_for_gpu(st.tf_addr[b]) {
+                    if (*pool).vk_buf == VK_NULL_HANDLE {
+                        ensure_pool_vk_buffer(pool);
+                    }
+                }
             }
         }
     }

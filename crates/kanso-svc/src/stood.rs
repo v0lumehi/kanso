@@ -331,6 +331,7 @@ impl StoodTable {
         let mut mv = 0u32;
         let mut word = 0u32;
         let mut object = 0u32;
+        let mut btm_ok = false;
         let mut result = 0u32;
         let mut out0 = 0u32;
         let mut out1 = 0u32;
@@ -378,9 +379,21 @@ impl StoodTable {
             let call_count = &mut self.slots[index].calls[(cmd & 255) as usize];
             if *call_count < 4 && !has_recv && result == 0 && !plain_resp.handled {
                 *call_count += 1;
-                copy = self.alloc_handle();
-                if !domain {
-                    mv = self.alloc_handle();
+                if service.starts_with("btm") && !domain {
+                    if who_bytes[1] == b'n' {
+                        mv = self.alloc_handle();
+                    } else if who_bytes[1] == b's' {
+                        btm_ok = true;
+                        copy = self.alloc_handle();
+                    } else {
+                        copy = self.alloc_handle();
+                        mv = self.alloc_handle();
+                    }
+                } else {
+                    copy = self.alloc_handle();
+                    if !domain {
+                        mv = self.alloc_handle();
+                    }
                 }
             }
         }
@@ -421,6 +434,8 @@ impl StoodTable {
                 word
             } else if plain_resp.handled {
                 out0
+            } else if btm_ok {
+                1
             } else {
                 object
             };

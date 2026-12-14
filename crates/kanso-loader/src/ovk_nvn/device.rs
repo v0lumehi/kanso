@@ -1431,6 +1431,7 @@ pub fn register_device_procs(table: &mut alloc::collections::BTreeMap<&'static s
         ("nvnQueueBuilderGetComputeMemorySize", ovk_nvnQueueBuilderGetComputeMemorySize as *const () as usize),
         ("nvnQueueInitialize", ovk_nvnQueueInit as *const () as usize),
         ("nvnQueueBuilderSetFlags", ovk_nvnQueueBuilderNoopI as *const () as usize),
+        ("nvnQueueBuilderSetQueuePriority", ovk_nvnQueueBuilderNoopI as *const () as usize),
         ("nvnQueueBuilderSetCommandFlushThreshold", ovk_nvnQueueBuilderNoopZ as *const () as usize),
         ("nvnQueueAcquireTexture", ovk_nvnQueueAcquireTexture as *const () as usize),
         ("nvnQueueGetTotalCommandMemoryUsed", ovk_nvnQueueGetMemUsed as *const () as usize),

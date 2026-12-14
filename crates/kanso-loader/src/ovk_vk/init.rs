@@ -335,6 +335,25 @@ unsafe fn query_robustness2_locked(phys: VkPhysicalDevice) -> bool {
     r2.robustBufferAccess2 == VK_TRUE
 }
 
+unsafe fn query_transform_feedback_locked(phys: VkPhysicalDevice) -> (bool, bool) {
+    if !query_device_extension_locked(phys, b"VK_EXT_transform_feedback") {
+        return (false, false);
+    }
+    let mut xfb = crate::vk_ffi::VkPhysicalDeviceTransformFeedbackFeaturesEXT {
+        sType: crate::vk_ffi::VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TRANSFORM_FEEDBACK_FEATURES_EXT,
+        pNext: null_mut(),
+        transformFeedback: 0,
+        geometryStreams: 0,
+    };
+    let mut f2 = VkPhysicalDeviceFeatures2 {
+        sType: VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2,
+        pNext: &mut xfb as *mut _ as *mut c_void,
+        features: VkPhysicalDeviceFeatures::default(),
+    };
+    vkGetPhysicalDeviceFeatures2(phys, &mut f2);
+    (xfb.transformFeedback == VK_TRUE, xfb.geometryStreams == VK_TRUE)
+}
+
 pub(crate) unsafe fn create_swapchain_and_sync(req_w: u32, req_h: u32) -> bool {
     let (phys, dev, surf, q_fam) = {
         let vk = OVK_VK.lock();
@@ -1044,6 +1063,8 @@ pub(crate) unsafe fn ensure_nvn_device() -> bool {
     log_rust_locked(format_args!("[ouncevk] depth clamp to 0..1 (VK_EXT_depth_clamp_zero_one): {}", dczo_ok as u8));
     let r2_ok = query_robustness2_locked(pdev);
     log_rust_locked(format_args!("[ouncevk] robustBufferAccess2 (VK_EXT_robustness2): {}", r2_ok as u8));
+    let (xfb_ok, xfb_gs) = query_transform_feedback_locked(pdev);
+    log_rust_locked(format_args!("[ouncevk] VK_EXT_transform_feedback supported: {} (geom_streams={})", xfb_ok as u8, xfb_gs as u8));
     let r2_next = if dczo_ok { &mut dczo_f as *mut _ as *mut c_void } else { &mut sdp_f as *mut _ as *mut c_void };
     let mut r2_f = crate::vk_ffi::VkPhysicalDeviceRobustness2FeaturesEXT {
         sType: crate::vk_ffi::VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ROBUSTNESS_2_FEATURES_EXT,
@@ -1052,6 +1073,16 @@ pub(crate) unsafe fn ensure_nvn_device() -> bool {
         robustImageAccess2: 0,
         nullDescriptor: 0,
     };
+    let mut dev_pnext: *mut c_void = if r2_ok { &mut r2_f as *mut _ as *mut c_void } else { r2_next };
+    let mut xfb_f = crate::vk_ffi::VkPhysicalDeviceTransformFeedbackFeaturesEXT {
+        sType: crate::vk_ffi::VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TRANSFORM_FEEDBACK_FEATURES_EXT,
+        pNext: dev_pnext,
+        transformFeedback: VK_TRUE,
+        geometryStreams: if xfb_gs { VK_TRUE } else { crate::vk_ffi::VK_FALSE },
+    };
+    if xfb_ok {
+        dev_pnext = &mut xfb_f as *mut _ as *mut c_void;
+    }
     let mut dev_exts: Vec<*const c_char> = Vec::new();
     dev_exts.push(c"VK_KHR_swapchain".as_ptr());
     if dcc_ok {
@@ -1066,10 +1097,13 @@ pub(crate) unsafe fn ensure_nvn_device() -> bool {
     if r2_ok {
         dev_exts.push(c"VK_EXT_robustness2".as_ptr());
     }
+    if xfb_ok {
+        dev_exts.push(c"VK_EXT_transform_feedback".as_ptr());
+    }
 
     let dci = VkDeviceCreateInfo {
         sType: VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,
-        pNext: if r2_ok { &mut r2_f as *mut _ as *const c_void } else { r2_next as *const c_void },
+        pNext: dev_pnext as *const c_void,
         flags: 0,
         queueCreateInfoCount: 1,
         pQueueCreateInfos: &dqci,
@@ -1128,6 +1162,7 @@ pub(crate) unsafe fn ensure_nvn_device() -> bool {
             missing.reason()
         )),
     }
+    crate::ovk_vk::xfb::init(dev, xfb_ok);
 
     let op = appletGetOperationMode();
     let (sw_w, sw_h) =

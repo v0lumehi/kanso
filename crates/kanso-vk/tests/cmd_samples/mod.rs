@@ -65,6 +65,9 @@ pub fn expected_tag(cmd: &OvkCmd) -> u16 {
         OvkCmd::ReportValue { .. } => 52,
         OvkCmd::ReportCounter { .. } => 53,
         OvkCmd::SetDepthBounds { .. } => 54,
+        OvkCmd::BindTransformFeedbackBuffer { .. } => 55,
+        OvkCmd::BeginTransformFeedback { .. } => 56,
+        OvkCmd::EndTransformFeedback { .. } => 57,
     }
 }
 
@@ -209,5 +212,8 @@ pub fn one_of_each() -> Vec<OvkCmd> {
         OvkCmd::ReportValue { val: 0x1234, addr: 0xE_0000_0000 },
         OvkCmd::ReportCounter { kind: 2, addr: 0xE_0000_0010 },
         OvkCmd::SetDepthBounds { enable: true, min: 0.125, max: 0.75 },
+        OvkCmd::BindTransformFeedbackBuffer { index: 1, addr: 0xF_0000_1000, size: 0x3000 },
+        OvkCmd::BeginTransformFeedback { control: 0x1000 },
+        OvkCmd::EndTransformFeedback { control: 0x1000 },
     ]
 }

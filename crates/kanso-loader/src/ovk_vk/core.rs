@@ -1577,7 +1577,7 @@ pub(crate) unsafe fn ensure_pool_vk_buffer(pool: *mut OuncePool) {
     if dev.is_null() || (*pool).size == 0 {
         return;
     }
-    let usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT
+    let mut usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT
         | VK_BUFFER_USAGE_TRANSFER_DST_BIT
         | VK_BUFFER_USAGE_UNIFORM_TEXEL_BUFFER_BIT
         | VK_BUFFER_USAGE_STORAGE_TEXEL_BUFFER_BIT
@@ -1585,6 +1585,9 @@ pub(crate) unsafe fn ensure_pool_vk_buffer(pool: *mut OuncePool) {
         | VK_BUFFER_USAGE_INDEX_BUFFER_BIT
         | VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT
         | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
+    if crate::ovk_vk::xfb::enabled() {
+        usage |= crate::vk_ffi::VK_BUFFER_USAGE_TRANSFORM_FEEDBACK_BUFFER_BIT_EXT;
+    }
     if let Some((buf, mem, _)) = create_host_buffer((*pool).size as u64, usage) {
         let mut mapped = null_mut();
         if vkMapMemory(dev, mem, 0, (*pool).size as u64, 0, &mut mapped) == VK_SUCCESS {
@@ -3247,13 +3250,17 @@ pub(crate) unsafe fn init_resources() -> bool {
     };
     drop(old_slices);
 
+    let mut dummy_usage = VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT
+        | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT
+        | VK_BUFFER_USAGE_UNIFORM_TEXEL_BUFFER_BIT
+        | VK_BUFFER_USAGE_STORAGE_TEXEL_BUFFER_BIT
+        | VK_BUFFER_USAGE_VERTEX_BUFFER_BIT;
+    if crate::ovk_vk::xfb::enabled() {
+        dummy_usage |= crate::vk_ffi::VK_BUFFER_USAGE_TRANSFORM_FEEDBACK_BUFFER_BIT_EXT;
+    }
     let Some((dummy_buf, dummy_mem)) = create_buffer(
         65536,
-        VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT
-            | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT
-            | VK_BUFFER_USAGE_UNIFORM_TEXEL_BUFFER_BIT
-            | VK_BUFFER_USAGE_STORAGE_TEXEL_BUFFER_BIT
-            | VK_BUFFER_USAGE_VERTEX_BUFFER_BIT,
+        dummy_usage,
         VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
     ) else {
         kanso_shims_tls_exit(guard);
@@ -3385,8 +3392,9 @@ pub(crate) unsafe fn init_resources() -> bool {
                 };
                 let _ = vkCreateImageView(dev, &ivci, null(), &mut dummy_view);
 
-                let white: u32 = 0xFFFF_FFFF;
-                core::ptr::copy_nonoverlapping(&white as *const u32 as *const u8, up_ptr as *mut u8, 4);
+                // Unbound NVN texture slots sample as transparent black (0, 0, 0, 0) on Maxwell hardware.
+                let black: u32 = 0x0000_0000;
+                core::ptr::copy_nonoverlapping(&black as *const u32 as *const u8, up_ptr as *mut u8, 4);
                 let cmd = begin_work_cmd_locked(0);
                 cmd_barrier_image(
                     cmd,

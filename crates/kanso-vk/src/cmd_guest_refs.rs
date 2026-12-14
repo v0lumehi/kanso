@@ -271,6 +271,9 @@ pub fn guest_refs(cmd: &OvkCmd, f: &mut dyn FnMut(GuestRef)) {
         | OvkCmd::SetDepthClamp { .. }
         | OvkCmd::SetPolygonOffsetClamp { .. }
         | OvkCmd::SetPrimitiveRestart { .. }
-        | OvkCmd::SetDepthBounds { .. } => {}
+        | OvkCmd::SetDepthBounds { .. }
+        | OvkCmd::BindTransformFeedbackBuffer { .. }
+        | OvkCmd::BeginTransformFeedback { .. }
+        | OvkCmd::EndTransformFeedback { .. } => {}
     }
 }

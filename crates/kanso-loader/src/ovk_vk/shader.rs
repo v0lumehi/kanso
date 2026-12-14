@@ -61,7 +61,12 @@ pub fn resolve_spv_stage_and_bit(words: &[u32], fallback_stage: u8) -> (u8, u32)
     (mapped, vk_shader_stage_bit(fallback_stage))
 }
 
-pub(crate) unsafe fn get_or_create_shader(_code_cpu: &[u8], hash: [u8; 8], _stage_hint: u8) -> *mut CachedShader {
+pub(crate) unsafe fn get_or_create_shader(
+    _code_cpu: &[u8],
+    hash: [u8; 8],
+    _stage_hint: u8,
+    tf_layout: Option<&kanso_vk::spv_xfb::TfLayout>,
+) -> *mut CachedShader {
     {
         let tbl = NVN_TABLES.lock();
         if let Some(at) = SHADER_INDEX.find(&tbl.shaders, shader_hash_key(&hash), |s| s.in_use && s.hash == hash) {
@@ -106,9 +111,30 @@ pub(crate) unsafe fn get_or_create_shader(_code_cpu: &[u8], hash: [u8; 8], _stag
     }
 
     let (stage, vk_stage) = resolve_spv_stage_and_bit(&words, pack_stage);
+    let mut has_xfb = false;
     if stage == 0 {
         kanso_vk::spv_vs_outputs::strip_single_viewport_output(&mut words);
         kanso_vk::spv_vs_outputs::init_vertex_vec4_outputs(&mut words);
+        if crate::ovk_vk::xfb::enabled() {
+            if let Some(tf) = tf_layout {
+                if kanso_vk::spv_xfb::inject_transform_feedback(&mut words, tf) {
+                    has_xfb = true;
+                    static XFB_LOG: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+                    if XFB_LOG.fetch_add(1, core::sync::atomic::Ordering::Relaxed) < 6 {
+                        log_rust_locked(format_args!(
+                            "[ouncevk] Xfb injected hash={:016x} bufs={:?}",
+                            u64::from_be_bytes(hash),
+                            tf.buffers
+                                .iter()
+                                .enumerate()
+                                .filter(|(_, b)| b.stride > 0)
+                                .map(|(i, b)| (i, b.stride, b.count))
+                                .collect::<Vec<_>>()
+                        ));
+                    }
+                }
+            }
+        }
     } else if stage == 1 {
         patch_spv_descriptor_set(&mut words, 1);
     } else if stage == 2 {
@@ -281,6 +307,7 @@ pub(crate) unsafe fn get_or_create_shader(_code_cpu: &[u8], hash: [u8; 8], _stag
         binding_max_ubo_read,
         push_const_size: (push_cnt as u32) * 16,
         uses_c1,
+        has_xfb,
     });
     let ptr = &mut *boxed as *mut CachedShader;
     tbl.shaders.push(boxed);
@@ -298,7 +325,8 @@ pub(crate) unsafe fn resolve_program_shaders_locked(prog: *mut OunceProgram) {
             continue;
         }
         let st = (*prog).stage_types[i];
-        let cs = get_or_create_shader(&[], hash, st);
+        let tf = if st == 0 { (*prog).tf_layout.as_ref() } else { None };
+        let cs = get_or_create_shader(&[], hash, st, tf);
         (*prog).shaders[i] = cs;
         if !cs.is_null() {
             (*prog).modules[i] = (*cs).module;

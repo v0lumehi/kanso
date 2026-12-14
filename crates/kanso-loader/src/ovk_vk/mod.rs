@@ -32,6 +32,7 @@ pub mod trace;
 pub mod uniform_space;
 pub mod upload_stats;
 pub mod upscale;
+pub mod xfb;
 
 /// Shared progress counter for the watchdog and test runner. Vulkan passthrough
 /// does not increment the NVN translator's counter.

@@ -355,6 +355,17 @@ pub enum OvkCmd {
         min: f32,
         max: f32,
     },
+    BindTransformFeedbackBuffer {
+        index: u8,
+        addr: u64,
+        size: u64,
+    },
+    BeginTransformFeedback {
+        control: u64,
+    },
+    EndTransformFeedback {
+        control: u64,
+    },
 }
 
 impl OvkCmd {
@@ -415,6 +426,9 @@ impl OvkCmd {
             OvkCmd::ReportValue { .. } => "ReportValue",
             OvkCmd::ReportCounter { .. } => "ReportCounter",
             OvkCmd::SetDepthBounds { .. } => "SetDepthBounds",
+            OvkCmd::BindTransformFeedbackBuffer { .. } => "BindTransformFeedbackBuffer",
+            OvkCmd::BeginTransformFeedback { .. } => "BeginTransformFeedback",
+            OvkCmd::EndTransformFeedback { .. } => "EndTransformFeedback",
         }
     }
 }

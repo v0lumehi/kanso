@@ -22,8 +22,8 @@ use crate::vk_ffi::{
 };
 
 const DEFAULT_TARGET_FRAME: u32 = 300;
-const MAX_EVENTS: usize = 512;
-const MAX_SAMPLES: usize = 48;
+const MAX_EVENTS: usize = 1536;
+const MAX_SAMPLES: usize = 96;
 const SAMPLE_BOX_MAX: u32 = 16;
 const VK_FORMAT_B10G11R11_UFLOAT_PACK32: u32 = 122;
 

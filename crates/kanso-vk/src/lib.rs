@@ -34,6 +34,7 @@ pub mod spv;
 pub mod spv_nonuniform;
 pub mod spv_ubo;
 pub mod spv_vs_outputs;
+pub mod spv_xfb;
 pub mod target_layers;
 pub mod toast;
 pub mod trace;

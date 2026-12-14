@@ -146,3 +146,72 @@ fn non_domain_stood_session_does_not_misread_hipc_descriptors_as_domain_header()
     let sfco_off = find_magic(&req, *b"SFCO").expect("SFCO reply");
     assert_eq!(read_u32_le(&req, sfco_off + 8), Some(0));
 }
+
+#[test]
+fn stood_session_treats_tipc_as_tipc_even_with_stale_sfci_tail() {
+    let mut table = StoodTable::new();
+    let (idx, h) = table.register_stood("bcat:u").unwrap();
+    let (stag, slen) = StoodTable::format_stood_tag(0, idx, "bcat:u");
+    let who = core::str::from_utf8(&stag[..slen]).unwrap();
+
+    // TIPC cmd=1 (msg_type = 17, w1 = 2) with stale SFCI + cmd=4 at 0x20 and 0x30
+    let mut tipc_req = [0u8; TLS_MSG_SIZE];
+    write_u32_le(&mut tipc_req, 0, u32::from(hipc::TIPC_CMD_BASE) + 1);
+    write_u32_le(&mut tipc_req, 4, 2);
+    for stale_off in [0x20usize, 0x30] {
+        tipc_req[stale_off..stale_off + 4].copy_from_slice(b"SFCI");
+        write_u32_le(&mut tipc_req, stale_off + 8, 4);
+    }
+
+    let out = table.answer_stood(&mut tipc_req, h, who);
+    assert_eq!(out.rc, 0);
+    assert_eq!(find_magic(&tipc_req, *b"SFCO"), None);
+    assert_eq!(hipc::short_result(&tipc_req), 0);
+}
+
+#[test]
+fn btm_root_returns_child_session_and_core_returns_ok_with_event_copy_handle() {
+    let mut table = StoodTable::new();
+    let (idx, root_h) = table.register_stood("btm:u").unwrap();
+    let (rtag, rlen) = StoodTable::format_stood_tag(0, idx, "btm:u");
+    let root_who = core::str::from_utf8(&rtag[..rlen]).unwrap();
+    assert_eq!(root_who, "~nAbtm:u");
+
+    // GetCore (cmd = 0) on root IBtmUser returns child IBtmUserCore as a move handle only
+    let mut req = [0u8; TLS_MSG_SIZE];
+    write_u32_le(&mut req, 0, u32::from(hipc::TYPE_REQUEST));
+    write_u32_le(&mut req, 4, 6);
+    write_u32_le(&mut req, 16, hipc::SFCI_MAGIC);
+    write_u32_le(&mut req, 24, 0);
+    let out = table.answer_stood(&mut req, root_h, root_who);
+    assert_eq!(out.rc, 0);
+    let (core_h, dk, out_idx) = out.new_move_handle.expect("child core handle");
+    assert_eq!((dk, out_idx), (2, idx));
+    let special = read_u32_le(&req, 8).unwrap();
+    assert_eq!((special >> 1) & 0xF, 0);
+    assert_eq!((special >> 5) & 0xF, 1);
+    let sfco_off = find_magic(&req, *b"SFCO").expect("SFCO");
+    assert_eq!(read_u32_le(&req, sfco_off + 8), Some(0));
+
+    // Child IBtmUserCore (~sAbtm:u) AcquireBleScanEvent (cmd=0) and AcquireBleConnectionEvent (cmd=17)
+    let (ctag, clen) = StoodTable::format_stood_tag(dk, out_idx, "btm:u");
+    let core_who = core::str::from_utf8(&ctag[..clen]).unwrap();
+    assert_eq!(core_who, "~sAbtm:u");
+
+    for cmd in [0u32, 17u32] {
+        let mut creq = [0u8; TLS_MSG_SIZE];
+        write_u32_le(&mut creq, 0, u32::from(hipc::TYPE_REQUEST));
+        write_u32_le(&mut creq, 4, 6);
+        write_u32_le(&mut creq, 16, hipc::SFCI_MAGIC);
+        write_u32_le(&mut creq, 24, cmd);
+        let cout = table.answer_stood(&mut creq, core_h, core_who);
+        assert_eq!(cout.rc, 0);
+        assert!(cout.new_move_handle.is_none());
+        let cspecial = read_u32_le(&creq, 8).unwrap();
+        assert_eq!((cspecial >> 1) & 0xF, 1);
+        assert_eq!((cspecial >> 5) & 0xF, 0);
+        let csfco = find_magic(&creq, *b"SFCO").expect("SFCO");
+        assert_eq!(read_u32_le(&creq, csfco + 8), Some(0));
+        assert_eq!(read_u32_le(&creq, csfco + 16), Some(1));
+    }
+}

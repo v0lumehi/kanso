@@ -353,7 +353,7 @@ pub(crate) unsafe fn handle_sync_request(r: *mut u64, verbose_on: bool) -> c_int
         return 1;
     }
 
-    let is_sm = who.starts_with("sm:");
+    let is_sm = who == "sm:";
     let msg_type = read_u32_le(m, 0).unwrap_or(0) & 0xFFFF;
     let sfci_off = find_magic(m, *b"SFCI");
     let is_switch2 = SVC_IS_SWITCH2.load(Ordering::Acquire);

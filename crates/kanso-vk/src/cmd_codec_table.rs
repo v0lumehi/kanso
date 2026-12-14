@@ -64,6 +64,9 @@ pub mod tags {
     pub const REPORT_VALUE: u16 = 52;
     pub const REPORT_COUNTER: u16 = 53;
     pub const SET_DEPTH_BOUNDS: u16 = 54;
+    pub const BIND_TRANSFORM_FEEDBACK_BUFFER: u16 = 55;
+    pub const BEGIN_TRANSFORM_FEEDBACK: u16 = 56;
+    pub const END_TRANSFORM_FEEDBACK: u16 = 57;
 }
 
 use tags::*;
@@ -173,4 +176,7 @@ codec_table! {
     ReportValue = REPORT_VALUE { val, addr },
     ReportCounter = REPORT_COUNTER { kind, addr },
     SetDepthBounds = SET_DEPTH_BOUNDS { enable, min, max },
+    BindTransformFeedbackBuffer = BIND_TRANSFORM_FEEDBACK_BUFFER { index, addr, size },
+    BeginTransformFeedback = BEGIN_TRANSFORM_FEEDBACK { control },
+    EndTransformFeedback = END_TRANSFORM_FEEDBACK { control },
 }

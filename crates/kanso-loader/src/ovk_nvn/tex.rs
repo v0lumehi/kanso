@@ -1375,6 +1375,7 @@ unsafe extern "C" fn ovk_nvnSampBuilderSetLodBias(b: *mut NvnSamplerBuilderShado
         (*b).p.lod_bias = bias;
     }
 }
+unsafe extern "C" fn ovk_nvnSampBuilderSetLodSnap(_b: *mut NvnSamplerBuilderShadow, _snap: f32) {}
 unsafe extern "C" fn ovk_nvnSampBuilderSetCompare(b: *mut NvnSamplerBuilderShadow, m: i32, f: i32) {
     if !b.is_null() {
         (*b).p.compare_mode = m as u8;
@@ -1674,6 +1675,7 @@ unsafe fn set_shaders_common(prog: *mut c_void, count: i32, raw: *const u8, stri
 
     let mut stage_hashes: [Option<[u8; 8]>; 6] = [None; 6];
     let mut stage_c1: [Vec<u8>; 6] = Default::default();
+    let mut stage_tf: Option<kanso_vk::spv_xfb::TfLayout> = None;
 
     for i in 0..(count as usize) {
         let entry = raw.add(i * stride);
@@ -1710,6 +1712,15 @@ unsafe fn set_shaders_common(prog: *mut c_void, count: i32, raw: *const u8, stri
         } else {
             None
         };
+
+        if i == 0 && !control.is_null() {
+            let m0 = core::ptr::read_unaligned(control.cast::<u32>());
+            let m1 = core::ptr::read_unaligned(control.add(4).cast::<u32>());
+            if !(m0 == 0x9876_1234 && m1 == 0xC9) {
+                let ctl_slice = core::slice::from_raw_parts(control, 0x700);
+                stage_tf = kanso_vk::spv_xfb::parse_nvn1_tf_layout(ctl_slice);
+            }
+        }
 
         if !control.is_null() && !code_cpu.is_null() && code_avail > 0 {
             let m0 = core::ptr::read_unaligned(control.cast::<u32>());
@@ -1768,6 +1779,7 @@ unsafe fn set_shaders_common(prog: *mut c_void, count: i32, raw: *const u8, stri
         }
         rec.stage_count = count;
         rec.shaders_resolved = true;
+        rec.tf_layout = stage_tf;
         for (i, hash_opt) in stage_hashes.iter().enumerate().take(count as usize) {
             if !stage_c1[i].is_empty() {
                 rec.c1_data[i] = core::mem::take(&mut stage_c1[i]);
@@ -1895,6 +1907,7 @@ pub fn register_tex_procs(table: &mut alloc::collections::BTreeMap<&'static str,
         ("nvnSamplerBuilderSetWrapMode", ovk_nvnSampBuilderSetWrap as *const () as usize),
         ("nvnSamplerBuilderSetLodClamp", ovk_nvnSampBuilderSetLodClamp as *const () as usize),
         ("nvnSamplerBuilderSetLodBias", ovk_nvnSampBuilderSetLodBias as *const () as usize),
+        ("nvnSamplerBuilderSetLodSnap", ovk_nvnSampBuilderSetLodSnap as *const () as usize),
         ("nvnSamplerBuilderSetCompare", ovk_nvnSampBuilderSetCompare as *const () as usize),
         ("nvnSamplerBuilderSetBorderColor", ovk_nvnSampBuilderSetBorderColor as *const () as usize),
         ("nvnSamplerBuilderSetMaxAnisotropy", ovk_nvnSampBuilderSetMaxAniso as *const () as usize),

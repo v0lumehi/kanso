@@ -14,7 +14,7 @@
 use alloc::vec::Vec;
 
 /// The most ranges one batch keeps. Ranges that touch are kept as one.
-pub(crate) const SHADER_WRITES_CAP: usize = 64;
+pub(crate) const SHADER_WRITES_CAP: usize = 1024;
 
 fn end(addr: u64, len: u64) -> u64 {
     addr.saturating_add(len)
@@ -71,7 +71,7 @@ pub(crate) fn pool_gaps(list: &[(u64, u64)], addr: u64, len: u64) -> Option<Vec<
 /// Chunk size for CPU-overwritten detection on GPU-written SSBO ranges.
 pub(crate) const GPU_WRITTEN_CHUNK: u64 = 4096;
 /// Maximum number of persistent GPU-written SSBO ranges tracked at once.
-pub(crate) const GPU_WRITTEN_CAP: usize = 256;
+pub(crate) const GPU_WRITTEN_CAP: usize = 2048;
 
 fn hash_chunk(bytes: &[u8]) -> u64 {
     const FNV_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;

@@ -891,7 +891,11 @@ unsafe fn replay_one_cmd_locked(sc: &mut OvkSubmitCtx, st: &mut OvkReplayState, 
         OvkCmd::ClearColor { idx, is_int, rgba, u32_val, .. } => {
             if st.render_enable {
                 TOTAL_CLEARS.fetch_add(1, Ordering::Relaxed);
-                if ensure_rp_active_locked(sc, st, false, 0) && *idx >= 0 && (*idx as usize) < sc.cur_num_colors {
+                if ensure_rp_active_locked(sc, st, false, 0)
+                    && *idx >= 0
+                    && (*idx as usize) < sc.cur_num_colors
+                    && !sc.cur_rt_colors[*idx as usize].is_null()
+                {
                     let mut cv = VkClearValue::default();
                     if *is_int {
                         cv.color.uint32 = *u32_val;
@@ -1364,6 +1368,34 @@ unsafe fn replay_one_cmd_locked(sc: &mut OvkSubmitCtx, st: &mut OvkReplayState, 
             st.depth_bounds_enable = *enable;
             st.depth_bounds_min = *min;
             st.depth_bounds_max = *max;
+            sc.pipe_state_ver = sc.pipe_state_ver.wrapping_add(1);
+        }
+        OvkCmd::BindTransformFeedbackBuffer { index, addr, size } => {
+            if sc.tf_vk_active {
+                end_rp_locked(sc);
+            }
+            let idx = *index as usize;
+            if idx < 4 {
+                st.tf_addr[idx] = *addr;
+                st.tf_size[idx] = *size;
+            }
+        }
+        OvkCmd::BeginTransformFeedback { .. } => {
+            if sc.tf_vk_active {
+                end_rp_locked(sc);
+            }
+            st.tf_active = true;
+            sc.pipe_state_ver = sc.pipe_state_ver.wrapping_add(1);
+        }
+        OvkCmd::EndTransformFeedback { .. } => {
+            let was_active = st.tf_active || sc.tf_vk_active;
+            if sc.tf_vk_active || (sc.rp_active && sc.cur_num_colors == 0 && !sc.cur_has_depth) {
+                end_rp_locked(sc);
+            }
+            if was_active && crate::ovk_vk::xfb::enabled() && !sc.cmd.is_null() {
+                crate::ovk_vk::xfb::cmd_barrier_tf_write(sc.cmd);
+            }
+            st.tf_active = false;
             sc.pipe_state_ver = sc.pipe_state_ver.wrapping_add(1);
         }
         OvkCmd::Downsample { src, dst } => {

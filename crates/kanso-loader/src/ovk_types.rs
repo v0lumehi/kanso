@@ -250,6 +250,7 @@ pub struct CachedShader {
     pub binding_max_ubo_read: Vec<u32>,
     pub push_const_size: u32,
     pub uses_c1: bool,
+    pub has_xfb: bool,
 }
 
 impl Default for CachedShader {
@@ -268,6 +269,7 @@ impl Default for CachedShader {
             binding_max_ubo_read: Vec::new(),
             push_const_size: 0,
             uses_c1: false,
+            has_xfb: false,
         }
     }
 }
@@ -286,6 +288,7 @@ pub struct OunceProgram {
     pub c1_off: [u64; 6],
     pub c1_range: [u64; 6],
     pub c1_alloc_len: [usize; 6],
+    pub tf_layout: Option<kanso_vk::spv_xfb::TfLayout>,
 }
 
 unsafe impl Send for OunceProgram {}
@@ -306,6 +309,7 @@ impl Default for OunceProgram {
             c1_off: [0; 6],
             c1_range: [0; 6],
             c1_alloc_len: [0; 6],
+            tf_layout: None,
         }
     }
 }
@@ -1222,6 +1226,7 @@ pub struct OvkSubmitCtx {
     /// `flush_work_cmd_locked` can record it again into the next command buffer. `None` until the
     /// first draw of the submit records it.
     pub depth_bounds: Option<crate::ovk_vk::depth_bounds::DepthBounds>,
+    pub tf_vk_active: bool,
     /// The pool ranges bound as writable storage buffers in this submit (see `ovk_vk::shader_writes`).
     pub shader_writes: Vec<(u64, u64)>,
     pub bound_desc: [BoundDescCache; 3],
@@ -1341,6 +1346,7 @@ impl Default for OvkSubmitCtx {
             cleanup_mems: Vec::new(),
             flush_count: 0,
             depth_bounds: None,
+            tf_vk_active: false,
             shader_writes: Vec::new(),
             bound_desc: [BoundDescCache::default(); 3],
             cur_dsls: [VK_NULL_HANDLE; 3],

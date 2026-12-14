@@ -1159,6 +1159,35 @@ unsafe extern "C" fn ovk_nvnCbSetDepthBounds(cb: *mut c_void, enable: u8, n: f32
     cb_push_cmd(cb, OvkCmd::SetDepthBounds { enable: enable != 0, min: n, max: f });
 }
 
+unsafe extern "C" fn ovk_nvnCbBindTransformFeedbackBuffer(cb: *mut c_void, idx: i32, addr: u64, size: usize) {
+    if (0..4).contains(&idx) {
+        cb_push_cmd(cb, OvkCmd::BindTransformFeedbackBuffer { index: idx as u8, addr, size: size as u64 });
+    }
+}
+
+unsafe extern "C" fn ovk_nvnCbBindTransformFeedbackBuffers(
+    cb: *mut c_void,
+    first: i32,
+    n: i32,
+    ranges: *const NvnBufRange,
+) {
+    if ranges.is_null() || n <= 0 {
+        return;
+    }
+    for i in 0..(n as usize) {
+        let r = *ranges.add(i);
+        ovk_nvnCbBindTransformFeedbackBuffer(cb, first + i as i32, r.addr, r.size as usize);
+    }
+}
+
+unsafe extern "C" fn ovk_nvnCbBeginTransformFeedback(cb: *mut c_void, control: u64) {
+    cb_push_cmd(cb, OvkCmd::BeginTransformFeedback { control });
+}
+
+unsafe extern "C" fn ovk_nvnCbEndTransformFeedback(cb: *mut c_void, control: u64) {
+    cb_push_cmd(cb, OvkCmd::EndTransformFeedback { control });
+}
+
 unsafe extern "C" fn ovk_nvnCbSetPolygonOffsetClamp(cb: *mut c_void, factor: f32, units: f32, clamp: f32) {
     cb_push_cmd(cb, OvkCmd::SetPolygonOffsetClamp { factor, units, clamp });
 }
@@ -1532,6 +1561,14 @@ pub fn register_cmdbuf_procs(table: &mut BTreeMap<&'static str, usize>) {
         ("nvnCommandBufferSetTiledCacheTileSize", ovk_nvnCbNoop as *const () as usize),
         ("nvnCommandBufferDiscardColor", ovk_nvnCbNoop as *const () as usize),
         ("nvnCommandBufferDiscardDepthStencil", ovk_nvnCbNoop as *const () as usize),
+        ("nvnCommandBufferBindTransformFeedbackBuffer", ovk_nvnCbBindTransformFeedbackBuffer as *const () as usize),
+        ("nvnCommandBufferBindTransformFeedbackBuffers", ovk_nvnCbBindTransformFeedbackBuffers as *const () as usize),
+        ("nvnCommandBufferBeginTransformFeedback", ovk_nvnCbBeginTransformFeedback as *const () as usize),
+        ("nvnCommandBufferEndTransformFeedback", ovk_nvnCbEndTransformFeedback as *const () as usize),
+        ("nvnCommandBufferSetAlphaRef", ovk_nvnCbNoop as *const () as usize),
+        ("nvnCommandBufferSetConservativeRasterEnable", ovk_nvnCbNoop as *const () as usize),
+        ("nvnCommandBufferSetPointSize", ovk_nvnCbNoop as *const () as usize),
+        ("nvnCommandBufferSetLineWidth", ovk_nvnCbNoop as *const () as usize),
     ];
     for &(name, addr) in entries {
         table.insert(name, addr);

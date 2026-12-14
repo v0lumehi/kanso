@@ -108,15 +108,39 @@ pub fn parse_cmif_domain(raw: &[u8]) -> Result<CmifCall<'_>, CmifError> {
     }
 }
 
-/// Scans 4-byte aligned offsets starting at byte 8 for a 4-byte magic (e.g. `*b"SFCI"`, `*b"SFCO"`).
+/// Finds a CMIF `SFCI`/`SFCO` magic at the current message's session (`aligned`) or domain
+/// (`aligned + 16`) payload header within its declared `data_words` bounds, ignoring stale TLS bytes.
 pub fn find_magic(msg: &[u8], magic: [u8; 4]) -> Option<usize> {
     let limit = msg.len().min(TLS_MSG_SIZE);
-    let mut off = 8usize;
-    while off.checked_add(4).is_some_and(|end| end <= limit) {
-        if msg[off..off + 4] == magic {
-            return Some(off);
-        }
-        off += 4;
+    let m = &msg[..limit];
+    let w0 = read_u32_le(m, 0)?;
+    let w1 = read_u32_le(m, 4)?;
+    let msg_type = w0 & 0xFFFF;
+    if magic == *b"SFCI" && !matches!(msg_type, 1 | 3 | 4 | 5 | 6 | 7) {
+        return None;
+    }
+
+    let mut o = 8usize;
+    if (w1 >> 31) != 0 {
+        let d = read_u32_le(m, o)?;
+        let pid_bytes = if (d & 1) != 0 { 8usize } else { 0usize };
+        let n_handles = (((d >> 1) & 15) + ((d >> 5) & 15)) as usize;
+        o = o.checked_add(4 + pid_bytes + n_handles * 4)?;
+    }
+    let n_send_s = ((w0 >> 16) & 15) as usize;
+    let n_send_b = ((w0 >> 20) & 15) as usize;
+    let n_recv_b = ((w0 >> 24) & 15) as usize;
+    let n_exch_b = ((w0 >> 28) & 15) as usize;
+    o = o.checked_add(n_send_s * 8 + (n_send_b + n_recv_b + n_exch_b) * 12)?;
+
+    let n_words = (w1 & 0x3FF) as usize;
+    let raw_end = o.checked_add(n_words.checked_mul(4)?)?.min(limit);
+    let aligned = (o + 15) & !15;
+    if aligned.checked_add(16).is_some_and(|end| end <= raw_end) && m[aligned..aligned + 4] == magic {
+        return Some(aligned);
+    }
+    if aligned.checked_add(32).is_some_and(|end| end <= raw_end) && m[aligned + 16..aligned + 20] == magic {
+        return Some(aligned + 16);
     }
     None
 }
@@ -272,5 +296,57 @@ mod tests {
         let mut full_desc = [0u8; TLS_MSG_SIZE];
         full_desc[0..4].copy_from_slice(&(4u32 | (8u32 << 16) | (15u32 << 20)).to_le_bytes());
         assert_eq!(parse_hipc_cmif_raw(&full_desc), None);
+    }
+
+    #[test]
+    fn find_magic_ignores_stale_tls_bytes_and_non_cmif_messages() {
+        // 1. TIPC sm:GetService (msg_type = 17, w1 = 2) with stale SFCI + cmd=4 in TLS tail
+        let mut tipc = [0u8; TLS_MSG_SIZE];
+        tipc[0..4].copy_from_slice(&17u32.to_le_bytes());
+        tipc[4..8].copy_from_slice(&2u32.to_le_bytes());
+        tipc[8..16].copy_from_slice(b"audren:u");
+        for stale_off in [0x20usize, 0x30] {
+            tipc[stale_off..stale_off + 4].copy_from_slice(b"SFCI");
+            tipc[stale_off + 8..stale_off + 12].copy_from_slice(&4u32.to_le_bytes());
+        }
+        assert_eq!(find_magic(&tipc, *b"SFCI"), None);
+
+        // 2. CloseSession (msg_type = 2, w1 = 0) with stale SFCI at 0x10
+        let mut close_msg = [0u8; TLS_MSG_SIZE];
+        close_msg[0..4].copy_from_slice(&2u32.to_le_bytes());
+        close_msg[4..8].copy_from_slice(&0u32.to_le_bytes());
+        close_msg[0x10..0x14].copy_from_slice(b"SFCI");
+        assert_eq!(find_magic(&close_msg, *b"SFCI"), None);
+
+        // 3. Valid CMIF session request (msg_type = 4, aligned = 16) and domain request (aligned + 16 = 32)
+        let mut cmif_sess = [0u8; TLS_MSG_SIZE];
+        cmif_sess[0..4].copy_from_slice(&4u32.to_le_bytes());
+        cmif_sess[4..8].copy_from_slice(&6u32.to_le_bytes());
+        cmif_sess[16..20].copy_from_slice(b"SFCI");
+        assert_eq!(find_magic(&cmif_sess, *b"SFCI"), Some(16));
+
+        let mut cmif_dom = [0u8; TLS_MSG_SIZE];
+        cmif_dom[0..4].copy_from_slice(&4u32.to_le_bytes());
+        cmif_dom[4..8].copy_from_slice(&10u32.to_le_bytes());
+        cmif_dom[16] = 1;
+        cmif_dom[32..36].copy_from_slice(b"SFCI");
+        assert_eq!(find_magic(&cmif_dom, *b"SFCI"), Some(32));
+
+        // 4. Valid CMIF reply (msg_type = 0) finds SFCO at aligned/aligned+16, ignores stale SFCO past raw_end
+        let mut reply_sess = [0u8; TLS_MSG_SIZE];
+        reply_sess[4..8].copy_from_slice(&6u32.to_le_bytes());
+        reply_sess[16..20].copy_from_slice(b"SFCO");
+        assert_eq!(find_magic(&reply_sess, *b"SFCO"), Some(16));
+
+        let mut reply_dom = [0u8; TLS_MSG_SIZE];
+        reply_dom[4..8].copy_from_slice(&10u32.to_le_bytes());
+        reply_dom[32..36].copy_from_slice(b"SFCO");
+        assert_eq!(find_magic(&reply_dom, *b"SFCO"), Some(32));
+
+        let mut short_reply = [0u8; TLS_MSG_SIZE];
+        short_reply[4..8].copy_from_slice(&1u32.to_le_bytes());
+        short_reply[8..12].copy_from_slice(&0x1015u32.to_le_bytes());
+        short_reply[0x20..0x24].copy_from_slice(b"SFCO");
+        assert_eq!(find_magic(&short_reply, *b"SFCO"), None);
     }
 }
