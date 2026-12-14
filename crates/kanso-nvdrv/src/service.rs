@@ -107,6 +107,23 @@ impl NvDrv {
         &self.space
     }
 
+    /// Registers an external (NVN pool-backed) CPU memory range as an `nvmap` handle.
+    pub fn register_external_mem(&mut self, addr: u64, size: u32, align: u32, kind: u8) -> Option<u32> {
+        self.nvmap.register_external(addr, size, align, kind)
+    }
+
+    /// Drops an external reference registered with [`Self::register_external_mem`].
+    pub fn release_external_mem(&mut self, handle: u32) {
+        self.nvmap.release_external(handle, &mut self.space);
+    }
+
+    /// Returns and clears the `(cpu_addr, size)` of the last VIC output surface written, if any.
+    pub fn take_last_vic_output(&mut self) -> Option<(u64, u64)> {
+        let iova = self.engines.as_deref_mut()?.vic.take_last_output_iova()?;
+        let r = self.space.find(iova)?;
+        Some((r.cpu, r.size))
+    }
+
     /// Answers one command.
     pub fn handle(&mut self, req: &Request<'_>, plat: &mut dyn NvPlatform) -> Reply {
         let arg = |off| get_u32(req.data, off);

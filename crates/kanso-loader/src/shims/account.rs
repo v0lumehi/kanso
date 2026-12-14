@@ -323,6 +323,16 @@ unsafe extern "C" fn shim_account_CreateNintendoAccountAuthorizationRequest(
 /// context has no vtable and every member Kanso shims ignores its content; writes nothing.
 unsafe extern "C" fn shim_account_NaContext_CtorDtor(_this: *mut c_void) {}
 
+/// `LoadCachedNintendoAccountInfo(...)`: offline; SDK's own dereferences null proxy in shimmed `UserHandle`.
+unsafe extern "C" fn shim_account_LoadCachedNintendoAccountInfo(
+    _out: *mut c_void,
+    _handle: *const AccountUid,
+    _buf: *mut c_void,
+    _size: usize,
+) -> u32 {
+    RES_OFFLINE
+}
+
 /// `NintendoAccountAuthorizationRequestContext::GetSystemEvent(SystemEvent*)`: the completion event fires
 /// immediately.
 unsafe extern "C" fn shim_account_NaContext_GetSystemEvent(_this: *mut c_void, ev: *mut c_void) -> u32 {
@@ -539,6 +549,8 @@ fn shim_table() -> Vec<(&'static str, usize)> {
         ("_ZN2nn7account37AsyncNetworkServiceLicenseInfoContext28GetNetworkServiceLicenseKindEv", shim_account_GetNetworkServiceLicenseKind as *const () as usize),
         ("_ZN2nn7account41CreateNintendoAccountAuthorizationRequestEPNS0_42NintendoAccountAuthorizationRequestContextERKNS0_10UserHandleERKNS0_45NintendoAccountAuthorizationRequestParametersEPvm", shim_account_CreateNintendoAccountAuthorizationRequest as *const () as usize),
         ("_ZN2nn7account42NintendoAccountAuthorizationRequestContextC1Ev", shim_account_NaContext_CtorDtor as *const () as usize),
+        ("_ZN2nn7account25CachedNintendoAccountInfoC1Ev", shim_account_NaContext_CtorDtor as *const () as usize),
+        ("_ZN2nn7account29LoadCachedNintendoAccountInfoEPNS0_25CachedNintendoAccountInfoERKNS0_10UserHandleEPvm", shim_account_LoadCachedNintendoAccountInfo as *const () as usize),
         ("_ZN2nn7account42NintendoAccountAuthorizationRequestContextD1Ev", shim_account_NaContext_CtorDtor as *const () as usize),
         ("_ZN2nn7account42NintendoAccountAuthorizationRequestContext14GetSystemEventEPNS_2os11SystemEventE", shim_account_NaContext_GetSystemEvent as *const () as usize),
         ("_ZN2nn7account42NintendoAccountAuthorizationRequestContext34GetResultWithInteractionIfRequiredEv", shim_account_NaContext_GetResult as *const () as usize),
@@ -629,6 +641,8 @@ mod tests {
         "_ZN2nn7account12AsyncContextD2Ev",
         "_ZN2nn7account34LoadNetworkServiceLicenseInfoAsyncEPNS0_37AsyncNetworkServiceLicenseInfoContextERKNS0_10UserHandleE",
         "_ZN2nn7account37AsyncNetworkServiceLicenseInfoContext28GetNetworkServiceLicenseKindEv",
+        "_ZN2nn7account25CachedNintendoAccountInfoC1Ev",
+        "_ZN2nn7account29LoadCachedNintendoAccountInfoEPNS0_25CachedNintendoAccountInfoERKNS0_10UserHandleEPvm",
         "_ZN2nn2fs15GetSaveDataSizeEPlS1_RKNS_7account3UidE",
     ];
 
@@ -945,5 +959,29 @@ mod tests {
     #[test]
     fn aoc_lost_error_is_only_logged() {
         unsafe { shim_aoc_ShowAddOnContentLostError([1, 2].as_ptr(), 2) };
+    }
+
+    #[test]
+    fn cached_nintendo_account_info_is_shimmed_offline() {
+        let mut l = Linker::new();
+        register_account(&mut l);
+        for sym in [
+            "_ZN2nn7account25CachedNintendoAccountInfoC1Ev",
+            "_ZN2nn7account29LoadCachedNintendoAccountInfoEPNS0_25CachedNintendoAccountInfoERKNS0_10UserHandleEPvm",
+        ] {
+            assert!(l.resolve_symbol(sym).1, "missing shim {sym}");
+        }
+        let uid = AccountUid { uid: [1, 2] };
+        assert_eq!(
+            unsafe {
+                shim_account_LoadCachedNintendoAccountInfo(
+                    core::ptr::null_mut(),
+                    &uid,
+                    core::ptr::null_mut(),
+                    0,
+                )
+            },
+            RES_OFFLINE
+        );
     }
 }

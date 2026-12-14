@@ -13,6 +13,7 @@ static TOTAL_RTS: AtomicU64 = AtomicU64::new(0);
 static MAX_RT_COLORS: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
 
 static PROF_BATCHES: AtomicU32 = AtomicU32::new(0);
+static PROF_SAMPLES: AtomicU32 = AtomicU32::new(0);
 static PROF_WAIT: AtomicU64 = AtomicU64::new(0);
 static PROF_UBO_UPD: AtomicU64 = AtomicU64::new(0);
 static PROF_TEX_SYNC: AtomicU64 = AtomicU64::new(0);
@@ -1484,7 +1485,7 @@ pub(crate) unsafe fn execute_cmdbufs(handles: &[u64]) {
 
     let t0 = arm_get_system_tick();
     let batch_idx = PROF_BATCHES.fetch_add(1, Ordering::Relaxed);
-    let prof_sample = (batch_idx & 15) == 0;
+    let prof_sample = batch_idx.is_multiple_of(17);
     work_lock();
     let wait_t0 = if prof_sample { arm_get_system_tick() } else { 0 };
     let slot = work_acquire_slot_unlocked();
@@ -1681,6 +1682,7 @@ pub(crate) unsafe fn execute_cmdbufs(handles: &[u64]) {
     crate::ovk_vk::core::add_ubo_shadow_hits(sc.stat_ubo_sh_hit);
     crate::ovk_vk::core::add_ubo_shadow_misses(sc.stat_ubo_sh_miss);
     if sc.prof_sample {
+        PROF_SAMPLES.fetch_add(1, Ordering::Relaxed);
         PROF_WAIT.fetch_add(sc.prof_wait, Ordering::Relaxed);
         PROF_UBO_UPD.fetch_add(sc.prof_ubo_upd, Ordering::Relaxed);
         PROF_TEX_SYNC.fetch_add(sc.prof_tex_sync, Ordering::Relaxed);
@@ -1694,6 +1696,7 @@ pub(crate) unsafe fn execute_cmdbufs(handles: &[u64]) {
 
     let freq = arm_get_system_tick_freq().max(1);
     if (batch_idx + 1).is_multiple_of(320) {
+        let n_samp = PROF_SAMPLES.swap(0, Ordering::Relaxed).max(1);
         let t_wait = PROF_WAIT.swap(0, Ordering::Relaxed);
         let t_ubo = PROF_UBO_UPD.swap(0, Ordering::Relaxed);
         let t_tex = PROF_TEX_SYNC.swap(0, Ordering::Relaxed);
@@ -1710,7 +1713,7 @@ pub(crate) unsafe fn execute_cmdbufs(handles: &[u64]) {
         let (sh_hit, sh_miss) = take_ubo_shadow_stats();
         let (gpu_ticks, gpu_n, rep_v, rep_ts, rep_imm) = take_gpu_report_stats();
         let gpu_us = if gpu_n > 0 { gpu_ticks.saturating_mul(1_000_000) / (u64::from(gpu_n) * freq) } else { 0 };
-        let us_per = |ticks: u64| ticks.saturating_mul(1_000_000) / (20 * freq);
+        let us_per = |ticks: u64| ticks.saturating_mul(1_000_000) / (u64::from(n_samp) * freq);
         let (w_ms, u_ms, tx_ms, p_ms, dy_ms, dr_ms, dv_ms, v_ms, s_ms) = (
             us_per(t_wait),
             us_per(t_ubo),
@@ -1723,7 +1726,8 @@ pub(crate) unsafe fn execute_cmdbufs(handles: &[u64]) {
             us_per(t_sub),
         );
         log_rust(format_args!(
-            "[ouncevk] exec profile (n=20): wait={}.{:02}ms ubo_upd={}.{:02}ms tex_sync={}.{:02}ms pipe={}.{:02}ms dyn={}.{:02}ms desc_res={}.{:02}ms desc_vk={}.{:02}ms vtx_draw={}.{:02}ms sub={}.{:02}ms | dset l1_skip={} l1_dyn={} l2_hit={} alloc={} | ubo_sh hit={} miss={} | gpu={}.{:02}ms rep={}/{}/{}",
+            "[ouncevk] exec profile (n={}): wait={}.{:02}ms ubo_upd={}.{:02}ms tex_sync={}.{:02}ms pipe={}.{:02}ms dyn={}.{:02}ms desc_res={}.{:02}ms desc_vk={}.{:02}ms vtx_draw={}.{:02}ms sub={}.{:02}ms | dset l1_skip={} l1_dyn={} l2_hit={} alloc={} | ubo_sh hit={} miss={} | gpu={}.{:02}ms rep={}/{}/{}",
+            n_samp,
             w_ms / 1000, (w_ms % 1000) / 10,
             u_ms / 1000, (u_ms % 1000) / 10,
             tx_ms / 1000, (tx_ms % 1000) / 10,

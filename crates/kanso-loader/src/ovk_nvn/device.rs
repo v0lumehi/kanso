@@ -28,7 +28,7 @@ const NVN_MEMORY_POOL_FLAGS_VIRTUAL: i32 = 0x200;
 /// `NVN_MEMORY_POOL_FLAGS_CPU_CACHED_BIT | NVN_MEMORY_POOL_FLAGS_GPU_UNCACHED_BIT`.
 #[cfg(test)]
 const NVN_MEMORY_POOL_FLAGS_CPU_CACHED_GPU_UNCACHED: i32 = 0x4 | 0x10;
-const NVN_SYNC_MAGIC: u32 = 0x5359_4E43; // "SYNC"
+pub(crate) const NVN_SYNC_MAGIC: u32 = 0x5359_4E43; // "SYNC"
 
 const VWATCH_QUIET_STEPS: u32 = 120;
 const VWATCH_MAX_STEPS: u32 = 3600;
@@ -166,10 +166,10 @@ pub(crate) unsafe fn vwatch_step(force: bool) {
 
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
-struct NvnSyncInline {
-    magic: u32,
-    _pad: u32,
-    seq: u64,
+pub(crate) struct NvnSyncInline {
+    pub(crate) magic: u32,
+    pub(crate) _pad: u32,
+    pub(crate) seq: u64,
 }
 
 #[repr(C)]

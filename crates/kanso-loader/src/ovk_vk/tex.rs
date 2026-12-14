@@ -1175,7 +1175,7 @@ pub(crate) unsafe fn retired_images_all_done_locked() {
 
 /// Takes the buffer view of texture buffer `t` away and keeps it until no frame in flight can use it. `false`
 /// when the list is full: the view is still in `t`.
-unsafe fn retire_buf_view(t: *mut OunceTexture) -> bool {
+pub(crate) unsafe fn retire_buf_view(t: *mut OunceTexture) -> bool {
     let view = (*t).vk_buf_view;
     if view == VK_NULL_HANDLE {
         return true;

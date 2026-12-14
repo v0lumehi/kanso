@@ -8,10 +8,12 @@ mod coverage_report;
 pub mod device;
 pub mod dispatch;
 pub mod fin_trace;
-pub mod lookup;
+pub(crate) mod lookup;
+pub(crate) mod nvx;
 pub(crate) mod pool_unmap;
 pub(crate) mod read_guard;
 pub mod tex;
+pub(crate) mod tex_index;
 
 use alloc::collections::BTreeMap;
 use alloc::string::String;
@@ -120,6 +122,7 @@ fn ensure_proc_table() {
             device::register_device_procs(&mut map);
             tex::register_tex_procs(&mut map);
             cmdbuf::register_cmdbuf_procs(&mut map);
+            nvx::register_nvx_procs(&mut map);
 
             let mut state_buf = [OvkProcEntry { name: core::ptr::null(), fn_ptr: null_mut() }; 128];
             let n_state = unsafe { fill_state_procs(&mut state_buf) };
@@ -248,9 +251,57 @@ pub(crate) unsafe fn ovk_find_texture(key: *const c_void) -> *mut OunceTexture {
     crate::ovk_vk::progress::textures(tbl.textures.len());
     // The key is a texture object of the game. Host tests use made-up keys with no memory behind them.
     let mark = || if cfg!(test) { [0; 2] } else { core::ptr::read_unaligned(key as *const [u64; 2]) };
-    match resolve_texture_record(&tbl.textures, k, mark) {
+    let found = if tbl.tex_index.is_synced(tbl.textures.len()) {
+        resolve_texture_record_indexed(&tbl, k, mark)
+    } else {
+        resolve_texture_record(&tbl.textures, k, mark)
+    };
+    match found {
         Some(at) => &mut *tbl.textures[at] as *mut OunceTexture,
         None => null_mut(),
+    }
+}
+
+#[inline]
+fn find_in_finalized_slots(tbl: &OvkNvnTables, k: u64) -> Option<usize> {
+    for &idx in tbl.tex_index.finalized_slots() {
+        let at = idx as usize;
+        if tbl.textures.get(at).is_some_and(|t| t.in_use && t.finalized && t.key_obj == k) {
+            return Some(at);
+        }
+    }
+    None
+}
+
+#[inline]
+fn find_live_indexed(tbl: &OvkNvnTables, k: u64) -> Option<usize> {
+    tbl.tex_index
+        .get_live(k)
+        .filter(|&at| tbl.textures.get(at).is_some_and(|t| t.in_use && !t.finalized && t.key_obj == k))
+}
+
+fn resolve_texture_record_indexed(tbl: &OvkNvnTables, k: u64, mark: impl FnOnce() -> [u64; 2]) -> Option<usize> {
+    if let Some(at) = find_live_indexed(tbl, k) {
+        return Some(at);
+    }
+    let orig = match mark() {
+        [TEXTURE_MARK, o] if o != k => Some(o),
+        _ => None,
+    };
+    if let Some(o) = orig {
+        if let Some(at) = find_live_indexed(tbl, o) {
+            return Some(at);
+        }
+    }
+    find_in_finalized_slots(tbl, k).or_else(|| orig.and_then(|o| find_in_finalized_slots(tbl, o)))
+}
+
+/// O(1) live lookup + finalized-list lookup when `tex_index` is synced, falling back to `texture_record_at`.
+pub(crate) fn find_texture_record_in_tables(tbl: &OvkNvnTables, k: u64) -> Option<usize> {
+    if tbl.tex_index.is_synced(tbl.textures.len()) {
+        find_live_indexed(tbl, k).or_else(|| find_in_finalized_slots(tbl, k))
+    } else {
+        texture_record_at(&tbl.textures, k)
     }
 }
 

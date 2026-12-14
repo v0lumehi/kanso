@@ -101,6 +101,56 @@ impl NvMap {
         Some(iova)
     }
 
+    /// Registers an external (NVN pool-backed) CPU range as an unowned `nvmap` handle, or increments the
+    /// refcount of a matching existing external handle.
+    pub fn register_external(&mut self, addr: u64, size: u32, align: u32, kind: u8) -> Option<u32> {
+        if addr == 0 || size == 0 || (align & align.wrapping_sub(1) != 0) {
+            return None;
+        }
+        let align = align.max(PAGE);
+        let aligned_size = size.checked_add(PAGE - 1).map(|s| s & !(PAGE - 1))?;
+        for (i, slot) in self.handles.iter_mut().enumerate() {
+            if let Some(h) = slot.as_mut() {
+                if h.allocated && !h.own && h.addr == addr && h.size >= aligned_size {
+                    h.refs = h.refs.saturating_add(1);
+                    return Some(i as u32 + 1);
+                }
+            }
+        }
+        let h = MapHandle { size: aligned_size, align, kind, addr, allocated: true, own: false, refs: 1, iova: None };
+        let slot = match self.handles.iter().position(|h| h.is_none()) {
+            Some(i) => i,
+            None if self.handles.len() < MAX_HANDLES => {
+                self.handles.push(None);
+                self.handles.len() - 1
+            }
+            None => return None,
+        };
+        if let Some(s) = self.handles.get_mut(slot) {
+            *s = Some(h);
+        }
+        Some(slot as u32 + 1)
+    }
+
+    /// Drops an external reference added by [`Self::register_external`]; removes the slot and unmaps its IOVA
+    /// once `refs` reaches 0 (never frees platform memory).
+    pub fn release_external(&mut self, handle: u32, space: &mut IovaSpace) {
+        let Some(h) = self.get_mut(handle) else {
+            return;
+        };
+        h.refs = h.refs.saturating_sub(1);
+        if h.refs > 0 {
+            return;
+        }
+        let iova = h.iova;
+        if let Some(slot) = (handle as usize).checked_sub(1).and_then(|i| self.handles.get_mut(i)) {
+            *slot = None;
+        }
+        if let Some(iova) = iova {
+            space.unmap(iova);
+        }
+    }
+
     /// Runs the nvmap ioctl number `nr` on `args` (the struct, already read; the answer is written back into
     /// it). Returns the NvResult.
     pub fn ioctl(&mut self, nr: u8, args: &mut [u8], plat: &mut dyn NvPlatform, space: &mut IovaSpace) -> u32 {

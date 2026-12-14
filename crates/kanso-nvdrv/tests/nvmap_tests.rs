@@ -176,3 +176,32 @@ fn structs_shorter_than_the_layout_are_refused() {
     let (r, _) = ioctl(&mut drv, &mut plat, fd, 0xC010_0104, &words(&[h, 0, 0, 0]));
     assert_eq!(r, result::INVALID_SIZE, "ALLOC needs 0x20 bytes");
 }
+
+#[test]
+fn register_external_handles_get_id_from_id_free_and_release_refcount() {
+    let (mut drv, mut plat, fd) = setup();
+    assert_eq!(drv.register_external_mem(0, 0x1000, 0x1000, 0), None);
+    assert_eq!(drv.register_external_mem(GAME_AT, 0, 0x1000, 0), None);
+    assert_eq!(drv.register_external_mem(GAME_AT, 0x1000, 0x3000, 0), None);
+
+    let h = drv.register_external_mem(GAME_AT, 0x1500, 0x1000, 0xfe).unwrap();
+    assert_eq!(drv.register_external_mem(GAME_AT, 0x2000, 0x1000, 0xfe), Some(h));
+
+    let (r, out) = ioctl(&mut drv, &mut plat, fd, NVMAP_GET_ID, &words(&[0, h]));
+    assert_eq!(r, result::SUCCESS);
+    let id = word_at(&out, 0);
+    let (r, out) = ioctl(&mut drv, &mut plat, fd, NVMAP_FROM_ID, &words(&[id, 0]));
+    assert_eq!((r, word_at(&out, 1)), (result::SUCCESS, h));
+
+    // Game FREE drops the FROM_ID ref while NVN external refs keep it alive.
+    let (r, out) = ioctl(&mut drv, &mut plat, fd, NVMAP_FREE, &words(&[h, 0, 0, 0, 0, 0]));
+    assert_eq!((r, word_at(&out, 5)), (result::SUCCESS, 1));
+    assert!(drv.nvmap().get(h).is_some());
+
+    // Two external releases: first leaves refs=1, second removes slot.
+    drv.release_external_mem(h);
+    assert!(drv.nvmap().get(h).is_some());
+    drv.release_external_mem(h);
+    assert!(drv.nvmap().get(h).is_none());
+    assert!(plat.freed.is_empty());
+}

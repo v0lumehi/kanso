@@ -330,23 +330,59 @@ unsafe extern "C" fn ovk_nvnTexBuilderGetViewOffset(b: *const NvnTexBuilderShado
 
 // ---- Texture ---------------------------------------------------------------
 
+fn take_nvx_handle(t: &mut OunceTexture) -> u32 {
+    t.nvx_cpu_addr = 0;
+    t.nvx_cpu_size = 0;
+    core::mem::replace(&mut t.nvx_nvmap_handle, 0)
+}
+
 /// Reclaims all `in_use && finalized` textures matching `pred`, detaches any `tex_slots` referencing them,
 /// retires or destroys their Vulkan resources outside `SHIM_LOCK` and `NVN_TABLES`, and returns their slots.
 unsafe fn reclaim_finalized_textures_where(mut pred: impl FnMut(&OunceTexture) -> bool) {
     let guard = kanso_shims_tls_enter();
     let mut doomed_tex: Vec<*mut OunceTexture> = Vec::new();
+    let mut doomed_indices: Vec<usize> = Vec::new();
     let mut doomed_views: Vec<VkImageView> = Vec::new();
+    let mut doomed_nvx: Vec<u32> = Vec::new();
     {
         let mut tbl = NVN_TABLES.lock();
-        for t in tbl.textures.iter_mut() {
-            if t.in_use && t.finalized && pred(t) {
-                t.pool = null_mut();
-                t.key_obj = 0;
-                doomed_tex.push(&mut **t as *mut OunceTexture);
+        let tbl_ref = &mut *tbl;
+        if tbl_ref.tex_index.is_synced(tbl_ref.textures.len()) {
+            let mut p = 0usize;
+            while p < tbl_ref.tex_index.finalized_slots().len() {
+                let idx = tbl_ref.tex_index.finalized_slots()[p] as usize;
+                let t = &mut tbl_ref.textures[idx];
+                if t.in_use && t.finalized && pred(t) {
+                    let is_non_buf = t.target != 10;
+                    t.pool = null_mut();
+                    t.key_obj = 0;
+                    let h = take_nvx_handle(t);
+                    if h != 0 {
+                        doomed_nvx.push(h);
+                    }
+                    doomed_indices.push(idx);
+                    doomed_tex.push(&mut **t as *mut OunceTexture);
+                    tbl_ref.tex_index.remove_finalized_at(p, is_non_buf);
+                } else {
+                    p += 1;
+                }
+            }
+        } else {
+            for (idx, t) in tbl_ref.textures.iter_mut().enumerate() {
+                if t.in_use && t.finalized && pred(t) {
+                    t.pool = null_mut();
+                    t.key_obj = 0;
+                    let h = take_nvx_handle(t);
+                    if h != 0 {
+                        doomed_nvx.push(h);
+                    }
+                    doomed_indices.push(idx);
+                    doomed_tex.push(&mut **t as *mut OunceTexture);
+                }
             }
         }
         if !doomed_tex.is_empty() {
-            for slot in tbl.tex_slots.iter_mut() {
+            for slot in tbl_ref.tex_slots.iter_mut() {
                 if !slot.tex.is_null() && doomed_tex.contains(&slot.tex) {
                     if slot.vk_view != VK_NULL_HANDLE {
                         doomed_views.push(slot.vk_view);
@@ -362,29 +398,49 @@ unsafe fn reclaim_finalized_textures_where(mut pred: impl FnMut(&OunceTexture) -
             }
         }
     }
-    if doomed_tex.is_empty() && doomed_views.is_empty() {
+    if doomed_tex.is_empty() && doomed_views.is_empty() && doomed_nvx.is_empty() {
+        drop(doomed_indices);
         drop(doomed_tex);
         drop(doomed_views);
+        drop(doomed_nvx);
         kanso_shims_tls_exit(guard);
         return;
     }
     kanso_shims_tls_exit(guard);
 
+    for &h in &doomed_nvx {
+        crate::nvdrv::release_external_mem(h);
+    }
     crate::ovk_vk::tex::retire_or_destroy_textures(&doomed_tex, &doomed_views);
 
     let guard = kanso_shims_tls_enter();
     {
-        let _tbl = NVN_TABLES.lock();
-        for &tp in &doomed_tex {
-            (*tp).in_use = false;
+        let mut tbl = NVN_TABLES.lock();
+        let synced = tbl.tex_index.is_synced(tbl.textures.len());
+        for (&idx, &tp) in doomed_indices.iter().zip(doomed_tex.iter()) {
+            let t = &mut tbl.textures[idx];
+            if core::ptr::eq(&**t, tp) && t.in_use {
+                t.in_use = false;
+                if synced {
+                    tbl.tex_index.push_free(idx);
+                }
+            }
         }
     }
+    drop(doomed_indices);
     drop(doomed_tex);
     drop(doomed_views);
+    drop(doomed_nvx);
     kanso_shims_tls_exit(guard);
 }
 
 unsafe fn reclaim_finalized_overlapping_textures(pool_ptr: *mut OuncePool, new_start: u64, new_end: u64) {
+    {
+        let tbl = NVN_TABLES.lock();
+        if tbl.tex_index.is_synced(tbl.textures.len()) && !tbl.tex_index.has_finalized_non_buf() {
+            return;
+        }
+    }
     reclaim_finalized_textures_where(|t| {
         if t.target == 10 || !core::ptr::eq(t.pool, pool_ptr) || t.pool_offset < 0 {
             return false;
@@ -420,14 +476,27 @@ unsafe extern "C" fn ovk_nvnTexInitialize(tex_obj: *mut c_void, b: *const NvnTex
 
     // A record that the game has finalized is not taken again: pool slots refer to it, and they keep the
     // texture as it was (see `texture_record_at`).
-    let existing_ptr: *mut OunceTexture = {
+    let (existing_idx, existing_ptr, old_nvx_handle): (Option<usize>, *mut OunceTexture, u32) = {
         let mut tbl = NVN_TABLES.lock();
-        tbl.textures
-            .iter_mut()
-            .find(|t| t.in_use && !t.finalized && t.key_obj == key)
-            .map(|t| &mut **t as *mut OunceTexture)
-            .unwrap_or(null_mut())
+        let found_idx = if tbl.tex_index.is_synced(tbl.textures.len()) {
+            tbl.tex_index
+                .get_live(key)
+                .filter(|&at| tbl.textures.get(at).is_some_and(|t| t.in_use && !t.finalized && t.key_obj == key))
+        } else {
+            tbl.textures.iter().position(|t| t.in_use && !t.finalized && t.key_obj == key)
+        };
+        match found_idx {
+            Some(at) => {
+                let t = &mut tbl.textures[at];
+                let h = take_nvx_handle(t);
+                (Some(at), &mut **t as *mut OunceTexture, h)
+            }
+            None => (None, null_mut(), 0),
+        }
     };
+    if old_nvx_handle != 0 {
+        crate::nvdrv::release_external_mem(old_nvx_handle);
+    }
     let saved_refcount = if !existing_ptr.is_null() {
         let rc = (*existing_ptr).slot_refcount;
         crate::ovk_vk::tex::destroy_texture(existing_ptr);
@@ -440,21 +509,43 @@ unsafe extern "C" fn ovk_nvnTexInitialize(tex_obj: *mut c_void, b: *const NvnTex
         let guard = kanso_shims_tls_enter();
         let entry = {
             let mut tbl = NVN_TABLES.lock();
-            let entry = if !existing_ptr.is_null() {
-                *existing_ptr = OunceTexture::default();
-                existing_ptr
-            } else if let Some(t) = tbl.textures.iter_mut().find(|t| !t.in_use && t.slot_refcount == 0) {
-                *t.as_mut() = OunceTexture::default();
-                &mut **t as *mut OunceTexture
+            let synced = tbl.tex_index.is_synced(tbl.textures.len());
+            let reused_idx = if let Some(idx) = existing_idx.filter(|_| !existing_ptr.is_null()) {
+                Some(idx)
+            } else if synced {
+                let mut candidate = None;
+                while let Some(idx) = tbl.tex_index.pop_free() {
+                    if tbl.textures.get(idx).is_some_and(|t| !t.in_use && t.slot_refcount == 0) {
+                        candidate = Some(idx);
+                        break;
+                    }
+                }
+                candidate
             } else {
-                let mut boxed = Box::new(OunceTexture::default());
-                let p = &mut *boxed as *mut OunceTexture;
-                tbl.textures.push(boxed);
-                p
+                tbl.textures.iter().position(|t| !t.in_use && t.slot_refcount == 0)
             };
+            let idx = if let Some(at) = reused_idx {
+                *tbl.textures[at].as_mut() = OunceTexture::default();
+                at
+            } else {
+                let boxed = Box::new(OunceTexture::default());
+                tbl.textures.push(boxed);
+                let new_len = tbl.textures.len();
+                let at = new_len - 1;
+                if tbl.tex_index.is_synced(at) {
+                    tbl.tex_index.on_texture_pushed(new_len);
+                }
+                at
+            };
+            let new_len = tbl.textures.len();
+            if tbl.tex_index.is_synced(new_len) {
+                tbl.tex_index.insert_live(key, idx);
+            }
+            let entry = &mut *tbl.textures[idx] as *mut OunceTexture;
             let t = &mut *entry;
             t.in_use = true;
             t.finalized = false;
+            t.table_idx = idx as u32;
             t.slot_refcount = saved_refcount;
             t.key_obj = key;
             t.pool = pool_ptr;
@@ -514,21 +605,39 @@ unsafe extern "C" fn ovk_nvnTexFinalize(tex_obj: *mut c_void) {
         return;
     }
     let key = tex_obj as usize as u64;
-    let (t_ptr, should_destroy) = {
+    let (at, t_ptr, should_destroy, old_nvx_handle) = {
         let mut tbl = NVN_TABLES.lock();
-        let Some(at) = super::texture_record_at(&tbl.textures, key) else {
+        let Some(at) = super::find_texture_record_in_tables(&tbl, key) else {
             return;
         };
-        let t = &mut tbl.textures[at];
-        t.finalized = true;
-        (&mut **t as *mut OunceTexture, t.slot_refcount == 0)
+        let synced = tbl.tex_index.is_synced(tbl.textures.len());
+        let was_finalized = tbl.textures[at].finalized;
+        let is_non_buf = tbl.textures[at].target != 10;
+        let destroy = {
+            let t = &mut tbl.textures[at];
+            t.finalized = true;
+            t.slot_refcount == 0
+        };
+        if synced && !was_finalized {
+            tbl.tex_index.remove_live(key);
+            if !destroy {
+                tbl.tex_index.push_finalized(at, is_non_buf);
+            }
+        }
+        let h = if destroy { take_nvx_handle(&mut tbl.textures[at]) } else { 0 };
+        (at, &mut *tbl.textures[at] as *mut OunceTexture, destroy, h)
     };
     if should_destroy {
+        crate::nvdrv::release_external_mem(old_nvx_handle);
         crate::ovk_vk::tex::destroy_texture(t_ptr);
         let mut tbl = NVN_TABLES.lock();
-        if let Some(t) = tbl.textures.iter_mut().find(|t| core::ptr::eq(&***t, t_ptr)) {
-            if t.finalized && t.slot_refcount == 0 {
+        let synced = tbl.tex_index.is_synced(tbl.textures.len());
+        if let Some(t) = tbl.textures.get_mut(at) {
+            if core::ptr::eq(&**t, t_ptr) && t.finalized && t.slot_refcount == 0 && t.in_use {
                 t.in_use = false;
+                if synced {
+                    tbl.tex_index.push_free(at);
+                }
             }
         }
     }
@@ -1171,23 +1280,14 @@ unsafe extern "C" fn ovk_nvnTexViewCompare(a: *const NvnTexViewShadow, b: *const
 // ---- TexturePool & SamplerPool & Sampler ----------------------------------
 
 unsafe fn drop_slot_tex_ref(slot_idx: usize) {
-    let has_vk_view = {
-        let tbl = NVN_TABLES.lock();
-        tbl.tex_slots.get(slot_idx).map(|s| s.vk_view != VK_NULL_HANDLE).unwrap_or(false)
-    };
-    if has_vk_view {
-        crate::ovk_vk::core::work_lock();
-        crate::ovk_vk::core::work_drain_unlocked();
-        let guard = kanso_shims_tls_enter();
-        crate::ovk_vk::tex::destroy_slot_view_locked(slot_idx);
-        kanso_shims_tls_exit(guard);
-        crate::ovk_vk::core::work_unlock();
-    }
-    let destroy_tex: *mut OunceTexture = {
+    let (old_view, destroy_tex, destroy_idx, old_nvx_handle): (VkImageView, *mut OunceTexture, u32, u32) = {
         let mut tbl = NVN_TABLES.lock();
-        let Some(slot) = tbl.tex_slots.get_mut(slot_idx) else {
+        let tbl_ref = &mut *tbl;
+        let Some(slot) = tbl_ref.tex_slots.get_mut(slot_idx) else {
             return;
         };
+        let view = slot.vk_view;
+        slot.vk_view = VK_NULL_HANDLE;
         let prev = slot.tex;
         slot.tex = null_mut();
         slot.has_view = false;
@@ -1195,22 +1295,53 @@ unsafe fn drop_slot_tex_ref(slot_idx: usize) {
         if !prev.is_null() && (*prev).slot_refcount > 0 {
             (*prev).slot_refcount -= 1;
             if (*prev).slot_refcount == 0 && (*prev).finalized {
-                prev
+                let tidx = (*prev).table_idx;
+                let is_non_buf = (*prev).target != 10;
+                if tidx != u32::MAX && tbl_ref.tex_index.is_synced(tbl_ref.textures.len()) {
+                    tbl_ref.tex_index.remove_finalized(tidx as usize, is_non_buf);
+                }
+                let h = take_nvx_handle(&mut *prev);
+                (view, prev, tidx, h)
             } else {
-                null_mut()
+                (view, null_mut(), u32::MAX, 0)
             }
         } else {
-            null_mut()
+            (view, null_mut(), u32::MAX, 0)
         }
     };
+    if old_nvx_handle != 0 {
+        crate::nvdrv::release_external_mem(old_nvx_handle);
+    }
     if !destroy_tex.is_null() {
-        crate::ovk_vk::tex::destroy_texture(destroy_tex);
+        if !(*destroy_tex).vk_created && crate::ovk_vk::tex::retire_buf_view(destroy_tex) {
+            if old_view != VK_NULL_HANDLE {
+                crate::ovk_vk::tex::retire_or_destroy_textures(&[], &[old_view]);
+            }
+        } else if old_view != VK_NULL_HANDLE {
+            crate::ovk_vk::tex::retire_or_destroy_textures(&[destroy_tex], &[old_view]);
+        } else {
+            crate::ovk_vk::tex::retire_or_destroy_textures(&[destroy_tex], &[]);
+        }
         let mut tbl = NVN_TABLES.lock();
-        if let Some(t) = tbl.textures.iter_mut().find(|t| core::ptr::eq(&***t, destroy_tex)) {
-            if t.finalized && t.slot_refcount == 0 {
+        let synced = tbl.tex_index.is_synced(tbl.textures.len());
+        let found_idx = if destroy_idx != u32::MAX
+            && tbl.textures.get(destroy_idx as usize).is_some_and(|t| core::ptr::eq(&**t, destroy_tex))
+        {
+            Some(destroy_idx as usize)
+        } else {
+            tbl.textures.iter().position(|t| core::ptr::eq(&**t, destroy_tex))
+        };
+        if let Some(at) = found_idx {
+            let t = &mut tbl.textures[at];
+            if t.finalized && t.slot_refcount == 0 && t.in_use {
                 t.in_use = false;
+                if synced {
+                    tbl.tex_index.push_free(at);
+                }
             }
         }
+    } else if old_view != VK_NULL_HANDLE {
+        crate::ovk_vk::tex::retire_or_destroy_textures(&[], &[old_view]);
     }
 }
 

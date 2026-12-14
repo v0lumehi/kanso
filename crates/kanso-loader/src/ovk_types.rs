@@ -115,6 +115,12 @@ pub struct OunceTexture {
     pub is_swapchain_target: bool,
     /// Dynamic 3D slice views keyed by `(mip, z)` for per-slice 3D LUT rendering.
     pub slice_views: Vec<(u32, u32, VkImageView)>,
+    /// External `nvmap` handle handed out via `nvnTextureGetNvRmSurfaceNVX` (0 if none).
+    pub nvx_nvmap_handle: u32,
+    pub nvx_cpu_addr: u64,
+    pub nvx_cpu_size: u64,
+    /// Cached index in `OvkNvnTables::textures` (`u32::MAX` when unindexed).
+    pub table_idx: u32,
 }
 
 unsafe impl Send for OunceTexture {}
@@ -186,6 +192,10 @@ impl Default for OunceTexture {
             cpu_sum_frame: None,
             is_swapchain_target: false,
             slice_views: Vec::new(),
+            nvx_nvmap_handle: 0,
+            nvx_cpu_addr: 0,
+            nvx_cpu_size: 0,
+            table_idx: u32::MAX,
         }
     }
 }
@@ -1650,6 +1660,7 @@ pub struct OvkNvnTables {
     pub pools: Vec<Box<OuncePool>>,
     pub pool_gpu_ranges: Vec<(u64, u64, usize)>,
     pub textures: Vec<Box<OunceTexture>>,
+    pub tex_index: crate::ovk_nvn::tex_index::TextureTableIndex,
     pub shaders: Vec<Box<CachedShader>>,
     pub programs: Vec<Box<OunceProgram>>,
     pub windows: Vec<Box<OunceWindow>>,
@@ -1681,6 +1692,7 @@ impl OvkNvnTables {
             pools: Vec::new(),
             pool_gpu_ranges: Vec::new(),
             textures: Vec::new(),
+            tex_index: crate::ovk_nvn::tex_index::TextureTableIndex::new(),
             shaders: Vec::new(),
             programs: Vec::new(),
             windows: Vec::new(),

@@ -14,13 +14,28 @@ use std::fmt::Write as _;
 
 use kanso_nvn::nvn_names;
 
-const SOURCES: [&str; 3] = [include_str!("cmdbuf.rs"), include_str!("device.rs"), include_str!("tex.rs")];
+const SOURCES: [&str; 4] =
+    [include_str!("cmdbuf.rs"), include_str!("device.rs"), include_str!("nvx.rs"), include_str!("tex.rs")];
 
 /// Registered names that are not in the NVN list, and why. Every other registered name must be in the list.
-const NOT_IN_LIST: &[(&str, &str)] = &[(
-    "nvnTextureGetStorageAlignment",
-    "registered by Kanso for the SDK, but the shared NVN list has no entry for it",
-)];
+const NOT_IN_LIST: &[(&str, &str)] = &[
+    (
+        "nvnTextureGetStorageAlignment",
+        "registered by Kanso for the SDK, but the shared NVN list has no entry for it",
+    ),
+    (
+        "nvnSyncGetNvRmSyncNVX",
+        "Switch 1 NvRm NVX extension used by nn::movie, not in the shared NVN list",
+    ),
+    (
+        "nvnSyncInitializeFromNvRmSyncNVX",
+        "Switch 1 NvRm NVX extension used by nn::movie, not in the shared NVN list",
+    ),
+    (
+        "nvnTextureGetNvRmSurfaceNVX",
+        "Switch 1 NvRm NVX extension used by nn::movie, not in the shared NVN list",
+    ),
+];
 
 /// Object names of the NVN API, used to group a function name. A longer name is tried before a shorter one.
 const OBJECTS: &[&str] = &[

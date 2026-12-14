@@ -4,7 +4,7 @@ use alloc::boxed::Box;
 use alloc::vec::Vec;
 use core::ffi::{c_char, c_int, c_void};
 use core::ptr::null_mut;
-use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering};
 
 use crate::elf_link::{ElfModule, Linker};
 use crate::ffi_switch::{
@@ -229,7 +229,24 @@ unsafe extern "C" fn shim_oe_GetCurrentFocusState() -> c_int {
     1 // FocusState_InFocus
 }
 unsafe extern "C" fn shim_oe_SetFocusHandlingMode(_mode: c_int) {}
-unsafe extern "C" fn shim_oe_SetPerformanceConfiguration(_mode: c_int, _cfg: c_int) {}
+static OE_PERF_CFG_NORMAL: AtomicI32 = AtomicI32::new(0x0002_0003);
+static OE_PERF_CFG_BOOST: AtomicI32 = AtomicI32::new(0x0002_0002);
+
+unsafe extern "C" fn shim_oe_SetPerformanceConfiguration(mode: c_int, cfg: c_int) {
+    if mode == 1 {
+        OE_PERF_CFG_BOOST.store(cfg, Ordering::Relaxed);
+    } else {
+        OE_PERF_CFG_NORMAL.store(cfg, Ordering::Relaxed);
+    }
+}
+
+unsafe extern "C" fn shim_oe_GetPerformanceConfiguration(mode: c_int) -> c_int {
+    if mode == 1 {
+        OE_PERF_CFG_BOOST.load(Ordering::Relaxed)
+    } else {
+        OE_PERF_CFG_NORMAL.load(Ordering::Relaxed)
+    }
+}
 unsafe extern "C" fn shim_oe_SetCpuBoostMode(_mode: c_int) {}
 unsafe extern "C" fn shim_oe_Noop() {}
 unsafe extern "C" fn shim_oe_NoopBool(_v: bool) {}
@@ -935,6 +952,14 @@ pub fn register_sys(linker: &mut Linker, is_switch2: bool) {
             "_ZN2nn2oe27SetPerformanceConfigurationENS0_15PerformanceModeEi",
             shim_oe_SetPerformanceConfiguration as *const () as usize,
         );
+        reg(
+            "_ZN2nn2oe27GetPerformanceConfigurationENS0_15PerformanceModeE",
+            shim_oe_GetPerformanceConfiguration as *const () as usize,
+        );
+        reg(
+            "_ZN2nn3apm27GetPerformanceConfigurationENS0_15PerformanceModeE",
+            shim_oe_GetPerformanceConfiguration as *const () as usize,
+        );
         reg("_ZN2nn2oe15SetCpuBoostModeENS0_12CpuBoostModeE", shim_oe_SetCpuBoostMode as *const () as usize);
         reg("_ZN2nn2oe27GetNotificationMessageEventEv", shim_oe_GetNotificationMessageEvent as *const () as usize);
         reg("_ZN2nn2oe17GetPseudoDeviceIdEPNS_4util4UuidE", shim_oe_GetPseudoDeviceId as *const () as usize);
@@ -1244,10 +1269,23 @@ mod tests {
         for sym in [
             "_ZN2nn2oe37IsUserInactivityDetectionTimeExtendedEv",
             "_ZN2nn2oe13GetRegionCodeEv",
+            "_ZN2nn2oe27GetPerformanceConfigurationENS0_15PerformanceModeE",
+            "_ZN2nn3apm27GetPerformanceConfigurationENS0_15PerformanceModeE",
             "_ZN2nn5album22SaveAndShareScreenshotEPNS0_7ShareIdEPKvmNS0_9ImageSizeENS0_17AlbumReportOptionERKNS_7account3UidEPKc",
             "_ZN2nn5album21GetSharePostedLastUrlEPcmRKNS0_7ShareIdE",
         ] {
             assert!(linker.resolve_symbol(sym).1, "missing shim {sym}");
+        }
+
+        unsafe {
+            assert_eq!(shim_oe_GetPerformanceConfiguration(0), 0x0002_0003);
+            assert_eq!(shim_oe_GetPerformanceConfiguration(1), 0x0002_0002);
+            shim_oe_SetPerformanceConfiguration(0, 0x0002_0004);
+            shim_oe_SetPerformanceConfiguration(1, 0x9222_0008u32 as c_int);
+            assert_eq!(shim_oe_GetPerformanceConfiguration(0), 0x0002_0004);
+            assert_eq!(shim_oe_GetPerformanceConfiguration(1), 0x9222_0008u32 as c_int);
+            shim_oe_SetPerformanceConfiguration(0, 0x0002_0003);
+            shim_oe_SetPerformanceConfiguration(1, 0x0002_0002);
         }
     }
 }

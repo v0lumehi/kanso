@@ -33,6 +33,7 @@ pub struct Vic {
     logged: Vec<&'static str>,
     input: InputScratch,
     work: WorkScratch,
+    last_output_iova: u64,
 }
 
 impl Default for Vic {
@@ -43,6 +44,7 @@ impl Default for Vic {
             logged: Vec::new(),
             input: InputScratch::default(),
             work: WorkScratch::default(),
+            last_output_iova: 0,
         }
     }
 }
@@ -77,6 +79,17 @@ fn ensure_frame_ready(host: &mut dyn EngineHost, frames: &mut FrameStore, luma_i
 }
 
 impl Vic {
+    /// Returns and clears the last successful VIC output surface IOVA, if any.
+    pub fn take_last_output_iova(&mut self) -> Option<u64> {
+        let v = self.last_output_iova;
+        if v != 0 {
+            self.last_output_iova = 0;
+            Some(v)
+        } else {
+            None
+        }
+    }
+
     fn reg(&self, method: u32) -> u32 {
         self.regs.get(method as usize).copied().unwrap_or(0)
     }
@@ -99,6 +112,9 @@ impl Vic {
         }
         let cfg = Config::parse(&raw);
         let result = self.run(&cfg, host, frames);
+        if result.is_ok() {
+            self.last_output_iova = (self.reg(SET_OUTPUT_SURFACE) as u64) << 8;
+        }
         if host.trace() {
             let slots: Vec<usize> = (0..SLOTS).filter(|&i| cfg.slots[i].enable).collect();
             let s0 = &cfg.slots[slots.first().copied().unwrap_or(0)];

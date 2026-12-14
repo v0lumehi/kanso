@@ -188,7 +188,27 @@ struct Job {
     handle: u32,
     rc: u32,
     write: bool,
+    vic_out: Option<(u64, u64)>,
     svc: *mut Service,
+}
+
+/// Registers an external NVN CPU memory range as an `nvmap` handle (`SERVICE` rank 30; caller must hold no
+/// spinlock).
+pub(crate) fn register_external_mem(addr: u64, size: u32, align: u32, kind: u8) -> Option<u32> {
+    let g = unsafe { kanso_shims_tls_enter() };
+    let h = SERVICE.lock().drv.register_external_mem(addr, size, align, kind);
+    unsafe { kanso_shims_tls_exit(g) };
+    h
+}
+
+/// Releases an external `nvmap` handle registered via [`register_external_mem`] (caller must hold no spinlock).
+pub(crate) fn release_external_mem(handle: u32) {
+    if handle == 0 {
+        return;
+    }
+    let g = unsafe { kanso_shims_tls_enter() };
+    SERVICE.lock().drv.release_external_mem(handle);
+    unsafe { kanso_shims_tls_exit(g) };
 }
 
 /// Answers the message at `msg` (`len` bytes: the TLS message, or the buffer of
@@ -209,6 +229,7 @@ pub(crate) unsafe fn answer(msg: *mut u8, len: usize, h: u32, user_buffer: bool)
         handle: h,
         rc: 0,
         write: false,
+        vic_out: None,
         svc: core::ptr::null_mut(),
     };
     core::ptr::copy_nonoverlapping(msg, job.req.as_mut_ptr(), n);
@@ -235,6 +256,10 @@ pub(crate) unsafe fn answer(msg: *mut u8, len: usize, h: u32, user_buffer: bool)
         log_stack_depth();
     }
     kanso_shims_tls_exit(g);
+
+    if let Some((cpu, size)) = job.vic_out {
+        crate::ovk_nvn::nvx::mark_textures_dirty_for_cpu_range(cpu, size);
+    }
 
     if job.write {
         core::ptr::copy_nonoverlapping(job.out.as_ptr(), msg, n);
@@ -268,6 +293,7 @@ unsafe extern "C" fn job_entry(ctx: *mut c_void) {
     let (rc, write) = process(&job.req, job.handle, &mut job.out, svc);
     job.rc = rc;
     job.write = write;
+    job.vic_out = svc.drv.take_last_vic_output();
 }
 
 /// Answers one message. Gives the SVC result and whether `out` holds an answer.
