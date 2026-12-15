@@ -69,7 +69,6 @@ impl WindowState {
 }
 
 /// Returns the total collapsed Switch 2 VI2 frame presentations observed so far.
-#[allow(dead_code)]
 pub(crate) fn total_presents() -> u32 {
     SW2_PRESENTS.load(Ordering::Relaxed)
 }

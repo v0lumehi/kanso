@@ -24,6 +24,9 @@ pub struct PartialProfile {
     pub stock_fps: Option<Fact<u16>>,
     /// Arguments the game reads as its host command line (`nn::os::GetHostArgv`), without the program name.
     pub host_args: Option<Fact<&'static str>>,
+    /// On Switch 2, report the console's process memory total (`total_mem_bytes - program`)
+    /// before `SetHeapSize` so titles that subtract a fixed VAM reserve fit their static heaps.
+    pub s2_full_process_total: Option<Fact<bool>>,
 }
 
 impl PartialProfile {
@@ -36,6 +39,7 @@ impl PartialProfile {
         shrink_heap_for_phys_mb: None,
         stock_fps: None,
         host_args: None,
+        s2_full_process_total: None,
     };
 }
 
@@ -78,6 +82,8 @@ pub struct Explained {
     pub stock_fps: Sourced<u16>,
     /// Not part of [`RuntimeProfile`]: the loader reads it from here before the game starts.
     pub host_args: Sourced<&'static str>,
+    /// Not part of [`RuntimeProfile`]: the loader reads it before `SetHeapSize`.
+    pub s2_full_process_total: Sourced<bool>,
 }
 
 impl Explained {
@@ -155,6 +161,7 @@ pub const fn explain_layers(
         shrink_heap_for_phys_mb: behaviour!(shrink_heap_for_phys_mb, 0),
         stock_fps: behaviour!(stock_fps, 0),
         host_args: behaviour!(host_args, ""),
+        s2_full_process_total: behaviour!(s2_full_process_total, false),
     }
 }
 

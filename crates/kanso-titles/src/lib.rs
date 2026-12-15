@@ -39,6 +39,7 @@ mod tests {
             shrink_heap_for_phys_mb: Some(Fact::carried_over(1024)),
             stock_fps: Some(Fact::carried_over(30)),
             host_args: None,
+            s2_full_process_total: None,
         };
         let family = PartialProfile {
             graphics_api: Some(GraphicsApi::Nvn),
@@ -281,5 +282,20 @@ mod tests {
             // A title may state `engine_family` only as an override of nxkit's answer, and none does today.
             assert!(!titles.contains(banned), "titles.rs names `{banned}`");
         }
+    }
+
+    #[test]
+    fn oot_s2_full_process_total_keeps_switch2_native_profile() {
+        let oot = explain_profile(0x0400_4860_24de_c000, true);
+        assert_eq!(oot.engine_family, EngineFamily::Switch2Native);
+        assert_eq!(oot.graphics_api, GraphicsApi::Switch2Native);
+        assert!(oot.s2_full_process_total.value);
+        let (layer, evidence) = oot.s2_full_process_total.from.expect("OoT overrides s2_full_process_total");
+        assert_eq!(layer, Layer::Title);
+        assert_eq!(evidence.kind(), "recorded");
+
+        let few = explain_profile(0x0400_7ef0_1f8a_e000, true);
+        assert!(!few.s2_full_process_total.value);
+        assert_eq!(few.s2_full_process_total.from, None);
     }
 }

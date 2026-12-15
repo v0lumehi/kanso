@@ -29,25 +29,16 @@ const fn core_default(is_switch2: bool) -> PartialProfile {
 /// family fact holds for every game of the engine and not only for the games in [`titles::KNOWN_TITLES`].
 pub const fn explain_profile(title_id: u64, is_switch2: bool) -> Explained {
     let s2 = is_switch2 || is_switch2_title_id(title_id);
-    let known = titles::lookup(title_id);
-    if known.is_none() && s2 {
-        return explain_layers(
-            PartialProfile::EMPTY,
-            families::for_family(EngineFamily::Switch2Native),
-            graphics::for_api(GraphicsApi::Switch2Native),
-            core_default(true),
-        );
-    }
-    let title_layer = match known {
+    let title_layer = match titles::lookup(title_id) {
         Some(entry) => entry.overrides,
         None => PartialProfile::EMPTY,
     };
-    explain_layers(
-        title_layer,
-        families::for_family(engine::engine_family(title_id)),
-        graphics::for_api(api::graphics_api(title_id)),
-        core_default(s2),
-    )
+    let (family, api) = if s2 {
+        (families::for_family(EngineFamily::Switch2Native), graphics::for_api(GraphicsApi::Switch2Native))
+    } else {
+        (families::for_family(engine::engine_family(title_id)), graphics::for_api(api::graphics_api(title_id)))
+    };
+    explain_layers(title_layer, family, api, core_default(s2))
 }
 
 /// Resolve the runtime profile for `title_id` by composing

@@ -39,6 +39,14 @@ const ACNH_STOCK_30FPS: Evidence = Evidence::Recorded {
     read: "2026-12-13",
 };
 
+const OOT_S2_FULL_PROCESS_TOTAL: Evidence = Evidence::Recorded {
+    source:
+        "kanso-loader runs oot-wd3 & oot-bringup5 (2026-12-15) and Product.Nin_Ounce_NVN2.HeapDef.byml: \
+             OoT requires 6125 MiB inside SetHeapSize plus a fixed 2802 MiB VirtualAddressMemory reserve; \
+             reporting process total before SetHeapSize avoids Foliage sead::ExpHeap NULL dereference at main+0x2c00854",
+    read: "2026-12-15",
+};
+
 /// Static table of known titles.
 pub const KNOWN_TITLES: &[TitleEntry] = &[
     TitleEntry { title_id: 0x0100_57d0_0649_2000, name: "Octopath Traveler", overrides: PartialProfile::EMPTY },
@@ -64,6 +72,14 @@ pub const KNOWN_TITLES: &[TitleEntry] = &[
     TitleEntry { title_id: 0x0100_2b30_028f_6000, name: "Celeste", overrides: PartialProfile::EMPTY },
     TitleEntry { title_id: 0x0100_abf0_0896_8000, name: "Pokemon Sword", overrides: PartialProfile::EMPTY },
     TitleEntry { title_id: 0x0100_a3d0_08c5_c000, name: "Pokemon Scarlet", overrides: PartialProfile::EMPTY },
+    TitleEntry {
+        title_id: 0x0400_4860_24de_c000,
+        name: "The Legend of Zelda: Ocarina of Time",
+        overrides: PartialProfile {
+            s2_full_process_total: Some(Fact::new(true, OOT_S2_FULL_PROCESS_TOTAL)),
+            ..PartialProfile::EMPTY
+        },
+    },
 ];
 
 /// Look up a known title entry by its 64-bit title ID.

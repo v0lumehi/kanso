@@ -186,7 +186,13 @@ pub unsafe fn initheap_impl() {
             }
             live_sz = total_size;
         } else {
-            let cap = if avail >= (1024u64 << 20) { 256u64 << 20 } else { 128u64 << 20 };
+            let cap = if s2 {
+                crate::heap_plan::s2_host_malloc_cap(avail)
+            } else if avail >= (1024u64 << 20) {
+                256u64 << 20
+            } else {
+                128u64 << 20
+            };
             live_sz = avail.min(cap);
             if r_failed(svcSetHeapSize(&mut addr, live_sz)) {
                 addr = null_mut();
@@ -247,7 +253,13 @@ pub unsafe fn initheap_impl() {
         game_heap_max = 0;
         exact_split = true;
     } else {
-        let cap = if total_size >= (1024u64 << 20) { 256u64 << 20 } else { 128u64 << 20 };
+        let cap = if s2 {
+            crate::heap_plan::s2_host_malloc_cap(total_size)
+        } else if total_size >= (1024u64 << 20) {
+            256u64 << 20
+        } else {
+            128u64 << 20
+        };
         malloc_sz = if from_override {
             if total_size > cap + (128u64 << 20) {
                 cap
@@ -746,6 +758,9 @@ unsafe fn run_main(argc: c_int, argv: *const *const c_char) -> c_int {
     register_all(&mut linker, is_switch2);
     crate::movie_trace::register(&mut linker);
     crate::input_script::register(&mut linker);
+    if is_switch2 && crate::input_script::is_active() {
+        crate::shims::hid_applet::register_hid_applet(&mut linker);
+    }
 
     let mut total_mem_bytes = 0u64;
     let _ = svcGetInfo(&mut total_mem_bytes, INFO_TYPE_TOTAL_MEMORY_SIZE, CUR_PROCESS_HANDLE, 0);
@@ -790,32 +805,39 @@ unsafe fn run_main(argc: c_int, argv: *const *const c_char) -> c_int {
         ));
     }
 
+    let explained = kanso_titles::explain_profile(cfg.title_id, is_switch2);
+    let prof = explained.profile();
     let (live_base, live_host, game_heap_max) = {
         let h = HEAP.lock();
         (h.live_base, h.live_host, h.game_heap_max)
     };
-    let mut told_max = game_heap_max;
-    if is_switch2 && total_mem_bytes >= (7800u64 << 20) && told_max < (8864u64 << 20) {
-        told_max = 8864u64 << 20;
-    }
-    let (game_heap_max, told_max) = s2_heap_region_clamp(is_switch2, live_base, live_host, game_heap_max, told_max);
+    let raw_told = crate::heap_plan::s2_told_heap_max(
+        game_heap_max,
+        total_mem_bytes,
+        perm_bytes,
+        explained.s2_full_process_total.value,
+    );
+    let (game_heap_max, told_max) = s2_heap_region_clamp(is_switch2, live_base, live_host, game_heap_max, raw_told);
     let uid = cached_uid();
     let dv = core::str::from_utf8(crate::shims::fs::fixed_cstr_bytes(&cfg.display_version)).unwrap_or("1.0.0");
     let mut dv_z = Vec::from(dv.as_bytes());
     dv_z.push(0);
     kanso_svc_init(is_switch2, live_base, live_host, game_heap_max, told_max, dv_z.as_ptr() as *const c_char, &uid);
+    crate::svc::kanso_svc_set_s2_full_process_total(explained.s2_full_process_total.value);
+    if is_switch2 && perm_bytes > 0 {
+        crate::svc::kanso_svc_set_program_bytes(perm_bytes);
+    }
 
-    let explained = kanso_titles::explain_profile(cfg.title_id, is_switch2);
-    let prof = kanso_titles::resolve_profile(cfg.title_id, is_switch2);
     crate::svc::set_thread_core_policy(kanso_svc::ThreadCorePolicy::from_profile(&prof, is_switch2));
     log_rust(format_args!(
-        "runtime mode: {} [family={} api={}] (live_host={} MiB game_heap_max={} MiB told_max={} MiB)",
+        "runtime mode: {} [family={} api={}] (live_host={} MiB game_heap_max={} MiB told_max={} MiB program={} MiB)",
         if is_switch2 { "Switch 2 native (GSV1/VI2/aud:u/SVC)" } else { "Switch 1 compat" },
         kanso_titles::family_name(prof.engine_family),
         kanso_titles::api_name(prof.graphics_api),
         live_host >> 20,
         game_heap_max >> 20,
-        told_max >> 20
+        told_max >> 20,
+        perm_bytes >> 20
     ));
     log_title_profile(cfg.title_id, &explained);
     if is_switch2 {
@@ -872,11 +894,13 @@ unsafe fn run_main(argc: c_int, argv: *const *const c_char) -> c_int {
         let h = HEAP.lock();
         (h.live_base, h.live_host, h.game_heap_max)
     };
-    let mut told_max = game_heap_max;
-    if is_switch2 && total_mem_bytes >= (7800u64 << 20) && told_max < (8864u64 << 20) {
-        told_max = 8864u64 << 20;
-    }
-    let (game_heap_max, told_max) = s2_heap_region_clamp(is_switch2, live_base, live_host, game_heap_max, told_max);
+    let raw_told = crate::heap_plan::s2_told_heap_max(
+        game_heap_max,
+        total_mem_bytes,
+        perm_bytes,
+        explained.s2_full_process_total.value,
+    );
+    let (game_heap_max, told_max) = s2_heap_region_clamp(is_switch2, live_base, live_host, game_heap_max, raw_told);
     kanso_svc_set_heap_bounds(live_host, game_heap_max, told_max);
 
     splash::update("Linking modules...", 55);
@@ -906,13 +930,14 @@ unsafe fn run_main(argc: c_int, argv: *const *const c_char) -> c_int {
     }
     let unresolved = report.unresolved_sample.join(", ");
     log_rust(format_args!(
-        "linked {} modules: relocs={} shims={} tls={} unresolved={} sample=[{}]",
+        "linked {} modules: relocs={} shims={} tls={} unresolved={} sample=[{}] malloc_free={} MiB",
         report.modules_linked,
         report.relocs_applied,
         report.shims_bound,
         report.tls_relocs,
         report.unresolved_count,
-        unresolved
+        unresolved,
+        heapGetFreeSize() >> 20
     ));
 
     crate::movie_trace::resolve_all(&linker);

@@ -4,7 +4,7 @@ This list shows the games that were started with Kanso on a Switch 2, and how fa
 test runs. A game that is not in the list was not tested. To add a game or change a status, open a
 [game report](https://github.com/v0lumehi/kanso/issues/new?template=game_report.yml).
 
-Last update: Kanso 0.2.23, 2026-12-15.
+Last update: Kanso 0.2.24, 2026-12-15.
 
 ## Status levels
 
@@ -49,6 +49,7 @@ Last update: Kanso 0.2.23, 2026-12-15.
 | The Legend of Zelda: Tears of the Kingdom – Nintendo Switch 2 Edition | `0400f2c0115b6001` | Playable | |
 | Fire Emblem: Fortune's Weave | `04007ef01f8ae000` | Playable | |
 | Pokémon Pokopia | `0400a3a01ee4c000` | Playable | 60 fps. |
+| The Legend of Zelda: Ocarina of Time | `0400486024dec000` | Playable | 60 fps. |
 
 ## What you need for each game
 

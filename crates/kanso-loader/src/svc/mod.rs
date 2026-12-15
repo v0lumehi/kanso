@@ -42,6 +42,8 @@ static LIVE_BASE: AtomicU64 = AtomicU64::new(0);
 static LIVE_HOST: AtomicU64 = AtomicU64::new(0);
 static GAME_HEAP_MAX: AtomicU64 = AtomicU64::new(0);
 static TOLD_HEAP_MAX: AtomicU64 = AtomicU64::new(0);
+static GAME_PROGRAM_BYTES: AtomicU64 = AtomicU64::new(128u64 << 20);
+static S2_FULL_PROCESS_TOTAL: AtomicBool = AtomicBool::new(false);
 pub(crate) static GAME_HEAP_NOW: AtomicU64 = AtomicU64::new(0);
 pub(crate) static GAME_PHYS_MAPPED: AtomicU64 = AtomicU64::new(0);
 
@@ -311,6 +313,8 @@ pub unsafe extern "C" fn kanso_svc_init(
     LIVE_HOST.store(live_host, Ordering::Release);
     GAME_HEAP_MAX.store(game_heap_max, Ordering::Release);
     TOLD_HEAP_MAX.store(if told_heap_max != 0 { told_heap_max } else { game_heap_max }, Ordering::Release);
+    GAME_PROGRAM_BYTES.store(128u64 << 20, Ordering::Release);
+    S2_FULL_PROCESS_TOTAL.store(false, Ordering::Release);
     GAME_HEAP_NOW.store(0, Ordering::Release);
     GAME_PHYS_MAPPED.store(0, Ordering::Release);
     SVC_COUNTS.reset();
@@ -344,6 +348,17 @@ pub unsafe extern "C" fn kanso_svc_set_heap_bounds(live_host: u64, game_heap_max
     LIVE_HOST.store(live_host, Ordering::Release);
     GAME_HEAP_MAX.store(game_heap_max, Ordering::Release);
     TOLD_HEAP_MAX.store(if told_heap_max != 0 { told_heap_max } else { game_heap_max }, Ordering::Release);
+}
+
+/// Records the page-aligned loaded program size (`perm_bytes`) reported in Switch 2 `GetInfo(6/7/21/22)`.
+pub fn kanso_svc_set_program_bytes(bytes: u64) {
+    let aligned = if bytes > 0 { (bytes + 0xFFF) & !0xFFF } else { 128u64 << 20 };
+    GAME_PROGRAM_BYTES.store(aligned, Ordering::Release);
+}
+
+/// Controls whether Switch 2 `GetInfo(7/22)` defers charging the host memory gap until heap or physical memory is mapped.
+pub fn kanso_svc_set_s2_full_process_total(enabled: bool) {
+    S2_FULL_PROCESS_TOTAL.store(enabled, Ordering::Release);
 }
 
 /// Registers a loaded NSO/NRO module range for 39-bit backtrace and RW-lock resolution.
@@ -756,15 +771,19 @@ unsafe fn dispatch_arms(r: *mut u64, n: u32, is_switch2: bool, verbose_on: bool)
             }
             if matches!(typ, 6 | 7 | 21 | 22) {
                 let told = TOLD_HEAP_MAX.load(Ordering::Acquire);
+                let prog = GAME_PROGRAM_BYTES.load(Ordering::Acquire);
+                let heap_now = GAME_HEAP_NOW.load(Ordering::Acquire);
+                let phys = GAME_PHYS_MAPPED.load(Ordering::Acquire);
+                let defer_gap = S2_FULL_PROCESS_TOTAL.load(Ordering::Acquire) && heap_now == 0;
                 let used = crate::heap_plan::s2_game_used(
-                    128u64 << 20,
-                    GAME_HEAP_NOW.load(Ordering::Acquire),
-                    GAME_PHYS_MAPPED.load(Ordering::Acquire),
-                    told,
+                    prog,
+                    heap_now,
+                    phys,
+                    if defer_gap { game_heap_max } else { told },
                     game_heap_max,
                 );
                 *r = 0;
-                *r.add(1) = if typ == 6 || typ == 21 { (128u64 << 20) + told } else { used };
+                *r.add(1) = if typ == 6 || typ == 21 { prog + told } else { used };
                 1
             } else {
                 0
@@ -1266,5 +1285,71 @@ mod tests {
         assert_eq!(wait_stood_only_outcome(5_000, 1), (RESULT_TIMED_OUT, u64::MAX, 5_000));
         assert_eq!(wait_stood_only_outcome(50_000_000, 1), (RESULT_TIMED_OUT, u64::MAX, 10_000_000));
         assert_eq!(wait_stood_only_outcome(u64::MAX, 3), (0, 3, 1_000_000));
+    }
+
+    #[test]
+    fn get_info_reports_set_program_bytes_without_inflating_used_memory() {
+        unsafe {
+            let uid = AccountUid { uid: [0x11, 0x22] };
+            let max = 0x4000_0000u64;
+            kanso_svc_init(true, 0x8000_0000, 0x1000_0000, max, max, c"1.0.0".as_ptr(), &uid);
+            kanso_svc_set_program_bytes(96u64 << 20);
+
+            let mut regs = [0u64; 20];
+            regs[1] = 6;
+            assert_eq!(kanso_svc_dispatch(regs.as_mut_ptr(), svc_id::GET_INFO), 1);
+            assert_eq!(regs[0], 0);
+            let total = regs[1];
+            assert_eq!(total, (96u64 << 20) + max);
+
+            regs = [0u64; 20];
+            regs[1] = 7;
+            assert_eq!(kanso_svc_dispatch(regs.as_mut_ptr(), svc_id::GET_INFO), 1);
+            assert_eq!(regs[0], 0);
+            let used = regs[1];
+            assert_eq!(used, 96u64 << 20);
+            assert_eq!(total - used, max);
+
+            kanso_svc_set_program_bytes(0);
+        }
+    }
+
+    #[test]
+    fn s2_full_process_total_defers_host_gap_until_set_heap_size() {
+        unsafe {
+            let uid = AccountUid { uid: [0x11, 0x22] };
+            let mib = 1u64 << 20;
+            let (game_max, told_max) = (8778 * mib, 9024 * mib);
+            kanso_svc_init(true, 0x8000_0000, 226 * mib, game_max, told_max, c"1.0.0".as_ptr(), &uid);
+            kanso_svc_set_program_bytes(96 * mib);
+            kanso_svc_set_s2_full_process_total(true);
+
+            let query = |typ: u64| -> u64 {
+                let mut regs = [0u64; 20];
+                regs[1] = typ;
+                assert_eq!(kanso_svc_dispatch(regs.as_mut_ptr(), svc_id::GET_INFO), 1);
+                assert_eq!(regs[0], 0);
+                regs[1]
+            };
+
+            // Pre-SetHeapSize: even after an early SDK MapPhysicalMemory(0x1000), host gap is deferred.
+            GAME_PHYS_MAPPED.store(0x1000, Ordering::Release);
+            assert_eq!(query(6), 9120 * mib);
+            assert_eq!(query(7), 96 * mib + 0x1000);
+            assert_eq!(query(21), 9120 * mib);
+            assert_eq!(query(22), 96 * mib + 0x1000);
+
+            // Post-SetHeapSize(6222 MiB): host gap (9024 - 8778 = 246 MiB) now counts in used.
+            GAME_PHYS_MAPPED.store(0, Ordering::Release);
+            GAME_HEAP_NOW.store(6222 * mib, Ordering::Release);
+            assert_eq!(query(6), 9120 * mib);
+            assert_eq!(query(7), (96 + 6222 + 246) * mib);
+            assert_eq!(query(6) - query(7), 2556 * mib);
+
+            GAME_HEAP_NOW.store(0, Ordering::Release);
+            GAME_PHYS_MAPPED.store(0, Ordering::Release);
+            kanso_svc_set_s2_full_process_total(false);
+            kanso_svc_set_program_bytes(0);
+        }
     }
 }

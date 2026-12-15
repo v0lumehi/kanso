@@ -325,7 +325,7 @@ fn transcode_block(data: &[u8]) -> Result<Vec<u8>, String> {
 /// Converts a sequence of `ZBIC` frames (from a Nintendo Switch 2 NSO segment) into
 /// standard `ZSTD` frames decodable by any RFC 8878 decompressor.
 pub fn zbic_to_zstd(data: &[u8]) -> Result<Vec<u8>, String> {
-    let mut out = Vec::with_capacity(data.len() + 64);
+    let mut out = Vec::with_capacity(data.len() + (data.len() >> 4) + 4096);
     let mut at = 0usize;
 
     while at < data.len() {

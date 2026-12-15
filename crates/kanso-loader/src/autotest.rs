@@ -372,7 +372,7 @@ fn first_frame_ms() -> Option<u64> {
 
 /// The frames presented so far, on both present paths (translated and passthrough).
 fn presents() -> u32 {
-    crate::ovk_vk::total_presents()
+    crate::ovk_vk::total_presents().saturating_add(crate::svc::sw2_vi2::total_presents())
 }
 
 /// Reads the flag file once, early on the main thread. `t0_arg` is the value of the `autotest_t0=` argument

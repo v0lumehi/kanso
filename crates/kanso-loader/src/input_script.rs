@@ -395,7 +395,9 @@ mod device {
 
     /// Frames shown so far: NVN titles count in `present`, Vulkan titles in `pass_present`.
     fn present_count() -> u32 {
-        crate::ovk_vk::present::present_count().wrapping_add(crate::ovk_vk::pass_present::pass_present_count())
+        crate::ovk_vk::present::present_count()
+            .wrapping_add(crate::ovk_vk::pass_present::pass_present_count())
+            .wrapping_add(crate::svc::sw2_vi2::total_presents())
     }
 
     fn set_stick(i: usize, x: i32, y: i32, on: bool) {

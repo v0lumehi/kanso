@@ -189,6 +189,29 @@ pub fn s2_game_heap_ceiling(region: u64, region_size: u64, live_base: u64, live_
     (region + region_size).saturating_sub(live_base + live_host) & !ALIGN_2M
 }
 
+/// Host malloc ceiling in Switch 2 native mode: `kanso-loader` only needs malloc for the
+/// RomFS index, linker tables, and one compressed NSO buffer — no Vulkan/OVK driver heap.
+pub const S2_HOST_MALLOC_CAP: u64 = 128 * MIB;
+
+/// Host malloc budget for Switch 2 native mode (`kanso-loader` only needs RomFS index,
+/// linker tables, and one compressed NSO buffer — no Vulkan/OVK driver heap).
+pub fn s2_host_malloc_cap(total_size: u64) -> u64 {
+    if total_size >= 1024 * MIB {
+        S2_HOST_MALLOC_CAP
+    } else {
+        64 * MIB
+    }
+}
+
+/// Memory ceiling told to a Switch 2 title alongside `prog_bytes` (`GetInfo` 6/21).
+pub fn s2_told_heap_max(game_heap_max: u64, total_mem_bytes: u64, prog_bytes: u64, full_process_total: bool) -> u64 {
+    if full_process_total && total_mem_bytes > prog_bytes {
+        ((total_mem_bytes - prog_bytes) & !ALIGN_2M).max(game_heap_max)
+    } else {
+        game_heap_max
+    }
+}
+
 /// What a Switch 2 game hears as used memory (`GetInfo` 7 and 22) next to a total of `base + told`: what it
 /// holds (`base`, its heap and the physical memory it mapped) and the part of `told` that is not there
 /// (`told` above `game_max`). Fire Emblem Fortune's Weave maps all memory it hears is free in one call:
@@ -332,5 +355,24 @@ mod tests {
         assert_eq!(query_memory_free(3282 * MIB, Some(3280 * MIB)), 3276 * MIB);
         assert_eq!(query_memory_free(2680 * MIB, Some(2560 * MIB)), 2556 * MIB);
         assert_eq!(query_memory_free(2680 * MIB, Some(3 * MIB)), 0);
+    }
+
+    #[test]
+    fn switch2_host_malloc_cap_leaves_more_ram_for_game_heap() {
+        let large = s2_host_malloc_cap(9004 * MIB);
+        let small = s2_host_malloc_cap(512 * MIB);
+        assert_eq!(large, 128 * MIB);
+        assert_eq!(small, 64 * MIB);
+        assert_eq!(large & ALIGN_2M, 0);
+        assert_eq!(small & ALIGN_2M, 0);
+    }
+
+    #[test]
+    fn s2_told_heap_max_uses_process_total_only_when_opted_in() {
+        let opt_in = s2_told_heap_max(8778 * MIB, 9120 * MIB, 96 * MIB, true);
+        let default = s2_told_heap_max(8778 * MIB, 9120 * MIB, 96 * MIB, false);
+        assert_eq!(opt_in, 9024 * MIB);
+        assert_eq!(opt_in & ALIGN_2M, 0);
+        assert_eq!(default, 8778 * MIB);
     }
 }
