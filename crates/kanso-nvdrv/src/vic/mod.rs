@@ -34,6 +34,7 @@ pub struct Vic {
     input: InputScratch,
     work: WorkScratch,
     last_output_iova: u64,
+    last_output_linear_pitch: u32,
 }
 
 impl Default for Vic {
@@ -45,6 +46,7 @@ impl Default for Vic {
             input: InputScratch::default(),
             work: WorkScratch::default(),
             last_output_iova: 0,
+            last_output_linear_pitch: 0,
         }
     }
 }
@@ -79,12 +81,15 @@ fn ensure_frame_ready(host: &mut dyn EngineHost, frames: &mut FrameStore, luma_i
 }
 
 impl Vic {
-    /// Returns and clears the last successful VIC output surface IOVA, if any.
-    pub fn take_last_output_iova(&mut self) -> Option<u64> {
+    /// Returns and clears `(output_iova, linear_pitch)` of the last successful VIC execute, if any.
+    /// `linear_pitch` is non-zero when VIC wrote a Pitch-linear RGBA output surface directly.
+    pub fn take_last_output(&mut self) -> Option<(u64, u32)> {
         let v = self.last_output_iova;
+        let pitch = self.last_output_linear_pitch;
         if v != 0 {
             self.last_output_iova = 0;
-            Some(v)
+            self.last_output_linear_pitch = 0;
+            Some((v, pitch))
         } else {
             None
         }
@@ -114,6 +119,16 @@ impl Vic {
         let result = self.run(&cfg, host, frames);
         if result.is_ok() {
             self.last_output_iova = (self.reg(SET_OUTPUT_SURFACE) as u64) << 8;
+            let o = &cfg.out;
+            self.last_output_linear_pitch = if o.block_kind == 0
+                && matches!(
+                    o.format,
+                    config::fmt::A8B8G8R8 | config::fmt::X8B8G8R8 | config::fmt::A8R8G8B8 | config::fmt::X8R8G8B8
+                ) {
+                crate::surface::vic_pitch((o.width as usize + 1) * 4) as u32
+            } else {
+                0
+            };
         }
         if host.trace() {
             let slots: Vec<usize> = (0..SLOTS).filter(|&i| cfg.slots[i].enable).collect();

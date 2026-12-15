@@ -7,12 +7,14 @@
 use alloc::vec::Vec;
 
 use crate::engine::EngineHost;
-use crate::surface::{block_linear_needs_zero, plane_layout_size, write_row_bl, Layout};
+use crate::surface::{
+    block_linear_needs_zero, plane_layout_size, write_gob_strip_bl, write_row_bl, zero_bl_padding, Layout,
+};
 
 use super::config::{fmt, Config, OutputCfg, SlotCfg};
 use super::convert::{lerp, lerp_row_u16, pick_color_space, position, resolve_rects, ColorSpace, Rects};
 use super::io::{chroma_dims, layout, size, Nv12, WorkScratch, Yuv420};
-use super::shade::{shade_planar_row_rgba, shade_yuv420_row_rgba};
+use super::shade::{shade_nv12_row_pair_rgba, shade_nv12_row_rgba, shade_planar_row_rgba, shade_yuv420_row_rgba};
 
 /// Runs a single-slot YUV 4:2:0 operation directly when it covers the full output canvas and uses a
 /// compatible output mode. Returns `None` to fall back to the general canvas path.
@@ -46,7 +48,14 @@ pub(crate) fn try_run_yuv(
             Some(run_to_yuv(host, o, slot_idx, &src, &r, out_offsets, work))
         }
         fmt::A8B8G8R8 | fmt::X8B8G8R8 | fmt::A8R8G8B8 | fmt::X8R8G8B8 => {
-            Some(run_yuv_to_rgba(host, o, s, slot_idx, yuv, &r, out_offsets, work))
+            let src = YuvSrc {
+                w: yuv.width,
+                h: yuv.height,
+                y: yuv.y,
+                y_stride: yuv.y_stride,
+                chroma: Chroma::Planar { u: yuv.u, v: yuv.v, stride: yuv.uv_stride },
+            };
+            Some(run_yuv_to_rgba(host, o, s, slot_idx, &src, &r, out_offsets, work))
         }
         _ => None,
     }
@@ -65,21 +74,36 @@ pub(crate) fn try_run_nv12(
     let o = &cfg.out;
     let (w, h) = (o.width as usize + 1, o.height as usize + 1);
     let s = &cfg.slots[slot_idx];
-    if s.matrix.enable || !matches!(o.format, fmt::Y8_V8U8_N420 | fmt::Y8_U8V8_N420) {
-        return None;
-    }
     let r = resolve_rects(s, w, h, nv12.width, nv12.height)?;
     if r.dl != 0 || r.dt != 0 || r.dr != w as i64 - 1 || r.db != h as i64 - 1 {
         return None;
     }
-    let src = YuvSrc {
-        w: nv12.width,
-        h: nv12.height,
-        y: nv12.y,
-        y_stride: nv12.y_stride,
-        chroma: Chroma::Nv12 { uv: nv12.uv, stride: nv12.uv_stride },
-    };
-    Some(run_to_yuv(host, o, slot_idx, &src, &r, out_offsets, work))
+    match o.format {
+        fmt::Y8_V8U8_N420 | fmt::Y8_U8V8_N420 => {
+            if s.matrix.enable {
+                return None;
+            }
+            let src = YuvSrc {
+                w: nv12.width,
+                h: nv12.height,
+                y: nv12.y,
+                y_stride: nv12.y_stride,
+                chroma: Chroma::Nv12 { uv: nv12.uv, stride: nv12.uv_stride },
+            };
+            Some(run_to_yuv(host, o, slot_idx, &src, &r, out_offsets, work))
+        }
+        fmt::A8B8G8R8 | fmt::X8B8G8R8 | fmt::A8R8G8B8 | fmt::X8R8G8B8 => {
+            let src = YuvSrc {
+                w: nv12.width,
+                h: nv12.height,
+                y: nv12.y,
+                y_stride: nv12.y_stride,
+                chroma: Chroma::Nv12 { uv: nv12.uv, stride: nv12.uv_stride },
+            };
+            Some(run_yuv_to_rgba(host, o, s, slot_idx, &src, &r, out_offsets, work))
+        }
+        _ => None,
+    }
 }
 
 fn log_slot_trace(
@@ -219,6 +243,12 @@ fn write_luma_plane(
     let lay_y = layout(o.block_kind, o.block_height, lw)?;
     let span_y = plane_layout_size(lw, lh, lay_y).ok_or("output luma not writable")?;
     let out_y_iova = (out_y_offset as u64) << 8;
+    if matches!(lay_y, Layout::BlockLinear { .. }) {
+        work.row_y.resize(lw, 0);
+        if copy_w < lw {
+            work.row_y[copy_w..lw].fill(0);
+        }
+    }
     let xs = &work.xs;
     let row_y = &mut work.row_y;
 
@@ -256,10 +286,6 @@ fn write_luma_plane(
             let bh = block_height as usize;
             if copy_w < lw || copy_h < lh || block_linear_needs_zero(lw, lh, bh) {
                 dst.fill(0);
-            }
-            row_y.resize(lw, 0);
-            if copy_w < lw {
-                row_y[copy_w..lw].fill(0);
             }
             for y in 0..copy_h {
                 let (y0, y1, fy) = position(y as i64, r.dh, r.st, r.sb, r.mh);
@@ -308,61 +334,61 @@ fn write_uv_plane(
     let lay_uv = layout(o.block_kind, o.block_height, uv_stride)?;
     let span_uv = plane_layout_size(uv_stride, ch, lay_uv).ok_or("output chroma not writable")?;
     let out_uv_iova = (out_uv_offset as u64) << 8;
+    let active_bytes = active_cw * 2;
+    if matches!(lay_uv, Layout::BlockLinear { .. }) {
+        work.row_u.resize(uv_stride, 0);
+        if active_bytes < uv_stride {
+            work.row_u[active_bytes..uv_stride].fill(0);
+        }
+    }
     let row_u = &mut work.row_u;
 
-    write_plane_buf(host, out_uv_iova, span_uv, &mut work.plane1, "output chroma not writable", |dst| {
-        let active_bytes = active_cw * 2;
-        match lay_uv {
-            Layout::Pitch { pitch } => {
-                let pitch = pitch as usize;
-                for cy in 0..active_ch {
-                    let row_start = cy * pitch;
-                    let row_end = if cy + 1 < ch { row_start + pitch } else { row_start + uv_stride };
-                    fill_row(&mut dst[row_start..row_start + active_bytes], cy);
-                    if active_bytes < row_end - row_start {
-                        dst[row_start + active_bytes..row_end].fill(0);
-                    }
+    write_plane_buf(host, out_uv_iova, span_uv, &mut work.plane1, "output chroma not writable", |dst| match lay_uv {
+        Layout::Pitch { pitch } => {
+            let pitch = pitch as usize;
+            for cy in 0..active_ch {
+                let row_start = cy * pitch;
+                let row_end = if cy + 1 < ch { row_start + pitch } else { row_start + uv_stride };
+                fill_row(&mut dst[row_start..row_start + active_bytes], cy);
+                if active_bytes < row_end - row_start {
+                    dst[row_start + active_bytes..row_end].fill(0);
                 }
-                for cy in active_ch..ch {
-                    let row_start = cy * pitch;
-                    let row_end = if cy + 1 < ch { row_start + pitch } else { row_start + uv_stride };
-                    dst[row_start..row_end].fill(0);
-                }
-                true
             }
-            Layout::BlockLinear { block_height } => {
-                let bh = block_height as usize;
-                if active_cw < cw || active_ch < ch || block_linear_needs_zero(uv_stride, ch, bh) {
-                    dst.fill(0);
-                }
-                row_u.resize(uv_stride, 0);
-                if active_bytes < uv_stride {
-                    row_u[active_bytes..uv_stride].fill(0);
-                }
-                for cy in 0..active_ch {
-                    fill_row(&mut row_u[..active_bytes], cy);
-                    if !write_row_bl(dst, &row_u[..uv_stride], cy, uv_stride, bh) {
-                        return false;
-                    }
-                }
-                true
+            for cy in active_ch..ch {
+                let row_start = cy * pitch;
+                let row_end = if cy + 1 < ch { row_start + pitch } else { row_start + uv_stride };
+                dst[row_start..row_end].fill(0);
             }
+            true
+        }
+        Layout::BlockLinear { block_height } => {
+            let bh = block_height as usize;
+            if active_cw < cw || active_ch < ch || block_linear_needs_zero(uv_stride, ch, bh) {
+                dst.fill(0);
+            }
+            for cy in 0..active_ch {
+                fill_row(&mut row_u[..active_bytes], cy);
+                if !write_row_bl(dst, &row_u[..uv_stride], cy, uv_stride, bh) {
+                    return false;
+                }
+            }
+            true
         }
     })
 }
 
 #[derive(Clone, Copy)]
-enum Chroma<'a> {
+pub(super) enum Chroma<'a> {
     Planar { u: &'a [u8], v: &'a [u8], stride: usize },
     Nv12 { uv: &'a [u8], stride: usize },
 }
 
-struct YuvSrc<'a> {
-    w: usize,
-    h: usize,
-    y: &'a [u8],
-    y_stride: usize,
-    chroma: Chroma<'a>,
+pub(super) struct YuvSrc<'a> {
+    pub w: usize,
+    pub h: usize,
+    pub y: &'a [u8],
+    pub y_stride: usize,
+    pub chroma: Chroma<'a>,
 }
 
 fn fill_scaled_nv12_row(

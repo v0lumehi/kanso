@@ -117,11 +117,11 @@ impl NvDrv {
         self.nvmap.release_external(handle, &mut self.space);
     }
 
-    /// Returns and clears the `(cpu_addr, size)` of the last VIC output surface written, if any.
-    pub fn take_last_vic_output(&mut self) -> Option<(u64, u64)> {
-        let iova = self.engines.as_deref_mut()?.vic.take_last_output_iova()?;
+    /// Returns and clears `(cpu_addr, size, linear_pitch)` of the last VIC output surface written, if any.
+    pub fn take_last_vic_output(&mut self) -> Option<(u64, u64, u32)> {
+        let (iova, linear_pitch) = self.engines.as_deref_mut()?.vic.take_last_output()?;
         let r = self.space.find(iova)?;
-        Some((r.cpu, r.size))
+        Some((r.cpu, r.size, linear_pitch))
     }
 
     /// Answers one command.

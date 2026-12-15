@@ -124,6 +124,129 @@ pub const fn block_linear_needs_zero(width_bytes: usize, height: usize, block_he
 
 const SECTOR_OFFS: [usize; 4] = [0, 32, 256, 288];
 
+/// Zeroes only the padding bytes of a block-linear span that active pixel writes (`0..wb` x `0..h`) do not touch,
+/// avoiding a full-surface memset on large aligned textures like 1920x1080.
+pub fn zero_bl_padding(span: &mut [u8], wb: usize, h: usize, bh: usize) {
+    if wb == 0 || h == 0 || bh == 0 {
+        return;
+    }
+    let wg = gobs_across(wb);
+    let block_stride = bh * GOB_SIZE;
+    let gob_rows = GOB_HEIGHT * bh;
+    let full_gobs = wb / GOB_WIDTH;
+    let rem = wb - full_gobs * GOB_WIDTH;
+
+    if rem > 0 {
+        for y in 0..h {
+            let br = y / gob_rows;
+            let local = y - br * gob_rows;
+            let gob_in_block = local / GOB_HEIGHT;
+            let gy = (((local & 7) >> 1) << 6) | ((local & 1) << 4);
+            let gob_off = (br * wg + full_gobs) * block_stride + gob_in_block * GOB_SIZE;
+            if let Some(gob) = span.get_mut(gob_off..gob_off + GOB_SIZE) {
+                for (k, &sec) in SECTOR_OFFS.iter().enumerate() {
+                    let x_start = k * 16;
+                    let x_end = x_start + 16;
+                    if x_end <= rem {
+                        continue;
+                    }
+                    let skip = rem.saturating_sub(x_start);
+                    gob[gy + sec + skip..gy + sec + 16].fill(0);
+                }
+            }
+        }
+    }
+
+    let last_br = (h - 1) / gob_rows;
+    let y0 = last_br * gob_rows;
+    let active_gobs = (h - y0).div_ceil(GOB_HEIGHT);
+    let last_gob = active_gobs - 1;
+    let used_in_last = h - (y0 + last_gob * GOB_HEIGHT);
+
+    if used_in_last < GOB_HEIGHT {
+        for gx in 0..wg {
+            let gob_off = (last_br * wg + gx) * block_stride + last_gob * GOB_SIZE;
+            if let Some(gob) = span.get_mut(gob_off..gob_off + GOB_SIZE) {
+                for local_y in used_in_last..GOB_HEIGHT {
+                    let gy = (((local_y & 7) >> 1) << 6) | ((local_y & 1) << 4);
+                    for &sec in &SECTOR_OFFS {
+                        gob[gy + sec..gy + sec + 16].fill(0);
+                    }
+                }
+            }
+        }
+    }
+
+    if active_gobs < bh && wg > 1 {
+        for gx in 0..(wg - 1) {
+            for gob_in_block in active_gobs..bh {
+                let gob_off = (last_br * wg + gx) * block_stride + gob_in_block * GOB_SIZE;
+                if let Some(gob) = span.get_mut(gob_off..gob_off + GOB_SIZE) {
+                    gob.fill(0);
+                }
+            }
+        }
+    }
+}
+
+/// Writes an 8-row linear strip (`rows[0..8]`, each at least `wb` bytes apart at stride `wb`) into
+/// block-linear `span` starting at row `y_base` (`y_base` must be a multiple of 8).
+pub fn write_gob_strip_bl(span: &mut [u8], strip: &[u8], y_base: usize, wb: usize, bh: usize) -> bool {
+    if wb == 0 || bh == 0 || !y_base.is_multiple_of(GOB_HEIGHT) || strip.len() < wb * GOB_HEIGHT {
+        return false;
+    }
+    let wg = gobs_across(wb);
+    let block_stride = bh * GOB_SIZE;
+    let br = y_base / (GOB_HEIGHT * bh);
+    let gob_in_block = (y_base - br * GOB_HEIGHT * bh) / GOB_HEIGHT;
+    let base = br * wg * block_stride + gob_in_block * GOB_SIZE;
+    let full_gobs = wb / GOB_WIDTH;
+
+    for gx in 0..full_gobs {
+        let gob_off = base + gx * block_stride;
+        let Some(gob) = span.get_mut(gob_off..gob_off + GOB_SIZE) else {
+            return false;
+        };
+        let sx = gx * GOB_WIDTH;
+        for row_pair in 0..4 {
+            let r0 = &strip[(row_pair * 2) * wb + sx..];
+            let r1 = &strip[(row_pair * 2 + 1) * wb + sx..];
+            let left_off = row_pair * 64;
+            let right_off = 256 + row_pair * 64;
+            gob[left_off..left_off + 16].copy_from_slice(&r0[0..16]);
+            gob[left_off + 16..left_off + 32].copy_from_slice(&r1[0..16]);
+            gob[left_off + 32..left_off + 48].copy_from_slice(&r0[16..32]);
+            gob[left_off + 48..left_off + 64].copy_from_slice(&r1[16..32]);
+            gob[right_off..right_off + 16].copy_from_slice(&r0[32..48]);
+            gob[right_off + 16..right_off + 32].copy_from_slice(&r1[32..48]);
+            gob[right_off + 32..right_off + 48].copy_from_slice(&r0[48..64]);
+            gob[right_off + 48..right_off + 64].copy_from_slice(&r1[48..64]);
+        }
+    }
+
+    let rem = wb - full_gobs * GOB_WIDTH;
+    if rem > 0 {
+        let gob_off = base + full_gobs * block_stride;
+        let Some(gob) = span.get_mut(gob_off..gob_off + GOB_SIZE) else {
+            return false;
+        };
+        let sx = full_gobs * GOB_WIDTH;
+        for local_y in 0..GOB_HEIGHT {
+            let gy = (((local_y & 7) >> 1) << 6) | ((local_y & 1) << 4);
+            let tail = &strip[local_y * wb + sx..local_y * wb + wb];
+            for (k, &sec) in SECTOR_OFFS.iter().enumerate() {
+                let x_off = k * 16;
+                if x_off >= rem {
+                    break;
+                }
+                let n = (rem - x_off).min(16);
+                gob[gy + sec..gy + sec + n].copy_from_slice(&tail[x_off..x_off + n]);
+            }
+        }
+    }
+    true
+}
+
 /// Writes one linear row `row` (at least `wb` bytes) into block-linear `span` at row `y`.
 pub fn write_row_bl(span: &mut [u8], row: &[u8], y: usize, wb: usize, bh: usize) -> bool {
     if row.len() < wb || wb == 0 || bh == 0 {
@@ -322,4 +445,47 @@ pub fn write_plane(
 ) -> bool {
     let mut tmp = Vec::new();
     write_plane_with(host, iova, width_bytes, height, layout, data, &mut tmp)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn gob_strip_and_zero_bl_padding_match_full_fill_and_row_bl() {
+        for &(wb, h, bh) in &[
+            (64usize, 8usize, 1usize),
+            (64, 16, 2),
+            (128, 12, 2),
+            (192, 10, 4),
+            (1920 * 4, 1080, 2),
+            (317, 43, 2),
+            (77, 19, 8),
+        ] {
+            let lay = Layout::BlockLinear { block_height: bh as u32 };
+            let span_len = plane_layout_size(wb, h, lay).unwrap();
+            let mut src = alloc::vec![0u8; wb * h];
+            for (i, b) in src.iter_mut().enumerate() {
+                *b = ((i * 37 + 13) & 0xFF) as u8;
+            }
+
+            let mut expected = alloc::vec![0u8; span_len];
+            for y in 0..h {
+                assert!(write_row_bl(&mut expected, &src[y * wb..(y + 1) * wb], y, wb, bh));
+            }
+
+            let mut actual = alloc::vec![0xD3u8; span_len];
+            zero_bl_padding(&mut actual, wb, h, bh);
+            let mut y = 0usize;
+            while y + 8 <= h {
+                assert!(write_gob_strip_bl(&mut actual, &src[y * wb..(y + 8) * wb], y, wb, bh));
+                y += 8;
+            }
+            while y < h {
+                assert!(write_row_bl(&mut actual, &src[y * wb..(y + 1) * wb], y, wb, bh));
+                y += 1;
+            }
+            assert_eq!(actual, expected, "mismatch for wb={wb} h={h} bh={bh}");
+        }
+    }
 }

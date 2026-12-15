@@ -188,15 +188,18 @@ struct Job {
     handle: u32,
     rc: u32,
     write: bool,
-    vic_out: Option<(u64, u64)>,
+    vic_out: Option<(u64, u64, u32)>,
     svc: *mut Service,
 }
 
-/// Registers an external NVN CPU memory range as an `nvmap` handle (`SERVICE` rank 30; caller must hold no
-/// spinlock).
+/// Registers an external NVN CPU memory range as an `nvmap` handle (acquires `SHIM_LOCK` rank 20 before
+/// `SERVICE` rank 30; caller must hold no spinlock).
 pub(crate) fn register_external_mem(addr: u64, size: u32, align: u32, kind: u8) -> Option<u32> {
     let g = unsafe { kanso_shims_tls_enter() };
-    let h = SERVICE.lock().drv.register_external_mem(addr, size, align, kind);
+    let h = {
+        let mut svc = SERVICE.lock();
+        svc.drv.register_external_mem(addr, size, align, kind)
+    };
     unsafe { kanso_shims_tls_exit(g) };
     h
 }
@@ -207,7 +210,10 @@ pub(crate) fn release_external_mem(handle: u32) {
         return;
     }
     let g = unsafe { kanso_shims_tls_enter() };
-    SERVICE.lock().drv.release_external_mem(handle);
+    {
+        let mut svc = SERVICE.lock();
+        svc.drv.release_external_mem(handle);
+    }
     unsafe { kanso_shims_tls_exit(g) };
 }
 
@@ -234,7 +240,6 @@ pub(crate) unsafe fn answer(msg: *mut u8, len: usize, h: u32, user_buffer: bool)
     };
     core::ptr::copy_nonoverlapping(msg, job.req.as_mut_ptr(), n);
 
-    // The shim lock saves the TLS message on enter and puts it back on exit: the answer is written after.
     let t0 = arm_get_system_tick();
     let g = kanso_shims_tls_enter();
     let t1 = arm_get_system_tick();
@@ -251,14 +256,14 @@ pub(crate) unsafe fn answer(msg: *mut u8, len: usize, h: u32, user_buffer: bool)
         on_service_stack(&mut job);
         let t3 = arm_get_system_tick();
         note_times(&mut svc, t1 - t0, t2 - t1, t3 - t2);
-    }
-    if platform::trace_on() {
-        log_stack_depth();
+        if platform::trace_on() {
+            log_stack_depth();
+        }
     }
     kanso_shims_tls_exit(g);
 
-    if let Some((cpu, size)) = job.vic_out {
-        crate::ovk_nvn::nvx::mark_textures_dirty_for_cpu_range(cpu, size);
+    if let Some((cpu, size, linear_pitch)) = job.vic_out {
+        crate::ovk_nvn::nvx::mark_textures_dirty_for_cpu_range(cpu, size, linear_pitch);
     }
 
     if job.write {

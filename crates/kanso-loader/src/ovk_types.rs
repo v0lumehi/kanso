@@ -126,6 +126,8 @@ pub struct OunceTexture {
     pub nvx_nvmap_handle: u32,
     pub nvx_cpu_addr: u64,
     pub nvx_cpu_size: u64,
+    /// Pitch in bytes written by VIC when exporting/writing a Pitch-linear NVX surface directly (0 = BlockLinear).
+    pub nvx_linear_pitch: u32,
     /// Cached index in `OvkNvnTables::textures` (`u32::MAX` when unindexed).
     pub table_idx: u32,
 }
@@ -202,6 +204,7 @@ impl Default for OunceTexture {
             nvx_nvmap_handle: 0,
             nvx_cpu_addr: 0,
             nvx_cpu_size: 0,
+            nvx_linear_pitch: 0,
             table_idx: u32::MAX,
         }
     }

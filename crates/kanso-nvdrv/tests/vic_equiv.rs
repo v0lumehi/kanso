@@ -1121,19 +1121,130 @@ fn equiv_nv12_frame_and_in_place_write() {
         (1920, 1080, 1920, 1088, 16, fmt::Y8_U8V8_N420, 0, 0),
         (1920, 1080, 1920, 1088, 0, fmt::Y8_V8U8_N420, 1, 1),
         (1920, 1080, 1920, 1088, 0, fmt::A8B8G8R8, 1, 1),
+        (1920, 1080, 1920, 1080, 0, fmt::A8B8G8R8, 0, 0),
+        (1920, 1080, 1920, 1080, 0, fmt::A8B8G8R8, 1, 1),
+        (1920, 1080, 1920, 1080, 16, fmt::X8R8G8B8, 1, 1),
         (65, 35, 79, 43, 4, fmt::Y8_V8U8_N420, 0, 0),
         (65, 35, 79, 43, 0, fmt::Y8_U8V8_N420, 1, 2),
+        (65, 35, 65, 35, 4, fmt::A8B8G8R8, 1, 1),
+    ] {
+        for use_matrix in [false, true] {
+            if use_matrix && !matches!(out_fmt, fmt::A8B8G8R8 | fmt::X8R8G8B8) {
+                continue;
+            }
+            let planar = random_frame(&mut rng, iw, ih, 8, 4);
+            let nv12 = to_nv12_frame(&planar, pad_uv);
+            let mut frames_ref = FrameStore::new();
+            frames_ref.insert(IN_Y, planar);
+            let mut frames_nv12 = FrameStore::new();
+            frames_nv12.insert(IN_Y, nv12);
+
+            let mut c = Cfg::new();
+            c.out(out_fmt, ow, oh, out_kind, out_bh);
+            c.slot(fmt::Y8_V8U8_N420, iw, ih, iw, 0, 0, ow, oh);
+            if use_matrix {
+                let m = slot_base(0) + 96;
+                let mask20 = |v: i32| (v as u32 as u64) & 0xF_FFFF;
+                put(&mut c.0, m, 60, 4, 0);
+                put(&mut c.0, m, 0, 20, mask20(298));
+                put(&mut c.0, m, 64, 20, mask20(0));
+                put(&mut c.0, m, 128, 20, mask20(459));
+                put(&mut c.0, m, 192, 20, mask20(-254_000));
+                put(&mut c.0, m, 20, 20, mask20(298));
+                put(&mut c.0, m, 84, 20, mask20(-55));
+                put(&mut c.0, m, 148, 20, mask20(-136));
+                put(&mut c.0, m, 212, 20, mask20(78_640));
+                put(&mut c.0, m, 40, 20, mask20(298));
+                put(&mut c.0, m, 104, 20, mask20(541));
+                put(&mut c.0, m, 168, 20, mask20(0));
+                put(&mut c.0, m, 232, 20, mask20(-284_000));
+                put(&mut c.0, m, 127, 1, 1);
+            }
+
+            let mut mem_ref = Mem::new(mem_seed.len());
+            mem_ref.bytes.copy_from_slice(&mem_seed);
+            mem_ref.bytes[CFG_IOVA as usize..CFG_IOVA as usize + c.0.len()].copy_from_slice(&c.0);
+            run_ref(&mut ref_vic, &mut mem_ref, &mut frames_ref, CFG_IOVA, &[[IN_Y, IN_U, 0]], [OUT_Y, OUT_UV, 0]);
+
+            let mut mem_in_place = InPlaceMem { inner: Mem::new(mem_seed.len()), in_place_writes: 0 };
+            mem_in_place.inner.bytes.copy_from_slice(&mem_seed);
+            mem_in_place.inner.bytes[CFG_IOVA as usize..CFG_IOVA as usize + c.0.len()].copy_from_slice(&c.0);
+
+            vic_new.write_method(regs::SET_APPLICATION_ID, 1, &mut mem_in_place, &mut frames_nv12);
+            vic_new.write_method(
+                regs::SET_CONFIG_STRUCT_OFFSET,
+                (CFG_IOVA >> 8) as u32,
+                &mut mem_in_place,
+                &mut frames_nv12,
+            );
+            for (p, a) in [IN_Y, IN_U, 0].iter().enumerate() {
+                vic_new.write_method(regs::surface_reg(0, 0, p), (*a >> 8) as u32, &mut mem_in_place, &mut frames_nv12);
+            }
+            for (p, a) in [OUT_Y, OUT_UV, 0].iter().enumerate() {
+                vic_new.write_method(
+                    regs::SET_OUTPUT_SURFACE + p as u32,
+                    (*a >> 8) as u32,
+                    &mut mem_in_place,
+                    &mut frames_nv12,
+                );
+            }
+            vic_new.write_method(regs::EXECUTE, 0, &mut mem_in_place, &mut frames_nv12);
+
+            assert!(mem_in_place.in_place_writes > 0);
+            assert_eq!(
+                mem_in_place.inner.bytes, mem_ref.bytes,
+                "NV12 mismatch for {iw}x{ih}->{ow}x{oh} fmt={out_fmt} matrix={use_matrix}"
+            );
+        }
+    }
+}
+
+#[test]
+fn equiv_folded_matrix_shift9_jamboree_and_variants() {
+    let mut rng = Rng(0x5A99_1920_1088_0001);
+    let mem_seed = vec![0xD3u8; 24 << 20];
+    let mut vic_new = Vic::default();
+    let mut ref_vic = ref_impl::RefVic::default();
+
+    let jamboree_coeff =
+        [[152_618i32, 0, 234_979, -254_802], [152_618, -27_950, -69_849, 78_955], [152_618, 276_881, 0, -296_828]];
+    let nonzero_uv_coeff = [
+        [152_618i32, 4_200, 234_979, -254_802],
+        [152_618, -27_950, -69_849, 78_955],
+        [152_618, 276_881, -3_100, -296_828],
+    ];
+
+    for &(iw, ih, ow, oh, pad_uv, out_fmt, out_kind, out_bh, shift, coeff, use_nv12) in &[
+        (1920u32, 1088u32, 1920u32, 1080u32, 0u32, fmt::A8B8G8R8, 0u32, 0u32, 9u32, jamboree_coeff, true),
+        (1920, 1088, 1920, 1080, 0, fmt::A8B8G8R8, 1, 1, 9, jamboree_coeff, true),
+        (1920, 1088, 1920, 1080, 0, fmt::A8B8G8R8, 0, 0, 9, jamboree_coeff, false),
+        (1920, 1088, 1920, 1080, 16, fmt::A8R8G8B8, 0, 0, 9, jamboree_coeff, true),
+        (191, 107, 191, 107, 6, fmt::A8B8G8R8, 0, 0, 9, jamboree_coeff, true),
+        (191, 107, 191, 107, 0, fmt::A8R8G8B8, 1, 1, 8, nonzero_uv_coeff, true),
+        (128, 66, 128, 64, 0, fmt::A8B8G8R8, 0, 0, 7, nonzero_uv_coeff, false),
     ] {
         let planar = random_frame(&mut rng, iw, ih, 8, 4);
         let nv12 = to_nv12_frame(&planar, pad_uv);
         let mut frames_ref = FrameStore::new();
-        frames_ref.insert(IN_Y, planar);
-        let mut frames_nv12 = FrameStore::new();
-        frames_nv12.insert(IN_Y, nv12);
+        frames_ref.insert(IN_Y, planar.clone());
+        let mut frames_test = FrameStore::new();
+        frames_test.insert(IN_Y, if use_nv12 { nv12 } else { planar });
 
         let mut c = Cfg::new();
         c.out(out_fmt, ow, oh, out_kind, out_bh);
         c.slot(fmt::Y8_V8U8_N420, iw, ih, iw, 0, 0, ow, oh);
+        put(&mut c.0, slot_base(0), 352, 30, ((oh - 1) as u64) << 16);
+        let m = slot_base(0) + 96;
+        let mask20 = |v: i32| (v as u32 as u64) & 0xF_FFFF;
+        put(&mut c.0, m, 60, 4, shift as u64);
+        for (r, row) in coeff.iter().enumerate() {
+            let bit = r as u32 * 20;
+            put(&mut c.0, m, bit, 20, mask20(row[0]));
+            put(&mut c.0, m, 64 + bit, 20, mask20(row[1]));
+            put(&mut c.0, m, 128 + bit, 20, mask20(row[2]));
+            put(&mut c.0, m, 192 + bit, 20, mask20(row[3]));
+        }
+        put(&mut c.0, m, 127, 1, 1);
 
         let mut mem_ref = Mem::new(mem_seed.len());
         mem_ref.bytes.copy_from_slice(&mem_seed);
@@ -1144,27 +1255,30 @@ fn equiv_nv12_frame_and_in_place_write() {
         mem_in_place.inner.bytes.copy_from_slice(&mem_seed);
         mem_in_place.inner.bytes[CFG_IOVA as usize..CFG_IOVA as usize + c.0.len()].copy_from_slice(&c.0);
 
-        vic_new.write_method(regs::SET_APPLICATION_ID, 1, &mut mem_in_place, &mut frames_nv12);
+        vic_new.write_method(regs::SET_APPLICATION_ID, 1, &mut mem_in_place, &mut frames_test);
         vic_new.write_method(
             regs::SET_CONFIG_STRUCT_OFFSET,
             (CFG_IOVA >> 8) as u32,
             &mut mem_in_place,
-            &mut frames_nv12,
+            &mut frames_test,
         );
         for (p, a) in [IN_Y, IN_U, 0].iter().enumerate() {
-            vic_new.write_method(regs::surface_reg(0, 0, p), (*a >> 8) as u32, &mut mem_in_place, &mut frames_nv12);
+            vic_new.write_method(regs::surface_reg(0, 0, p), (*a >> 8) as u32, &mut mem_in_place, &mut frames_test);
         }
         for (p, a) in [OUT_Y, OUT_UV, 0].iter().enumerate() {
             vic_new.write_method(
                 regs::SET_OUTPUT_SURFACE + p as u32,
                 (*a >> 8) as u32,
                 &mut mem_in_place,
-                &mut frames_nv12,
+                &mut frames_test,
             );
         }
-        vic_new.write_method(regs::EXECUTE, 0, &mut mem_in_place, &mut frames_nv12);
+        vic_new.write_method(regs::EXECUTE, 0, &mut mem_in_place, &mut frames_test);
 
         assert!(mem_in_place.in_place_writes > 0);
-        assert_eq!(mem_in_place.inner.bytes, mem_ref.bytes, "NV12 mismatch for {iw}x{ih}->{ow}x{oh} fmt={out_fmt}");
+        assert_eq!(
+            mem_in_place.inner.bytes, mem_ref.bytes,
+            "Folded matrix mismatch for {iw}x{ih}->{ow}x{oh} fmt={out_fmt} kind={out_kind} shift={shift} nv12={use_nv12}"
+        );
     }
 }

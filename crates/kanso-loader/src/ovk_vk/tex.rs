@@ -1730,16 +1730,30 @@ pub(crate) unsafe fn upload_from_pool_locked(sc: &mut OvkSubmitCtx, t: *mut Ounc
         }
     } else {
         let is_virt = (*tex.pool).is_virtual;
-        let is_linear = (tex.flags & kanso_vk::nvn_shadow::OVK_TEX_FLAG_LINEAR) != 0;
+        let nvx_pitch = tex.nvx_linear_pitch;
+        let use_nvx_linear = (tex.flags & kanso_vk::nvn_shadow::OVK_TEX_FLAG_LINEAR) == 0
+            && nvx_pitch != 0
+            && tex.bpp > 0
+            && nvx_pitch.is_multiple_of(tex.bpp);
+        let is_linear = (tex.flags & kanso_vk::nvn_shadow::OVK_TEX_FLAG_LINEAR) != 0 || use_nvx_linear;
+        let upload_desc = if use_nvx_linear {
+            kanso_abi::OvkTexDesc {
+                flags: desc.flags | kanso_vk::nvn_shadow::OVK_TEX_FLAG_LINEAR,
+                stride: nvx_pitch,
+                ..desc
+            }
+        } else {
+            desc
+        };
         let mut scratch = alloc::vec::Vec::new();
         for mip in 0..mips {
             for lay in 0..layers {
-                // A linear texture (the glyph cache of `nn::font`) has rows `stride` bytes apart; the copy reads
-                // them with that pitch and tells Vulkan the row length in texels.
+                // A linear texture (the glyph cache of `nn::font` or Pitch-linear VIC output) has rows `stride`
+                // bytes apart; the copy reads them with that pitch and tells Vulkan the row length in texels.
                 let geom = if is_linear {
-                    linear_level_geom_layer(&desc, mip, lay)
+                    linear_level_geom_layer(&upload_desc, mip, lay)
                 } else {
-                    tex_level_geom_layer(&desc, mip, lay)
+                    tex_level_geom_layer(&upload_desc, mip, lay)
                 };
                 let Some(geom) = geom else {
                     miss = ("no geometry for the level", 0, 0);
@@ -1747,7 +1761,7 @@ pub(crate) unsafe fn upload_from_pool_locked(sc: &mut OvkSubmitCtx, t: *mut Ounc
                 };
                 let addr = base_addr.wrapping_add(geom.base_offset as u64);
                 let pitch = if is_linear { geom.laid_out_row_bytes.max(1) } else { geom.row_bytes.max(1) } as usize;
-                let row_texels = if is_linear { linear_row_texels(&desc, &geom) } else { Some(0) };
+                let row_texels = if is_linear { linear_row_texels(&upload_desc, &geom) } else { Some(0) };
                 let Some(row_texels) = row_texels else {
                     miss = ("the stride of the linear texture is no whole number of texels", pitch, 0);
                     continue;

@@ -338,6 +338,7 @@ unsafe extern "C" fn ovk_nvnTexBuilderGetViewOffset(b: *const NvnTexBuilderShado
 fn take_nvx_handle(t: &mut OunceTexture) -> u32 {
     t.nvx_cpu_addr = 0;
     t.nvx_cpu_size = 0;
+    t.nvx_linear_pitch = 0;
     core::mem::replace(&mut t.nvx_nvmap_handle, 0)
 }
 

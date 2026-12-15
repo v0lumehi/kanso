@@ -180,15 +180,33 @@ pub(crate) unsafe extern "C" fn ovk_nvnTextureGetNvRmSurfaceNVX(
         )
     };
 
+    let w = width.max(1) as u32;
+    let h = height.max(1) as u32;
+    let bpp = bpp.max(1);
     let tex_layout = tex_calc_layout(&desc);
     let tex_cpu_base = resolve_tex_cpu_base(pool, pool_offset);
     let mut page_off = 0u32;
     let mut h_mem = 0u32;
-    let kind_u8 = if tex_layout.linear { 0u8 } else { NV_KIND_BLOCKLINEAR as u8 };
+
+    let vic_p = ((w.saturating_mul(bpp)) + 255) & !255;
+    let vic_lin_sz = (vic_p as usize).saturating_mul(h as usize);
+    let page_off_preview = (tex_cpu_base & 0xFFF) as u32;
+    let prefer_vic_pitch = !tex_layout.linear
+        && desc.target == 1
+        && desc.levels <= 1
+        && desc.depth <= 1
+        && bpp == 4
+        && matches!(format, 0x25 | 0x38 | 0x37 | 0x6d | 0x9a | 0x9c)
+        && vic_p > 0
+        && vic_lin_sz > 0
+        && vic_lin_sz <= tex_layout.size
+        && (page_off_preview % 256) == 0;
+
+    let kind_u8 = if tex_layout.linear || prefer_vic_pitch { 0u8 } else { NV_KIND_BLOCKLINEAR as u8 };
 
     if tex_cpu_base != 0 {
         let page_base = tex_cpu_base & !0xFFF;
-        page_off = (tex_cpu_base & 0xFFF) as u32;
+        page_off = page_off_preview;
         let slice_size = (page_off as usize).saturating_add(tex_layout.size.max(0x1000));
         let aligned_size = ((slice_size.saturating_add(0xFFF)) & !0xFFF).min(u32::MAX as usize) as u32;
 
@@ -210,16 +228,15 @@ pub(crate) unsafe extern "C" fn ovk_nvnTextureGetNvRmSurfaceNVX(
         }
     }
 
-    let w = width.max(1) as u32;
-    let h = height.max(1) as u32;
-    let bpp = bpp.max(1);
-    let (layout, kind, block_height_log2, pitch) = if tex_layout.linear {
+    let (layout, kind, block_height_log2, pitch, surf_size) = if tex_layout.linear {
         let align = tex_layout.align.max(1);
         let p = if stride != 0 { stride } else { ((w.saturating_mul(bpp)) + align - 1) & !(align - 1) };
-        (NVRMSURFACE_LAYOUT_PITCH, 0u32, 0u32, p)
+        (NVRMSURFACE_LAYOUT_PITCH, 0u32, 0u32, p, tex_layout.size as u64)
+    } else if prefer_vic_pitch {
+        (NVRMSURFACE_LAYOUT_PITCH, 0u32, 0u32, vic_p, vic_lin_sz as u64)
     } else {
         let p = (w.saturating_mul(bpp) + 63) & !63;
-        (NVRMSURFACE_LAYOUT_BLOCKLINEAR, NV_KIND_BLOCKLINEAR, tex_layout.tile_h, p)
+        (NVRMSURFACE_LAYOUT_BLOCKLINEAR, NV_KIND_BLOCKLINEAR, tex_layout.tile_h, p, tex_layout.size as u64)
     };
 
     *out = NvRmSurface {
@@ -233,7 +250,7 @@ pub(crate) unsafe extern "C" fn ovk_nvnTextureGetNvRmSurfaceNVX(
         kind,
         block_height_log2,
         _pad0: [0; 4],
-        size: tex_layout.size as u64,
+        size: surf_size,
         _pad1: [0; 3],
     };
 
@@ -279,7 +296,7 @@ pub(crate) unsafe extern "C" fn ovk_nvnSyncInitializeFromNvRmSyncNVX(
 
 /// Marks any live `nvx`-exported textures whose CPU backing overlaps `[cpu, cpu + size)` as dirty so the
 /// next Vulkan submission uploads frames written by VIC. Caller must hold no spinlocks.
-pub(crate) fn mark_textures_dirty_for_cpu_range(cpu: u64, size: u64) {
+pub(crate) fn mark_textures_dirty_for_cpu_range(cpu: u64, size: u64, linear_pitch: u32) {
     if cpu == 0 || size == 0 {
         return;
     }
@@ -294,6 +311,7 @@ pub(crate) fn mark_textures_dirty_for_cpu_range(cpu: u64, size: u64) {
         if cpu < t_end && t_start < end {
             t.content_dirty = true;
             t.dirty_by = crate::ovk_vk::upload_stats::Reason::Immediate as u8;
+            t.nvx_linear_pitch = linear_pitch;
         }
     }
 }
@@ -335,9 +353,11 @@ mod tests {
         let mut pool_mem = alloc::vec![0u8; 64 * 1024];
         let pool_obj = [0u8; 64];
         let tex_bl_obj = [0u8; 128];
+        let tex_mipped_obj = [0u8; 128];
         let tex_lin_obj = [0u8; 128];
         let pool_key = pool_obj.as_ptr() as u64;
         let tex_bl_key = tex_bl_obj.as_ptr() as u64;
+        let tex_mipped_key = tex_mipped_obj.as_ptr() as u64;
         let tex_lin_key = tex_lin_obj.as_ptr() as u64;
 
         unsafe {
@@ -369,6 +389,20 @@ mod tests {
                 }));
                 tbl.textures.push(Box::new(OunceTexture {
                     in_use: true,
+                    key_obj: tex_mipped_key,
+                    pool: p,
+                    pool_offset: 0x1000,
+                    target: 1,
+                    width: 128,
+                    height: 64,
+                    depth: 1,
+                    levels: 2,
+                    format: 0x25,
+                    bpp: 4,
+                    ..OunceTexture::default()
+                }));
+                tbl.textures.push(Box::new(OunceTexture {
+                    in_use: true,
                     key_obj: tex_lin_key,
                     pool: p,
                     pool_offset: 0x9000,
@@ -387,15 +421,23 @@ mod tests {
             };
             let _ = pool_ptr;
 
+            // Single-level 2D RGBA texture prefers Pitch layout to avoid BlockLinear swizzle/deswizzle round-trip.
             let mut surf_bl = NvRmSurface::default();
             ovk_nvnTextureGetNvRmSurfaceNVX(tex_bl_obj.as_ptr().cast(), core::ptr::null(), &mut surf_bl);
             assert_eq!(surf_bl.width, 128);
             assert_eq!(surf_bl.height, 64);
             assert_eq!(surf_bl.color_format, NV_COLOR_FORMAT_RGBA8_V1);
-            assert_eq!(surf_bl.layout, NVRMSURFACE_LAYOUT_BLOCKLINEAR);
-            assert_eq!(surf_bl.kind, NV_KIND_BLOCKLINEAR);
+            assert_eq!(surf_bl.layout, NVRMSURFACE_LAYOUT_PITCH);
+            assert_eq!(surf_bl.kind, 0);
             assert_eq!(surf_bl.pitch, 512);
             assert_ne!(surf_bl.h_mem, 0);
+
+            // Multi-level texture keeps BlockLinear fallback.
+            let mut surf_mipped = NvRmSurface::default();
+            ovk_nvnTextureGetNvRmSurfaceNVX(tex_mipped_obj.as_ptr().cast(), core::ptr::null(), &mut surf_mipped);
+            assert_eq!(surf_mipped.layout, NVRMSURFACE_LAYOUT_BLOCKLINEAR);
+            assert_eq!(surf_mipped.kind, NV_KIND_BLOCKLINEAR);
+            assert_ne!(surf_mipped.h_mem, 0);
 
             // Second call reuses the same handle without leaking a new one.
             let mut surf_bl2 = NvRmSurface::default();
@@ -417,25 +459,29 @@ mod tests {
                 for t in tbl.textures.iter_mut() {
                     if t.key_obj == tex_bl_key || t.key_obj == tex_lin_key {
                         t.content_dirty = false;
+                        t.nvx_linear_pitch = 0;
                     }
                 }
                 let bl = tbl.textures.iter().find(|t| t.key_obj == tex_bl_key).unwrap();
                 (bl.nvx_cpu_addr, bl.nvx_cpu_size)
             };
-            mark_textures_dirty_for_cpu_range(bl_cpu, bl_sz);
+            mark_textures_dirty_for_cpu_range(bl_cpu, bl_sz, 512);
             {
                 let tbl = NVN_TABLES.lock();
                 let bl = tbl.textures.iter().find(|t| t.key_obj == tex_bl_key).unwrap();
                 let lin = tbl.textures.iter().find(|t| t.key_obj == tex_lin_key).unwrap();
                 assert!(bl.content_dirty);
                 assert_eq!(bl.dirty_by, crate::ovk_vk::upload_stats::Reason::Immediate as u8);
+                assert_eq!(bl.nvx_linear_pitch, 512);
                 assert!(!lin.content_dirty);
+                assert_eq!(lin.nvx_linear_pitch, 0);
             }
 
             crate::nvdrv::release_external_mem(surf_bl.h_mem);
+            crate::nvdrv::release_external_mem(surf_mipped.h_mem);
             crate::nvdrv::release_external_mem(surf_lin.h_mem);
             let mut tbl = NVN_TABLES.lock();
-            tbl.textures.retain(|t| t.key_obj != tex_bl_key && t.key_obj != tex_lin_key);
+            tbl.textures.retain(|t| t.key_obj != tex_bl_key && t.key_obj != tex_mipped_key && t.key_obj != tex_lin_key);
             tbl.pools.retain(|p| p.key_obj != pool_key);
         }
     }
