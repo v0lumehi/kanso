@@ -87,7 +87,7 @@ pub fn draw_settings_page(
         dl,
         fonts,
         card_rect,
-        &[("Version", "0.2.25"), ("Output", res_str.as_str()), ("Library", count_str.as_str())],
+        &[("Version", "0.2.26"), ("Output", res_str.as_str()), ("Library", count_str.as_str())],
     );
 
     // Right Column Grouped Settings Rows

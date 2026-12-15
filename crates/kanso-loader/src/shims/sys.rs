@@ -276,6 +276,9 @@ unsafe extern "C" fn shim_oe_SetCpuBoostMode(_mode: c_int) {}
 unsafe extern "C" fn shim_oe_Noop() {}
 unsafe extern "C" fn shim_oe_NoopBool(_v: bool) {}
 unsafe extern "C" fn shim_oe_NoopU32(_v: u32) {}
+unsafe extern "C" fn shim_oe_CopyrightOk() -> u32 {
+    RES_OK
+}
 
 static OE_INACTIVITY_EXTENDED: AtomicBool = AtomicBool::new(false);
 
@@ -1099,6 +1102,9 @@ pub fn register_sys(linker: &mut Linker, is_switch2: bool) {
         reg("_ZN2nn2oe21TryPopLaunchParameterEPmPvm", shim_oe_TryPopLaunchParameter as *const () as usize);
         reg("_ZN2nn2oe23GetPreviousProgramIndexEv", shim_oe_GetPreviousProgramIndex as *const () as usize);
         reg("_ZN2nn2oe14ExecuteProgramEiPKvm", shim_oe_ExecuteProgram as *const () as usize);
+        reg("_ZN2nn2oe30InitializeCopyrightFrameBufferEPvm", shim_oe_CopyrightOk as *const () as usize);
+        reg("_ZN2nn2oe17SetCopyrightImageEPKvmiiiiNS0_16WindowOriginModeE", shim_oe_CopyrightOk as *const () as usize);
+        reg("_ZN2nn2oe22SetCopyrightVisibilityEb", shim_oe_NoopBool as *const () as usize);
         reg("_ZN2nn5album10InitializeEv", shim_oe_Noop as *const () as usize);
         reg("_ZN2nn5album8FinalizeEv", shim_oe_Noop as *const () as usize);
         reg(
@@ -1400,6 +1406,7 @@ mod tests {
             let mut ev_buf = [0u64; 8];
             shim_oe_GetDefaultDisplayResolutionChangeEvent(core::ptr::null_mut());
             shim_oe_GetDefaultDisplayResolutionChangeEvent(ev_buf.as_mut_ptr().cast());
+            assert_eq!(shim_oe_CopyrightOk(), RES_OK);
             assert_eq!(shim_fs_EnableIndividualFileDataCache(core::ptr::null(), core::ptr::null_mut(), 0), RES_OK);
             shim_fs_DisableIndividualFileDataCache(core::ptr::null());
             let mut stats = [0xFFu8; 24];

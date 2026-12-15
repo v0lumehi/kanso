@@ -1578,6 +1578,8 @@ pub fn register_cmdbuf_procs(table: &mut BTreeMap<&'static str, usize>) {
         ("nvnCommandBufferReportValue", ovk_nvnCbReportValue as *const () as usize),
         ("nvnCommandBufferReportCounter", ovk_nvnCbReportCounter as *const () as usize),
         ("nvnCommandBufferSignalEvent", ovk_nvnCbSignalEvent as *const () as usize),
+        // Kanso serializes all command submissions on a single Vulkan queue in submission order.
+        ("nvnCommandBufferWaitEvent", ovk_nvnCbNoop as *const () as usize),
         ("nvnCommandBufferBindMultisampleState", ovk_nvnCbBindMultisampleState as *const () as usize),
         // ZCull is a depth-test shortcut of the console's GPU. Saving and restoring its data has no effect on
         // the picture, and this GPU keeps no such data.
@@ -2352,5 +2354,12 @@ mod tests {
 
             ovk_nvnCbFinalize(cb);
         }
+    }
+
+    #[test]
+    fn wait_event_is_registered_in_cmdbuf_procs() {
+        let mut table = alloc::collections::BTreeMap::new();
+        register_cmdbuf_procs(&mut table);
+        assert_ne!(table.get("nvnCommandBufferWaitEvent").copied().unwrap_or(0), 0);
     }
 }

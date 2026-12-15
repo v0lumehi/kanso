@@ -280,6 +280,7 @@ struct NvnWinBuilderShadow {
     native_window: *mut c_void,
     textures: [u64; 4],
     num_textures: i32,
+    num_active_textures: i32,
     present_interval: i32,
 }
 
@@ -368,8 +369,23 @@ pub(crate) unsafe fn event_record_gpu_signal(e: *mut NvnEventShadow, mode: i32, 
 
 static NEXT_POOL_GPU: AtomicU64 = AtomicU64::new(0x1_0000_0000);
 
-unsafe extern "C" fn ovk_nvnDeviceBuilderSetDefaults(_b: *mut c_void) {}
-unsafe extern "C" fn ovk_nvnDeviceBuilderSetFlags(_b: *mut c_void, _flags: i32) {}
+unsafe extern "C" fn ovk_nvnDeviceBuilderSetDefaults(b: *mut c_void) {
+    if !b.is_null() {
+        *(b as *mut i32) = 0;
+    }
+}
+unsafe extern "C" fn ovk_nvnDeviceBuilderSetFlags(b: *mut c_void, flags: i32) {
+    if !b.is_null() {
+        *(b as *mut i32) = flags;
+    }
+}
+unsafe extern "C" fn ovk_nvnDeviceBuilderGetFlags(b: *const c_void) -> i32 {
+    if b.is_null() {
+        0
+    } else {
+        *(b as *const i32)
+    }
+}
 
 unsafe extern "C" fn ovk_nvnDeviceInitialize(dev: *mut c_void, _b: *const c_void) -> i32 {
     if !dev.is_null() {
@@ -1068,6 +1084,11 @@ unsafe extern "C" fn ovk_nvnWinBuilderSetTextures(b: *mut NvnWinBuilderShadow, n
         (*b).textures[i] = *texs.add(i);
     }
 }
+unsafe extern "C" fn ovk_nvnWinBuilderSetNumActiveTextures(b: *mut NvnWinBuilderShadow, n: i32) {
+    if !b.is_null() {
+        (*b).num_active_textures = n.max(0);
+    }
+}
 unsafe extern "C" fn ovk_nvnWinBuilderSetInterval(b: *mut NvnWinBuilderShadow, iv: i32) {
     if !b.is_null() {
         (*b).present_interval = iv;
@@ -1092,6 +1113,26 @@ unsafe extern "C" fn ovk_nvnWinBuilderGetNumTextures(b: *const NvnWinBuilderShad
         0
     } else {
         (*b).num_textures
+    }
+}
+unsafe extern "C" fn ovk_nvnWinBuilderGetNumActiveTextures(b: *const NvnWinBuilderShadow) -> i32 {
+    if b.is_null() {
+        0
+    } else if (*b).num_active_textures > 0 {
+        if (*b).num_textures > 0 {
+            (*b).num_active_textures.min((*b).num_textures)
+        } else {
+            (*b).num_active_textures
+        }
+    } else {
+        (*b).num_textures
+    }
+}
+unsafe extern "C" fn ovk_nvnWinBuilderGetTexture(b: *const NvnWinBuilderShadow, idx: i32) -> *const c_void {
+    if b.is_null() || idx < 0 || idx >= (*b).num_textures || (idx as usize) >= (*b).textures.len() {
+        core::ptr::null()
+    } else {
+        (*b).textures[idx as usize] as usize as *const c_void
     }
 }
 unsafe extern "C" fn ovk_nvnWinBuilderGetInterval(b: *const NvnWinBuilderShadow) -> i32 {
@@ -1131,6 +1172,11 @@ unsafe extern "C" fn ovk_nvnWinInitialize(win_obj: *mut c_void, b: *const NvnWin
             w.textures = [0; 8];
             w.textures[..cnt].copy_from_slice(&b_ref.textures[..cnt]);
             w.num_textures = cnt as i32;
+            w.num_active_textures = if b_ref.num_active_textures > 0 {
+                b_ref.num_active_textures.min(w.num_textures)
+            } else {
+                w.num_textures
+            };
             w.present_interval = b_ref.present_interval;
             w.next_idx = 0;
             entry
@@ -1178,6 +1224,7 @@ unsafe extern "C" fn ovk_nvnWinFinalize(win_obj: *mut c_void) {
             (*w).textures[i] = 0;
         }
         (*w).num_textures = 0;
+        (*w).num_active_textures = 0;
         (*w).in_use = false;
     }
     if !win_obj.is_null() {
@@ -1190,7 +1237,12 @@ unsafe extern "C" fn ovk_nvnWinAcquireTexture(win_obj: *mut c_void, _sync: *mut 
     if w.is_null() || out_idx.is_null() || (*w).num_textures <= 0 {
         return 2;
     }
-    let idx = (*w).next_idx % ((*w).num_textures as u32);
+    let active =
+        if (*w).num_active_textures > 0 { (*w).num_active_textures.min((*w).num_textures) } else { (*w).num_textures };
+    if active <= 0 {
+        return 2;
+    }
+    let idx = (*w).next_idx % (active as u32);
     (*w).next_idx = (*w).next_idx.wrapping_add(1);
     *out_idx = idx as i32;
     0 // NVN_WINDOW_ACQUIRE_TEXTURE_RESULT_SUCCESS
@@ -1208,6 +1260,22 @@ unsafe extern "C" fn ovk_nvnWinGetNumTextures(win_obj: *const c_void) -> i32 {
     let w = ovk_find_window(win_obj);
     if w.is_null() {
         0
+    } else {
+        (*w).num_textures
+    }
+}
+unsafe extern "C" fn ovk_nvnWinSetNumActiveTextures(win_obj: *mut c_void, n: i32) {
+    let w = ovk_find_window(win_obj);
+    if !w.is_null() {
+        (*w).num_active_textures = if n <= 0 { (*w).num_textures } else { n.min((*w).num_textures) };
+    }
+}
+unsafe extern "C" fn ovk_nvnWinGetNumActiveTextures(win_obj: *const c_void) -> i32 {
+    let w = ovk_find_window(win_obj);
+    if w.is_null() {
+        0
+    } else if (*w).num_active_textures > 0 {
+        (*w).num_active_textures.min((*w).num_textures)
     } else {
         (*w).num_textures
     }
@@ -1500,6 +1568,30 @@ unsafe extern "C" fn ovk_nvnEventBuilderSetStorage(b: *mut NvnEventShadow, pool:
         (*b).off = off;
     }
 }
+unsafe extern "C" fn ovk_nvnEventBuilderGetStorage(b: *const NvnEventShadow, out_pool: *mut u64, out_off: *mut i64) {
+    if !b.is_null() {
+        if !out_pool.is_null() {
+            *out_pool = (*b).pool;
+        }
+        if !out_off.is_null() {
+            *out_off = (*b).off;
+        }
+    }
+}
+unsafe extern "C" fn ovk_nvnEventBuilderGetMemoryPool(b: *const NvnEventShadow) -> u64 {
+    if b.is_null() {
+        0
+    } else {
+        (*b).pool
+    }
+}
+unsafe extern "C" fn ovk_nvnEventBuilderGetMemoryOffset(b: *const NvnEventShadow) -> i64 {
+    if b.is_null() {
+        0
+    } else {
+        (*b).off
+    }
+}
 unsafe extern "C" fn ovk_nvnEventInit(e: *mut NvnEventShadow, b: *const NvnEventShadow) -> i32 {
     if e.is_null() || b.is_null() {
         return 0;
@@ -1537,12 +1629,27 @@ unsafe extern "C" fn ovk_nvnEventSignal(e: *mut NvnEventShadow, mode: i32, val: 
     }
     (*e).next = new;
 }
+unsafe extern "C" fn ovk_nvnEventGetMemoryPool(e: *const NvnEventShadow) -> u64 {
+    if e.is_null() {
+        0
+    } else {
+        (*e).pool
+    }
+}
+unsafe extern "C" fn ovk_nvnEventGetMemoryOffset(e: *const NvnEventShadow) -> i64 {
+    if e.is_null() {
+        0
+    } else {
+        (*e).off
+    }
+}
 
 pub fn register_device_procs(table: &mut alloc::collections::BTreeMap<&'static str, usize>) {
     let entries: &[(&'static str, usize)] = &[
         ("nvnDeviceGetProcAddress", kanso_ouncevk_get_proc_address as *const () as usize),
         ("nvnDeviceBuilderSetDefaults", ovk_nvnDeviceBuilderSetDefaults as *const () as usize),
         ("nvnDeviceBuilderSetFlags", ovk_nvnDeviceBuilderSetFlags as *const () as usize),
+        ("nvnDeviceBuilderGetFlags", ovk_nvnDeviceBuilderGetFlags as *const () as usize),
         ("nvnDeviceInitialize", ovk_nvnDeviceInitialize as *const () as usize),
         ("nvnDeviceFinalize", ovk_nvnDeviceFinalize as *const () as usize),
         ("nvnDeviceFinalizeCommandHandle", ovk_nvnDeviceFinalizeCommandHandle as *const () as usize),
@@ -1600,18 +1707,21 @@ pub fn register_device_procs(table: &mut alloc::collections::BTreeMap<&'static s
         ("nvnWindowBuilderSetDevice", ovk_nvnWinBuilderSetDevice as *const () as usize),
         ("nvnWindowBuilderSetNativeWindow", ovk_nvnWinBuilderSetNativeWindow as *const () as usize),
         ("nvnWindowBuilderSetTextures", ovk_nvnWinBuilderSetTextures as *const () as usize),
+        ("nvnWindowBuilderSetNumActiveTextures", ovk_nvnWinBuilderSetNumActiveTextures as *const () as usize),
         ("nvnWindowBuilderSetPresentInterval", ovk_nvnWinBuilderSetInterval as *const () as usize),
         ("nvnWindowBuilderGetDevice", ovk_nvnWinBuilderGetDevice as *const () as usize),
         ("nvnWindowBuilderGetNativeWindow", ovk_nvnWinBuilderGetNativeWindow as *const () as usize),
         ("nvnWindowBuilderGetNumTextures", ovk_nvnWinBuilderGetNumTextures as *const () as usize),
-        ("nvnWindowBuilderGetNumActiveTextures", ovk_nvnWinBuilderGetNumTextures as *const () as usize),
+        ("nvnWindowBuilderGetNumActiveTextures", ovk_nvnWinBuilderGetNumActiveTextures as *const () as usize),
+        ("nvnWindowBuilderGetTexture", ovk_nvnWinBuilderGetTexture as *const () as usize),
         ("nvnWindowBuilderGetPresentInterval", ovk_nvnWinBuilderGetInterval as *const () as usize),
         ("nvnWindowInitialize", ovk_nvnWinInitialize as *const () as usize),
         ("nvnWindowFinalize", ovk_nvnWinFinalize as *const () as usize),
         ("nvnWindowAcquireTexture", ovk_nvnWinAcquireTexture as *const () as usize),
         ("nvnWindowGetNativeWindow", ovk_nvnWinGetNativeWindow as *const () as usize),
         ("nvnWindowGetNumTextures", ovk_nvnWinGetNumTextures as *const () as usize),
-        ("nvnWindowGetNumActiveTextures", ovk_nvnWinGetNumTextures as *const () as usize),
+        ("nvnWindowSetNumActiveTextures", ovk_nvnWinSetNumActiveTextures as *const () as usize),
+        ("nvnWindowGetNumActiveTextures", ovk_nvnWinGetNumActiveTextures as *const () as usize),
         ("nvnWindowSetPresentInterval", ovk_nvnWinSetInterval as *const () as usize),
         ("nvnWindowGetPresentInterval", ovk_nvnWinGetInterval as *const () as usize),
         ("nvnWindowSetCrop", ovk_nvnWinSetCrop as *const () as usize),
@@ -1651,8 +1761,13 @@ pub fn register_device_procs(table: &mut alloc::collections::BTreeMap<&'static s
         ("nvnSyncWait", ovk_nvnSyncWait as *const () as usize),
         ("nvnEventBuilderSetDefaults", ovk_nvnEventBuilderSetDefaults as *const () as usize),
         ("nvnEventBuilderSetStorage", ovk_nvnEventBuilderSetStorage as *const () as usize),
+        ("nvnEventBuilderGetStorage", ovk_nvnEventBuilderGetStorage as *const () as usize),
+        ("nvnEventBuilderGetMemoryPool", ovk_nvnEventBuilderGetMemoryPool as *const () as usize),
+        ("nvnEventBuilderGetMemoryOffset", ovk_nvnEventBuilderGetMemoryOffset as *const () as usize),
         ("nvnEventInitialize", ovk_nvnEventInit as *const () as usize),
         ("nvnEventFinalize", ovk_nvnEventFinalize as *const () as usize),
+        ("nvnEventGetMemoryPool", ovk_nvnEventGetMemoryPool as *const () as usize),
+        ("nvnEventGetMemoryOffset", ovk_nvnEventGetMemoryOffset as *const () as usize),
         ("nvnEventGetValue", ovk_nvnEventGetValue as *const () as usize),
         ("nvnEventSignal", ovk_nvnEventSignal as *const () as usize),
     ];
@@ -1761,7 +1876,62 @@ mod tests {
             assert_eq!(ovk_nvnWinBuilderGetDevice(&b), 0xDEAD);
             ovk_nvnWinBuilderSetTextures(&mut b, 3, texs.as_ptr());
             assert_eq!(ovk_nvnWinBuilderGetNumTextures(&b), 3);
+            assert_eq!(ovk_nvnWinBuilderGetNumActiveTextures(&b), 3);
             assert_eq!(b.textures[..3], texs);
+            assert_eq!(ovk_nvnWinBuilderGetTexture(&b, 1) as usize, 0x2222);
+            assert!(ovk_nvnWinBuilderGetTexture(&b, 3).is_null());
+            assert!(ovk_nvnWinBuilderGetTexture(&b, -1).is_null());
+
+            ovk_nvnWinBuilderSetNumActiveTextures(&mut b, 2);
+            assert_eq!(ovk_nvnWinBuilderGetNumActiveTextures(&b), 2);
+            ovk_nvnWinBuilderSetNumActiveTextures(&mut b, 8);
+            assert_eq!(ovk_nvnWinBuilderGetNumActiveTextures(&b), 3);
+        }
+    }
+
+    #[test]
+    fn device_builder_flags_and_event_getters_roundtrip() {
+        let mut db = [0u8; 64];
+        unsafe {
+            ovk_nvnDeviceBuilderSetDefaults(db.as_mut_ptr().cast());
+            assert_eq!(ovk_nvnDeviceBuilderGetFlags(db.as_ptr().cast()), 0);
+            ovk_nvnDeviceBuilderSetFlags(db.as_mut_ptr().cast(), 0x15);
+            assert_eq!(ovk_nvnDeviceBuilderGetFlags(db.as_ptr().cast()), 0x15);
+            ovk_nvnDeviceBuilderSetDefaults(db.as_mut_ptr().cast());
+            assert_eq!(ovk_nvnDeviceBuilderGetFlags(db.as_ptr().cast()), 0);
+        }
+
+        let mut eb = NvnEventShadow::default();
+        let mut ev = NvnEventShadow::default();
+        unsafe {
+            ovk_nvnEventBuilderSetStorage(&mut eb, 0xCAFE_BABE, 0x40);
+            let mut out_pool = 0u64;
+            let mut out_off = 0i64;
+            ovk_nvnEventBuilderGetStorage(&eb, &mut out_pool, &mut out_off);
+            assert_eq!((out_pool, out_off), (0xCAFE_BABE, 0x40));
+            assert_eq!(ovk_nvnEventBuilderGetMemoryPool(&eb), 0xCAFE_BABE);
+            assert_eq!(ovk_nvnEventBuilderGetMemoryOffset(&eb), 0x40);
+            assert_eq!(ovk_nvnEventInit(&mut ev, &eb), 1);
+            assert_eq!(ovk_nvnEventGetMemoryPool(&ev), 0xCAFE_BABE);
+            assert_eq!(ovk_nvnEventGetMemoryOffset(&ev), 0x40);
+        }
+
+        let mut table = alloc::collections::BTreeMap::new();
+        register_device_procs(&mut table);
+        for name in [
+            "nvnDeviceBuilderGetFlags",
+            "nvnWindowBuilderSetNumActiveTextures",
+            "nvnWindowBuilderGetNumActiveTextures",
+            "nvnWindowBuilderGetTexture",
+            "nvnWindowSetNumActiveTextures",
+            "nvnWindowGetNumActiveTextures",
+            "nvnEventBuilderGetStorage",
+            "nvnEventBuilderGetMemoryPool",
+            "nvnEventBuilderGetMemoryOffset",
+            "nvnEventGetMemoryPool",
+            "nvnEventGetMemoryOffset",
+        ] {
+            assert_ne!(table.get(name).copied().unwrap_or(0), 0, "missing proc {name}");
         }
     }
 
@@ -1938,6 +2108,15 @@ mod tests {
             assert!((*t0).is_swapchain_target);
             assert!((*t1).is_swapchain_target);
             assert_eq!(ovk_nvnWinGetNumTextures(win), 2);
+            assert_eq!(ovk_nvnWinGetNumActiveTextures(win), 2);
+
+            ovk_nvnWinSetNumActiveTextures(win, 1);
+            assert_eq!(ovk_nvnWinGetNumActiveTextures(win), 1);
+            let mut acq_idx = -1;
+            assert_eq!(ovk_nvnWinAcquireTexture(win, null_mut(), &mut acq_idx), 0);
+            assert_eq!(acq_idx, 0);
+            assert_eq!(ovk_nvnWinAcquireTexture(win, null_mut(), &mut acq_idx), 0);
+            assert_eq!(acq_idx, 0);
 
             ovk_nvnWinFinalize(win);
 
