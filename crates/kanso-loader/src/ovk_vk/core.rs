@@ -1275,6 +1275,30 @@ pub(crate) unsafe fn flush_ubo_shadow_range(addr: u64, size: usize) {
     WORK_STATE.lock().ubo_shadows.flush_overlapping(addr, size);
 }
 
+pub(crate) fn read_ubo_shadow_u32(addr: u64) -> Option<u32> {
+    if !UBO_SHADOW_HAS_DIRTY.load(Ordering::Relaxed) || addr == 0 {
+        return None;
+    }
+    WORK_STATE.lock().ubo_shadows.get(addr, 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+}
+
+#[cfg(test)]
+pub(crate) unsafe fn test_seed_dirty_ubo_shadow(
+    start_addr: u64,
+    dp: *mut u8,
+    cmds: &[kanso_vk::cmd_ir::OvkCmd],
+) -> Option<(u64, usize)> {
+    let mut ws = WORK_STATE.lock();
+    let total_sz: usize = cmds
+        .iter()
+        .filter_map(|c| match c {
+            kanso_vk::cmd_ir::OvkCmd::UpdateUbo { size, .. } => Some(*size as usize),
+            _ => None,
+        })
+        .sum();
+    apply_sub_run_locked(&mut ws, start_addr, dp, total_sz, cmds)
+}
+
 pub(crate) fn invalidate_buffer_range(addr: u64, size: usize) {
     let mut ws = WORK_STATE.lock();
     ws.slices.invalidate_range(addr, size);
@@ -2661,7 +2685,8 @@ pub(crate) unsafe fn submit_work_slot_async_locked(sc: &mut OvkSubmitCtx) -> i32
     let all_reports = core::mem::take(&mut sc.pending_reports);
     let mut immediate_reports = Vec::new();
     let mut deferred_reports = Vec::new();
-    let (mut val_cnt, mut ts_cnt) = (0u32, 0u32);
+    let mut ts_cnt = 0u32;
+    let mut val_cnt = 0u32;
     for r in all_reports {
         if is_immediate_query_report(&r) {
             immediate_reports.push(r);
@@ -2750,6 +2775,56 @@ pub(crate) unsafe fn submit_work_slot_async_locked(sc: &mut OvkSubmitCtx) -> i32
     ws.slices.clear();
     ws.ubo_shadows.clear();
     sub_rc
+}
+
+pub(crate) unsafe fn submit_reports_without_slot_unlocked(reports: Vec<PendingCounterReport>) {
+    if reports.is_empty() {
+        return;
+    }
+    let mut immediate_reports = Vec::new();
+    let mut deferred_reports = Vec::new();
+    let (mut val_cnt, mut ts_cnt) = (0u32, 0u32);
+    for r in reports {
+        if is_immediate_query_report(&r) {
+            immediate_reports.push(r);
+        } else {
+            if r.kind.is_none() {
+                val_cnt += 1;
+            } else {
+                ts_cnt += 1;
+            }
+            deferred_reports.push(r);
+        }
+    }
+    if val_cnt > 0 {
+        REP_VAL_COUNT.fetch_add(val_cnt, Ordering::Relaxed);
+    }
+    if ts_cnt > 0 {
+        REP_TS_COUNT.fetch_add(ts_cnt, Ordering::Relaxed);
+    }
+    if !immediate_reports.is_empty() {
+        REP_IMM_COUNT.fetch_add(immediate_reports.len() as u32, Ordering::Relaxed);
+    }
+
+    let unattached_deferred = {
+        let mut vk = OVK_VK.lock();
+        let last_slot = (vk.cur_slot + OVK_FIF - 1) % OVK_FIF;
+        if vk.slots[last_slot].submitted {
+            if !deferred_reports.is_empty() {
+                vk.slots[last_slot].pending_reports.extend(deferred_reports);
+                update_submitted_report_slots(&vk.slots);
+            }
+            Vec::new()
+        } else {
+            deferred_reports
+        }
+    };
+    if !unattached_deferred.is_empty() {
+        land_pending_reports(&unattached_deferred);
+    }
+    if !immediate_reports.is_empty() {
+        land_pending_reports(&immediate_reports);
+    }
 }
 
 pub(crate) unsafe fn flush_work_cmd_locked(sc: &mut OvkSubmitCtx, reset_desc_pool: bool) {
@@ -4706,5 +4781,85 @@ mod tests {
         assert_eq!(parse_gpu_sync_from_frame(b"quiet draw from=4200\n"), 4200);
         assert_eq!(parse_gpu_sync_from_frame(b"from=123 quiet"), 123);
         assert_eq!(parse_gpu_sync_from_frame(b"from=abc"), 0);
+    }
+
+    #[test]
+    fn report_only_batches_attach_to_inflight_slot_without_stealing_cur_slot() {
+        let _vk_guard = crate::ovk_nvn::TEST_OVK_VK_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
+        let mut ram = [0u8; 64];
+        const GPU_ADDR: u64 = 0x7100_0000_0000;
+        {
+            let mut tbl = crate::ovk_nvn::NVN_TABLES.lock();
+            tbl.pools.push(Box::new(crate::ovk_types::OuncePool {
+                in_use: true,
+                key_obj: GPU_ADDR,
+                cpu: ram.as_mut_ptr(),
+                gpu_base: GPU_ADDR,
+                size: ram.len(),
+                ..Default::default()
+            }));
+        }
+
+        let (prev_cur, prev_slots_submitted, prev_reports): (
+            usize,
+            [bool; OVK_FIF],
+            [Vec<PendingCounterReport>; OVK_FIF],
+        ) = {
+            let mut vk = OVK_VK.lock();
+            let cur = vk.cur_slot;
+            let subs = [vk.slots[0].submitted, vk.slots[1].submitted];
+            let reps =
+                [core::mem::take(&mut vk.slots[0].pending_reports), core::mem::take(&mut vk.slots[1].pending_reports)];
+            vk.cur_slot = 1;
+            vk.slots[0].submitted = true;
+            vk.slots[1].submitted = false;
+            update_submitted_report_slots(&vk.slots);
+            (cur, subs, reps)
+        };
+
+        unsafe {
+            // In-flight slot 0 receives deferred report; cur_slot stays 1 (slot 1 not stolen).
+            submit_reports_without_slot_unlocked(vec![PendingCounterReport {
+                kind: Some(kanso_vk::cmd_ir::NVN_COUNTER_TYPE_TIMESTAMP),
+                val: 0,
+                counter: 0,
+                addr: GPU_ADDR,
+            }]);
+            {
+                let vk = OVK_VK.lock();
+                assert_eq!(vk.cur_slot, 1);
+                assert_eq!(vk.slots[0].pending_reports.len(), 1);
+                assert!(vk.slots[1].pending_reports.is_empty());
+                assert!(!vk.slots[1].submitted);
+                assert_eq!(SUBMITTED_REPORT_SLOTS.load(Ordering::Acquire), 1);
+            }
+
+            // When no previous slot is submitted, deferred reports land immediately into guest RAM.
+            {
+                let mut vk = OVK_VK.lock();
+                vk.slots[0].pending_reports.clear();
+                vk.slots[0].submitted = false;
+                update_submitted_report_slots(&vk.slots);
+            }
+            submit_reports_without_slot_unlocked(vec![PendingCounterReport {
+                kind: None,
+                val: 0xDEAD_BEEF,
+                counter: 0,
+                addr: GPU_ADDR,
+            }]);
+            assert_eq!(u32::from_le_bytes([ram[0], ram[1], ram[2], ram[3]]), 0xDEAD_BEEF);
+        }
+
+        {
+            let mut vk = OVK_VK.lock();
+            vk.cur_slot = prev_cur;
+            vk.slots[0].submitted = prev_slots_submitted[0];
+            vk.slots[1].submitted = prev_slots_submitted[1];
+            let [r0, r1] = prev_reports;
+            vk.slots[0].pending_reports = r0;
+            vk.slots[1].pending_reports = r1;
+            update_submitted_report_slots(&vk.slots);
+        }
+        crate::ovk_nvn::NVN_TABLES.lock().pools.retain(|p| p.key_obj != GPU_ADDR);
     }
 }

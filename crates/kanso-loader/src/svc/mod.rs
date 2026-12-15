@@ -123,6 +123,14 @@ static DBG_LOGS: AtomicU32 = AtomicU32::new(0);
 /// IPC message. A whole-system crash is set off by one of these calls (or the GPU, see `gpu_sync`),
 /// so the last line written names the call that caused it.
 pub(crate) static SVC_TRACE: AtomicBool = AtomicBool::new(false);
+/// Optional `from=<frame>` threshold in `sdmc:/kanso/svc_trace`: trace lines start at `present_count >= from`.
+pub(crate) static SVC_TRACE_FROM_FRAME: AtomicU32 = AtomicU32::new(0);
+
+#[inline]
+pub(crate) fn svc_trace_on() -> bool {
+    SVC_TRACE.load(Ordering::Relaxed)
+        && crate::ovk_vk::present::present_count() >= SVC_TRACE_FROM_FRAME.load(Ordering::Relaxed)
+}
 
 /// Takes the thread core policy from the title's resolved profile. Called once at hand-off, before the game runs.
 pub(crate) fn set_thread_core_policy(policy: ThreadCorePolicy) {
@@ -136,7 +144,7 @@ pub(crate) fn set_thread_core_policy(policy: ThreadCorePolicy) {
 /// (`ipc< ... got=`).
 fn trace_long_wait(all: &[u32], timeout_ns: i64) {
     static SEEN: SpinLock<[u32; 128]> = SpinLock::new_ranked([0; 128], "SVC_WAIT_SEEN", 39);
-    if !SVC_TRACE.load(Ordering::Relaxed) || (timeout_ns >= 0 && timeout_ns < 1_000_000_000) {
+    if !svc_trace_on() || (timeout_ns >= 0 && timeout_ns < 1_000_000_000) {
         return;
     }
     let key = all.iter().fold(0x811c_9dc5u32, |k, &h| (k ^ h).wrapping_mul(0x0100_0193)) | 1;
@@ -438,7 +446,7 @@ pub unsafe extern "C" fn kanso_svc_dispatch(r: *mut u64, n: u32) -> c_int {
         );
     }
 
-    if SVC_TRACE.load(Ordering::Relaxed) && n != svc_id::SEND_SYNC_REQUEST && !svc_trace_skips(n) {
+    if svc_trace_on() && n != svc_id::SEND_SYNC_REQUEST && !svc_trace_skips(n) {
         crate::shims::core::log_rust(format_args!(
             "[trace] svc {} 0x{:x} x0=0x{:x} x1=0x{:x} x2=0x{:x}",
             svc_name_cstr(n).to_str().unwrap_or("?"),
@@ -780,7 +788,7 @@ unsafe fn dispatch_arms(r: *mut u64, n: u32, is_switch2: bool, verbose_on: bool)
             if rc == 0 {
                 if is_map {
                     let before = GAME_PHYS_MAPPED.fetch_add(size, Ordering::Relaxed);
-                    if SVC_TRACE.load(Ordering::Relaxed) && (before >> 26) != ((before + size) >> 26) {
+                    if svc_trace_on() && (before >> 26) != ((before + size) >> 26) {
                         let (mut used, mut total) = (0u64, 0u64);
                         let _ = svcGetInfo(&mut used, 7, CUR_PROCESS_HANDLE, 0);
                         let _ = svcGetInfo(&mut total, 6, CUR_PROCESS_HANDLE, 0);

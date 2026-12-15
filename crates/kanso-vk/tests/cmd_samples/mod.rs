@@ -68,6 +68,8 @@ pub fn expected_tag(cmd: &OvkCmd) -> u16 {
         OvkCmd::BindTransformFeedbackBuffer { .. } => 55,
         OvkCmd::BeginTransformFeedback { .. } => 56,
         OvkCmd::EndTransformFeedback { .. } => 57,
+        OvkCmd::SetTexPoolBase { .. } => 58,
+        OvkCmd::SetSampPoolBase { .. } => 59,
     }
 }
 
@@ -215,5 +217,7 @@ pub fn one_of_each() -> Vec<OvkCmd> {
         OvkCmd::BindTransformFeedbackBuffer { index: 1, addr: 0xF_0000_1000, size: 0x3000 },
         OvkCmd::BeginTransformFeedback { control: 0x1000 },
         OvkCmd::EndTransformFeedback { control: 0x1000 },
+        OvkCmd::SetTexPoolBase { base: 256 },
+        OvkCmd::SetSampPoolBase { base: 64 },
     ]
 }

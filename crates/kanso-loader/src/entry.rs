@@ -410,6 +410,7 @@ unsafe fn diag_abort_with_result_bt(res: u32, lr: usize, fp: u64) -> ! {
     let n = format_addr_to_buf(lr, &mut lbuf);
     let lr_s = core::str::from_utf8(&lbuf[..n]).unwrap_or("");
     // The thread's TLS block names it (the heartbeat and the boot watchdog log TLS addresses too).
+    #[allow(unused_mut)]
     let mut tls: u64 = 0;
     #[cfg(all(target_arch = "aarch64", target_os = "none"))]
     core::arch::asm!("mrs {}, tpidrro_el0", out(reg) tls, options(nostack, nomem, preserves_flags));
@@ -995,9 +996,15 @@ unsafe fn run_main(argc: c_int, argv: *const *const c_char) -> c_int {
     let autotest = crate::autotest::active();
     crate::exc::KEEP_ALIVE.store(debug && !autotest, core::sync::atomic::Ordering::Release);
     let svc_trace = crate::nso_loader::file_exists_non_dir("sdmc:/kanso/svc_trace");
-    crate::svc::SVC_TRACE.store(svc_trace, core::sync::atomic::Ordering::Release);
     if svc_trace {
-        log_rust(format_args!("[trace] on: every game SVC and IPC message is logged before it runs"));
+        let bytes = crate::nso_loader::read_file_bytes("sdmc:/kanso/svc_trace").unwrap_or_default();
+        let from = crate::ovk_vk::core::parse_gpu_sync_from_frame(&bytes);
+        crate::svc::SVC_TRACE_FROM_FRAME.store(from, core::sync::atomic::Ordering::Release);
+        crate::svc::SVC_TRACE.store(true, core::sync::atomic::Ordering::Release);
+        log_rust(format_args!("[trace] on (from={from}): every game SVC and IPC message is logged before it runs"));
+    } else {
+        crate::svc::SVC_TRACE_FROM_FRAME.store(0, core::sync::atomic::Ordering::Release);
+        crate::svc::SVC_TRACE.store(false, core::sync::atomic::Ordering::Release);
     }
     crate::svc::stand_in::load();
     let no_audio = crate::nso_loader::file_exists_non_dir("sdmc:/kanso/no_audio");

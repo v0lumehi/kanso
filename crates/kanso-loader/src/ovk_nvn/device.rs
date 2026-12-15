@@ -4,7 +4,7 @@ use alloc::boxed::Box;
 use alloc::vec::Vec;
 use core::ffi::c_void;
 use core::ptr::null_mut;
-use core::sync::atomic::{AtomicU64, Ordering};
+use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
 use kanso_abi::OvkProcEntry;
 use kanso_nvn::device::kanso_nvn_device_get_integer;
@@ -30,8 +30,9 @@ const NVN_MEMORY_POOL_FLAGS_VIRTUAL: i32 = 0x200;
 const NVN_MEMORY_POOL_FLAGS_CPU_CACHED_GPU_UNCACHED: i32 = 0x4 | 0x10;
 pub(crate) const NVN_SYNC_MAGIC: u32 = 0x5359_4E43; // "SYNC"
 
-const VWATCH_QUIET_STEPS: u32 = 120;
-const VWATCH_MAX_STEPS: u32 = 3600;
+const VWATCH_QUIET_STEPS: u32 = 60;
+const VWATCH_ZERO_QUIET_STEPS: u32 = 120;
+const VWATCH_MAX_STEPS: u32 = 600;
 const VWATCH_MAX_ENTRIES: usize = 2048;
 
 #[derive(Clone, Copy)]
@@ -46,19 +47,41 @@ struct VWatchEntry {
 }
 
 static VWATCH: SpinLock<Vec<VWatchEntry>> = SpinLock::new_ranked(Vec::new(), "VWATCH", 34);
+static VWATCH_LEN: AtomicUsize = AtomicUsize::new(0);
 static VWATCH_LAST_TICK: AtomicU64 = AtomicU64::new(0);
 
 unsafe fn vwatch_hash_bytes(cpu: *const u8, len: usize) -> Option<u64> {
     if cpu.is_null() || len == 0 {
         return None;
     }
-    let bytes = core::slice::from_raw_parts(cpu, len);
-    let (chunks, rest) = bytes.as_chunks::<8>();
     let mut h: u64 = 0x9E37_79B9_7F4A_7C15;
     let mut any = 0u64;
-    for w in chunks.iter().map(|w| u64::from_le_bytes(*w)).chain(rest.iter().map(|&b| u64::from(b))) {
-        any |= w;
-        h = (h ^ w).wrapping_mul(0x0100_0000_01B3).rotate_left(29);
+    let mut hash_span = |off: usize, sub_len: usize| {
+        let ptr = cpu.add(off);
+        let mut i = 0usize;
+        while i + 8 <= sub_len {
+            let w = core::ptr::read_unaligned(ptr.add(i) as *const u64).to_le();
+            any |= w;
+            h = (h ^ w).wrapping_mul(0x0100_0000_01B3).rotate_left(29);
+            i += 8;
+        }
+        while i < sub_len {
+            let b = u64::from(core::ptr::read(ptr.add(i)));
+            any |= b;
+            h = (h ^ b).wrapping_mul(0x0100_0000_01B3).rotate_left(29);
+            i += 1;
+        }
+    };
+    if len <= 4096 {
+        hash_span(0, len);
+    } else {
+        const SAMPLES: usize = 17;
+        const SAMPLE_BYTES: usize = 32;
+        let max_off = len - SAMPLE_BYTES;
+        for i in 0..SAMPLES {
+            let off = if i + 1 == SAMPLES { max_off } else { (i * max_off) / (SAMPLES - 1) };
+            hash_span(off, SAMPLE_BYTES);
+        }
     }
     (any != 0).then_some(h)
 }
@@ -91,6 +114,7 @@ unsafe fn vwatch_record_map(virt_pool: *mut OuncePool, vaddr: u64, size: u64, ph
             });
         }
     }
+    VWATCH_LEN.store(watch.len(), Ordering::Relaxed);
 }
 
 fn vwatch_release_pool(virt_pool: *mut OuncePool) {
@@ -98,30 +122,71 @@ fn vwatch_release_pool(virt_pool: *mut OuncePool) {
         return;
     }
     let vp_key = virt_pool as usize;
-    VWATCH.lock().retain(|w| w.virt_pool != vp_key);
+    let mut watch = VWATCH.lock();
+    watch.retain(|w| w.virt_pool != vp_key);
+    VWATCH_LEN.store(watch.len(), Ordering::Relaxed);
 }
 
 /// Checks watched sparse mappings for unflushed CPU writes and marks overlapping textures dirty.
 pub(crate) unsafe fn vwatch_step_now() -> usize {
-    let mut changed: Vec<(usize, u64, u64)> = Vec::new();
+    let watch_cap = VWATCH_LEN.load(Ordering::Relaxed);
+    if watch_cap == 0 {
+        return 0;
+    }
+    // Collect clean virtual-pool texture bounds without allocating while holding NVN_TABLES,
+    // because Kanso's global allocator acquires SHIM_LOCK and other threads lock SHIM_LOCK -> NVN_TABLES.
+    let mut clean_vtex: Vec<(usize, u64, u64)> = Vec::new();
+    loop {
+        let mut needed = 0usize;
+        {
+            let tbl = NVN_TABLES.lock();
+            clean_vtex.clear();
+            for t in tbl.textures.iter() {
+                if !t.in_use || t.pool.is_null() || !(*t.pool).is_virtual || t.content_dirty {
+                    continue;
+                }
+                needed += 1;
+                if clean_vtex.len() < clean_vtex.capacity() {
+                    let t_vstart = (*t.pool).gpu_base.wrapping_add(t.pool_offset.max(0) as u64);
+                    let t_sz = tex_calc_layout(&t.to_desc()).size.max(1) as u64;
+                    clean_vtex.push((t.pool as usize, t_vstart, t_vstart.saturating_add(t_sz)));
+                }
+            }
+        }
+        if needed <= clean_vtex.capacity() {
+            break;
+        }
+        clean_vtex.reserve(needed - clean_vtex.len());
+    }
+    let mut changed: Vec<(usize, u64, u64)> = Vec::with_capacity(watch_cap.saturating_add(64).min(VWATCH_MAX_ENTRIES));
     {
         let mut watch = VWATCH.lock();
         if watch.is_empty() {
+            VWATCH_LEN.store(0, Ordering::Relaxed);
             return 0;
         }
         watch.retain_mut(|w| {
-            let now = vwatch_hash_bytes(w.phys_cpu as *const u8, w.size as usize);
             w.age += 1;
-            if now == w.hash {
-                w.quiet += 1;
-            } else {
-                w.hash = now;
-                w.quiet = 0;
-                changed.push((w.virt_pool, w.virt_start, w.virt_start.saturating_add(w.size)));
+            let wend = w.virt_start.saturating_add(w.size);
+            let overlaps = !clean_vtex.is_empty()
+                && clean_vtex.iter().any(|&(vp, ts, te)| vp == w.virt_pool && w.virt_start < te && wend > ts);
+            if overlaps {
+                let now = vwatch_hash_bytes(w.phys_cpu as *const u8, w.size as usize);
+                if now == w.hash {
+                    w.quiet += 1;
+                } else {
+                    w.hash = now;
+                    w.quiet = 0;
+                    if changed.len() < changed.capacity() {
+                        changed.push((w.virt_pool, w.virt_start, wend));
+                    }
+                }
             }
-            let settled = w.hash.is_some() && w.quiet >= VWATCH_QUIET_STEPS;
+            let settled = (w.hash.is_some() && w.quiet >= VWATCH_QUIET_STEPS)
+                || (w.hash.is_none() && w.quiet >= VWATCH_ZERO_QUIET_STEPS);
             !settled && w.age < VWATCH_MAX_STEPS
         });
+        VWATCH_LEN.store(watch.len(), Ordering::Relaxed);
     }
     if changed.is_empty() {
         return 0;
@@ -153,7 +218,7 @@ pub(crate) unsafe fn vwatch_step(force: bool) {
         let freq = arm_get_system_tick_freq();
         if freq > 0 {
             let now = arm_get_system_tick();
-            let interval = (freq / 120).max(1);
+            let interval = (freq / 30).max(1);
             let prev = VWATCH_LAST_TICK.load(Ordering::Relaxed);
             if now.saturating_sub(prev) < interval {
                 return;
@@ -1210,7 +1275,7 @@ unsafe extern "C" fn ovk_nvnQueueInit(q: *mut c_void, _b: *const NvnQueueBuilder
 }
 unsafe extern "C" fn ovk_nvnQueueNoop() {}
 unsafe extern "C" fn ovk_nvnQueueFlush(_q: *mut c_void) {
-    vwatch_step(true);
+    vwatch_step(false);
     crate::ovk_vk::core::poll_completed_reports();
 }
 unsafe extern "C" fn ovk_nvnQueueFinish(_q: *mut c_void) {
@@ -1227,13 +1292,27 @@ unsafe extern "C" fn ovk_nvnQueueSubmitCommands(_q: *mut c_void, n: i32, handles
     if n <= 0 || handles.is_null() {
         return;
     }
+    let trace = crate::svc::svc_trace_on();
+    if trace {
+        crate::shims::core::log_rust(format_args!("[trace] nvnSubmit> n={n}"));
+    }
     let hslice = core::slice::from_raw_parts(handles, n as usize);
     crate::ovk_vk::replay::execute_cmdbufs(hslice);
+    if trace {
+        crate::shims::core::log_rust(format_args!("[trace] nvnSubmit< n={n}"));
+    }
 }
 
 unsafe extern "C" fn ovk_nvnQueuePresentTexture(_q: *mut c_void, win_obj: *mut c_void, idx: i32) {
+    let trace = crate::svc::svc_trace_on();
+    if trace {
+        crate::shims::core::log_rust(format_args!("[trace] nvnPresent> idx={idx}"));
+    }
     let w = ovk_find_window(win_obj);
     crate::ovk_vk::present::present_frame(w, idx);
+    if trace {
+        crate::shims::core::log_rust(format_args!("[trace] nvnPresent< idx={idx}"));
+    }
 }
 
 unsafe extern "C" fn ovk_nvnQueueFenceSync(_q: *mut c_void, sync: *mut NvnSyncInline, _cond: i32, _flags: i32) {
@@ -1619,6 +1698,7 @@ mod tests {
 
     #[test]
     fn vwatch_detects_cpu_write_after_virtual_map_without_flush() {
+        let _vk_guard = crate::ovk_nvn::TEST_OVK_VK_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
         let mut phys_obj = [0u8; 64];
         let mut virt_obj = [0u8; 64];
         let mut phys_mem = [0u8; 4096];
@@ -1794,6 +1874,90 @@ mod tests {
             record(gpu_base, 8192);
             ovk_nvnPoolFinalize(pool_obj.as_mut_ptr() as *mut c_void);
             assert!(!is_live(gpu_base, 8192));
+        }
+    }
+
+    #[test]
+    fn vwatch_hash_bytes_large_buffer_detects_start_mid_end_and_zeros() {
+        let mut buf = alloc::vec![0u8; 256 * 1024];
+        unsafe {
+            assert_eq!(vwatch_hash_bytes(buf.as_ptr(), buf.len()), None);
+            for offset in [0usize, buf.len() / 2, buf.len() - 1] {
+                buf[offset] = 0xAB;
+                assert!(
+                    vwatch_hash_bytes(buf.as_ptr(), buf.len()).is_some(),
+                    "write at offset {offset} should be detected"
+                );
+                buf[offset] = 0;
+            }
+        }
+    }
+
+    #[test]
+    fn vwatch_zero_entries_settle_after_zero_quiet_steps() {
+        let _vk_guard = crate::ovk_nvn::TEST_OVK_VK_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
+        let mut phys_obj = [0u8; 64];
+        let mut virt_obj = [0u8; 64];
+        let mut phys_mem = [0u8; 4096];
+        let mut pb = NvnPoolBuilderShadow::default();
+        unsafe {
+            ovk_nvnPoolBuilderSetDefaults(&mut pb);
+            ovk_nvnPoolBuilderSetStorage(&mut pb, phys_mem.as_mut_ptr(), phys_mem.len());
+            assert_eq!(ovk_nvnPoolInitialize(phys_obj.as_mut_ptr() as *mut c_void, &pb), 1);
+
+            ovk_nvnPoolBuilderSetDefaults(&mut pb);
+            ovk_nvnPoolBuilderSetFlags(&mut pb, NVN_MEMORY_POOL_FLAGS_VIRTUAL);
+            ovk_nvnPoolBuilderSetStorage(&mut pb, null_mut(), 0x1_0000);
+            assert_eq!(ovk_nvnPoolInitialize(virt_obj.as_mut_ptr() as *mut c_void, &pb), 1);
+
+            let vp = ovk_find_pool(virt_obj.as_ptr() as *const c_void);
+            assert!(!vp.is_null());
+
+            let tex_key = 0xDEAD_BEEF_5678u64;
+            {
+                let mut tbl = NVN_TABLES.lock();
+                tbl.textures.push(Box::new(crate::ovk_types::OunceTexture {
+                    in_use: true,
+                    key_obj: tex_key,
+                    pool: vp,
+                    pool_offset: 0,
+                    target: 1,
+                    width: 32,
+                    height: 32,
+                    depth: 1,
+                    levels: 1,
+                    format: 0x25,
+                    content_dirty: false,
+                    ..crate::ovk_types::OunceTexture::default()
+                }));
+            }
+
+            let req = NvnMappingReq {
+                phys_pool: phys_obj.as_ptr() as *const c_void,
+                phys_off: 0,
+                virt_off: 0,
+                size: 0x1000,
+                storage_class: 0,
+                _pad: 0,
+            };
+            assert_eq!(ovk_nvnPoolMapVirtual(virt_obj.as_mut_ptr() as *mut c_void, 1, &req), 1);
+            {
+                let mut tbl = NVN_TABLES.lock();
+                tbl.textures.iter_mut().find(|t| t.key_obj == tex_key).unwrap().content_dirty = false;
+            }
+
+            let vp_key = vp as usize;
+            assert!(VWATCH.lock().iter().any(|w| w.virt_pool == vp_key));
+            for _ in 0..(VWATCH_ZERO_QUIET_STEPS - 1) {
+                let _ = vwatch_step_now();
+                assert!(VWATCH.lock().iter().any(|w| w.virt_pool == vp_key));
+            }
+            let _ = vwatch_step_now();
+            assert!(!VWATCH.lock().iter().any(|w| w.virt_pool == vp_key));
+
+            NVN_TABLES.lock().textures.retain(|t| t.key_obj != tex_key);
+            ovk_nvnPoolFinalize(virt_obj.as_mut_ptr() as *mut c_void);
+            ovk_nvnPoolFinalize(phys_obj.as_mut_ptr() as *mut c_void);
         }
     }
 }

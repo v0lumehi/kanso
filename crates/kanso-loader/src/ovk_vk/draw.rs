@@ -24,11 +24,11 @@ use kanso_vk::pipe::{
     expand_quad_indices_non_indexed, expand_quad_indices_u16, expand_quad_indices_u32, expand_quad_indices_u8,
 };
 use kanso_vk::spv::{
-    desc_type_for_kind, ShaderBindingRecord, TexSlot, EXPECTED_VIEW_ANY, EXPECTED_VIEW_CUBE, MAX_SHADER_BINDINGS,
-    VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, VK_DESCRIPTOR_TYPE_SAMPLER,
-    VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER,
-    VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC,
-    VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER,
+    desc_type_for_kind, ShaderBindingRecord, TexSlot, UboSamplerSource, UboTexRef, EXPECTED_VIEW_ANY,
+    EXPECTED_VIEW_CUBE, MAX_SHADER_BINDINGS, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+    VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, VK_DESCRIPTOR_TYPE_SAMPLER, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+    VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
+    VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER,
 };
 
 use crate::ovk_nvn::{ovk_cpu_ptr_range, ovk_find_program, ovk_find_texture, NVN_TABLES, OVK_VK};
@@ -151,12 +151,96 @@ pub(crate) unsafe fn resolve_sep_tex_handle(
     slot.tex
 }
 
-/// Assemble the two pool indices before touching the tables. Separate bindings (Octopath II)
-/// and combined handles (Smash) can then use the same single-lock lookup. Sampler zero is valid.
-fn sampled_handle(st: &OvkReplayState, ns: usize, b: &ShaderBindingRecord) -> Option<(u64, bool)> {
+unsafe fn read_ubo_u32(st: &OvkReplayState, ns: usize, ubo_slot: usize, byte_off: u32) -> Option<u32> {
+    if ubo_slot >= OVK_MAX_UBOS {
+        return None;
+    }
+    let base = st.ubo_addr[ns][ubo_slot];
+    if base == 0 {
+        return None;
+    }
+    let size = st.ubo_size[ns][ubo_slot];
+    if size != 0 && u64::from(byte_off).saturating_add(4) > size {
+        return None;
+    }
+    let addr = base.wrapping_add(u64::from(byte_off));
+    if let Some(val) = crate::ovk_vk::core::read_ubo_shadow_u32(addr) {
+        return Some(val);
+    }
+    let mut avail = 0usize;
+    let ptr = ovk_cpu_ptr_range(addr, &mut avail);
+    if !ptr.is_null() && avail >= 4 {
+        Some(core::ptr::read_unaligned(ptr as *const u32))
+    } else {
+        None
+    }
+}
+
+unsafe fn resolve_ubo_tex_handle(
+    st: &OvkReplayState,
+    ns: usize,
+    u: UboTexRef,
+    need_sampler: bool,
+) -> Option<(u64, bool)> {
+    let raw_tex = read_ubo_u32(st, ns, u.ubo_slot as usize, u.byte_off)?;
+    let tid = u64::from((raw_tex & 0xF_FFFF).wrapping_add(st.tex_pool_base));
+    if !need_sampler {
+        return Some((tid, false));
+    }
+    match u.sampler {
+        UboSamplerSource::Combined => {
+            let sid = u64::from(((raw_tex >> 20) & 0xFFF).wrapping_add(st.samp_pool_base));
+            Some((tid | (sid << 32), true))
+        }
+        UboSamplerSource::ConstId(id) => {
+            let sid = u64::from(u32::from(id).wrapping_add(st.samp_pool_base));
+            Some((tid | (sid << 32), true))
+        }
+        UboSamplerSource::C2SepSlot(sl) => {
+            let sl = sl as usize;
+            if sl < OVK_MAX_SEP_SAMP && st.sep_samp_bound[ns][sl] {
+                Some((tid | (st.sep_samp_handle[ns][sl] << 32), true))
+            } else {
+                Some((tid, false))
+            }
+        }
+        UboSamplerSource::Ubo { slot, byte_off } => {
+            if let Some(raw_s) = read_ubo_u32(st, ns, slot as usize, byte_off) {
+                let sid = u64::from(((raw_s >> 20) & 0xFFF).wrapping_add(st.samp_pool_base));
+                Some((tid | (sid << 32), true))
+            } else {
+                Some((tid, false))
+            }
+        }
+    }
+}
+
+unsafe fn resolve_ubo_sampler_handle(st: &OvkReplayState, ns: usize, u: UboTexRef) -> Option<u64> {
+    match u.sampler {
+        UboSamplerSource::Combined => read_ubo_u32(st, ns, u.ubo_slot as usize, u.byte_off)
+            .map(|raw| u64::from(((raw >> 20) & 0xFFF).wrapping_add(st.samp_pool_base))),
+        UboSamplerSource::Ubo { slot, byte_off } => read_ubo_u32(st, ns, slot as usize, byte_off)
+            .map(|raw| u64::from(((raw >> 20) & 0xFFF).wrapping_add(st.samp_pool_base))),
+        UboSamplerSource::ConstId(id) => Some(u64::from(u32::from(id).wrapping_add(st.samp_pool_base))),
+        UboSamplerSource::C2SepSlot(sl) => {
+            let sl = sl as usize;
+            (sl < OVK_MAX_SEP_SAMP && st.sep_samp_bound[ns][sl]).then(|| st.sep_samp_handle[ns][sl])
+        }
+    }
+}
+
+/// Assemble the two pool indices before touching the tables. Separate bindings (Octopath II),
+/// combined handles (Smash), and UBO-bindless handles (Jamboree) can then use the same single-lock lookup.
+unsafe fn sampled_handle(st: &OvkReplayState, ns: usize, b: &ShaderBindingRecord) -> Option<(u64, bool)> {
     let (handle, combined) = match b.tex_slot() {
         TexSlot::Separate(i) if st.sep_tex_bound[ns][i] => (st.sep_tex_handle[ns][i] & 0xffff_ffff, false),
         TexSlot::Combined(i) if st.tex_bound[ns][i] => (st.tex_handle[ns][i], true),
+        TexSlot::None => {
+            if let Some(u) = b.ubo_tex {
+                return resolve_ubo_tex_handle(st, ns, u, b.kind != 2);
+            }
+            return None;
+        }
         _ => return None,
     };
     if b.kind == 2 {
@@ -194,6 +278,20 @@ pub(crate) unsafe fn bound_texture(
         }
         TexSlot::Combined(i) if st.tex_bound[ns][i] => {
             resolve_tex_handle(st.tex_handle[ns][i], out_slot_idx, out_sampler)
+        }
+        TexSlot::None => {
+            if let Some(u) = b.ubo_tex {
+                if let Some((handle, has_sampler)) =
+                    resolve_ubo_tex_handle(st, ns, u, !with_image && out_sampler.is_some())
+                {
+                    return if has_sampler {
+                        resolve_tex_handle(handle, out_slot_idx, out_sampler)
+                    } else {
+                        resolve_sep_tex_handle(handle, out_slot_idx)
+                    };
+                }
+            }
+            null_mut()
         }
         _ => null_mut(),
     }
@@ -404,8 +502,19 @@ unsafe fn is_active_rt_locked(sc: &OvkSubmitCtx, t: *const OunceTexture) -> bool
     is_active_color_rt_locked(sc, t) || is_active_depth_rt_locked(sc, t)
 }
 
-fn bound_tex_slot_ids(st: &OvkReplayState, ns: usize, b: &ShaderBindingRecord) -> (Option<usize>, Option<usize>) {
-    let img_tid = if b.kind == 5 && b.nvn_slot >= 0 {
+unsafe fn bound_tex_slot_ids(
+    st: &OvkReplayState,
+    ns: usize,
+    b: &ShaderBindingRecord,
+) -> (Option<usize>, Option<usize>) {
+    if b.nvn_slot < 0 {
+        if let Some(u) = b.ubo_tex {
+            let tid = resolve_ubo_tex_handle(st, ns, u, false).map(|(h, _)| (h & 0xFFFF_FFFF) as usize);
+            return if b.kind == 5 { (tid, None) } else { (None, tid) };
+        }
+        return (None, None);
+    }
+    let img_tid = if b.kind == 5 {
         let slot = b.nvn_slot as usize;
         (slot < OVK_MAX_IMG_BINDS && st.img_bound[ns][slot]).then(|| (st.img_handle[ns][slot] & 0xFFFF_FFFF) as usize)
     } else {
@@ -446,7 +555,7 @@ unsafe fn sync_pool_textures_and_detect_depth_sample_locked(
         };
         for (bidx, b) in cs.bindings.iter().take(MAX_SHADER_BINDINGS).enumerate() {
             let is_tb = cs.binding_is_texel_buf.get(bidx).copied().unwrap_or(false);
-            if is_tb || !matches!(b.kind, 2 | 4 | 5) || b.nvn_slot < 0 {
+            if is_tb || !matches!(b.kind, 2 | 4 | 5) || !b.has_tex_source() {
                 continue;
             }
             let (img_tid, tex_tid) = bound_tex_slot_ids(st, ns, b);
@@ -644,7 +753,11 @@ pub(crate) unsafe fn ensure_rp_active_locked(
 /// fold a full depth-only clear; stencil and colour attachments keep their load ops.
 fn full_depth_clear(st: &OvkReplayState, w: u32, h: u32) -> bool {
     st.num_colors == 0
-        && (!st.has_scissor || (st.sc_x == 0 && st.sc_y == 0 && st.sc_w == w as i32 && st.sc_h == h as i32))
+        && (!st.has_scissor
+            || (st.sc_x <= 0
+                && st.sc_y <= 0
+                && st.sc_x.saturating_add(st.sc_w) >= w as i32
+                && st.sc_y.saturating_add(st.sc_h) >= h as i32))
 }
 
 /// Consume `pending_depth` only when the new pass itself performs the clear. In an
@@ -1621,7 +1734,7 @@ unsafe fn resolve_shader_descriptor_set_locked(
                 VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER
             };
             let mut bv = dummy_texel_view;
-            if b.nvn_slot >= 0 {
+            if b.has_tex_source() {
                 let stex = bound_texture(st, ns, b, b.kind == 5 || is_tb_stor, None, None);
                 let mut why = "no texture is bound to the slot";
                 if !stex.is_null() {
@@ -1633,7 +1746,7 @@ unsafe fn resolve_shader_descriptor_set_locked(
                             crate::ovk_vk::cmd_capture::watch_input_texel(
                                 sc,
                                 cs_ref.stage as u8,
-                                b.nvn_slot as u8,
+                                b.nvn_slot.max(0) as u8,
                                 stex,
                             );
                             why = if was_dirty {
@@ -1676,7 +1789,7 @@ unsafe fn resolve_shader_descriptor_set_locked(
         } else if b.kind == 5 {
             let desc_type = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
             let mut chosen_view = dummy_storage_view;
-            if b.nvn_slot >= 0 {
+            if b.has_tex_source() {
                 let mut slot_idx: Option<usize> = None;
                 let stex = bound_texture(st, ns, b, true, Some(&mut slot_idx), None);
                 if !stex.is_null() {
@@ -1724,8 +1837,7 @@ unsafe fn resolve_shader_descriptor_set_locked(
                 imageView: dummy_view,
                 imageLayout: VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
             };
-            if b.nvn_slot >= 0 {
-                let ts = b.nvn_slot as usize;
+            if b.has_tex_source() {
                 let mut slot_idx: Option<usize> = None;
                 let mut stex = null_mut();
                 let mut smp = dummy_sampler;
@@ -1925,11 +2037,18 @@ unsafe fn resolve_shader_descriptor_set_locked(
                     }
                 }
                 if b.kind == 3 {
-                    // A binding that is a sampler alone: the slot of the record is the sampler's slot.
-                    if ts < OVK_MAX_SEP_SAMP && st.sep_samp_bound[ns][ts] {
-                        smp = resolve_sep_samp_handle(st.sep_samp_handle[ns][ts]);
-                    } else if ts < OVK_MAX_TEX_BINDS && st.tex_bound[ns][ts] {
-                        smp = resolve_sep_samp_handle(st.tex_handle[ns][ts] >> 32);
+                    // A binding that is a sampler alone: the slot of the record is the sampler's slot, or UBO-bindless.
+                    if b.nvn_slot >= 0 {
+                        let ts = b.nvn_slot as usize;
+                        if ts < OVK_MAX_SEP_SAMP && st.sep_samp_bound[ns][ts] {
+                            smp = resolve_sep_samp_handle(st.sep_samp_handle[ns][ts]);
+                        } else if ts < OVK_MAX_TEX_BINDS && st.tex_bound[ns][ts] {
+                            smp = resolve_sep_samp_handle(st.tex_handle[ns][ts] >> 32);
+                        }
+                    } else if let Some(u) = b.ubo_tex {
+                        if let Some(sh) = resolve_ubo_sampler_handle(st, ns, u) {
+                            smp = resolve_sep_samp_handle(sh);
+                        }
                     }
                 }
                 if b.kind != 2 && smp != VK_NULL_HANDLE {
@@ -3427,7 +3546,7 @@ pub(crate) unsafe fn dispatch_compute_locked(sc: &mut OvkSubmitCtx, st: &OvkRepl
     let cs_ref = &*cs;
     let mut written_buf_texs: Vec<*mut OunceTexture> = Vec::new();
     for (bidx, b) in cs_ref.bindings.iter().take(MAX_SHADER_BINDINGS).enumerate() {
-        if b.nvn_slot < 0 || !matches!(b.kind, 2 | 4 | 5) {
+        if !b.has_tex_source() || !matches!(b.kind, 2 | 4 | 5) {
             continue;
         }
         let is_tb = cs_ref.binding_is_texel_buf.get(bidx).copied().unwrap_or(false);
@@ -3666,6 +3785,7 @@ mod tests {
             sampler_slot: -1,
             size_bytes: 0,
             expected_view: 0,
+            ubo_tex: None,
         }
     }
 
@@ -3706,6 +3826,12 @@ mod tests {
         st.sc_h = 200;
         assert!(full_depth_clear(&st, 200, 200));
         assert!(!full_depth_clear(&st, 200, 201));
+        st.sc_w = i32::MAX;
+        st.sc_h = i32::MAX;
+        assert!(full_depth_clear(&st, 200, 200));
+        st.sc_w = 199;
+        assert!(!full_depth_clear(&st, 200, 200));
+        st.sc_w = 200;
         st.sc_x = 1;
         assert!(!full_depth_clear(&st, 200, 200));
         st.has_scissor = false;
@@ -3722,24 +3848,26 @@ mod tests {
         st.sep_tex_handle[1][3] = 42;
         let mut separate = sampled_binding(131);
         separate.sampler_slot = 4;
-        assert_eq!(sampled_handle(&st, 1, &separate), Some((42, false)));
-        st.sep_samp_bound[1][4] = true;
-        assert_eq!(sampled_handle(&st, 1, &separate), Some((42, true)));
-        st.sep_samp_handle[1][4] = 9;
-        assert_eq!(sampled_handle(&st, 1, &separate), Some(((9 << 32) | 42, true)));
-        // Index 3 of the textures that are bound with a sampler is another slot, and it is empty.
-        assert_eq!(sampled_handle(&st, 1, &sampled_binding(3)), None);
-        assert_eq!(sampled_handle(&st, 0, &separate), None);
+        unsafe {
+            assert_eq!(sampled_handle(&st, 1, &separate), Some((42, false)));
+            st.sep_samp_bound[1][4] = true;
+            assert_eq!(sampled_handle(&st, 1, &separate), Some((42, true)));
+            st.sep_samp_handle[1][4] = 9;
+            assert_eq!(sampled_handle(&st, 1, &separate), Some(((9 << 32) | 42, true)));
+            // Index 3 of the textures that are bound with a sampler is another slot, and it is empty.
+            assert_eq!(sampled_handle(&st, 1, &sampled_binding(3)), None);
+            assert_eq!(sampled_handle(&st, 0, &separate), None);
 
-        st.tex_bound[1][3] = true;
-        st.sep_tex_bound[1][3] = false;
-        st.tex_handle[1][3] = (7 << 32) | 17;
-        let mut combined = sampled_binding(3);
-        assert_eq!(sampled_handle(&st, 1, &combined), Some(((7 << 32) | 17, true)));
-        combined.sampler_slot = 4;
-        assert_eq!(sampled_handle(&st, 1, &combined), Some(((9 << 32) | 17, true)));
-        assert_eq!(sampled_handle(&st, 1, &separate), None);
-        assert_eq!(sampled_handle(&st, 1, &sampled_binding(-1)), None);
+            st.tex_bound[1][3] = true;
+            st.sep_tex_bound[1][3] = false;
+            st.tex_handle[1][3] = (7 << 32) | 17;
+            let mut combined = sampled_binding(3);
+            assert_eq!(sampled_handle(&st, 1, &combined), Some(((7 << 32) | 17, true)));
+            combined.sampler_slot = 4;
+            assert_eq!(sampled_handle(&st, 1, &combined), Some(((9 << 32) | 17, true)));
+            assert_eq!(sampled_handle(&st, 1, &separate), None);
+            assert_eq!(sampled_handle(&st, 1, &sampled_binding(-1)), None);
+        }
         // Nothing is bound: the lookup gives no texture and does not read past a table.
         unsafe {
             assert!(bound_texture(&st, 1, &sampled_binding(131), true, None, None).is_null());
@@ -3883,5 +4011,103 @@ mod tests {
         assert!(!is_noop_unqueried_draw(&st, false, false, true, false));
         assert!(!is_noop_unqueried_draw(&st, true, false, false, false));
         assert!(!is_noop_unqueried_draw(&st, false, false, false, true));
+    }
+
+    #[test]
+    fn ubo_bindless_handles_resolve_from_guest_ubo_and_dirty_shadow() {
+        let _vk_guard = crate::ovk_nvn::TEST_OVK_VK_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
+        crate::ovk_vk::core::invalidate_slice_cache();
+
+        let mut ubo_a = [0u8; 256];
+        let mut ubo_b = [0u8; 64];
+        // Combined handle at ubo_a + 0x10: tid=0x13c (316), sid=0x1d9 (473) -> 0x1d90_013c
+        ubo_a[0x10..0x14].copy_from_slice(&0x1d90_013c_u32.to_le_bytes());
+        // Separate sampler word in ubo_b + 0x08: sid=0x1ad (429) -> 0x1ad0_0000
+        ubo_b[0x08..0x0C].copy_from_slice(&0x1ad0_0000_u32.to_le_bytes());
+
+        const GPU_A: u64 = 0x7000_1000_0000;
+        const GPU_B: u64 = 0x7000_2000_0000;
+        {
+            let mut tbl = NVN_TABLES.lock();
+            tbl.pools.push(Box::new(crate::ovk_types::OuncePool {
+                in_use: true,
+                key_obj: GPU_A,
+                cpu: ubo_a.as_mut_ptr(),
+                gpu_base: GPU_A,
+                size: ubo_a.len(),
+                ..Default::default()
+            }));
+            tbl.pools.push(Box::new(crate::ovk_types::OuncePool {
+                in_use: true,
+                key_obj: GPU_B,
+                cpu: ubo_b.as_mut_ptr(),
+                gpu_base: GPU_B,
+                size: ubo_b.len(),
+                ..Default::default()
+            }));
+        }
+
+        let mut st = OvkReplayState::new();
+        st.ubo_addr[1][8] = GPU_A;
+        st.ubo_size[1][8] = ubo_a.len() as u64;
+        st.ubo_addr[1][1] = GPU_B;
+        st.ubo_size[1][1] = ubo_b.len() as u64;
+        st.tex_pool_base = 100;
+        st.samp_pool_base = 20;
+        st.sep_samp_bound[1][3] = true;
+        st.sep_samp_handle[1][3] = 555;
+
+        let mut b = sampled_binding(-1);
+        b.ubo_tex = Some(UboTexRef { ubo_slot: 8, byte_off: 0x10, sampler: UboSamplerSource::Combined });
+        unsafe {
+            assert_eq!(sampled_handle(&st, 1, &b), Some((((473 + 20) << 32) | (316 + 100), true)));
+            assert_eq!(bound_tex_slot_ids(&st, 1, &b), (None, Some(316 + 100)));
+
+            // Sampled-only image (kind == 2) omits sampler.
+            b.kind = 2;
+            assert_eq!(sampled_handle(&st, 1, &b), Some((316 + 100, false)));
+
+            // Storage image (kind == 5) places tid in img_tid.
+            b.kind = 5;
+            assert_eq!(bound_tex_slot_ids(&st, 1, &b), (Some(316 + 100), None));
+
+            // Separate sampler sources: UBO, C2SepSlot, ConstId.
+            b.kind = 4;
+            b.ubo_tex = Some(UboTexRef {
+                ubo_slot: 8,
+                byte_off: 0x10,
+                sampler: UboSamplerSource::Ubo { slot: 1, byte_off: 8 },
+            });
+            assert_eq!(sampled_handle(&st, 1, &b), Some((((429 + 20) << 32) | (316 + 100), true)));
+
+            b.ubo_tex = Some(UboTexRef { ubo_slot: 8, byte_off: 0x10, sampler: UboSamplerSource::C2SepSlot(3) });
+            assert_eq!(sampled_handle(&st, 1, &b), Some(((555 << 32) | (316 + 100), true)));
+
+            b.ubo_tex = Some(UboTexRef { ubo_slot: 8, byte_off: 0x10, sampler: UboSamplerSource::ConstId(9) });
+            assert_eq!(sampled_handle(&st, 1, &b), Some((((9 + 20) << 32) | (316 + 100), true)));
+            assert_eq!(resolve_ubo_sampler_handle(&st, 1, b.ubo_tex.unwrap()), Some(9 + 20));
+
+            // Out-of-bounds offset fails cleanly.
+            b.ubo_tex = Some(UboTexRef { ubo_slot: 8, byte_off: 256, sampler: UboSamplerSource::Combined });
+            assert_eq!(sampled_handle(&st, 1, &b), None);
+
+            // Deferred UBO shadow override must take precedence over stale guest RAM.
+            let mut shadow_chunk = [0u8; 64];
+            shadow_chunk[0x10..0x14].copy_from_slice(&0x0050_0042_u32.to_le_bytes()); // tid=0x42 (66), sid=5
+            let mut rest = [0u8; 64];
+            let dirty_cmds: [OvkCmd; 4] = core::array::from_fn(|k| {
+                let data = if k == 0 { shadow_chunk } else { rest };
+                OvkCmd::UpdateUbo { dst_addr: GPU_A + (k as u64) * 64, size: 64, data }
+            });
+            let _ = &mut rest;
+            // Seed shadow via UpdateUbo (>=256B covering GPU_A) and keep dirty before flush.
+            let mut tmp_guest = ubo_a;
+            let _ = crate::ovk_vk::core::test_seed_dirty_ubo_shadow(GPU_A, tmp_guest.as_mut_ptr(), &dirty_cmds);
+            b.ubo_tex = Some(UboTexRef { ubo_slot: 8, byte_off: 0x10, sampler: UboSamplerSource::Combined });
+            assert_eq!(sampled_handle(&st, 1, &b), Some((((5 + 20) << 32) | (0x42 + 100), true)));
+
+            crate::ovk_vk::core::invalidate_slice_cache();
+        }
+        NVN_TABLES.lock().pools.retain(|p| p.key_obj != GPU_A && p.key_obj != GPU_B);
     }
 }

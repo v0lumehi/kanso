@@ -1,7 +1,7 @@
 #![allow(dead_code, non_snake_case)]
 
-use core::ffi::c_void;
-use core::sync::atomic::{AtomicU32, Ordering};
+use core::ffi::{c_char, c_void, CStr};
+use core::sync::atomic::{AtomicU32, AtomicU8, Ordering};
 
 use kanso_nvn::layout::tex_calc_layout;
 
@@ -9,12 +9,19 @@ use super::device::{NvnSyncInline, NVN_SYNC_MAGIC};
 use crate::ovk_nvn::{ovk_cpu_ptr_range, ovk_find_texture, NVN_TABLES};
 use crate::shims::core::log_rust;
 
-const NV_COLOR_FORMAT_R8: u64 = 0x0000_000E_0920_0408;
-const NV_COLOR_FORMAT_RG8: u64 = 0x0000_000E_0844_0710;
-const NV_COLOR_FORMAT_RGBA8: u64 = 0x0000_0001_0053_2120;
-const NV_COLOR_FORMAT_BGRA8: u64 = 0x0000_0001_0A53_2120;
-const NV_COLOR_FORMAT_RGB565: u64 = 0x0000_0001_0A88_1210;
-const NV_COLOR_FORMAT_RGBX8: u64 = 0x0000_0001_00D1_2120;
+const NV_COLOR_FORMAT_R8_V1: u64 = 0x0000_000E_0920_0408;
+const NV_COLOR_FORMAT_RG8_V1: u64 = 0x0000_000E_0844_0710;
+const NV_COLOR_FORMAT_RGBA8_V1: u64 = 0x0000_0001_0053_2120;
+const NV_COLOR_FORMAT_BGRA8_V1: u64 = 0x0000_0001_0A53_2120;
+const NV_COLOR_FORMAT_RGB565_V1: u64 = 0x0000_0001_0A88_1210;
+const NV_COLOR_FORMAT_RGBX8_V1: u64 = 0x0000_0001_00D1_2120;
+
+const NV_COLOR_FORMAT_R8_V2: u64 = 0x0000_000F_1240_0408;
+const NV_COLOR_FORMAT_RG8_V2: u64 = 0x0000_000F_1088_0710;
+const NV_COLOR_FORMAT_RGBA8_V2: u64 = 0x0000_0002_00A6_2120;
+const NV_COLOR_FORMAT_BGRA8_V2: u64 = 0x0000_0002_14A6_2120;
+const NV_COLOR_FORMAT_RGB565_V2: u64 = 0x0000_0002_1510_1210;
+const NV_COLOR_FORMAT_RGBX8_V2: u64 = 0x0000_0002_01A2_2120;
 
 const NVRMSURFACE_LAYOUT_PITCH: u32 = 1;
 const NVRMSURFACE_LAYOUT_BLOCKLINEAR: u32 = 3;
@@ -22,6 +29,7 @@ const NV_KIND_BLOCKLINEAR: u32 = 0xfe;
 
 static NVX_SURFACE_LOGS: AtomicU32 = AtomicU32::new(0);
 const MAX_NVX_SURFACE_LOGS: u32 = 8;
+static NV_COLOR_FORMAT_ABI: AtomicU8 = AtomicU8::new(0);
 
 /// Retail 88-byte `NvRmSurface` layout returned by `nvnTextureGetNvRmSurfaceNVX`
 /// (verified from Pikmin 4 `sdk` at `0x46c670`).
@@ -44,17 +52,60 @@ pub(crate) struct NvRmSurface {
 
 const _: () = assert!(core::mem::size_of::<NvRmSurface>() == 88);
 
-fn nvn_format_to_nv_color_format(format: i32, bpp: u32) -> u64 {
+unsafe fn probe_nv_color_format_v2(to_string: unsafe extern "C" fn(u64) -> *const c_char) -> bool {
+    let p = to_string(NV_COLOR_FORMAT_RGBA8_V2);
+    !p.is_null() && CStr::from_ptr(p).to_str() == Ok("A8B8G8R8")
+}
+
+unsafe fn is_nv_color_format_v2() -> bool {
+    match NV_COLOR_FORMAT_ABI.load(Ordering::Acquire) {
+        1 => return false,
+        2 => return true,
+        _ => {}
+    }
+    let sym =
+        crate::shims::active_linker_with_mut(|l| l.find_module_symbol("NvColorFormatToString")).flatten().unwrap_or(0);
+    let v2 = if sym != 0 {
+        let to_string: unsafe extern "C" fn(u64) -> *const c_char = core::mem::transmute(sym);
+        probe_nv_color_format_v2(to_string)
+    } else {
+        false
+    };
+    NV_COLOR_FORMAT_ABI.store(if v2 { 2 } else { 1 }, Ordering::Release);
+    log_rust(format_args!("[ouncevk] NvColorFormat ABI: {}", if v2 { "v2 (SDK 18+)" } else { "v1" }));
+    v2
+}
+
+fn nvn_format_to_nv_color_format_with_abi(format: i32, bpp: u32, v2: bool) -> u64 {
+    let (r8, rg8, rgba8, bgra8, rgb565, rgbx8) = if v2 {
+        (
+            NV_COLOR_FORMAT_R8_V2,
+            NV_COLOR_FORMAT_RG8_V2,
+            NV_COLOR_FORMAT_RGBA8_V2,
+            NV_COLOR_FORMAT_BGRA8_V2,
+            NV_COLOR_FORMAT_RGB565_V2,
+            NV_COLOR_FORMAT_RGBX8_V2,
+        )
+    } else {
+        (
+            NV_COLOR_FORMAT_R8_V1,
+            NV_COLOR_FORMAT_RG8_V1,
+            NV_COLOR_FORMAT_RGBA8_V1,
+            NV_COLOR_FORMAT_BGRA8_V1,
+            NV_COLOR_FORMAT_RGB565_V1,
+            NV_COLOR_FORMAT_RGBX8_V1,
+        )
+    };
     match format {
-        0x01 => NV_COLOR_FORMAT_R8,
-        0x0d => NV_COLOR_FORMAT_RG8,
-        0x25 | 0x38 => NV_COLOR_FORMAT_RGBA8,
-        0x37 | 0x6d => NV_COLOR_FORMAT_BGRA8,
-        0x3c => NV_COLOR_FORMAT_RGB565,
-        0x9a | 0x9c => NV_COLOR_FORMAT_RGBX8,
+        0x01 => r8,
+        0x0d => rg8,
+        0x25 | 0x38 => rgba8,
+        0x37 | 0x6d => bgra8,
+        0x3c => rgb565,
+        0x9a | 0x9c => rgbx8,
         _ => {
             if bpp == 4 {
-                NV_COLOR_FORMAT_RGBA8
+                rgba8
             } else {
                 0
             }
@@ -174,7 +225,7 @@ pub(crate) unsafe extern "C" fn ovk_nvnTextureGetNvRmSurfaceNVX(
     *out = NvRmSurface {
         width: w,
         height: h,
-        color_format: nvn_format_to_nv_color_format(format, bpp),
+        color_format: nvn_format_to_nv_color_format_with_abi(format, bpp, is_nv_color_format_v2()),
         layout,
         pitch,
         h_mem,
@@ -340,7 +391,7 @@ mod tests {
             ovk_nvnTextureGetNvRmSurfaceNVX(tex_bl_obj.as_ptr().cast(), core::ptr::null(), &mut surf_bl);
             assert_eq!(surf_bl.width, 128);
             assert_eq!(surf_bl.height, 64);
-            assert_eq!(surf_bl.color_format, NV_COLOR_FORMAT_RGBA8);
+            assert_eq!(surf_bl.color_format, NV_COLOR_FORMAT_RGBA8_V1);
             assert_eq!(surf_bl.layout, NVRMSURFACE_LAYOUT_BLOCKLINEAR);
             assert_eq!(surf_bl.kind, NV_KIND_BLOCKLINEAR);
             assert_eq!(surf_bl.pitch, 512);
@@ -353,7 +404,7 @@ mod tests {
 
             let mut surf_lin = NvRmSurface::default();
             ovk_nvnTextureGetNvRmSurfaceNVX(tex_lin_obj.as_ptr().cast(), core::ptr::null(), &mut surf_lin);
-            assert_eq!(surf_lin.color_format, NV_COLOR_FORMAT_BGRA8);
+            assert_eq!(surf_lin.color_format, NV_COLOR_FORMAT_BGRA8_V1);
             assert_eq!(surf_lin.layout, NVRMSURFACE_LAYOUT_PITCH);
             assert_eq!(surf_lin.kind, 0);
             assert_eq!(surf_lin.pitch, 256);
@@ -416,5 +467,47 @@ mod tests {
         let mut tbl = alloc::collections::BTreeMap::new();
         register_nvx_procs(&mut tbl);
         assert_eq!(tbl.len(), 3);
+    }
+
+    #[test]
+    fn nv_color_format_v1_and_v2_mappings_and_probe_work() {
+        assert_eq!(nvn_format_to_nv_color_format_with_abi(0x01, 1, false), NV_COLOR_FORMAT_R8_V1);
+        assert_eq!(nvn_format_to_nv_color_format_with_abi(0x0d, 2, false), NV_COLOR_FORMAT_RG8_V1);
+        assert_eq!(nvn_format_to_nv_color_format_with_abi(0x25, 4, false), NV_COLOR_FORMAT_RGBA8_V1);
+        assert_eq!(nvn_format_to_nv_color_format_with_abi(0x38, 4, false), NV_COLOR_FORMAT_RGBA8_V1);
+        assert_eq!(nvn_format_to_nv_color_format_with_abi(0x37, 4, false), NV_COLOR_FORMAT_BGRA8_V1);
+        assert_eq!(nvn_format_to_nv_color_format_with_abi(0x6d, 4, false), NV_COLOR_FORMAT_BGRA8_V1);
+        assert_eq!(nvn_format_to_nv_color_format_with_abi(0x3c, 2, false), NV_COLOR_FORMAT_RGB565_V1);
+        assert_eq!(nvn_format_to_nv_color_format_with_abi(0x9a, 4, false), NV_COLOR_FORMAT_RGBX8_V1);
+        assert_eq!(nvn_format_to_nv_color_format_with_abi(0x9c, 4, false), NV_COLOR_FORMAT_RGBX8_V1);
+
+        assert_eq!(nvn_format_to_nv_color_format_with_abi(0x01, 1, true), NV_COLOR_FORMAT_R8_V2);
+        assert_eq!(nvn_format_to_nv_color_format_with_abi(0x0d, 2, true), NV_COLOR_FORMAT_RG8_V2);
+        assert_eq!(nvn_format_to_nv_color_format_with_abi(0x25, 4, true), NV_COLOR_FORMAT_RGBA8_V2);
+        assert_eq!(nvn_format_to_nv_color_format_with_abi(0x38, 4, true), NV_COLOR_FORMAT_RGBA8_V2);
+        assert_eq!(nvn_format_to_nv_color_format_with_abi(0x37, 4, true), NV_COLOR_FORMAT_BGRA8_V2);
+        assert_eq!(nvn_format_to_nv_color_format_with_abi(0x6d, 4, true), NV_COLOR_FORMAT_BGRA8_V2);
+        assert_eq!(nvn_format_to_nv_color_format_with_abi(0x3c, 2, true), NV_COLOR_FORMAT_RGB565_V2);
+        assert_eq!(nvn_format_to_nv_color_format_with_abi(0x9a, 4, true), NV_COLOR_FORMAT_RGBX8_V2);
+        assert_eq!(nvn_format_to_nv_color_format_with_abi(0x9c, 4, true), NV_COLOR_FORMAT_RGBX8_V2);
+
+        unsafe extern "C" fn mock_sdk18_to_string(fmt: u64) -> *const c_char {
+            if fmt == NV_COLOR_FORMAT_RGBA8_V2 {
+                c"A8B8G8R8".as_ptr()
+            } else {
+                c"Unspecified".as_ptr()
+            }
+        }
+        unsafe extern "C" fn mock_sdk16_to_string(fmt: u64) -> *const c_char {
+            if fmt == NV_COLOR_FORMAT_RGBA8_V1 {
+                c"A8B8G8R8".as_ptr()
+            } else {
+                c"Unspecified".as_ptr()
+            }
+        }
+        unsafe {
+            assert!(probe_nv_color_format_v2(mock_sdk18_to_string));
+            assert!(!probe_nv_color_format_v2(mock_sdk16_to_string));
+        }
     }
 }

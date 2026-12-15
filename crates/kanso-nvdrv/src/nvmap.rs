@@ -154,13 +154,72 @@ impl NvMap {
     /// Runs the nvmap ioctl number `nr` on `args` (the struct, already read; the answer is written back into
     /// it). Returns the NvResult.
     pub fn ioctl(&mut self, nr: u8, args: &mut [u8], plat: &mut dyn NvPlatform, space: &mut IovaSpace) -> u32 {
+        let trace = plat.trace();
         match nr {
-            0x01 => self.create(args),
-            0x03 => self.handle_from_id(args),
-            0x04 => self.alloc(args, plat),
-            0x05 => self.free(args, plat, space),
-            0x09 => self.param(args),
-            0x0E => self.get_id(args),
+            0x01 => {
+                let in_size = get_u32(args, 0).unwrap_or(0);
+                let rc = self.create(args);
+                if trace {
+                    let out_h = get_u32(args, 4).unwrap_or(0);
+                    plat.log(format_args!("nvmap CREATE size={in_size:#x} -> h={out_h} rc={rc:#x}"));
+                }
+                rc
+            }
+            0x03 => {
+                let in_id = get_u32(args, 0).unwrap_or(0);
+                let rc = self.handle_from_id(args);
+                if trace {
+                    let out_h = get_u32(args, 4).unwrap_or(0);
+                    plat.log(format_args!("nvmap FROM_ID id={in_id} -> h={out_h} rc={rc:#x}"));
+                }
+                rc
+            }
+            0x04 => {
+                let in_h = get_u32(args, 0).unwrap_or(0);
+                let in_align = get_u32(args, 0xC).unwrap_or(0);
+                let in_kind = args.get(0x10).copied().unwrap_or(0);
+                let in_addr = get_u64(args, 0x18).unwrap_or(0);
+                let rc = self.alloc(args, plat);
+                if trace {
+                    let info = self.get(in_h).map(|m| (m.addr, m.size, m.own));
+                    plat.log(format_args!(
+                        "nvmap ALLOC h={in_h} align={in_align:#x} kind={in_kind:#x} addr_in={in_addr:#x} -> rc={rc:#x} ({info:?})"
+                    ));
+                }
+                rc
+            }
+            0x05 => {
+                let in_h = get_u32(args, 0).unwrap_or(0);
+                let rc = self.free(args, plat, space);
+                if trace {
+                    let out_addr = get_u64(args, 8).unwrap_or(0);
+                    let out_size = get_u32(args, 0x10).unwrap_or(0);
+                    let out_flags = get_u32(args, 0x14).unwrap_or(0);
+                    plat.log(format_args!(
+                        "nvmap FREE h={in_h} -> addr={out_addr:#x} size={out_size:#x} flags={out_flags:#x} rc={rc:#x}"
+                    ));
+                }
+                rc
+            }
+            0x09 => {
+                let in_h = get_u32(args, 0).unwrap_or(0);
+                let in_param = get_u32(args, 4).unwrap_or(0);
+                let rc = self.param(args);
+                if trace {
+                    let out_val = get_u32(args, 8).unwrap_or(0);
+                    plat.log(format_args!("nvmap PARAM h={in_h} param={in_param} -> val={out_val:#x} rc={rc:#x}"));
+                }
+                rc
+            }
+            0x0E => {
+                let in_h = get_u32(args, 4).unwrap_or(0);
+                let rc = self.get_id(args);
+                if trace {
+                    let out_id = get_u32(args, 0).unwrap_or(0);
+                    plat.log(format_args!("nvmap GET_ID h={in_h} -> id={out_id} rc={rc:#x}"));
+                }
+                rc
+            }
             // Ryujinx answers these with NotSupported.
             0x02 | 0x06..=0x08 | 0x0A | 0x0C | 0x0D | 0x0F..=0x11 => result::NOT_SUPPORTED,
             _ => result::NOT_IMPLEMENTED,

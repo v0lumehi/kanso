@@ -35,18 +35,19 @@ use crate::cmd_state::OvkReplayState;
 /// Magic bytes at the start of an encoded replay state.
 pub const STATE_MAGIC: [u8; 4] = *b"OVKS";
 /// Current replay state format version.
-pub const STATE_VERSION: u16 = 3;
+pub const STATE_VERSION: u16 = 4;
 /// The oldest replay state format version that [`decode_replay_state`] reads.
 pub const STATE_VERSION_MIN: u16 = 1;
 
 /// Builds `put_fields` and `read_fields` from the field list.
 macro_rules! state_table {
-    ($($field:ident),* $(,)? ; v2: $($v2:ident),* $(,)? ; v3: $($v3:ident),* $(,)?) => {
+    ($($field:ident),* $(,)? ; v2: $($v2:ident),* $(,)? ; v3: $($v3:ident),* $(,)? ; v4: $($v4:ident),* $(,)?) => {
         fn put_fields<S: ByteSink + ?Sized>(st: &OvkReplayState, out: &mut S) {
-            let OvkReplayState { $($field,)* $($v2,)* $($v3,)* } = st;
+            let OvkReplayState { $($field,)* $($v2,)* $($v3,)* $($v4,)* } = st;
             $(Wire::put($field, out);)*
             $(Wire::put($v2, out);)*
             $(Wire::put($v3, out);)*
+            $(Wire::put($v4, out);)*
         }
 
         fn read_fields(
@@ -58,6 +59,7 @@ macro_rules! state_table {
                 $($field: Wire::read(r)?,)*
                 $($v2: if version >= 2 { Wire::read(r)? } else { defaults.$v2 },)*
                 $($v3: if version >= 3 { Wire::read(r)? } else { defaults.$v3 },)*
+                $($v4: if version >= 4 { Wire::read(r)? } else { defaults.$v4 },)*
             })
         }
     };
@@ -78,7 +80,8 @@ state_table! {
     render_enable, rasterizer_discard, depth_clamp, prim_restart,
     depth_bias_factor, depth_bias_units, depth_bias_clamp;
     v2: depth_bounds_enable, depth_bounds_min, depth_bounds_max;
-    v3: tf_addr, tf_size, tf_active,
+    v3: tf_addr, tf_size, tf_active;
+    v4: tex_pool_base, samp_pool_base,
 }
 
 /// Encodes a replay state with its header.

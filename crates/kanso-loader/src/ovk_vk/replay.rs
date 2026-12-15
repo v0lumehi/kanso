@@ -36,7 +36,8 @@ use kanso_vk::cmd_ir::{
     OVK_MAX_SEP_SAMP, OVK_MAX_SEP_TEX, OVK_MAX_SSBOS, OVK_MAX_TEX_BINDS, OVK_MAX_UBOS, OVK_MAX_VTX_STREAMS,
     OVK_STAGE_COUNT,
 };
-use kanso_vk::origin::aspect_mask_for_clear;
+use kanso_vk::origin::{aspect_mask_for_clear, console_rows};
+use kanso_vk::target_layers::bound_layers;
 
 use crate::ffi_switch::{arm_get_system_tick, arm_get_system_tick_freq};
 use crate::ovk_nvn::cmdbuf::resolve_recorded_cmds;
@@ -53,16 +54,16 @@ use crate::ovk_vk::core::{
     upload_buf_handle, upload_ptr_base, work_acquire_slot_unlocked, work_lock, work_unlock, DEVICE_LOST,
 };
 use crate::ovk_vk::draw::{
-    current_scissor_rect, dispatch_compute_locked, draw_arrays_or_elements_locked, draw_texture_locked, end_rp_locked,
-    ensure_rp_active_locked, ro_depth_sample_draws_seen, support_buf_binds_seen, target_console_rows,
+    current_scissor_rect, device_origin, dispatch_compute_locked, draw_arrays_or_elements_locked, draw_texture_locked,
+    end_rp_locked, ensure_rp_active_locked, ro_depth_sample_draws_seen, support_buf_binds_seen, target_console_rows,
     texel_buf_draws_seen,
 };
 use crate::ovk_vk::pipe::{comp_pipe_err_count, gfx_pipe_err_count};
 use crate::ovk_vk::progress;
 use crate::ovk_vk::shader::max_shader_binds_seen;
 use crate::ovk_vk::tex::{
-    cmd_copy_tex_to_tex_locked, cmd_transition_tex, ensure_texture_locked, image_aspect_for_tex, tex_layer_count,
-    upload_from_pool_locked, vk_tex_dims,
+    cmd_copy_tex_to_tex_locked, cmd_transition_tex, ensure_texture_locked, image_aspect_for_tex,
+    nvn_target_to_vk_image_type, tex_layer_count, upload_from_pool_locked, vk_tex_dims,
 };
 use crate::ovk_vk::toast::toast_record_exec_us;
 use crate::shims::core::{kanso_shims_tls_enter, kanso_shims_tls_exit, log_rust, log_rust_locked};
@@ -72,9 +73,10 @@ use crate::vk_ffi::{
     vkCmdCopyImageToBuffer, vkResetDescriptorPool, VkBufferImageCopy, VkClearAttachment, VkClearColorValue,
     VkClearDepthStencilValue, VkClearRect, VkClearValue, VkExtent3D, VkImageBlit, VkImageSubresourceLayers,
     VkImageSubresourceRange, VkOffset3D, VK_FILTER_LINEAR, VK_FILTER_NEAREST, VK_IMAGE_ASPECT_COLOR_BIT,
-    VK_IMAGE_ASPECT_DEPTH_BIT, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-    VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_UNDEFINED,
-    VK_NULL_HANDLE,
+    VK_IMAGE_ASPECT_DEPTH_BIT, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+    VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_GENERAL,
+    VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+    VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_TYPE_3D, VK_NULL_HANDLE,
 };
 
 /// `NVN_COPY_FLAGS_LINEAR_FILTER_BIT`: a copy that scales mixes the four nearest source texels.
@@ -808,12 +810,44 @@ unsafe fn downsample_locked(sc: &mut OvkSubmitCtx, src_u64: u64, dst_u64: u64) {
     crate::ovk_vk::cmd_capture::watch_write(dtex, "Downsample");
 }
 
+#[inline]
+fn can_clear_image_outside_rp(
+    rp_active: bool,
+    is_3d_or_buf: bool,
+    samples: i32,
+    rect_x: i32,
+    rect_y: i32,
+    rect_w: u32,
+    rect_h: u32,
+    mip_w: u32,
+    mip_h: u32,
+) -> bool {
+    !rp_active && !is_3d_or_buf && samples <= 1 && rect_x == 0 && rect_y == 0 && rect_w >= mip_w && rect_h >= mip_h
+}
+
 unsafe fn replay_one_cmd_locked(sc: &mut OvkSubmitCtx, st: &mut OvkReplayState, cmd: &OvkCmd) {
     match cmd {
         OvkCmd::SetRenderTargets { colors, color_mips, color_layers, depth, depth_mip, depth_layer, num_colors } => {
             TOTAL_RTS.fetch_add(1, Ordering::Relaxed);
+            let new_n = (*num_colors).min(OVK_MAX_COLOR_TARGETS);
+            if new_n == st.num_colors
+                && st.depth == *depth
+                && st.depth_mip == *depth_mip
+                && st.depth_layer == *depth_layer
+                && (0..new_n).all(|c| {
+                    st.colors[c] == colors[c]
+                        && st.color_mips[c] == color_mips[c]
+                        && st.color_layers[c] == color_layers[c]
+                })
+            {
+                return;
+            }
+            let was_rp = sc.rp_active;
+            let prev_n = sc.cur_num_colors;
+            let prev_cols = sc.cur_rt_colors;
+            let prev_depth = sc.cur_rt_depth;
             end_rp_locked(sc);
-            st.num_colors = (*num_colors).min(OVK_MAX_COLOR_TARGETS);
+            st.num_colors = new_n;
             let prev_max = MAX_RT_COLORS.load(Ordering::Relaxed);
             if st.num_colors > prev_max {
                 MAX_RT_COLORS.store(st.num_colors, Ordering::Relaxed);
@@ -833,6 +867,23 @@ unsafe fn replay_one_cmd_locked(sc: &mut OvkSubmitCtx, st: &mut OvkReplayState, 
             st.depth_mip = *depth_mip;
             st.depth_layer = *depth_layer;
             sc.vp_sc_ver = sc.vp_sc_ver.wrapping_add(1).max(1);
+            if was_rp && !sc.cmd.is_null() {
+                let still_bound = |t: *mut OunceTexture| -> bool {
+                    (*t).key_obj == st.depth || st.colors[..st.num_colors].contains(&(*t).key_obj)
+                };
+                for old in prev_cols[..prev_n].iter().copied().chain(core::iter::once(prev_depth)) {
+                    if !old.is_null()
+                        && !(*old).is_swapchain_target
+                        && !still_bound(old)
+                        && matches!(
+                            (*old).vk_layout,
+                            VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL | VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL
+                        )
+                    {
+                        cmd_transition_tex(sc.cmd, old, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+                    }
+                }
+            }
         }
         OvkCmd::SetViewport { x, y, w, h } => {
             st.has_vp = true;
@@ -889,10 +940,72 @@ unsafe fn replay_one_cmd_locked(sc: &mut OvkSubmitCtx, st: &mut OvkReplayState, 
                 st.stencil_ref[1] = *stencil_ref;
             }
         }
-        OvkCmd::ClearColor { idx, is_int, rgba, u32_val, .. } => {
+        OvkCmd::ClearColor { idx, mask, is_int, rgba, u32_val } => {
             if st.render_enable {
                 TOTAL_CLEARS.fetch_add(1, Ordering::Relaxed);
-                if ensure_rp_active_locked(sc, st, false, 0)
+                let mut cleared_outside_rp = false;
+                if !sc.rp_active && !sc.cmd.is_null() && (*mask & 0xF) == 0xF && *idx >= 0 {
+                    let ci = *idx as usize;
+                    if ci < st.num_colors && st.colors[ci] != 0 {
+                        let ct = ovk_find_texture(st.colors[ci] as usize as *const c_void);
+                        if !ct.is_null() && !(*ct).is_depth && !(*ct).has_stencil {
+                            let is_3d_or_buf =
+                                (*ct).target == 10 || nvn_target_to_vk_image_type((*ct).target).0 == VK_IMAGE_TYPE_3D;
+                            let mip = st.color_mips[ci] as u32;
+                            if mip < (*ct).levels.max(1) as u32 {
+                                let mip_w = ((*ct).width.max(1) as u32 >> mip).max(1);
+                                let mip_h = ((*ct).height.max(1) as u32 >> mip).max(1);
+                                let rect = current_scissor_rect(
+                                    st,
+                                    mip_w,
+                                    mip_h,
+                                    console_rows(device_origin(), (*ct).is_swapchain_target),
+                                );
+                                if can_clear_image_outside_rp(
+                                    sc.rp_active,
+                                    is_3d_or_buf,
+                                    (*ct).samples,
+                                    rect.offset.x,
+                                    rect.offset.y,
+                                    rect.extent.width,
+                                    rect.extent.height,
+                                    mip_w,
+                                    mip_h,
+                                ) && ensure_texture_locked(ct)
+                                {
+                                    let layers = bound_layers(st.color_layers[ci], tex_layer_count(&*ct));
+                                    cmd_transition_tex(sc.cmd, ct, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+                                    let rng = VkImageSubresourceRange {
+                                        aspectMask: VK_IMAGE_ASPECT_COLOR_BIT,
+                                        baseMipLevel: mip,
+                                        levelCount: 1,
+                                        baseArrayLayer: layers.base,
+                                        layerCount: layers.count.max(1),
+                                    };
+                                    let mut cv = VkClearColorValue::default();
+                                    if *is_int {
+                                        cv.uint32 = *u32_val;
+                                    } else {
+                                        cv.float32 = *rgba;
+                                    }
+                                    vkCmdClearColorImage(
+                                        sc.cmd,
+                                        (*ct).vk_img,
+                                        VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                                        &cv,
+                                        1,
+                                        &rng,
+                                    );
+                                    (*ct).content_dirty = false;
+                                    crate::ovk_vk::cmd_capture::watch_write(ct, "ClearColor outside pass");
+                                    cleared_outside_rp = true;
+                                }
+                            }
+                        }
+                    }
+                }
+                if !cleared_outside_rp
+                    && ensure_rp_active_locked(sc, st, false, 0)
                     && *idx >= 0
                     && (*idx as usize) < sc.cur_num_colors
                     && !sc.cur_rt_colors[*idx as usize].is_null()
@@ -919,19 +1032,79 @@ unsafe fn replay_one_cmd_locked(sc: &mut OvkSubmitCtx, st: &mut OvkReplayState, 
             }
         }
         OvkCmd::ClearDepth { depth, depth_mask, stencil, stencil_mask } => {
-            if st.render_enable && ensure_rp_active_locked(sc, st, false, 0) && !sc.cur_rt_depth.is_null() {
-                let aspect = aspect_mask_for_clear(*depth_mask, *stencil_mask, sc.cur_has_depth, sc.cur_has_stencil);
-                if aspect != 0 {
-                    let mut cv = VkClearValue::default();
-                    cv.depthStencil.depth = *depth;
-                    cv.depthStencil.stencil = *stencil as u32;
-                    let ca = VkClearAttachment { aspectMask: aspect, colorAttachment: 0, clearValue: cv };
-                    let rect = current_scissor_rect(st, sc.cur_rt_w, sc.cur_rt_h, target_console_rows(sc));
-                    if rect.extent.width > 0 && rect.extent.height > 0 {
-                        let cr = VkClearRect { rect, baseArrayLayer: 0, layerCount: sc.cur_rt_layers.max(1) };
-                        set_ovk_abort_ctx("vkCmdClearAttachments(color)");
-                        vkCmdClearAttachments(sc.cmd, 1, &ca, 1, &cr);
-                        clear_ovk_abort_ctx();
+            if st.render_enable {
+                let mut cleared_outside_rp = false;
+                if !sc.rp_active && !sc.cmd.is_null() && st.depth != 0 {
+                    let dt = ovk_find_texture(st.depth as usize as *const c_void);
+                    if !dt.is_null() && ((*dt).is_depth || (*dt).has_stencil) {
+                        let stencil_full_or_off =
+                            !(*dt).has_stencil || (*stencil_mask & 0xFF) == 0 || (*stencil_mask & 0xFF) == 0xFF;
+                        let aspect =
+                            aspect_mask_for_clear(*depth_mask, *stencil_mask, (*dt).is_depth, (*dt).has_stencil);
+                        let is_3d_or_buf =
+                            (*dt).target == 10 || nvn_target_to_vk_image_type((*dt).target).0 == VK_IMAGE_TYPE_3D;
+                        let mip = st.depth_mip as u32;
+                        if stencil_full_or_off && aspect != 0 && mip < (*dt).levels.max(1) as u32 {
+                            let mip_w = ((*dt).width.max(1) as u32 >> mip).max(1);
+                            let mip_h = ((*dt).height.max(1) as u32 >> mip).max(1);
+                            let rect = current_scissor_rect(
+                                st,
+                                mip_w,
+                                mip_h,
+                                console_rows(device_origin(), (*dt).is_swapchain_target),
+                            );
+                            if can_clear_image_outside_rp(
+                                sc.rp_active,
+                                is_3d_or_buf,
+                                (*dt).samples,
+                                rect.offset.x,
+                                rect.offset.y,
+                                rect.extent.width,
+                                rect.extent.height,
+                                mip_w,
+                                mip_h,
+                            ) && ensure_texture_locked(dt)
+                            {
+                                let layers = bound_layers(st.depth_layer, tex_layer_count(&*dt));
+                                cmd_transition_tex(sc.cmd, dt, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+                                let rng = VkImageSubresourceRange {
+                                    aspectMask: aspect,
+                                    baseMipLevel: mip,
+                                    levelCount: 1,
+                                    baseArrayLayer: layers.base,
+                                    layerCount: layers.count.max(1),
+                                };
+                                let dsv = VkClearDepthStencilValue { depth: *depth, stencil: (*stencil as u32) & 0xFF };
+                                vkCmdClearDepthStencilImage(
+                                    sc.cmd,
+                                    (*dt).vk_img,
+                                    VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                                    &dsv,
+                                    1,
+                                    &rng,
+                                );
+                                (*dt).content_dirty = false;
+                                crate::ovk_vk::cmd_capture::watch_write(dt, "ClearDepth outside pass");
+                                cleared_outside_rp = true;
+                            }
+                        }
+                    }
+                }
+                if !cleared_outside_rp && ensure_rp_active_locked(sc, st, false, 0) && !sc.cur_rt_depth.is_null() {
+                    let aspect =
+                        aspect_mask_for_clear(*depth_mask, *stencil_mask, sc.cur_has_depth, sc.cur_has_stencil);
+                    if aspect != 0 {
+                        let mut cv = VkClearValue::default();
+                        cv.depthStencil.depth = *depth;
+                        cv.depthStencil.stencil = *stencil as u32;
+                        let ca = VkClearAttachment { aspectMask: aspect, colorAttachment: 0, clearValue: cv };
+                        let rect = current_scissor_rect(st, sc.cur_rt_w, sc.cur_rt_h, target_console_rows(sc));
+                        if rect.extent.width > 0 && rect.extent.height > 0 {
+                            let cr = VkClearRect { rect, baseArrayLayer: 0, layerCount: sc.cur_rt_layers.max(1) };
+                            set_ovk_abort_ctx("vkCmdClearAttachments(color)");
+                            vkCmdClearAttachments(sc.cmd, 1, &ca, 1, &cr);
+                            clear_ovk_abort_ctx();
+                        }
                     }
                 }
             }
@@ -1399,6 +1572,8 @@ unsafe fn replay_one_cmd_locked(sc: &mut OvkSubmitCtx, st: &mut OvkReplayState, 
             st.tf_active = false;
             sc.pipe_state_ver = sc.pipe_state_ver.wrapping_add(1);
         }
+        OvkCmd::SetTexPoolBase { base } => st.tex_pool_base = *base,
+        OvkCmd::SetSampPoolBase { base } => st.samp_pool_base = *base,
         OvkCmd::Downsample { src, dst } => {
             downsample_locked(sc, *src, *dst);
         }
@@ -1473,6 +1648,11 @@ unsafe fn replay_ubo_updates(sc: &mut OvkSubmitCtx, cmds: &[OvkCmd], start_addr:
     consumed
 }
 
+#[inline]
+fn is_report_only_cmd(cmd: &OvkCmd) -> bool {
+    matches!(cmd, OvkCmd::ReportValue { .. } | OvkCmd::ReportCounter { .. } | OvkCmd::ResetCounter { .. })
+}
+
 pub(crate) unsafe fn execute_cmdbufs(handles: &[u64]) {
     let active = OVK_VK.lock().active;
     if !active || DEVICE_LOST.load(core::sync::atomic::Ordering::Acquire) || handles.is_empty() {
@@ -1482,6 +1662,45 @@ pub(crate) unsafe fn execute_cmdbufs(handles: &[u64]) {
         return;
     }
     crate::ovk_nvn::device::vwatch_step(false);
+
+    let mut resolved = alloc::vec::Vec::with_capacity(handles.len());
+    for &h in handles {
+        if let Some(cmds) = resolve_recorded_cmds(h) {
+            resolved.push(cmds);
+        }
+    }
+    let can_bypass_slot = !crate::ovk_vk::cmd_capture::is_armed()
+        && !crate::ovk_vk::cmd_capture::pass_dump_active()
+        && !crate::ovk_vk::cmd_capture::watch_active()
+        && !crate::ovk_vk::hang_batch::enabled()
+        && resolved.iter().all(|cmds| cmds.iter().all(is_report_only_cmd));
+    if can_bypass_slot {
+        let mut reports = alloc::vec::Vec::new();
+        for cmds in &resolved {
+            for c in cmds.iter() {
+                match *c {
+                    OvkCmd::ReportValue { val, addr } => {
+                        reports.push(PendingCounterReport { kind: None, val, counter: 0, addr });
+                    }
+                    OvkCmd::ReportCounter { kind, addr } => {
+                        let counter = if kind == NVN_COUNTER_TYPE_TIMESTAMP || kind == NVN_COUNTER_TYPE_TIMESTAMP_TOP {
+                            0
+                        } else {
+                            NEXT_QUERY_COUNTER.fetch_add(1, Ordering::Relaxed).max(1)
+                        };
+                        reports.push(PendingCounterReport { kind: Some(kind), val: 0, counter, addr });
+                    }
+                    _ => {}
+                }
+            }
+        }
+        work_lock();
+        let guard = kanso_shims_tls_enter();
+        crate::ovk_vk::core::submit_reports_without_slot_unlocked(reports);
+        kanso_shims_tls_exit(guard);
+        work_unlock();
+        return;
+    }
 
     let t0 = arm_get_system_tick();
     let batch_idx = PROF_BATCHES.fetch_add(1, Ordering::Relaxed);
@@ -1594,10 +1813,10 @@ pub(crate) unsafe fn execute_cmdbufs(handles: &[u64]) {
     let dump_passes = crate::ovk_vk::cmd_capture::pass_dump_active();
     let trace = crate::ovk_vk::hang_batch::enabled();
 
-    progress::batch_begin(handles.len());
+    progress::batch_begin(resolved.len());
     let mut cmd_done: u32 = 0;
-    for &h in handles {
-        if let Some(cmds) = resolve_recorded_cmds(h) {
+    for cmds in &resolved {
+        {
             progress::buffer(cmds.len());
             let mut remaining = cmds.as_slice();
             while let Some(c) = remaining.first() {
@@ -2075,5 +2294,25 @@ mod tests {
         // 2D and 3D always resolve to layer_count = 1.
         assert_eq!(region_layer_count(1, 1, 0, &clamped, true), 1);
         assert_eq!(region_layer_count(2, 1, 0, &clamped, true), 1);
+    }
+
+    #[test]
+    fn can_clear_image_outside_rp_checks_rp_type_samples_and_full_mip_rect() {
+        assert!(can_clear_image_outside_rp(false, false, 1, 0, 0, 1152, 648, 1152, 648));
+        assert!(can_clear_image_outside_rp(false, false, 0, 0, 0, 2000, 2000, 256, 256));
+        assert!(!can_clear_image_outside_rp(true, false, 1, 0, 0, 1152, 648, 1152, 648));
+        assert!(!can_clear_image_outside_rp(false, true, 1, 0, 0, 1152, 648, 1152, 648));
+        assert!(!can_clear_image_outside_rp(false, false, 4, 0, 0, 1152, 648, 1152, 648));
+        assert!(!can_clear_image_outside_rp(false, false, 1, 1, 0, 1151, 648, 1152, 648));
+        assert!(!can_clear_image_outside_rp(false, false, 1, 0, 0, 1151, 648, 1152, 648));
+    }
+
+    #[test]
+    fn is_report_only_cmd_matches_only_counter_and_reset_commands() {
+        assert!(is_report_only_cmd(&OvkCmd::ReportCounter { kind: 16, addr: 0x1000 }));
+        assert!(is_report_only_cmd(&OvkCmd::ReportValue { val: 42, addr: 0x1000 }));
+        assert!(is_report_only_cmd(&OvkCmd::ResetCounter { kind: 1 }));
+        assert!(!is_report_only_cmd(&OvkCmd::DrawArrays { mode: 4, first: 0, count: 3, base_inst: 0, inst_count: 1 }));
+        assert!(!is_report_only_cmd(&OvkCmd::BindColor { val: 0 }));
     }
 }

@@ -162,14 +162,30 @@ impl RomFsIndex {
         s.trim_matches('/')
     }
 
-    fn find_dir_offset(&self, rel: &str) -> Option<u32> {
+    /// Resolves a normalized relative RomFS path into clean segments, skipping empty and `.`
+    /// components and unwinding `..` (returning `None` if `..` escapes above root).
+    fn resolve_segments(rel: &str) -> Option<Vec<&str>> {
+        let mut segs = Vec::new();
+        for comp in rel.split('/') {
+            match comp {
+                "" | "." => {}
+                ".." => {
+                    segs.pop()?;
+                }
+                _ => segs.push(comp),
+            }
+        }
+        Some(segs)
+    }
+
+    fn find_dir_segments(&self, segs: &[&str]) -> Option<u32> {
         let mut cur_dir = 0u32;
-        if rel.is_empty() {
+        if segs.is_empty() {
             return Some(0);
         }
         let max_dirs = (self.dir_meta.len() / 0x18).saturating_add(1);
         let mut depth_steps = 0usize;
-        for comp in rel.split('/').filter(|p| !p.is_empty()) {
+        for &comp in segs {
             depth_steps += 1;
             if depth_steps > max_dirs {
                 return None;
@@ -194,16 +210,19 @@ impl RomFsIndex {
         Some(cur_dir)
     }
 
+    fn find_dir_offset(&self, rel: &str) -> Option<u32> {
+        let segs = Self::resolve_segments(rel)?;
+        self.find_dir_segments(&segs)
+    }
+
     pub fn lookup_file(&self, path: &str) -> Option<RomFsFileEntry> {
         let rel = Self::normalize_rel_path(path);
-        if rel.is_empty() {
+        if matches!(rel.split('/').rfind(|p| !p.is_empty()), None | Some(".") | Some("..")) {
             return None;
         }
-        let (parent_path, fname) = match rel.rsplit_once('/') {
-            Some((p, f)) => (p, f),
-            None => ("", rel),
-        };
-        let parent_dir = self.find_dir_offset(parent_path)?;
+        let mut segs = Self::resolve_segments(rel)?;
+        let fname = segs.pop()?;
+        let parent_dir = self.find_dir_segments(&segs)?;
         let (_, _, mut child_file, _) = self.read_dir_node(parent_dir)?;
         let max_files = (self.file_meta.len() / 0x20).saturating_add(1);
         let mut steps = 0usize;
@@ -378,5 +397,41 @@ mod tests {
         let names: Vec<String> = idx.list_dir("rom:/Data").unwrap().into_iter().map(|c| c.name).collect();
         assert_eq!(names, vec![String::from("a.bin"), String::from("b.bin")]);
         assert!(idx.is_dir("rom:/Data"));
+    }
+
+    #[test]
+    fn resolves_dot_and_dotdot_and_double_slash_segments() {
+        use kanso_unpack::romfs_build::{RomFsLayout, TreeDir, TreeFile};
+        let dirs = vec![
+            TreeDir { name: Vec::new(), dirs: vec![1, 2], files: vec![] },
+            TreeDir { name: b"Archive".to_vec(), dirs: vec![3], files: vec![0] },
+            TreeDir { name: b".nrr".to_vec(), dirs: Vec::new(), files: vec![1] },
+            TreeDir { name: b"Sub".to_vec(), dirs: Vec::new(), files: Vec::new() },
+        ];
+        let files = vec![
+            TreeFile { name: b"file".to_vec(), size: 3, source: 0 },
+            TreeFile { name: b"file".to_vec(), size: 3, source: 1 },
+        ];
+        let contents: [&[u8]; 2] = [b"arc", b"nrr"];
+        let l = RomFsLayout::build(&dirs, &files).unwrap();
+        let mut img = vec![0u8; l.total_size as usize];
+        img[..0x50].copy_from_slice(&l.header);
+        for p in &l.files {
+            img[p.offset as usize..(p.offset + p.size) as usize].copy_from_slice(contents[p.source]);
+        }
+        img[l.tables_offset as usize..].copy_from_slice(&l.tables);
+
+        let idx = RomFsIndex::parse(&img.as_slice()).unwrap();
+        let read = |path: &str| {
+            let e = idx.lookup_file(path).unwrap();
+            img[e.data_offset as usize..(e.data_offset + e.size) as usize].to_vec()
+        };
+        assert_eq!(read("Contents:/./Archive/file"), b"arc");
+        assert_eq!(read("Contents://.nrr/file"), b"nrr");
+        assert_eq!(read("Contents:/Archive/./Sub/../file"), b"arc");
+        assert!(idx.is_dir("Contents:/./"));
+        assert!(idx.is_dir("Contents:/Archive/./Sub/.."));
+        assert!(idx.lookup_file("Contents:/../file").is_none());
+        assert!(idx.lookup_file("Contents:/Archive/.").is_none());
     }
 }

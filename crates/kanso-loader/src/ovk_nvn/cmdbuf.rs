@@ -392,17 +392,21 @@ unsafe extern "C" fn ovk_nvnCbCopyCommands(cb: *mut c_void, n_handles: i32, hand
 unsafe extern "C" fn ovk_nvnCbSetTexturePool(cb: *mut c_void, tp: *const c_void) {
     let c = find_or_alloc_cb(cb);
     let p = ovk_find_tex_pool(tp);
+    let base = if p.is_null() { 0 } else { (*p).base_slot };
     if !c.is_null() {
-        (*c).tex_pool_base = if p.is_null() { 0 } else { (*p).base_slot };
+        (*c).tex_pool_base = base;
     }
+    cb_push_cmd(cb, OvkCmd::SetTexPoolBase { base });
 }
 
 unsafe extern "C" fn ovk_nvnCbSetSamplerPool(cb: *mut c_void, sp: *const c_void) {
     let c = find_or_alloc_cb(cb);
     let p = ovk_find_samp_pool(sp);
+    let base = if p.is_null() { 0 } else { (*p).base_slot };
     if !c.is_null() {
-        (*c).samp_pool_base = if p.is_null() { 0 } else { (*p).base_slot };
+        (*c).samp_pool_base = base;
     }
+    cb_push_cmd(cb, OvkCmd::SetSampPoolBase { base });
 }
 
 unsafe extern "C" fn ovk_nvnCbSetRenderTargets(
@@ -1700,10 +1704,11 @@ mod tests {
 
             let rec_h = ovk_nvnCbEnd(cb);
             let cmds = resolve_recorded_cmds(rec_h).expect("recorded cmds");
-            assert_eq!(cmds.len(), 3);
+            assert_eq!(cmds.len(), 4);
             assert!(matches!(cmds[0], OvkCmd::BindSepSamp { stage: 0, slot: 0, handle: 3 }));
             assert!(matches!(cmds[1], OvkCmd::BindSepSamp { stage: 1, slot: 1, handle: 0xFFF }));
-            assert!(matches!(cmds[2], OvkCmd::BindSepSamp { stage: 3, slot: 0, handle: 103 }));
+            assert!(matches!(cmds[2], OvkCmd::SetSampPoolBase { base: 100 }));
+            assert!(matches!(cmds[3], OvkCmd::BindSepSamp { stage: 3, slot: 0, handle: 103 }));
 
             ovk_nvnCbFinalize(cb);
             NVN_TABLES.lock().samp_pools.retain(|p| p.key_obj != sp as usize as u64);

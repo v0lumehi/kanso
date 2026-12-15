@@ -2327,6 +2327,7 @@ mod tests {
                     sampler_slot: -1,
                     size_bytes: 0x30,
                     expected_view: 0,
+                    ubo_tex: None,
                 }],
                 binding_is_texel_buf: alloc::vec![false],
                 binding_texel_storage: alloc::vec![false],

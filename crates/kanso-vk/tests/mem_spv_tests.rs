@@ -625,3 +625,119 @@ fn find_texel_buffer_bindings_sees_a_sampled_buffer_image() {
 
     assert_eq!(find_texel_buffer_bindings(&spv), vec![(0, 8, false), (0, 3, false)]);
 }
+
+#[test]
+fn ubo_bindless_texture_opnames_decode_all_variants_and_ignore_arrays() {
+    use kanso_vk::spv::{parse_ubo_texture_name, resolve_texture_bindings, UboSamplerSource, UboTexRef};
+
+    let encode_str_words = |s: &str| -> Vec<u32> {
+        let mut bytes = s.as_bytes().to_vec();
+        bytes.resize((bytes.len() + 1).next_multiple_of(4), 0);
+        bytes.as_chunks::<4>().0.iter().copied().map(u32::from_le_bytes).collect()
+    };
+
+    assert_eq!(
+        parse_ubo_texture_name(&encode_str_words("fp_t_cb11_0")),
+        Some(UboTexRef { ubo_slot: 8, byte_off: 0, sampler: UboSamplerSource::Combined })
+    );
+    assert_eq!(
+        parse_ubo_texture_name(&encode_str_words("fp_t_cb4_144")),
+        Some(UboTexRef { ubo_slot: 1, byte_off: 0x510, sampler: UboSamplerSource::Combined })
+    );
+    assert_eq!(
+        parse_ubo_texture_name(&encode_str_words("vp_t_cb14_4")),
+        Some(UboTexRef { ubo_slot: 11, byte_off: 16, sampler: UboSamplerSource::Combined })
+    );
+    assert_eq!(
+        parse_ubo_texture_name(&encode_str_words("fp_i_cb11_10_rgba16f")),
+        Some(UboTexRef { ubo_slot: 8, byte_off: 0x40, sampler: UboSamplerSource::Combined })
+    );
+    assert_eq!(
+        parse_ubo_texture_name(&encode_str_words("fp_s_cb4_8")),
+        Some(UboTexRef { ubo_slot: 1, byte_off: 0x20, sampler: UboSamplerSource::Combined })
+    );
+    // ty == 1, tb=11 (slot 8, o0=0x10 -> 0x40), sb=4 (slot 1, o1=0x20 -> 0x80): cbuf_slot = 11 | ((4+1)<<16) = 327691
+    assert_eq!(
+        parse_ubo_texture_name(&encode_str_words("fp_t_cb327691_10080010")),
+        Some(UboTexRef { ubo_slot: 8, byte_off: 0x40, sampler: UboSamplerSource::Ubo { slot: 1, byte_off: 0x80 } })
+    );
+    // ty == 1, tb=11 (slot 8, o0=4 -> 16), sb=2 (C2 sep sampler slot 1 -> o1=0x15c): cbuf_slot = 11 | ((2+1)<<16) = 196619
+    assert_eq!(
+        parse_ubo_texture_name(&encode_str_words("fp_t_cb196619_10570004")),
+        Some(UboTexRef { ubo_slot: 8, byte_off: 16, sampler: UboSamplerSource::C2SepSlot(1) })
+    );
+    // ty == 3, constant sampler id=5 at cb4 o0=8
+    assert_eq!(
+        parse_ubo_texture_name(&encode_str_words("gp_t_cb4_30014008")),
+        Some(UboTexRef { ubo_slot: 1, byte_off: 32, sampler: UboSamplerSource::ConstId(5) })
+    );
+    // Non-scalar prefixes and non-UBO slots must be rejected.
+    assert_eq!(parse_ubo_texture_name(&encode_str_words("fp_t2d_cb12_0")), None);
+    assert_eq!(parse_ubo_texture_name(&encode_str_words("fp_tcube_cb12_0")), None);
+    assert_eq!(parse_ubo_texture_name(&encode_str_words("fp_t_cb2_0")), None);
+    assert_eq!(parse_ubo_texture_name(&encode_str_words("fp_t_tcb_8")), None);
+
+    // End-to-end SPIR-V resolution: var 20 (scalar, binding 2) gets ubo_tex, var 21 (OpTypeArray, binding 3) does not.
+    let mut words = vec![SPV_MAGIC, 0x10500, 0, 64, 0];
+    let n20 = encode_str_words("fp_t_cb11_C");
+    words.extend([((2 + n20.len() as u32) << 16) | 5, 20]);
+    words.extend(n20);
+    let n21 = encode_str_words("fp_t_cb12_0");
+    words.extend([((2 + n21.len() as u32) << 16) | 5, 21]);
+    words.extend(n21);
+    for (var_id, binding) in [(20u32, 2u32), (21, 3)] {
+        words.extend([(4 << 16) | 71, var_id, 34, 1, (4 << 16) | 71, var_id, 33, binding]);
+    }
+    words.extend([
+        (3 << 16) | 22,
+        1,
+        32, // OpTypeFloat %1
+        (9 << 16) | 25,
+        2,
+        1,
+        1,
+        0,
+        0,
+        0,
+        1,
+        0, // OpTypeImage %2
+        (3 << 16) | 27,
+        3,
+        2, // OpTypeSampledImage %3
+        (4 << 16) | 32,
+        4,
+        0,
+        3, // Ptr %4 -> %3
+        (4 << 16) | 28,
+        5,
+        3,
+        99, // OpTypeArray %5 (len id 99)
+        (4 << 16) | 32,
+        6,
+        0,
+        5, // Ptr %6 -> %5
+        (4 << 16) | 59,
+        4,
+        20,
+        0, // Var %20 (scalar)
+        (4 << 16) | 59,
+        6,
+        21,
+        0, // Var %21 (array)
+    ]);
+    let make_rec = |binding: u32, nvn_slot: i32| {
+        let mut r = [0u8; 24];
+        r[4..8].copy_from_slice(&binding.to_le_bytes());
+        r[8] = 4;
+        r[16..20].copy_from_slice(&nvn_slot.to_le_bytes());
+        ShaderBindingRecord::parse_24b(&r, 1).unwrap()
+    };
+    let mut recs = vec![make_rec(2, -1), make_rec(3, -1), make_rec(4, 0)];
+    resolve_texture_bindings(&words, &mut recs);
+    assert_eq!(recs[0].ubo_tex, Some(UboTexRef { ubo_slot: 8, byte_off: 0x30, sampler: UboSamplerSource::Combined }));
+    assert!(recs[0].has_tex_source());
+    assert_eq!(recs[1].ubo_tex, None);
+    assert!(!recs[1].has_tex_source());
+    assert_eq!(recs[2].ubo_tex, None);
+    assert!(recs[2].has_tex_source());
+}

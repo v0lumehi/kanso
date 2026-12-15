@@ -409,6 +409,13 @@ impl Viddec {
                 return Ok(None);
             }
             if rc != 0 {
+                if self.unexpected_ts_logs < 8 {
+                    self.unexpected_ts_logs += 1;
+                    crate::shims::core::log_rust_locked(format_args!(
+                        "[nvdrv] viddec: get_frame error rc={rc:#x} pending={}",
+                        self.pending.len()
+                    ));
+                }
                 return Err(rc);
             }
             let tag = match self.pending.iter().position(|&(t, _)| t == frame.timestamp_ns) {

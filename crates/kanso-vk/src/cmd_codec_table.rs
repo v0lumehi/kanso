@@ -67,6 +67,8 @@ pub mod tags {
     pub const BIND_TRANSFORM_FEEDBACK_BUFFER: u16 = 55;
     pub const BEGIN_TRANSFORM_FEEDBACK: u16 = 56;
     pub const END_TRANSFORM_FEEDBACK: u16 = 57;
+    pub const SET_TEX_POOL_BASE: u16 = 58;
+    pub const SET_SAMP_POOL_BASE: u16 = 59;
 }
 
 use tags::*;
@@ -179,4 +181,6 @@ codec_table! {
     BindTransformFeedbackBuffer = BIND_TRANSFORM_FEEDBACK_BUFFER { index, addr, size },
     BeginTransformFeedback = BEGIN_TRANSFORM_FEEDBACK { control },
     EndTransformFeedback = END_TRANSFORM_FEEDBACK { control },
+    SetTexPoolBase = SET_TEX_POOL_BASE { base },
+    SetSampPoolBase = SET_SAMP_POOL_BASE { base },
 }

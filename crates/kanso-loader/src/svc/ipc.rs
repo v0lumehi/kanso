@@ -389,7 +389,7 @@ pub(crate) unsafe fn handle_sync_request(r: *mut u64, verbose_on: bool) -> c_int
         let (dec, _) = decode_service_name_8(&m[8..16]);
         text_buf = dec;
     }
-    if super::SVC_TRACE.load(Ordering::Relaxed) {
+    if super::svc_trace_on() {
         let tl = text_buf.iter().position(|&b| b == 0).unwrap_or(text_buf.len());
         let arg = |i: usize| sfci_off.and_then(|q| read_u32_le(m, q + 16 + 4 * i)).unwrap_or(0);
         crate::shims::core::log_rust(format_args!(
@@ -583,7 +583,7 @@ pub(crate) unsafe fn handle_sync_request(r: *mut u64, verbose_on: bool) -> c_int
         }
     }
 
-    if super::SVC_TRACE.load(Ordering::Relaxed) {
+    if super::svc_trace_on() {
         let out = |i: usize| a_off.and_then(|q| read_u32_le(m, q + 16 + 4 * i)).unwrap_or(0);
         crate::shims::core::log_rust(format_args!(
             "[trace] ipc< {} cmd={} rc=0x{:x} res=0x{:x} got=0x{:x} out=[{:08x} {:08x} {:08x} {:08x}]",

@@ -274,6 +274,8 @@ pub fn guest_refs(cmd: &OvkCmd, f: &mut dyn FnMut(GuestRef)) {
         | OvkCmd::SetDepthBounds { .. }
         | OvkCmd::BindTransformFeedbackBuffer { .. }
         | OvkCmd::BeginTransformFeedback { .. }
-        | OvkCmd::EndTransformFeedback { .. } => {}
+        | OvkCmd::EndTransformFeedback { .. }
+        | OvkCmd::SetTexPoolBase { .. }
+        | OvkCmd::SetSampPoolBase { .. } => {}
     }
 }

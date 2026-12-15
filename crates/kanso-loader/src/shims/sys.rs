@@ -552,42 +552,52 @@ unsafe extern "C" fn shim_nifm_GetCurrentProxySetting(_out: *mut c_void) -> u32 
 // nn::account
 // ---------------------------------------------------------------------------
 
+/// `nn::account::UserHandle` (24 bytes: `Uid` + 8-byte internal data).
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct UserHandle {
+    id: AccountUid,
+    _data: u64,
+}
+
+static OPEN_USERS_PUSHED: AtomicBool = AtomicBool::new(false);
+
 unsafe extern "C" fn shim_account_Initialize() {}
 
-unsafe extern "C" fn shim_account_OpenPreselectedUser(out_handle: *mut AccountUid) -> u32 {
+unsafe extern "C" fn shim_account_OpenPreselectedUser(out_handle: *mut UserHandle) -> u32 {
     if out_handle.is_null() {
         return RES_ACCOUNT_NOT_AVAILABLE;
     }
-    *out_handle = cached_uid();
+    *out_handle = UserHandle { id: cached_uid(), _data: 0 };
     RES_OK
 }
 
-unsafe extern "C" fn shim_account_TryOpenPreselectedUser(out_handle: *mut AccountUid) -> bool {
+unsafe extern "C" fn shim_account_TryOpenPreselectedUser(out_handle: *mut UserHandle) -> bool {
     if out_handle.is_null() {
         return false;
     }
     let u = cached_uid();
-    *out_handle = u;
+    *out_handle = UserHandle { id: u, _data: 0 };
     u.uid[0] != 0 || u.uid[1] != 0
 }
 
-unsafe extern "C" fn shim_account_OpenUser(out_handle: *mut AccountUid, uid: *const AccountUid) -> u32 {
+unsafe extern "C" fn shim_account_OpenUser(out_handle: *mut UserHandle, uid: *const AccountUid) -> u32 {
     if out_handle.is_null() || uid.is_null() {
         return RES_ACCOUNT_NOT_AVAILABLE;
     }
-    *out_handle = *uid;
+    *out_handle = UserHandle { id: *uid, _data: 0 };
     RES_OK
 }
 
-unsafe extern "C" fn shim_account_GetUserId(out_uid: *mut AccountUid, handle: *const AccountUid) -> u32 {
+unsafe extern "C" fn shim_account_GetUserId(out_uid: *mut AccountUid, handle: *const UserHandle) -> u32 {
     if out_uid.is_null() {
         return RES_ACCOUNT_NOT_AVAILABLE;
     }
-    *out_uid = if handle.is_null() { cached_uid() } else { *handle };
+    *out_uid = if handle.is_null() { cached_uid() } else { (*handle).id };
     RES_OK
 }
 
-unsafe extern "C" fn shim_account_CloseUser(_handle: *const AccountUid) {}
+unsafe extern "C" fn shim_account_CloseUser(_handle: *const UserHandle) {}
 
 unsafe extern "C" fn shim_account_GetLastOpenedUser(out_uid: *mut AccountUid) -> u32 {
     if out_uid.is_null() {
@@ -619,7 +629,7 @@ unsafe extern "C" fn shim_account_GetUserCount(out_cnt: *mut c_int) -> u32 {
 
 unsafe extern "C" fn shim_account_IsNetworkServiceAccountAvailable(
     out_avail: *mut bool,
-    _handle: *const AccountUid,
+    _handle: *const UserHandle,
 ) -> u32 {
     if !out_avail.is_null() {
         *out_avail = false;
@@ -641,15 +651,25 @@ unsafe extern "C" fn shim_account_GetNickname(out_nick: *mut u8, _uid: *const Ac
 }
 
 unsafe extern "C" fn shim_account_PushOpenUsers() -> u32 {
+    OPEN_USERS_PUSHED.store(true, Ordering::Release);
     RES_OK
 }
 
 unsafe extern "C" fn shim_account_PopOpenUsers(
     out_cnt: *mut c_int,
-    out_handles: *mut AccountUid,
+    out_handles: *mut UserHandle,
     max_cnt: c_int,
 ) -> u32 {
-    shim_account_ListAllUsers(out_cnt, out_handles, max_cnt)
+    if out_cnt.is_null() {
+        return RES_ACCOUNT_NOT_AVAILABLE;
+    }
+    if OPEN_USERS_PUSHED.swap(false, Ordering::AcqRel) && !out_handles.is_null() && max_cnt > 0 {
+        *out_handles = UserHandle { id: cached_uid(), _data: 0 };
+        *out_cnt = 1;
+    } else {
+        *out_cnt = 0;
+    }
+    RES_OK
 }
 
 // ---------------------------------------------------------------------------
@@ -773,21 +793,26 @@ unsafe extern "C" fn shim_ro_LoadModuleEx(
     }
 
     let span = nro_size + need_bss;
-    let sym_ok = active_linker_with_mut(|linker| {
+    let (sym_ok, init_fns, init_fn, init_arraysz) = active_linker_with_mut(|linker| {
         if let Ok(m) = ElfModule::parse("nn_ro", mapped_addr as usize, span) {
+            let idx = linker.modules().len();
             linker.add_module(m);
-            let r = linker.link_added_module(linker.modules().len() - 1);
+            let r = linker.link_added_module(idx);
+            let added = &linker.modules()[idx];
+            let init_fns = added.collect_init_fns();
+            let init_fn = added.init_fn;
+            let init_arraysz = added.init_arraysz;
             log_rust(format_args!(
                 "nn::ro::LoadModule: linked: relocs={} shims={} unresolved={} sample={:?}",
                 r.relocs_applied, r.shims_bound, r.unresolved_count, r.unresolved_sample
             ));
-            true
+            (true, init_fns, init_fn, init_arraysz)
         } else {
             log_rust(format_args!("nn::ro::LoadModule: no MOD0/dynamic section at 0x{mapped_addr:x}"));
-            false
+            (false, alloc::vec::Vec::new(), 0, 0)
         }
     })
-    .unwrap_or(false);
+    .unwrap_or((false, alloc::vec::Vec::new(), 0, 0));
 
     if sym_ok {
         armDCacheFlush(mapped_addr as *mut c_void, span);
@@ -806,10 +831,26 @@ unsafe extern "C" fn shim_ro_LoadModuleEx(
         total_span: span,
     });
     log_rust_locked(format_args!(
-        "nn::ro::LoadModule -> 0x{:x} (nro=0x{:x}, bss=0x{:x})",
-        mapped_addr, nro_size, need_bss
+        "nn::ro::LoadModule -> 0x{:x} (nro=0x{:x}, bss=0x{:x}, inits={} init=0x{:x} arr_sz=0x{:x})",
+        mapped_addr,
+        nro_size,
+        need_bss,
+        init_fns.len(),
+        init_fn,
+        init_arraysz
     ));
     kanso_shims_tls_exit(guard);
+    #[cfg(all(target_arch = "aarch64", target_os = "none"))]
+    {
+        for addr in init_fns {
+            if addr != 0 {
+                let f: unsafe extern "C" fn() = core::mem::transmute(addr);
+                f();
+            }
+        }
+    }
+    #[cfg(not(all(target_arch = "aarch64", target_os = "none")))]
+    let _ = init_fns;
     RES_OK
 }
 
@@ -833,6 +874,25 @@ unsafe extern "C" fn shim_ro_UnloadModule(mod_ptr: *mut c_void) -> u32 {
         list.iter().position(|e| e.module_struct == key).map(|pos| list.swap_remove(pos))
     };
     if let Some(e) = removed {
+        let fini_fns = active_linker_with_mut(|linker| {
+            linker
+                .modules()
+                .iter()
+                .find(|m| m.game_base >= e.loaded_addr as usize && m.game_base < e.loaded_addr as usize + e.total_span)
+                .map(|m| m.collect_fini_fns())
+                .unwrap_or_default()
+        })
+        .unwrap_or_default();
+        let fini_count = fini_fns.len();
+        #[cfg(all(target_arch = "aarch64", target_os = "none"))]
+        for addr in fini_fns {
+            if addr != 0 {
+                let f: unsafe extern "C" fn() = core::mem::transmute(addr);
+                f();
+            }
+        }
+        #[cfg(not(all(target_arch = "aarch64", target_os = "none")))]
+        let _ = fini_fns;
         let guard = kanso_shims_tls_enter();
         let removed_mods =
             active_linker_with_mut(|linker| linker.remove_module_by_base(e.loaded_addr as usize, e.total_span))
@@ -845,8 +905,8 @@ unsafe extern "C" fn shim_ro_UnloadModule(mod_ptr: *mut c_void) -> u32 {
             free(e.bss_host as *mut c_void);
         }
         log_rust_locked(format_args!(
-            "nn::ro::UnloadModule -> 0x{:x} rc=0x{:x} (removed_from_linker={})",
-            e.loaded_addr, rc, removed_mods
+            "nn::ro::UnloadModule -> 0x{:x} rc=0x{:x} (removed_from_linker={}, fini={})",
+            e.loaded_addr, rc, removed_mods, fini_count
         ));
         kanso_shims_tls_exit(guard);
     }
@@ -1347,6 +1407,47 @@ mod tests {
                 shim_pdm_QueryApplicationPlayStatistics_4(stats.as_mut_ptr(), core::ptr::null(), core::ptr::null(), 1);
             assert_eq!(n, 0);
             assert!(stats.iter().all(|&b| b == 0));
+        }
+    }
+
+    #[test]
+    fn account_user_handle_and_pop_open_users_match_hos_semantics() {
+        assert_eq!(core::mem::size_of::<UserHandle>(), 24);
+        unsafe {
+            OPEN_USERS_PUSHED.store(false, Ordering::Release);
+
+            // Cold boot: PopOpenUsers reports 0 pushed users so games fall back to TryOpenPreselectedUser.
+            let mut cnt = -1;
+            let mut handles = [UserHandle { id: AccountUid { uid: [9, 9] }, _data: 0xdead_beef }];
+            assert_eq!(shim_account_PopOpenUsers(&mut cnt, handles.as_mut_ptr(), 1), RES_OK);
+            assert_eq!(cnt, 0);
+
+            // After PushOpenUsers, PopOpenUsers pops once with zeroed _data, then resets to 0.
+            assert_eq!(shim_account_PushOpenUsers(), RES_OK);
+            assert_eq!(shim_account_PopOpenUsers(&mut cnt, handles.as_mut_ptr(), 1), RES_OK);
+            assert_eq!(cnt, 1);
+            assert_eq!(handles[0]._data, 0);
+            assert_eq!(shim_account_PopOpenUsers(&mut cnt, handles.as_mut_ptr(), 1), RES_OK);
+            assert_eq!(cnt, 0);
+
+            // OpenPreselectedUser / TryOpenPreselectedUser / OpenUser zero _data and round-trip GetUserId.
+            let sentinel = UserHandle { id: AccountUid { uid: [0, 0] }, _data: 0x1234_5678 };
+            let mut h = sentinel;
+            assert_eq!(shim_account_OpenPreselectedUser(&mut h), RES_OK);
+            assert_eq!(h._data, 0);
+
+            h = sentinel;
+            let custom = AccountUid { uid: [0x1122_3344_5566_7788, 0x99aa_bbcc_ddee_ff00] };
+            assert_eq!(shim_account_OpenUser(&mut h, &custom), RES_OK);
+            assert_eq!(h._data, 0);
+            let mut uid_out = AccountUid::default();
+            assert_eq!(shim_account_GetUserId(&mut uid_out, &h), RES_OK);
+            assert_eq!(uid_out.uid, custom.uid);
+
+            h = sentinel;
+            assert!(!shim_account_TryOpenPreselectedUser(core::ptr::null_mut()));
+            let _ = shim_account_TryOpenPreselectedUser(&mut h);
+            assert_eq!(h._data, 0);
         }
     }
 }

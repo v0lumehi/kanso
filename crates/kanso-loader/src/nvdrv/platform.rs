@@ -3,7 +3,7 @@
 
 use core::ffi::{c_char, c_void};
 use core::fmt::{self, Write as _};
-use core::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, Ordering};
 
 use kanso_nvdrv::platform::{EventPair, NvPlatform};
 use kanso_nvdrv::video::{Codec, DecodeError, DecodedFrame};
@@ -25,6 +25,7 @@ const DUMP_CAP: u64 = 64 << 20;
 
 /// 0: not read yet, 1: off, 2: on.
 static TRACE: AtomicU8 = AtomicU8::new(0);
+static TRACE_FROM_FRAME: AtomicU32 = AtomicU32::new(0);
 static DUMP_BYTES: AtomicU64 = AtomicU64::new(0);
 static DUMP_CAPPED: AtomicBool = AtomicBool::new(false);
 static DUMP_DIR_MADE: AtomicBool = AtomicBool::new(false);
@@ -38,18 +39,26 @@ pub(crate) unsafe fn load_trace_flag() {
         return;
     }
     let on = crate::nso_loader::file_exists_non_dir(TRACE_FLAG);
+    let from = if on {
+        let bytes = crate::nso_loader::read_file_bytes(TRACE_FLAG).unwrap_or_default();
+        crate::ovk_vk::core::parse_gpu_sync_from_frame(&bytes)
+    } else {
+        0
+    };
+    TRACE_FROM_FRAME.store(from, Ordering::Release);
     TRACE.store(if on { 2 } else { 1 }, Ordering::Release);
     if on {
         crate::shims::core::log_rust_locked(format_args!(
-            "[nvdrv] trace on ({TRACE_FLAG}): each command is logged, engine inputs go to {DUMP_DIR}/ (at most {} MiB)",
+            "[nvdrv] trace on ({TRACE_FLAG}, from={from}): each command is logged, engine inputs go to {DUMP_DIR}/ (at most {} MiB)",
             DUMP_CAP >> 20
         ));
     }
 }
 
-/// `true` when the trace flag file was there at the first command.
+/// `true` when the trace flag file was there at the first command and `present_count` reached `from`.
 pub(crate) fn trace_on() -> bool {
     TRACE.load(Ordering::Acquire) == 2
+        && crate::ovk_vk::present::present_count() >= TRACE_FROM_FRAME.load(Ordering::Relaxed)
 }
 
 /// Flag file for a measurement: with it (and the trace on) the platform logs each memory access and each
@@ -65,7 +74,7 @@ unsafe fn step(args: fmt::Arguments<'_>) {
         on = if crate::nso_loader::file_exists_non_dir(STEPS_FLAG) { 2 } else { 1 };
         STEPS.store(on, Ordering::Relaxed);
     }
-    if on == 2 {
+    if on == 2 && trace_on() {
         let us = arm_get_system_tick().saturating_mul(1_000_000) / arm_get_system_tick_freq().max(1);
         crate::shims::core::log_rust_locked(format_args!("[nvdrv] step at {us} us: {args}"));
     }
@@ -82,7 +91,7 @@ unsafe fn no_decode() -> bool {
     if on == 0 {
         on = if crate::nso_loader::file_exists_non_dir(NO_DECODE_FLAG) { 2 } else { 1 };
         NO_DECODE.store(on, Ordering::Relaxed);
-        if on == 2 {
+        if on == 2 && trace_on() {
             crate::shims::core::log_rust_locked(format_args!(
                 "[nvdrv] {NO_DECODE_FLAG}: viddec is not called, the video engine gives no picture"
             ));
@@ -391,7 +400,7 @@ impl NvPlatform for LoaderPlatform {
     }
 
     fn trace(&self) -> bool {
-        TRACE.load(Ordering::Acquire) == 2
+        trace_on()
     }
 
     fn dump(&mut self, name: &str, data: &[u8]) {

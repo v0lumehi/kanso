@@ -182,6 +182,9 @@ fn get_syncpoint(args: &mut [u8], cx: &mut ChannelCtx<'_>) -> u32 {
     if !put_u32(args, 4, *slot) {
         return result::INVALID_SIZE;
     }
+    if cx.plat.trace() {
+        cx.plat.log(format_args!("nvdrv: GET_SYNCPOINT param={param} -> slot={}", *slot));
+    }
     result::SUCCESS
 }
 

@@ -57,6 +57,7 @@ pub struct ElfModule {
     pub relr: usize,
     pub relrsz: usize,
     pub init_fn: usize,
+    pub fini_fn: usize,
     pub init_array: usize,
     pub init_arraysz: usize,
     pub fini_array: usize,
@@ -102,6 +103,7 @@ impl ElfModule {
             relr: 0,
             relrsz: 0,
             init_fn: 0,
+            fini_fn: 0,
             init_array: 0,
             init_arraysz: 0,
             fini_array: 0,
@@ -124,6 +126,7 @@ impl ElfModule {
                 8 => m.relasz = val,
                 10 => m.strsz = val,
                 12 => m.init_fn = val,
+                13 => m.fini_fn = val,
                 23 => m.jmprel = val,
                 25 => m.init_array = val,
                 26 => m.fini_array = val,
@@ -329,6 +332,45 @@ impl ElfModule {
             sym_idx += 1;
         }
         None
+    }
+
+    /// Returns static constructor addresses for this module (`DT_INIT`, or `DT_INIT_ARRAY` entries).
+    pub fn collect_init_fns(&self) -> Vec<usize> {
+        let mut fns = Vec::new();
+        if self.init_fn != 0 {
+            fns.push(self.game_base + self.init_fn);
+        } else if self.init_array != 0 && self.init_arraysz >= 8 {
+            let mem = self.mem();
+            let end = self.init_array.saturating_add(self.init_arraysz).min(mem.len());
+            let mut p = self.init_array;
+            while p + 8 <= end {
+                let val = rd64(mem, p) as usize;
+                if val != 0 && val != usize::MAX {
+                    fns.push(val);
+                }
+                p += 8;
+            }
+        }
+        fns
+    }
+
+    /// Returns static destructor addresses for this module (`DT_FINI`, or `DT_FINI_ARRAY` in reverse order).
+    pub fn collect_fini_fns(&self) -> Vec<usize> {
+        let mut fns = Vec::new();
+        if self.fini_fn != 0 {
+            fns.push(self.game_base + self.fini_fn);
+        } else if self.fini_array != 0 && self.fini_arraysz >= 8 {
+            let mem = self.mem();
+            let end = self.fini_array.saturating_add(self.fini_arraysz).min(mem.len());
+            let count = (end.saturating_sub(self.fini_array)) / 8;
+            for i in (0..count).rev() {
+                let val = rd64(mem, self.fini_array + i * 8) as usize;
+                if val != 0 && val != usize::MAX {
+                    fns.push(val);
+                }
+            }
+        }
+        fns
     }
 }
 
@@ -893,20 +935,7 @@ impl Linker {
 
         let mut fns = Vec::new();
         for m in order {
-            if m.init_fn != 0 {
-                fns.push(m.game_base + m.init_fn);
-            } else if m.init_array != 0 && m.init_arraysz >= 8 {
-                let mem = m.mem();
-                let end = m.init_array.saturating_add(m.init_arraysz).min(mem.len());
-                let mut p = m.init_array;
-                while p + 8 <= end {
-                    let val = rd64(mem, p) as usize;
-                    if val != 0 && val != usize::MAX {
-                        fns.push(val);
-                    }
-                    p += 8;
-                }
-            }
+            fns.extend(m.collect_init_fns());
         }
         fns
     }
@@ -932,17 +961,7 @@ impl Linker {
 
         let mut fns = Vec::new();
         for m in order {
-            if m.fini_array != 0 && m.fini_arraysz >= 8 {
-                let mem = m.mem();
-                let end = m.fini_array.saturating_add(m.fini_arraysz).min(mem.len());
-                let count = (end.saturating_sub(m.fini_array)) / 8;
-                for i in (0..count).rev() {
-                    let val = rd64(mem, m.fini_array + i * 8) as usize;
-                    if val != 0 && val != usize::MAX {
-                        fns.push(val);
-                    }
-                }
-            }
+            fns.extend(m.collect_fini_fns());
         }
         fns
     }
@@ -1284,6 +1303,54 @@ mod tests {
         linker.add_module(sdk_mod);
 
         assert_eq!(linker.collect_init_arrays(), alloc::vec![sdk_base + 0x60, 0x2002]);
+    }
+
+    #[test]
+    fn elf_module_collects_init_and_fini_fns_for_nro() {
+        let mut nro = build_dyn_module_bytes("nro_sym", None);
+        nro[0xB00..0xB08].copy_from_slice(&0x3001u64.to_le_bytes());
+        nro[0xB08..0xB10].copy_from_slice(&0u64.to_le_bytes()); // skipped null
+        nro[0xB10..0xB18].copy_from_slice(&u64::MAX.to_le_bytes()); // skipped sentinel
+        nro[0xB18..0xB20].copy_from_slice(&0x3002u64.to_le_bytes());
+        nro[0xB20..0xB28].copy_from_slice(&0x4001u64.to_le_bytes());
+        nro[0xB28..0xB30].copy_from_slice(&0x4002u64.to_le_bytes());
+        let extra = [(25i64, 0xB00u64), (27, 32), (26, 0xB20), (28, 16), (0, 0)];
+        for (i, (t, v)) in extra.iter().enumerate() {
+            let o = 0x120 + (6 + i) * 16;
+            nro[o..o + 8].copy_from_slice(&t.to_le_bytes());
+            nro[o + 8..o + 16].copy_from_slice(&v.to_le_bytes());
+        }
+        let m = unsafe { ElfModule::parse("nn_ro", nro.as_mut_ptr() as usize, nro.len()).unwrap() };
+        assert_eq!(m.collect_init_fns(), alloc::vec![0x3001, 0x3002]);
+        assert_eq!(m.collect_fini_fns(), alloc::vec![0x4002, 0x4001]);
+    }
+
+    #[test]
+    fn elf_module_collect_fini_fns_prefers_dt_fini_over_array() {
+        let mut with_fini = build_dyn_module_bytes("nro_sym", None);
+        with_fini[0xB20..0xB28].copy_from_slice(&0x4001u64.to_le_bytes());
+        with_fini[0xB28..0xB30].copy_from_slice(&0x4002u64.to_le_bytes());
+        let extra = [(13i64, 0x200u64), (26, 0xB20), (28, 16), (0, 0)];
+        for (i, (t, v)) in extra.iter().enumerate() {
+            let o = 0x120 + (6 + i) * 16;
+            with_fini[o..o + 8].copy_from_slice(&t.to_le_bytes());
+            with_fini[o + 8..o + 16].copy_from_slice(&v.to_le_bytes());
+        }
+        let base = with_fini.as_ptr() as usize;
+        let m = unsafe { ElfModule::parse("nn_ro", base, with_fini.len()).unwrap() };
+        assert_eq!(m.collect_fini_fns(), alloc::vec![base + 0x200]);
+
+        let mut array_only = build_dyn_module_bytes("nro_sym", None);
+        array_only[0xB20..0xB28].copy_from_slice(&0x4001u64.to_le_bytes());
+        array_only[0xB28..0xB30].copy_from_slice(&0x4002u64.to_le_bytes());
+        let extra_arr = [(26i64, 0xB20u64), (28, 16), (0, 0)];
+        for (i, (t, v)) in extra_arr.iter().enumerate() {
+            let o = 0x120 + (6 + i) * 16;
+            array_only[o..o + 8].copy_from_slice(&t.to_le_bytes());
+            array_only[o + 8..o + 16].copy_from_slice(&v.to_le_bytes());
+        }
+        let m_arr = unsafe { ElfModule::parse("nn_ro", array_only.as_ptr() as usize, array_only.len()).unwrap() };
+        assert_eq!(m_arr.collect_fini_fns(), alloc::vec![0x4002, 0x4001]);
     }
 
     #[test]

@@ -152,7 +152,7 @@ fn is_mounted_in(m: &MountState, name: &[u8]) -> bool {
 // nn::account: local user
 // ---------------------------------------------------------------------------
 
-/// `ListOpenUsers(int*, Uid*, int)`: the local user, open for the whole run (as `PopOpenUsers` reports).
+/// `ListOpenUsers(int*, Uid*, int)`: the local user, open for the whole run.
 unsafe extern "C" fn shim_account_ListOpenUsers(n: *mut c_int, out: *mut AccountUid, max: c_int) -> u32 {
     list_local_user(n, out, max)
 }
