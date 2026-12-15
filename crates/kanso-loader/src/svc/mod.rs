@@ -783,6 +783,7 @@ unsafe fn dispatch_arms(r: *mut u64, n: u32, is_switch2: bool, verbose_on: bool)
                 rc
             } else {
                 log_unmap_under_live_pool(addr, size);
+                crate::ovk_nvn::device::vwatch_release_phys_range(addr as usize, size as usize);
                 svcUnmapPhysicalMemory(addr as *mut c_void, size)
             };
             if rc == 0 {

@@ -10,9 +10,43 @@ use crate::error::{CancelToken, ProgressSink, UnpackError, UnpackProgress, Unpac
 use crate::extract::{extract_exefs_from_nca, try_extract_control_nacp, try_solid_ncz_direct_extract};
 use crate::keystore::{join_path, make_sd_path, KeyStore};
 use crate::nca::{ivfc_data_span, NcaFile, Package};
-use crate::traits::{write_all, OpenMode, UnpackFile, UnpackFs, ZstdCodec};
+use crate::pfs0::read_u64_le;
+use crate::traits::{read_exact_at, write_all, OpenMode, UnpackFile, UnpackFs, ZstdCodec};
 
 const ROMFS_CHUNK: usize = 1024 * 1024;
+
+/// Verifies that the extracted `romfs.bin` has at least `expected_size` bytes and, when it starts
+/// with a Nintendo `0x50`-byte RomFS header, that its four metadata tables and data offset fit inside the file.
+pub fn validate_romfs_file<F: UnpackFs>(rom_path: &str, expected_size: u64, fs: &F) -> Result<(), UnpackError> {
+    let mut f = fs.open(rom_path, OpenMode::Read)?;
+    let actual = f.size()?;
+    if actual < expected_size {
+        return Err(UnpackError::InvalidFormat(format!(
+            "Truncated romfs.bin: wrote {actual} bytes, expected {expected_size}"
+        )));
+    }
+    if actual >= 0x50 {
+        let mut hdr = [0u8; 0x50];
+        read_exact_at(&mut f, 0, 0, &mut hdr)?;
+        if read_u64_le(&hdr, 0) == Ok(0x50) {
+            let mut required = 0x50u64;
+            for base in [0x08usize, 0x18, 0x28, 0x38] {
+                let off = read_u64_le(&hdr, base)?;
+                let sz = read_u64_le(&hdr, base + 8)?;
+                let end = off.checked_add(sz).ok_or(UnpackError::Overflow("RomFS metadata table"))?;
+                required = required.max(end);
+            }
+            let file_data_off = read_u64_le(&hdr, 0x48)?;
+            required = required.max(file_data_off);
+            if required > actual {
+                return Err(UnpackError::InvalidFormat(format!(
+                    "Truncated romfs.bin: file is {actual} bytes, RomFS metadata requires {required} bytes"
+                )));
+            }
+        }
+    }
+    Ok(())
+}
 
 #[allow(clippy::too_many_arguments)]
 fn extract_romfs_to_file<'a, F: UnpackFs, Z: ZstdCodec, P: ProgressSink>(
@@ -43,7 +77,7 @@ fn extract_romfs_to_file<'a, F: UnpackFs, Z: ZstdCodec, P: ProgressSink>(
 
             let mut wf = fs.open(&rom_path, OpenMode::WriteTruncate)?;
             if let Some(comp) = comp {
-                extract_compressed_romfs(
+                let written = extract_compressed_romfs(
                     comp,
                     ivfc_size,
                     &mut |off, slice, p, ps| bktr.read(ivfc_off + off, slice, zstd, cancel, p, ps),
@@ -52,6 +86,8 @@ fn extract_romfs_to_file<'a, F: UnpackFs, Z: ZstdCodec, P: ProgressSink>(
                     progress,
                     prog_state,
                 )?;
+                drop(wf);
+                validate_romfs_file(&rom_path, written, fs)?;
                 return Ok(());
             }
 
@@ -76,6 +112,8 @@ fn extract_romfs_to_file<'a, F: UnpackFs, Z: ZstdCodec, P: ProgressSink>(
                 progress.on_progress(prog_state);
             }
             wf.flush()?;
+            drop(wf);
+            validate_romfs_file(&rom_path, ivfc_size, fs)?;
             return Ok(());
         }
     }
@@ -89,7 +127,7 @@ fn extract_romfs_to_file<'a, F: UnpackFs, Z: ZstdCodec, P: ProgressSink>(
 
     let mut wf = fs.open(&rom_path, OpenMode::WriteTruncate)?;
     if let Some(comp) = comp {
-        extract_compressed_romfs(
+        let written = extract_compressed_romfs(
             comp,
             ivfc_size,
             &mut |off, slice, p, ps| base_prog.read_section_plain(1, ks, ivfc_off + off, slice, zstd, cancel, p, ps),
@@ -98,6 +136,8 @@ fn extract_romfs_to_file<'a, F: UnpackFs, Z: ZstdCodec, P: ProgressSink>(
             progress,
             prog_state,
         )?;
+        drop(wf);
+        validate_romfs_file(&rom_path, written, fs)?;
         return Ok(());
     }
 
@@ -122,6 +162,8 @@ fn extract_romfs_to_file<'a, F: UnpackFs, Z: ZstdCodec, P: ProgressSink>(
         progress.on_progress(prog_state);
     }
     wf.flush()?;
+    drop(wf);
+    validate_romfs_file(&rom_path, ivfc_size, fs)?;
     Ok(())
 }
 

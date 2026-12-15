@@ -252,7 +252,12 @@ unsafe extern "C" fn ovk_nvnTexBuilderGetAlign(b: *const NvnTexBuilderShadow) ->
         return 0x1000;
     }
     let desc = builder_to_desc(&*b);
-    tex_calc_layout(&desc).align as usize
+    let align = tex_calc_layout(&desc).align as usize;
+    if desc.target == 10 {
+        align.max(crate::ovk_vk::init::min_texel_buf_align())
+    } else {
+        align
+    }
 }
 unsafe extern "C" fn ovk_nvnTexBuilderGetPackagedData(b: *const NvnTexBuilderShadow) -> *const c_void {
     if b.is_null() {
@@ -336,6 +341,41 @@ fn take_nvx_handle(t: &mut OunceTexture) -> u32 {
     core::mem::replace(&mut t.nvx_nvmap_handle, 0)
 }
 
+fn is_buf_alias_target(t: &OunceTexture) -> bool {
+    t.in_use
+        && !t.pool.is_null()
+        && t.pool_offset >= 0
+        && t.target != 10
+        && !t.is_depth
+        && !t.has_stencil
+        && !t.is_compressed
+}
+
+unsafe fn pool_register_alias_tex(t: &OunceTexture) {
+    if !is_buf_alias_target(t) || t.table_idx == u32::MAX {
+        return;
+    }
+    let pool = &mut *t.pool;
+    if !pool.in_use {
+        return;
+    }
+    if !pool.alias_color_texs.contains(&t.table_idx) {
+        pool.alias_color_texs.push(t.table_idx);
+        pool.alias_color_tex_count.store(pool.alias_color_texs.len() as u32, core::sync::atomic::Ordering::Release);
+    }
+}
+
+unsafe fn pool_unregister_alias_tex(t: &OunceTexture) {
+    if t.pool.is_null() || t.table_idx == u32::MAX {
+        return;
+    }
+    let pool = &mut *t.pool;
+    if let Some(pos) = pool.alias_color_texs.iter().position(|&idx| idx == t.table_idx) {
+        pool.alias_color_texs.swap_remove(pos);
+        pool.alias_color_tex_count.store(pool.alias_color_texs.len() as u32, core::sync::atomic::Ordering::Release);
+    }
+}
+
 /// Reclaims all `in_use && finalized` textures matching `pred`, detaches any `tex_slots` referencing them,
 /// retires or destroys their Vulkan resources outside `SHIM_LOCK` and `NVN_TABLES`, and returns their slots.
 unsafe fn reclaim_finalized_textures_where(mut pred: impl FnMut(&OunceTexture) -> bool) {
@@ -354,6 +394,7 @@ unsafe fn reclaim_finalized_textures_where(mut pred: impl FnMut(&OunceTexture) -
                 let t = &mut tbl_ref.textures[idx];
                 if t.in_use && t.finalized && pred(t) {
                     let is_non_buf = t.target != 10;
+                    pool_unregister_alias_tex(t);
                     t.pool = null_mut();
                     t.key_obj = 0;
                     let h = take_nvx_handle(t);
@@ -370,6 +411,7 @@ unsafe fn reclaim_finalized_textures_where(mut pred: impl FnMut(&OunceTexture) -
         } else {
             for (idx, t) in tbl_ref.textures.iter_mut().enumerate() {
                 if t.in_use && t.finalized && pred(t) {
+                    pool_unregister_alias_tex(t);
                     t.pool = null_mut();
                     t.key_obj = 0;
                     let h = take_nvx_handle(t);
@@ -525,6 +567,7 @@ unsafe extern "C" fn ovk_nvnTexInitialize(tex_obj: *mut c_void, b: *const NvnTex
                 tbl.textures.iter().position(|t| !t.in_use && t.slot_refcount == 0)
             };
             let idx = if let Some(at) = reused_idx {
+                pool_unregister_alias_tex(&tbl.textures[at]);
                 *tbl.textures[at].as_mut() = OunceTexture::default();
                 at
             } else {
@@ -570,6 +613,7 @@ unsafe extern "C" fn ovk_nvnTexInitialize(tex_obj: *mut c_void, b: *const NvnTex
             t.has_stencil = fmt_info.is_stencil;
             t.is_compressed = fmt_info.is_compressed;
             t.content_dirty = !t.pool.is_null() || !t.packaged_data.is_null();
+            pool_register_alias_tex(t);
             entry
         };
         kanso_shims_tls_exit(guard);
@@ -634,6 +678,7 @@ unsafe extern "C" fn ovk_nvnTexFinalize(tex_obj: *mut c_void) {
         let synced = tbl.tex_index.is_synced(tbl.textures.len());
         if let Some(t) = tbl.textures.get_mut(at) {
             if core::ptr::eq(&**t, t_ptr) && t.finalized && t.slot_refcount == 0 && t.in_use {
+                pool_unregister_alias_tex(t);
                 t.in_use = false;
                 if synced {
                     tbl.tex_index.push_free(at);
@@ -744,7 +789,13 @@ unsafe extern "C" fn ovk_nvnTexGetAlign(o: *const c_void) -> usize {
     if t.is_null() {
         0x1000
     } else {
-        tex_calc_layout(&(*t).to_desc()).align as usize
+        let desc = (*t).to_desc();
+        let align = tex_calc_layout(&desc).align as usize;
+        if desc.target == 10 {
+            align.max(crate::ovk_vk::init::min_texel_buf_align())
+        } else {
+            align
+        }
     }
 }
 unsafe extern "C" fn ovk_nvnTexGetStride(o: *const c_void) -> i64 {
@@ -1313,7 +1364,10 @@ unsafe fn drop_slot_tex_ref(slot_idx: usize) {
         crate::nvdrv::release_external_mem(old_nvx_handle);
     }
     if !destroy_tex.is_null() {
-        if !(*destroy_tex).vk_created && crate::ovk_vk::tex::retire_buf_view(destroy_tex) {
+        crate::ovk_vk::core::work_lock();
+        let retired_buf_only = !(*destroy_tex).vk_created && crate::ovk_vk::tex::retire_buf_view(destroy_tex);
+        crate::ovk_vk::core::work_unlock();
+        if retired_buf_only {
             if old_view != VK_NULL_HANDLE {
                 crate::ovk_vk::tex::retire_or_destroy_textures(&[], &[old_view]);
             }
@@ -1334,6 +1388,7 @@ unsafe fn drop_slot_tex_ref(slot_idx: usize) {
         if let Some(at) = found_idx {
             let t = &mut tbl.textures[at];
             if t.finalized && t.slot_refcount == 0 && t.in_use {
+                pool_unregister_alias_tex(t);
                 t.in_use = false;
                 if synced {
                     tbl.tex_index.push_free(at);
@@ -2649,6 +2704,65 @@ mod tests {
 
             ovk_nvnTexPoolRegTex(null_mut(), SLOT_Q, core::ptr::null(), core::ptr::null());
             NVN_TABLES.lock().pools.retain(|p| p.key_obj != key_p && p.key_obj != key_q);
+        }
+    }
+
+    #[test]
+    fn pool_alias_color_texs_tracks_eligible_textures_and_clears_on_finalize() {
+        let _guard = crate::ovk_nvn::TEST_OVK_VK_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
+        let pool_obj = [0u8; 64];
+        let mut tex_color_obj = [0u8; 128];
+        let mut tex_buf_obj = [0u8; 128];
+        let mut tex_depth_obj = [0u8; 128];
+        let key_pool = pool_obj.as_ptr() as u64;
+        let tex_color = tex_color_obj.as_mut_ptr() as *mut c_void;
+        let tex_buf = tex_buf_obj.as_mut_ptr() as *mut c_void;
+        let tex_depth = tex_depth_obj.as_mut_ptr() as *mut c_void;
+
+        unsafe {
+            let ptr_pool = {
+                let mut tbl = NVN_TABLES.lock();
+                let mut bp =
+                    Box::new(OuncePool { in_use: true, key_obj: key_pool, size: 1024 * 1024, ..OuncePool::default() });
+                let ptr = &mut *bp as *mut OuncePool;
+                tbl.pools.push(bp);
+                ptr
+            };
+
+            let mut tb = NvnTexBuilderShadow::default();
+            // 1. Buffer texture (target=10) must NOT be registered as an alias target.
+            ovk_nvnTexBuilderSetDefaults(&mut tb);
+            ovk_nvnTexBuilderSetTarget(&mut tb, 10);
+            ovk_nvnTexBuilderSetSize1D(&mut tb, 256);
+            ovk_nvnTexBuilderSetFormat(&mut tb, 0x25);
+            ovk_nvnTexBuilderSetStorage(&mut tb, key_pool, 0);
+            assert_eq!(ovk_nvnTexInitialize(tex_buf, &tb), 1);
+            assert_eq!((*ptr_pool).alias_color_tex_count.load(core::sync::atomic::Ordering::Acquire), 0);
+
+            // 2. Depth texture (format=0x33 / D24S8) must NOT be registered.
+            ovk_nvnTexBuilderSetDefaults(&mut tb);
+            ovk_nvnTexBuilderSetTarget(&mut tb, 1);
+            ovk_nvnTexBuilderSetSize2D(&mut tb, 64, 64);
+            ovk_nvnTexBuilderSetFormat(&mut tb, 0x33);
+            ovk_nvnTexBuilderSetStorage(&mut tb, key_pool, 0x1000);
+            assert_eq!(ovk_nvnTexInitialize(tex_depth, &tb), 1);
+            assert_eq!((*ptr_pool).alias_color_tex_count.load(core::sync::atomic::Ordering::Acquire), 0);
+
+            // 3. Uncompressed 2D color texture MUST be registered and then unregistered upon finalize.
+            ovk_nvnTexBuilderSetDefaults(&mut tb);
+            ovk_nvnTexBuilderSetTarget(&mut tb, 1);
+            ovk_nvnTexBuilderSetSize2D(&mut tb, 64, 64);
+            ovk_nvnTexBuilderSetFormat(&mut tb, 0x25);
+            ovk_nvnTexBuilderSetStorage(&mut tb, key_pool, 0x2000);
+            assert_eq!(ovk_nvnTexInitialize(tex_color, &tb), 1);
+            assert_eq!((*ptr_pool).alias_color_tex_count.load(core::sync::atomic::Ordering::Acquire), 1);
+
+            ovk_nvnTexFinalize(tex_color);
+            assert_eq!((*ptr_pool).alias_color_tex_count.load(core::sync::atomic::Ordering::Acquire), 0);
+
+            ovk_nvnTexFinalize(tex_depth);
+            ovk_nvnTexFinalize(tex_buf);
+            NVN_TABLES.lock().pools.retain(|p| p.key_obj != key_pool);
         }
     }
 }

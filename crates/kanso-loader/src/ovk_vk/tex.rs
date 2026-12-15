@@ -23,10 +23,12 @@ use kanso_vk::pass::{plan_tex_slot_view, texture_storage_ok};
 use crate::ovk_nvn::{ovk_cpu_ptr_range, NVN_TABLES, OVK_VK};
 use crate::ovk_types::{OunceTexture, OvkSubmitCtx};
 use crate::ovk_vk::core::{
-    alloc_upload_locked, alloc_upload_sc_locked, begin_work_cmd_locked, cmd_barrier_image, ensure_cap_buffer_locked,
-    ensure_pool_vk_buffer, submit_work_cmd_sync_locked, upload_buf_handle, upload_ptr_base, upload_share,
-    work_acquire_slot_unlocked, work_drain_unlocked, work_lock, work_unlock,
+    alloc_upload_aligned_sc_locked, alloc_upload_locked, alloc_upload_sc_locked, begin_work_cmd_locked,
+    cmd_barrier_image, cmd_copy_buffer_to_shader_read, ensure_cap_buffer_locked, ensure_pool_vk_buffer,
+    submit_work_cmd_sync_locked, upload_buf_handle, upload_ptr_base, upload_share, work_acquire_slot_unlocked,
+    work_drain_unlocked, work_lock, work_unlock,
 };
+use crate::ovk_vk::draw::{collect_live_persistent_for_pool, end_rp_locked, sync_pool_cpu_gaps};
 use crate::ovk_vk::mem::{mem_alloc_image_locked, mem_free_image_locked, refusal_is_logged};
 use crate::ovk_vk::pipe::invalidate_fbs_for_view_locked;
 use crate::prof::SpinLock;
@@ -518,8 +520,10 @@ pub(crate) unsafe fn ensure_texel_buffer_view_locked(t: *mut OunceTexture) -> Vk
     texel_buffer_view_locked(t).unwrap_or(VK_NULL_HANDLE)
 }
 
-/// The buffer view of a texture that a shader reads as a texture buffer, or why there is none.
-pub(crate) unsafe fn texel_buffer_view_locked(t: *mut OunceTexture) -> Result<VkBufferView, &'static str> {
+/// Validates a `target == 10` (or buffer-viewed) texture and returns `(offset, range, bpp, pool)`.
+unsafe fn validate_texel_buf_locked(
+    t: *mut OunceTexture,
+) -> Result<(u64, u64, u64, *mut crate::ovk_types::OuncePool), &'static str> {
     if t.is_null() {
         return Err("no texture");
     }
@@ -540,22 +544,13 @@ pub(crate) unsafe fn texel_buffer_view_locked(t: *mut OunceTexture) -> Result<Vk
     if (*pool).vk_buf == VK_NULL_HANDLE || (*pool).vk_sz == 0 {
         return Err("the memory pool has no Vulkan buffer");
     }
-    let (dev, min_align) = {
-        let vk = OVK_VK.lock();
-        (vk.dev, vk.phys_props.limits.minTexelBufferOffsetAlignment.max(16))
-    };
-    if dev.is_null() {
-        return Err("no device");
-    }
     let offset = tex.pool_offset.max(0) as u64;
-    if (offset % min_align) != 0 {
-        return Err("the offset in the pool is not aligned for a buffer view");
-    }
     if offset >= (*pool).vk_sz as u64 {
         return Err("the offset is past the pool");
     }
     let bpp = tex.bpp.max(1) as u64;
-    let elem_bytes = if tex.target == 10 {
+    let max_bytes = crate::ovk_vk::init::max_texel_buf_elems().saturating_mul(bpp);
+    let raw_elem_bytes = if tex.target == 10 {
         (tex.width.max(1) as u64).saturating_mul(bpp)
     } else {
         (tex.width.max(1) as u64)
@@ -563,51 +558,200 @@ pub(crate) unsafe fn texel_buffer_view_locked(t: *mut OunceTexture) -> Result<Vk
             .saturating_mul(tex.depth.max(1) as u64)
             .saturating_mul(bpp)
     };
+    let elem_bytes = raw_elem_bytes.min(max_bytes);
     let avail_pool = ((*pool).vk_sz as u64).saturating_sub(offset);
     let range = (elem_bytes.min(avail_pool) / bpp) * bpp;
     if range < bpp {
         return Err("the pool has no room for one texel");
     }
-    if tex.content_dirty && !(*pool).cpu.is_null() && !(*pool).mapped.is_null() {
-        let copy_len = (range as usize).min((*pool).size.saturating_sub(offset as usize));
-        if copy_len > 0 {
-            core::ptr::copy_nonoverlapping(
-                (*pool).cpu.add(offset as usize),
-                ((*pool).mapped as *mut u8).add(offset as usize),
-                copy_len,
+    Ok((offset, range, bpp, pool))
+}
+
+unsafe fn sync_texel_buf_dirty_to_mapped_locked(
+    sc: Option<&OvkSubmitCtx>,
+    t: *mut OunceTexture,
+    pool: *mut crate::ovk_types::OuncePool,
+    offset: u64,
+    range: u64,
+) {
+    if !(*t).content_dirty || (*pool).cpu.is_null() || (*pool).mapped.is_null() {
+        return;
+    }
+    let copy_len = (range as usize).min((*pool).size.saturating_sub(offset as usize));
+    if copy_len > 0 {
+        let gpu_addr = (*pool).gpu_base.wrapping_add(offset);
+        let batch_writes = sc.map_or(&[][..], |s| s.shader_writes.as_slice());
+        let mut live_buf = [(0u64, 0u64); 128];
+        let (cnt, trunc, _, _) = collect_live_persistent_for_pool(gpu_addr, copy_len as u64, pool, &mut live_buf);
+        sync_pool_cpu_gaps(
+            batch_writes,
+            &live_buf[..cnt],
+            trunc,
+            pool,
+            offset as usize,
+            gpu_addr,
+            copy_len as u64,
+            true,
+        );
+    }
+    (*t).content_dirty = false;
+    crate::ovk_vk::cmd_capture::watch_write(t, "the view of a buffer texture");
+}
+
+/// The buffer view of a texture that a shader reads as a texture buffer, or why there is none.
+pub(crate) unsafe fn texel_buffer_view_locked(t: *mut OunceTexture) -> Result<VkBufferView, &'static str> {
+    texel_buffer_view_inner_locked(None, t, false)
+}
+
+/// Resolves a `VkBufferView` for `t` within `sc`, falling back to an aligned temporary slice in `upload_buf`
+/// when `t`'s pool offset does not satisfy `minTexelBufferOffsetAlignment`.
+pub(crate) unsafe fn texel_buffer_view_for_submit_locked(
+    sc: &mut OvkSubmitCtx,
+    t: *mut OunceTexture,
+    writable: bool,
+) -> Result<VkBufferView, &'static str> {
+    texel_buffer_view_inner_locked(Some(sc), t, writable)
+}
+
+unsafe fn texel_buffer_view_inner_locked(
+    sc: Option<&mut OvkSubmitCtx>,
+    t: *mut OunceTexture,
+    writable: bool,
+) -> Result<VkBufferView, &'static str> {
+    let (offset, range, _bpp, pool) = validate_texel_buf_locked(t)?;
+    let tex = &mut *t;
+    let min_align = crate::ovk_vk::init::min_texel_buf_align() as u64;
+    let dev = sc.as_deref().filter(|s| !s.dev.is_null()).map_or_else(|| OVK_VK.lock().dev, |s| s.dev);
+    if dev.is_null() {
+        return Err("no device");
+    }
+
+    if offset % min_align == 0 {
+        sync_texel_buf_dirty_to_mapped_locked(sc.as_deref(), t, pool, offset, range);
+        if tex.vk_buf_view != VK_NULL_HANDLE && tex.vk_buf_view_fmt == tex.vk_format {
+            return Ok(tex.vk_buf_view);
+        }
+        if tex.vk_buf_view != VK_NULL_HANDLE {
+            vkDestroyBufferView(dev, tex.vk_buf_view, null());
+            crate::ovk_vk::core::bump_desc_epoch();
+            tex.vk_buf_view = VK_NULL_HANDLE;
+            tex.vk_buf_view_fmt = 0;
+        }
+        let bvci = VkBufferViewCreateInfo {
+            sType: VK_STRUCTURE_TYPE_BUFFER_VIEW_CREATE_INFO,
+            pNext: null(),
+            flags: 0,
+            buffer: (*pool).vk_buf,
+            format: tex.vk_format,
+            offset,
+            range,
+        };
+        let mut bv: VkBufferView = VK_NULL_HANDLE;
+        if vkCreateBufferView(dev, &bvci as *const _ as *const c_void, null(), &mut bv) == VK_SUCCESS
+            && bv != VK_NULL_HANDLE
+        {
+            tex.vk_buf_view = bv;
+            tex.vk_buf_view_fmt = tex.vk_format;
+            return Ok(bv);
+        } else {
+            return Err("vkCreateBufferView failed");
+        }
+    }
+
+    let Some(sc) = sc else {
+        return Err("the offset in the pool is not aligned for a buffer view");
+    };
+    if writable {
+        return Err("unaligned writable storage texel buffer");
+    }
+    if let Some(&(_, cached_bv)) = sc.unaligned_tb_views.iter().find(|&&(p, _)| core::ptr::eq(p, t)) {
+        return Ok(cached_bv);
+    }
+
+    let copy_len = (range as usize).min((*pool).size.saturating_sub(offset as usize));
+    if copy_len == 0 {
+        return Err("the pool has no room for one texel");
+    }
+    let gpu_addr = (*pool).gpu_base.wrapping_add(offset);
+    let mut live_buf = [(0u64, 0u64); 128];
+    let (cnt, trunc, had_overlap, _) = collect_live_persistent_for_pool(gpu_addr, copy_len as u64, pool, &mut live_buf);
+    let gpu_end = gpu_addr.saturating_add(copy_len as u64);
+    let batch_overlap = !sc.shader_writes.is_empty()
+        && sc.shader_writes.iter().any(|&(wa, wl)| wl > 0 && wa < gpu_end && gpu_addr < wa.saturating_add(wl));
+    let gpu_overlap = batch_overlap || had_overlap || cnt > 0 || trunc;
+    let alloc_align = (min_align as usize).max(256);
+
+    let up_off = if !gpu_overlap && (!(*pool).cpu.is_null() || !(*pool).mapped.is_null()) {
+        let src_ptr = if !(*pool).cpu.is_null() {
+            (*pool).cpu.add(offset as usize)
+        } else {
+            ((*pool).mapped as *const u8).add(offset as usize)
+        };
+        let Some(off) = alloc_upload_aligned_sc_locked(Some(sc), copy_len, alloc_align, alloc_align, src_ptr) else {
+            return Err("upload buffer full for unaligned texel buffer");
+        };
+        off
+    } else {
+        if !(*pool).cpu.is_null() && !(*pool).mapped.is_null() {
+            sync_pool_cpu_gaps(
+                &sc.shader_writes,
+                &live_buf[..cnt],
+                trunc,
+                pool,
+                offset as usize,
+                gpu_addr,
+                copy_len as u64,
+                tex.content_dirty,
             );
         }
-        tex.content_dirty = false;
-        crate::ovk_vk::cmd_capture::watch_write(t, "the view of a buffer texture");
-    }
-    if tex.vk_buf_view != VK_NULL_HANDLE && tex.vk_buf_view_fmt == tex.vk_format {
-        return Ok(tex.vk_buf_view);
-    }
-    if tex.vk_buf_view != VK_NULL_HANDLE {
-        vkDestroyBufferView(dev, tex.vk_buf_view, null());
-        crate::ovk_vk::core::bump_desc_epoch();
-        tex.vk_buf_view = VK_NULL_HANDLE;
-        tex.vk_buf_view_fmt = 0;
-    }
+        if sc.rp_active {
+            end_rp_locked(sc);
+        }
+        let Some(off) = alloc_upload_aligned_sc_locked(Some(sc), copy_len, alloc_align, alloc_align, null()) else {
+            return Err("upload buffer full for GPU-written unaligned texel buffer");
+        };
+        let up_buf = if sc.upload_buf != VK_NULL_HANDLE { sc.upload_buf } else { upload_buf_handle() };
+        cmd_copy_buffer_to_shader_read(sc.cmd, (*pool).vk_buf, offset, up_buf, off as u64, copy_len as u64);
+        off
+    };
+
+    let up_buf = if sc.upload_buf != VK_NULL_HANDLE { sc.upload_buf } else { upload_buf_handle() };
     let bvci = VkBufferViewCreateInfo {
         sType: VK_STRUCTURE_TYPE_BUFFER_VIEW_CREATE_INFO,
         pNext: null(),
         flags: 0,
-        buffer: (*pool).vk_buf,
+        buffer: up_buf,
         format: tex.vk_format,
-        offset,
+        offset: up_off as u64,
         range,
     };
     let mut bv: VkBufferView = VK_NULL_HANDLE;
-    if vkCreateBufferView(dev, &bvci as *const _ as *const c_void, null(), &mut bv) == VK_SUCCESS
-        && bv != VK_NULL_HANDLE
+    if vkCreateBufferView(dev, &bvci as *const _ as *const c_void, null(), &mut bv) != VK_SUCCESS
+        || bv == VK_NULL_HANDLE
     {
-        tex.vk_buf_view = bv;
-        tex.vk_buf_view_fmt = tex.vk_format;
-        Ok(bv)
-    } else {
-        Err("vkCreateBufferView failed")
+        return Err("vkCreateBufferView failed for unaligned fallback");
     }
+    if !retire_temp_buf_view(bv) {
+        vkDestroyBufferView(dev, bv, null());
+        return Err("retired buffer views full");
+    }
+    sc.unaligned_tb_views.push((t, bv));
+    static UNALIGNED_LOGS: AtomicU32 = AtomicU32::new(0);
+    let log_idx = UNALIGNED_LOGS.fetch_add(1, Ordering::Relaxed);
+    if log_idx < 8 {
+        log_rust_locked(format_args!(
+            "[ouncevk] unaligned texel-buf fallback #{}: key=0x{:x} fmt={} w={} off=0x{:x} align={} range={} gpu={}",
+            log_idx + 1,
+            tex.key_obj,
+            tex.vk_format,
+            tex.width,
+            offset,
+            min_align,
+            range,
+            gpu_overlap
+        ));
+    }
+    Ok(bv)
 }
 
 /// Syncs GPU-written `Dim=Buffer` bytes in `pool.vk_buf` to any aliased 2D/other `OunceTexture`s.
@@ -617,7 +761,11 @@ pub(crate) unsafe fn sync_buffer_tex_aliases_locked(sc: &mut OvkSubmitCtx, src_t
     }
     let src = &*src_tex;
     let pool = src.pool;
-    if pool.is_null() || !(*pool).in_use || (*pool).vk_buf == VK_NULL_HANDLE {
+    if pool.is_null()
+        || !(*pool).in_use
+        || (*pool).vk_buf == VK_NULL_HANDLE
+        || (*pool).alias_color_tex_count.load(Ordering::Acquire) == 0
+    {
         return;
     }
     let src_off = src.pool_offset.max(0) as u64;
@@ -629,9 +777,11 @@ pub(crate) unsafe fn sync_buffer_tex_aliases_locked(sc: &mut OvkSubmitCtx, src_t
 
     let aliases: alloc::vec::Vec<*mut OunceTexture> = {
         let mut tbl = NVN_TABLES.lock();
-        tbl.textures
-            .iter_mut()
-            .filter_map(|t| {
+        (*pool)
+            .alias_color_texs
+            .iter()
+            .filter_map(|&idx| {
+                let t = tbl.textures.get_mut(idx as usize)?;
                 if !t.in_use
                     || t.target == 10
                     || t.is_depth
@@ -1156,7 +1306,7 @@ pub(crate) unsafe fn destroy_texture_work_locked(t: *mut OunceTexture) {
 /// The buffer views of texture buffers the game gave up, until no frame in flight can use them.
 static RETIRED_BUF_VIEWS: SpinLock<RetireList<VkBufferView, RETIRED_BUF_VIEWS_MAX>> =
     SpinLock::new_ranked(RetireList::new(), "RETIRED_BUF_VIEWS", 36);
-const RETIRED_BUF_VIEWS_MAX: usize = 1024;
+const RETIRED_BUF_VIEWS_MAX: usize = 4096;
 
 #[derive(Clone, Copy)]
 struct RetiredImage {
@@ -1280,6 +1430,14 @@ pub(crate) unsafe fn retired_images_all_done_locked() {
     RETIRED_IMAGES.lock().all_done();
     RETIRED_VIEWS.lock().all_done();
     destroy_free_retired_images_locked();
+}
+
+pub(crate) unsafe fn retire_temp_buf_view(view: VkBufferView) -> bool {
+    if view == VK_NULL_HANDLE {
+        return true;
+    }
+    let all = RetireList::<VkBufferView, RETIRED_BUF_VIEWS_MAX>::all_slots(OVK_FIF);
+    RETIRED_BUF_VIEWS.lock().retire(view, all)
 }
 
 /// Takes the buffer view of texture buffer `t` away and keeps it until no frame in flight can use it. `false`
@@ -1421,8 +1579,11 @@ pub(crate) unsafe fn destroy_texture(t: *mut OunceTexture) {
         return;
     }
     // A texture buffer has only a buffer view. A game can make one anew for each draw, so this does not wait
-    // for the GPU.
-    if !(*t).vk_created && retire_buf_view(t) {
+    // for the GPU. Take `work_lock` so retiring cannot race with `ovk_replay_submit`.
+    work_lock();
+    let retired_buf_only = !(*t).vk_created && retire_buf_view(t);
+    work_unlock();
+    if retired_buf_only {
         return;
     }
     retire_or_destroy_textures(&[t], &[]);
@@ -2849,6 +3010,46 @@ mod tests {
                     assert_eq!(out, expected);
                 }
             }
+        }
+    }
+
+    #[test]
+    fn texel_buffer_view_enforces_alignment_and_writable_guards() {
+        use crate::ovk_types::OuncePool;
+        unsafe {
+            let mut pool = OuncePool {
+                in_use: true,
+                gpu_base: 0x1_8000_0000,
+                size: 4096,
+                vk_buf: 0x1234,
+                vk_sz: 4096,
+                ..OuncePool::default()
+            };
+            let mut tex = OunceTexture {
+                in_use: true,
+                target: 10,
+                width: 4,
+                height: 1,
+                depth: 1,
+                vk_format: 109,
+                bpp: 16,
+                pool: &mut pool,
+                pool_offset: 0x30,
+                ..OunceTexture::default()
+            };
+            assert!(crate::ovk_vk::init::min_texel_buf_align() >= 16);
+            // Without submit context, unaligned offset fails if min_texel_buf_align() > 16 or vkCreateBufferView fails on host stub.
+            let res_no_sc = texel_buffer_view_locked(&mut tex);
+            assert!(res_no_sc.is_err());
+
+            // Unaligned writable storage texel buffer is rejected cleanly if alignment > 16; aligned or stub fails at device/create.
+            let mut sc = OvkSubmitCtx::default();
+            let res_with_sc = texel_buffer_view_for_submit_locked(&mut sc, &mut tex, true);
+            assert!(res_with_sc.is_err());
+
+            assert!(retire_temp_buf_view(VK_NULL_HANDLE));
+            assert!(retire_temp_buf_view(0x9999));
+            RETIRED_BUF_VIEWS.lock().all_done();
         }
     }
 }

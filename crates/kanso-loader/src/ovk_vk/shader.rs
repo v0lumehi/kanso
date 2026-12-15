@@ -2,6 +2,7 @@
 
 use alloc::boxed::Box;
 use alloc::vec::Vec;
+use core::ffi::c_void;
 use core::ptr::{null, null_mut};
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
@@ -48,13 +49,27 @@ fn shader_hash_key(hash: &[u8; 8]) -> u64 {
     u64::from_le_bytes(*hash)
 }
 use crate::shims::core::log_rust_locked;
+use crate::svc::kanso_call_on_big_stack;
 use crate::vk_ffi::{
     vkCreateDescriptorSetLayout, vkCreateShaderModule, vkDestroyDescriptorSetLayout, vkDestroyShaderModule,
-    VkDescriptorSetLayoutBinding, VkDescriptorSetLayoutCreateInfo, VkShaderModuleCreateInfo, VK_NULL_HANDLE,
-    VK_SHADER_STAGE_COMPUTE_BIT, VK_SHADER_STAGE_FRAGMENT_BIT, VK_SHADER_STAGE_GEOMETRY_BIT,
-    VK_SHADER_STAGE_VERTEX_BIT, VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
+    VkDescriptorSetLayoutBinding, VkDescriptorSetLayoutCreateInfo, VkDevice, VkResult, VkShaderModule,
+    VkShaderModuleCreateInfo, VK_NULL_HANDLE, VK_SHADER_STAGE_COMPUTE_BIT, VK_SHADER_STAGE_FRAGMENT_BIT,
+    VK_SHADER_STAGE_GEOMETRY_BIT, VK_SHADER_STAGE_VERTEX_BIT, VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
     VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, VK_SUCCESS,
 };
+
+#[repr(C)]
+struct ShaderModBuildCtx {
+    dev: VkDevice,
+    ci: *const VkShaderModuleCreateInfo,
+    module: VkShaderModule,
+    rc: VkResult,
+}
+
+unsafe extern "C" fn ovk_shader_mod_trampoline(arg: *mut c_void) {
+    let c = &mut *(arg as *mut ShaderModBuildCtx);
+    c.rc = vkCreateShaderModule(c.dev, c.ci, null(), &mut c.module);
+}
 
 pub fn resolve_spv_stage_and_bit(words: &[u32], fallback_stage: u8) -> (u8, u32) {
     if let Some(exec) = detect_spv_execution_model(words) {
@@ -261,11 +276,13 @@ pub(crate) unsafe fn get_or_create_shader(
         codeSize: words.len() * 4,
         pCode: words.as_ptr(),
     };
-    let mut module = VK_NULL_HANDLE;
-    let rc_sm = {
+    let mut sctx = ShaderModBuildCtx { dev, ci: &smci, module: VK_NULL_HANDLE, rc: -13 };
+    {
         let _phase = crate::ovk_vk::progress::enter(crate::ovk_vk::progress::Phase::ShaderModule);
-        vkCreateShaderModule(dev, &smci, null(), &mut module)
-    };
+        kanso_call_on_big_stack(ovk_shader_mod_trampoline, &mut sctx as *mut _ as *mut c_void);
+    }
+    let module = sctx.module;
+    let rc_sm = sctx.rc;
     if rc_sm != VK_SUCCESS {
         if SHADER_ERR_LOGS.fetch_add(1, Ordering::Relaxed) < 8 {
             log_rust_locked(format_args!(

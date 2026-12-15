@@ -7,6 +7,7 @@ use alloc::vec::Vec;
 use core::ffi::c_void;
 use core::hash::{Hash, Hasher};
 use core::ops::Bound;
+use core::sync::atomic::AtomicU32;
 
 use kanso_abi::OvkTexDesc;
 use kanso_vk::cmd_ir::{OvkCmd, OvkReplayState, OVK_FIF, OVK_MAX_COLOR_TARGETS, OVK_MAX_VTX_STREAMS};
@@ -40,6 +41,9 @@ pub struct OuncePool {
     pub host_visible: bool,
     pub is_virtual: bool,
     pub synced_pages: Vec<u64>,
+    pub synced_pages_len: core::sync::atomic::AtomicUsize,
+    pub alias_color_texs: Vec<u32>,
+    pub alias_color_tex_count: AtomicU32,
 }
 
 unsafe impl Send for OuncePool {}
@@ -60,6 +64,9 @@ impl Default for OuncePool {
             host_visible: false,
             is_virtual: false,
             synced_pages: Vec::new(),
+            synced_pages_len: core::sync::atomic::AtomicUsize::new(0),
+            alias_color_texs: Vec::new(),
+            alias_color_tex_count: AtomicU32::new(0),
         }
     }
 }
@@ -571,6 +578,12 @@ pub struct PendingCounterReport {
     pub val: u32,
     pub counter: u64,
     pub addr: u64,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct PendingBufferReadback {
+    pub addr: u64,
+    pub size: usize,
 }
 
 #[derive(Clone)]
@@ -1283,6 +1296,8 @@ pub struct OvkSubmitCtx {
     pub draw_count: u32,
     pub dispatch_count: u32,
     pub pending_reports: Vec<PendingCounterReport>,
+    pub pending_readbacks: Vec<PendingBufferReadback>,
+    pub pending_syncs: Vec<u64>,
     pub cleanup_bufs: Vec<VkBuffer>,
     pub cleanup_mems: Vec<VkDeviceMemory>,
     pub flush_count: u32,
@@ -1293,6 +1308,8 @@ pub struct OvkSubmitCtx {
     pub tf_vk_active: bool,
     /// The pool ranges bound as writable storage buffers in this submit (see `ovk_vk::shader_writes`).
     pub shader_writes: Vec<(u64, u64)>,
+    /// Per-submit aligned copies in `upload_buf` for read-only unaligned buffer textures (`target == 10`).
+    pub unaligned_tb_views: Vec<(*mut OunceTexture, VkBufferView)>,
     pub bound_desc: [BoundDescCache; 3],
     pub cur_dsls: [VkDescriptorSetLayout; 3],
     pub desc_cache: Option<Box<DescSetCache>>,
@@ -1407,12 +1424,15 @@ impl Default for OvkSubmitCtx {
             draw_count: 0,
             dispatch_count: 0,
             pending_reports: Vec::new(),
+            pending_readbacks: Vec::new(),
+            pending_syncs: Vec::new(),
             cleanup_bufs: Vec::new(),
             cleanup_mems: Vec::new(),
             flush_count: 0,
             depth_bounds: None,
             tf_vk_active: false,
             shader_writes: Vec::new(),
+            unaligned_tb_views: Vec::new(),
             bound_desc: [BoundDescCache::default(); 3],
             cur_dsls: [VK_NULL_HANDLE; 3],
             desc_cache: None,
@@ -1481,6 +1501,8 @@ pub struct OvkWorkSlot {
     pub submit_tick: u64,
     pub seq: u64,
     pub pending_reports: Vec<PendingCounterReport>,
+    pub pending_readbacks: Vec<PendingBufferReadback>,
+    pub pending_syncs: Vec<u64>,
     pub cleanup_bufs: Vec<VkBuffer>,
     pub cleanup_mems: Vec<VkDeviceMemory>,
 }
@@ -1505,6 +1527,8 @@ impl Default for OvkWorkSlot {
             submit_tick: 0,
             seq: 0,
             pending_reports: Vec::new(),
+            pending_readbacks: Vec::new(),
+            pending_syncs: Vec::new(),
             cleanup_bufs: Vec::new(),
             cleanup_mems: Vec::new(),
         }

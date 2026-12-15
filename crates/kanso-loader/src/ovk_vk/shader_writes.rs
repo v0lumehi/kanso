@@ -43,10 +43,21 @@ pub(crate) fn record(list: &mut Vec<(u64, u64)>, addr: u64, len: u64) -> bool {
 /// them (the game's memory), otherwise the pool's buffer, with the parts no shader writes (in address order), which
 /// must first be copied from the game's memory into the pool's buffer.
 pub(crate) fn pool_gaps(list: &[(u64, u64)], addr: u64, len: u64) -> Option<Vec<(u64, u64)>> {
+    pool_gaps_from_covered(list, &[], addr, len)
+}
+
+/// Same as [`pool_gaps`], merging `batch_writes` and `extra_live` (e.g. persistent `gpu_written_ssbos` spans).
+pub(crate) fn pool_gaps_from_covered(
+    batch_writes: &[(u64, u64)],
+    extra_live: &[(u64, u64)],
+    addr: u64,
+    len: u64,
+) -> Option<Vec<(u64, u64)>> {
     let e = end(addr, len.max(1));
-    let mut hits: Vec<(u64, u64)> = list
+    let mut hits: Vec<(u64, u64)> = batch_writes
         .iter()
-        .filter(|&&(wa, wl)| wa < e && end(wa, wl) > addr)
+        .chain(extra_live.iter())
+        .filter(|&&(wa, wl)| wl > 0 && wa < e && end(wa, wl) > addr)
         .map(|&(wa, wl)| (wa.max(addr), end(wa, wl).min(e)))
         .collect();
     if hits.is_empty() {
@@ -277,6 +288,116 @@ pub(crate) unsafe fn revalidate_gpu_written(
     any_overlap && all_live
 }
 
+/// Copies live GPU-written `(addr, len)` spans overlapping `[query_addr, query_addr + query_len)` into `out`
+/// without allocation, making it safe to call while holding `OVK_VK`. Returns `(count, truncated)`.
+pub(crate) fn copy_live_ranges_into(
+    list: &[GpuWrittenRange],
+    query_addr: u64,
+    query_len: u64,
+    out: &mut [(u64, u64)],
+) -> (usize, bool) {
+    let mut count = 0usize;
+    for r in list {
+        let Some((first, last_excl)) = r.chunk_span(query_addr, query_len) else {
+            continue;
+        };
+        if r.chunk_hashes.is_empty() {
+            if count == out.len() {
+                return (count, true);
+            }
+            out[count] = (r.addr, r.len);
+            count += 1;
+            continue;
+        }
+        let mut run_start: Option<u64> = None;
+        let mut run_end: u64 = 0;
+        for idx in first..last_excl {
+            if r.chunk_hashes[idx] == 0 {
+                if let Some(s) = run_start.take() {
+                    if count == out.len() {
+                        return (count, true);
+                    }
+                    out[count] = (s, run_end - s);
+                    count += 1;
+                }
+                continue;
+            }
+            let rel = (idx as u64) * GPU_WRITTEN_CHUNK;
+            let c_addr = r.addr.saturating_add(rel);
+            let c_end = c_addr.saturating_add(r.len.saturating_sub(rel).min(GPU_WRITTEN_CHUNK));
+            match run_start {
+                None => {
+                    run_start = Some(c_addr);
+                    run_end = c_end;
+                }
+                Some(_) if c_addr == run_end => {
+                    run_end = c_end;
+                }
+                Some(s) => {
+                    if count == out.len() {
+                        return (count, true);
+                    }
+                    out[count] = (s, run_end - s);
+                    count += 1;
+                    run_start = Some(c_addr);
+                    run_end = c_end;
+                }
+            }
+        }
+        if let Some(s) = run_start {
+            if count == out.len() {
+                return (count, true);
+            }
+            out[count] = (s, run_end - s);
+            count += 1;
+        }
+    }
+    (count, false)
+}
+
+/// Refreshes per-chunk CPU baseline hashes in-place after a GPU->CPU buffer readback copied `mapped -> cpu` so
+/// subsequent revalidation treats those chunks as live GPU-written data rather than CPU-overwritten.
+///
+/// # Safety
+/// If `pool_cpu` is non-null, it must point to at least `pool_size` readable bytes.
+pub(crate) unsafe fn refresh_gpu_written_hashes(
+    list: &mut [GpuWrittenRange],
+    addr: u64,
+    len: u64,
+    pool_gpu_base: u64,
+    pool_cpu: *const u8,
+    pool_size: usize,
+) {
+    if len == 0 || pool_cpu.is_null() || pool_gpu_base == 0 {
+        return;
+    }
+    for r in list {
+        if r.chunk_hashes.is_empty() {
+            continue;
+        }
+        let Some((first, last_excl)) = r.chunk_span(addr, len) else {
+            continue;
+        };
+        for idx in first..last_excl {
+            if r.chunk_hashes[idx] == 0 {
+                continue;
+            }
+            let rel = (idx as u64) * GPU_WRITTEN_CHUNK;
+            let chunk_addr = r.addr.saturating_add(rel);
+            let chunk_len = r.len.saturating_sub(rel).min(GPU_WRITTEN_CHUNK) as usize;
+            let Some(off_u64) = chunk_addr.checked_sub(pool_gpu_base) else {
+                continue;
+            };
+            let Ok(off) = usize::try_from(off_u64) else {
+                continue;
+            };
+            if off.saturating_add(chunk_len) <= pool_size {
+                r.chunk_hashes[idx] = hash_chunk(core::slice::from_raw_parts(pool_cpu.add(off), chunk_len));
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -401,5 +522,38 @@ mod tests {
         assert_eq!(list.len(), GPU_WRITTEN_CAP);
         assert_eq!(list[0].addr, 0x20_0000);
         assert_eq!(list.last().unwrap().addr, 0x9000_0000);
+    }
+
+    #[test]
+    fn copy_live_ranges_gaps_and_refresh_hashes_preserve_live_gpu_chunks() {
+        let pool_base = 0x2000_0000u64;
+        let mut pool_cpu = vec![0xAAu8; 16384];
+        let mut list = Vec::new();
+        // Record two 4 KiB chunks at offset 4096..12288, then invalidate the first chunk only.
+        record_gpu_written(&mut list, GpuWrittenRange::from_cpu_slice(pool_base + 4096, &pool_cpu[4096..12288]));
+        invalidate_gpu_written(&mut list, pool_base + 4096, 4096);
+
+        let mut live_buf = [(0u64, 0u64); 16];
+        let (cnt, trunc) = copy_live_ranges_into(&list, pool_base, 16384, &mut live_buf);
+        assert!(!trunc);
+        assert_eq!(&live_buf[..cnt], &[(pool_base + 8192, 4096)]);
+
+        // Merging a batch write at 0..4096 with live persistent 8192..12288 yields only the uncovered middle/tail.
+        let gaps = pool_gaps_from_covered(&[(pool_base, 4096)], &live_buf[..cnt], pool_base, 16384).unwrap();
+        assert_eq!(gaps, vec![(pool_base + 4096, 4096), (pool_base + 12288, 4096)]);
+
+        // Simulate a GPU->CPU readback updating CPU bytes at 8192..12288 and refreshing baseline hashes.
+        pool_cpu[8192..12288].fill(0x5A);
+        unsafe {
+            refresh_gpu_written_hashes(&mut list, pool_base + 8192, 4096, pool_base, pool_cpu.as_ptr(), pool_cpu.len());
+            assert!(revalidate_gpu_written(
+                &mut list,
+                pool_base + 8192,
+                4096,
+                pool_base,
+                pool_cpu.as_ptr(),
+                pool_cpu.len(),
+            ));
+        }
     }
 }

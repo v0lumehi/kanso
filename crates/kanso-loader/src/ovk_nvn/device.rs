@@ -127,6 +127,20 @@ fn vwatch_release_pool(virt_pool: *mut OuncePool) {
     VWATCH_LEN.store(watch.len(), Ordering::Relaxed);
 }
 
+/// Drops watched physical mappings whose backing CPU range overlaps `[cpu_start, cpu_start + size)`.
+pub(crate) fn vwatch_release_phys_range(cpu_start: usize, size: usize) {
+    if cpu_start == 0 || size == 0 || VWATCH_LEN.load(Ordering::Relaxed) == 0 {
+        return;
+    }
+    let cpu_end = cpu_start.saturating_add(size);
+    let mut watch = VWATCH.lock();
+    watch.retain(|w| {
+        let wend = w.phys_cpu.saturating_add(w.size as usize);
+        wend <= cpu_start || cpu_end <= w.phys_cpu
+    });
+    VWATCH_LEN.store(watch.len(), Ordering::Relaxed);
+}
+
 /// Checks watched sparse mappings for unflushed CPU writes and marks overlapping textures dirty.
 pub(crate) unsafe fn vwatch_step_now() -> usize {
     let watch_cap = VWATCH_LEN.load(Ordering::Relaxed);
@@ -229,12 +243,34 @@ pub(crate) unsafe fn vwatch_step(force: bool) {
     let _ = vwatch_step_now();
 }
 
+pub(crate) const NVN_SYNC_SEQ_PENDING: u64 = u64::MAX;
+
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
 pub(crate) struct NvnSyncInline {
     pub(crate) magic: u32,
     pub(crate) _pad: u32,
     pub(crate) seq: u64,
+}
+
+pub(crate) unsafe fn sync_mark_pending(sync: *mut NvnSyncInline) {
+    if sync.is_null() {
+        return;
+    }
+    core::ptr::write_volatile(core::ptr::addr_of_mut!((*sync).magic), NVN_SYNC_MAGIC);
+    core::sync::atomic::fence(Ordering::Release);
+    core::ptr::write_volatile(core::ptr::addr_of_mut!((*sync).seq), NVN_SYNC_SEQ_PENDING);
+}
+
+pub(crate) unsafe fn sync_bind_seq(sync_addr: u64, seq: u64) {
+    if sync_addr == 0 {
+        return;
+    }
+    let sync = sync_addr as usize as *mut NvnSyncInline;
+    if core::ptr::read_volatile(core::ptr::addr_of!((*sync).magic)) == NVN_SYNC_MAGIC {
+        core::sync::atomic::fence(Ordering::Release);
+        core::ptr::write_volatile(core::ptr::addr_of_mut!((*sync).seq), seq);
+    }
 }
 
 #[repr(C)]
@@ -566,6 +602,9 @@ unsafe extern "C" fn ovk_nvnPoolInitialize(pool_obj: *mut c_void, b: *const NvnP
                 existing.flags = (*b).flags;
                 existing.is_virtual = is_virt;
                 existing.synced_pages.clear();
+                existing.synced_pages_len.store(0, Ordering::Release);
+                existing.alias_color_texs.clear();
+                existing.alias_color_tex_count.store(0, Ordering::Release);
                 (at, &mut **existing as *mut OuncePool)
             } else if let Some(at) = tbl.pools.iter().position(|p| !p.in_use) {
                 let free_slot = &mut tbl.pools[at];
@@ -624,12 +663,20 @@ fn update_pool_gpu_ranges(
 }
 
 fn invalidate_gpu_written_range(addr: u64, len: u64) {
-    if addr == 0 || len == 0 {
+    if addr == 0 || len == 0 || crate::ovk_vk::draw::GPU_WRITTEN_SSBOS_LEN.load(Ordering::Acquire) == 0 {
         return;
     }
-    let mut vk = OVK_VK.lock();
-    crate::ovk_vk::shader_writes::invalidate_gpu_written(&mut vk.gpu_written_ssbos, addr, len);
-    crate::ovk_vk::draw::GPU_WRITTEN_SSBOS_LEN.store(vk.gpu_written_ssbos.len() as u32, Ordering::Relaxed);
+    // Acquire the shim lock before OVK_VK so dropping evicted GpuWrittenRange
+    // snapshots (Vec<u8> via LibcAlloc::dealloc) preserves shim_lock -> OVK_VK order.
+    let guard = unsafe { kanso_shims_tls_enter() };
+    {
+        let mut vk = OVK_VK.lock();
+        if !vk.gpu_written_ssbos.is_empty() {
+            crate::ovk_vk::shader_writes::invalidate_gpu_written(&mut vk.gpu_written_ssbos, addr, len);
+            crate::ovk_vk::draw::GPU_WRITTEN_SSBOS_LEN.store(vk.gpu_written_ssbos.len() as u32, Ordering::Release);
+        }
+    }
+    unsafe { kanso_shims_tls_exit(guard) };
 }
 
 unsafe extern "C" fn ovk_nvnPoolFinalize(pool_obj: *mut c_void) {
@@ -646,6 +693,8 @@ unsafe extern "C" fn ovk_nvnPoolFinalize(pool_obj: *mut c_void) {
         });
         kanso_shims_tls_exit(guard);
         vwatch_release_pool(p);
+    } else if !(*p).is_virtual && !(*p).cpu.is_null() && (*p).size > 0 {
+        vwatch_release_phys_range((*p).cpu as usize, (*p).size);
     }
     if (*p).vk_buf != VK_NULL_HANDLE || (*p).vk_mem != VK_NULL_HANDLE {
         let guard = kanso_shims_tls_enter();
@@ -663,6 +712,9 @@ unsafe extern "C" fn ovk_nvnPoolFinalize(pool_obj: *mut c_void) {
         if let Some(slot_idx) = tbl.pools.iter().position(|slot| slot.in_use && slot.key_obj == key) {
             tbl.pools[slot_idx].in_use = false;
             tbl.pools[slot_idx].synced_pages.clear();
+            tbl.pools[slot_idx].synced_pages_len.store(0, Ordering::Release);
+            tbl.pools[slot_idx].alias_color_texs.clear();
+            tbl.pools[slot_idx].alias_color_tex_count.store(0, Ordering::Release);
             tbl.pool_gpu_ranges.retain(|&(_, _, i)| i != slot_idx);
             crate::ovk_nvn::bump_cpu_pool_epoch();
         }
@@ -699,6 +751,7 @@ unsafe extern "C" fn ovk_nvnPoolInvalidate(pool_obj: *const c_void, off: i64, sz
     }
     if (off as usize) < (*p).size {
         let n = (sz as usize).min((*p).size - off as usize);
+        crate::ovk_vk::core::sync_gpu_written_to_cpu_range((*p).gpu_base.saturating_add(off as u64), n);
         armDCacheFlush((*p).cpu.add(off as usize) as *mut c_void, n);
     }
 }
@@ -951,6 +1004,20 @@ unsafe extern "C" fn ovk_nvnBufFlush(buf: *const NvnBufferInline, off: i64, sz: 
         armDCacheFlush(p as *mut c_void, n);
         if let Some((pool, poff, _)) = crate::ovk_vk::core::find_pool_range_for_gpu(addr) {
             crate::ovk_vk::core::pool_mark_dirty_pages(pool, poff, n);
+            let f_start = poff as u64;
+            let f_end = f_start.saturating_add(n as u64);
+            let mut tbl = NVN_TABLES.lock();
+            for t in tbl.textures.iter_mut() {
+                if !t.in_use || t.target != 10 || !core::ptr::eq(t.pool, pool) {
+                    continue;
+                }
+                let t_start = t.pool_offset.max(0) as u64;
+                let t_sz = tex_calc_layout(&t.to_desc()).size.max(1) as u64;
+                let t_end = t_start.saturating_add(t_sz);
+                if f_start < t_end && f_end > t_start {
+                    t.content_dirty = true;
+                }
+            }
         }
         invalidate_gpu_written_range(addr, n as u64);
         crate::ovk_vk::core::invalidate_static_buf_range(addr, n);
@@ -965,7 +1032,9 @@ unsafe extern "C" fn ovk_nvnBufInvalidate(buf: *const NvnBufferInline, off: i64,
     let mut avail = 0usize;
     let p = ovk_cpu_ptr_range(addr, &mut avail);
     if !p.is_null() && avail > 0 {
-        armDCacheFlush(p as *mut c_void, (sz as usize).min(avail));
+        let n = (sz as usize).min(avail);
+        crate::ovk_vk::core::sync_gpu_written_to_cpu_range(addr, n);
+        armDCacheFlush(p as *mut c_void, n);
     }
 }
 
@@ -1320,16 +1389,15 @@ unsafe extern "C" fn ovk_nvnQueueFenceSync(_q: *mut c_void, sync: *mut NvnSyncIn
         return;
     }
     let seq = OVK_VK.lock().submit_seq;
-    (*sync).magic = NVN_SYNC_MAGIC;
-    (*sync).seq = seq;
+    core::ptr::write_volatile(core::ptr::addr_of_mut!((*sync).magic), NVN_SYNC_MAGIC);
+    core::sync::atomic::fence(Ordering::Release);
+    core::ptr::write_volatile(core::ptr::addr_of_mut!((*sync).seq), seq);
 }
 
-unsafe extern "C" fn ovk_nvnQueueWaitSync(_q: *mut c_void, sync: *const NvnSyncInline) -> i32 {
-    if sync.is_null() || (*sync).magic != NVN_SYNC_MAGIC {
-        return 1;
-    }
-    let target = (*sync).seq;
-    crate::ovk_vk::core::wait_for_seq_and_drain(target);
+// `nvnQueueWaitSync` is a GPU-side queue sync ("does not block the CPU"), and Kanso submits all
+// NVN commands in order onto a single `VkQueue`, so blocking the CPU here serializes CPU/GPU and
+// risks deadlocking if the command buffer recording the sync has not been submitted yet.
+unsafe extern "C" fn ovk_nvnQueueWaitSync(_q: *mut c_void, _sync: *const NvnSyncInline) -> i32 {
     1
 }
 
@@ -1355,10 +1423,55 @@ const NVN_SYNC_WAIT_CONDITION_SATISFIED: i32 = 1;
 const NVN_SYNC_WAIT_TIMEOUT_EXPIRED: i32 = 2;
 
 unsafe extern "C" fn ovk_nvnSyncWait(sync: *const NvnSyncInline, timeout_ns: u64) -> i32 {
-    if sync.is_null() || (*sync).magic != NVN_SYNC_MAGIC {
+    if sync.is_null() {
         return NVN_SYNC_WAIT_ALREADY_SIGNALED;
     }
-    let target = (*sync).seq;
+    let magic = core::ptr::read_volatile(core::ptr::addr_of!((*sync).magic));
+    core::sync::atomic::fence(Ordering::Acquire);
+    if magic != NVN_SYNC_MAGIC {
+        return NVN_SYNC_WAIT_ALREADY_SIGNALED;
+    }
+    let mut remaining_timeout_ns = timeout_ns;
+    let mut target = core::ptr::read_volatile(core::ptr::addr_of!((*sync).seq));
+    if target == NVN_SYNC_SEQ_PENDING {
+        if timeout_ns == 0 {
+            return NVN_SYNC_WAIT_TIMEOUT_EXPIRED;
+        }
+        let freq = arm_get_system_tick_freq().max(1);
+        let start = arm_get_system_tick();
+        let max_iters = (timeout_ns.min(2_000_000_000) / 100_000).max(1);
+        for i in 0..max_iters {
+            let sleep_ns = if i < 4 { 100_000 } else { 250_000 };
+            crate::ffi_switch::svcSleepThread(sleep_ns);
+            if core::ptr::read_volatile(core::ptr::addr_of!((*sync).magic)) != NVN_SYNC_MAGIC {
+                return NVN_SYNC_WAIT_ALREADY_SIGNALED;
+            }
+            core::sync::atomic::fence(Ordering::Acquire);
+            target = core::ptr::read_volatile(core::ptr::addr_of!((*sync).seq));
+            if target != NVN_SYNC_SEQ_PENDING {
+                break;
+            }
+            if timeout_ns < 2_000_000_000 {
+                let now = arm_get_system_tick();
+                if now > start {
+                    let elapsed_ns = ((now - start) as u128 * 1_000_000_000 / freq as u128) as u64;
+                    if elapsed_ns >= timeout_ns {
+                        return NVN_SYNC_WAIT_TIMEOUT_EXPIRED;
+                    }
+                }
+            }
+        }
+        if target == NVN_SYNC_SEQ_PENDING {
+            return NVN_SYNC_WAIT_TIMEOUT_EXPIRED;
+        }
+        if timeout_ns < 2_000_000_000 {
+            let now = arm_get_system_tick();
+            if now > start {
+                let elapsed_ns = ((now - start) as u128 * 1_000_000_000 / freq as u128) as u64;
+                remaining_timeout_ns = timeout_ns.saturating_sub(elapsed_ns);
+            }
+        }
+    }
     if timeout_ns == 0 {
         return if crate::ovk_vk::core::poll_seq_nonblocking(target) {
             NVN_SYNC_WAIT_ALREADY_SIGNALED
@@ -1366,8 +1479,14 @@ unsafe extern "C" fn ovk_nvnSyncWait(sync: *const NvnSyncInline, timeout_ns: u64
             NVN_SYNC_WAIT_TIMEOUT_EXPIRED
         };
     }
-    crate::ovk_vk::core::wait_for_seq_and_drain(target);
-    NVN_SYNC_WAIT_CONDITION_SATISFIED
+    if remaining_timeout_ns == 0 {
+        return if crate::ovk_vk::core::poll_seq_nonblocking(target) {
+            NVN_SYNC_WAIT_CONDITION_SATISFIED
+        } else {
+            NVN_SYNC_WAIT_TIMEOUT_EXPIRED
+        };
+    }
+    crate::ovk_vk::core::wait_for_seq_with_timeout(target, remaining_timeout_ns)
 }
 
 unsafe extern "C" fn ovk_nvnEventBuilderSetDefaults(b: *mut c_void) {
@@ -1654,6 +1773,11 @@ mod tests {
             assert_eq!(ovk_nvnSyncInit(&mut sync, null_mut()), 1);
             assert_eq!(ovk_nvnSyncWait(&sync, 0), NVN_SYNC_WAIT_ALREADY_SIGNALED);
             assert_eq!(ovk_nvnSyncWait(&sync, 1_000_000), NVN_SYNC_WAIT_CONDITION_SATISFIED);
+
+            sync_mark_pending(&mut sync);
+            assert_eq!(ovk_nvnSyncWait(&sync, 0), NVN_SYNC_WAIT_TIMEOUT_EXPIRED);
+            sync_bind_seq((&mut sync as *mut NvnSyncInline) as usize as u64, 0);
+            assert_eq!(ovk_nvnSyncWait(&sync, 0), NVN_SYNC_WAIT_ALREADY_SIGNALED);
         }
 
         let mut table = alloc::collections::BTreeMap::new();
@@ -1852,6 +1976,7 @@ mod tests {
                     &mut vk.gpu_written_ssbos,
                     crate::ovk_vk::shader_writes::GpuWrittenRange::without_cpu(addr, len),
                 );
+                crate::ovk_vk::draw::GPU_WRITTEN_SSBOS_LEN.store(vk.gpu_written_ssbos.len() as u32, Ordering::Release);
             };
             let is_live =
                 |addr: u64, len: u64| OVK_VK.lock().gpu_written_ssbos.iter().any(|r| r.overlaps_live(addr, len));
@@ -1860,6 +1985,23 @@ mod tests {
             record(gpu_base, 4096);
             ovk_nvnBufInvalidate(&buf_obj, 0, 4096);
             assert!(is_live(gpu_base, 4096));
+
+            // Mapped->CPU sync must land GPU-written bytes on PendingBufferReadback and BufInvalidate without evicting tracking.
+            let mut mapped_mem = [0u8; 8192];
+            mapped_mem[0..8].copy_from_slice(&0x1122_3344_5566_7788u64.to_le_bytes());
+            mapped_mem[4096..4104].copy_from_slice(&0xAABB_CCDD_EEFF_0011u64.to_le_bytes());
+            let pool_ptr = crate::ovk_nvn::ovk_find_pool(pool_obj.as_ptr() as *const c_void);
+            (*pool_ptr).mapped = mapped_mem.as_mut_ptr() as *mut c_void;
+            crate::ovk_vk::core::land_pending_readbacks(&[crate::ovk_types::PendingBufferReadback {
+                addr: gpu_base,
+                size: 8,
+            }]);
+            assert_eq!(&pool_mem[0..8], &0x1122_3344_5566_7788u64.to_le_bytes());
+            record(gpu_base + 4096, 8);
+            ovk_nvnBufInvalidate(&buf_obj, 4096, 8);
+            assert!(is_live(gpu_base + 4096, 8));
+            assert_eq!(&pool_mem[4096..4104], &0xAABB_CCDD_EEFF_0011u64.to_le_bytes());
+            (*pool_ptr).mapped = core::ptr::null_mut();
 
             // Buffer flush (CPU write) must invalidate the flushed range.
             ovk_nvnBufFlush(&buf_obj, 0, 4096);
@@ -1958,6 +2100,43 @@ mod tests {
             NVN_TABLES.lock().textures.retain(|t| t.key_obj != tex_key);
             ovk_nvnPoolFinalize(virt_obj.as_mut_ptr() as *mut c_void);
             ovk_nvnPoolFinalize(phys_obj.as_mut_ptr() as *mut c_void);
+        }
+    }
+
+    #[test]
+    fn vwatch_release_phys_range_drops_overlapping_and_keeps_disjoint() {
+        let _vk_guard = crate::ovk_nvn::TEST_OVK_VK_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
+        {
+            let mut watch = VWATCH.lock();
+            watch.clear();
+            watch.push(VWatchEntry {
+                virt_pool: 0x100,
+                virt_start: 0x1_0000,
+                size: 0x1000,
+                phys_cpu: 0x2000_0000,
+                hash: None,
+                quiet: 0,
+                age: 0,
+            });
+            watch.push(VWatchEntry {
+                virt_pool: 0x100,
+                virt_start: 0x2_0000,
+                size: 0x1000,
+                phys_cpu: 0x3000_0000,
+                hash: None,
+                quiet: 0,
+                age: 0,
+            });
+            VWATCH_LEN.store(watch.len(), Ordering::Relaxed);
+        }
+        vwatch_release_phys_range(0x1FFF_F800, 0x1000);
+        {
+            let mut watch = VWATCH.lock();
+            assert_eq!(watch.len(), 1);
+            assert_eq!(watch[0].phys_cpu, 0x3000_0000);
+            assert_eq!(VWATCH_LEN.load(Ordering::Relaxed), 1);
+            watch.clear();
+            VWATCH_LEN.store(0, Ordering::Relaxed);
         }
     }
 }

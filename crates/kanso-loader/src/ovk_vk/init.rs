@@ -5,7 +5,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::ffi::{c_char, c_void};
 use core::ptr::{null, null_mut};
-use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 
 use kanso_vk::config::{compute_window_dims, fnv1a64, parse_caps_line, parse_runtime_line, parse_settings_line};
 use kanso_vk::driver_env::driver_env_value;
@@ -68,6 +68,18 @@ static LAST_PIPE_SAVE_TICK: AtomicU64 = AtomicU64::new(0);
 /// Cache saves that failed in a row (0 after a good one): the next tries back off.
 static PIPE_SAVE_FAILS: AtomicU32 = AtomicU32::new(0);
 static INITED_CONFIG: AtomicBool = AtomicBool::new(false);
+static MIN_TEXEL_BUF_ALIGN: AtomicUsize = AtomicUsize::new(16);
+static MAX_TEXEL_BUF_ELEMS: AtomicU64 = AtomicU64::new(65536);
+
+#[inline]
+pub(crate) fn min_texel_buf_align() -> usize {
+    MIN_TEXEL_BUF_ALIGN.load(Ordering::Relaxed)
+}
+
+#[inline]
+pub(crate) fn max_texel_buf_elems() -> u64 {
+    MAX_TEXEL_BUF_ELEMS.load(Ordering::Relaxed)
+}
 
 pub fn caps_path() -> String {
     let guard = unsafe { kanso_shims_tls_enter() };
@@ -1186,6 +1198,8 @@ pub(crate) unsafe fn ensure_nvn_device() -> bool {
         vk.q = q;
         vk.q_fam = q_fam;
         vk.phys_props = props;
+        MIN_TEXEL_BUF_ALIGN.store((props.limits.minTexelBufferOffsetAlignment as usize).max(16), Ordering::Relaxed);
+        MAX_TEXEL_BUF_ELEMS.store(u64::from(props.limits.maxTexelBufferElements).max(65536), Ordering::Relaxed);
         vk.has_depth_clip_control = dcc_ok;
         vk.has_robust_buffer_access2 = r2_ok;
         vk.fp16_enabled = fp16_ok;
@@ -1193,6 +1207,13 @@ pub(crate) unsafe fn ensure_nvn_device() -> bool {
         vk.surface = surface;
         vk.native_window = win as *mut c_void;
     }
+    log_rust_locked(format_args!(
+        "[ouncevk] buffer align limits: ubo={} ssbo={} texel={} max_texel_elems={}",
+        props.limits.minUniformBufferOffsetAlignment,
+        props.limits.minStorageBufferOffsetAlignment,
+        props.limits.minTexelBufferOffsetAlignment,
+        props.limits.maxTexelBufferElements
+    ));
     // One flag for the pipeline and replay code: can the device do the depth bounds test?
     match crate::ovk_vk::depth_bounds::init_for_device(dev, depth_bounds_feature, eds_ok) {
         None => log_rust_locked(format_args!(

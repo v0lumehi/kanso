@@ -372,6 +372,9 @@ pub enum OvkCmd {
     SetSampPoolBase {
         base: u32,
     },
+    FenceSync {
+        sync_addr: u64,
+    },
 }
 
 impl OvkCmd {
@@ -437,6 +440,7 @@ impl OvkCmd {
             OvkCmd::EndTransformFeedback { .. } => "EndTransformFeedback",
             OvkCmd::SetTexPoolBase { .. } => "SetTexPoolBase",
             OvkCmd::SetSampPoolBase { .. } => "SetSampPoolBase",
+            OvkCmd::FenceSync { .. } => "FenceSync",
         }
     }
 }

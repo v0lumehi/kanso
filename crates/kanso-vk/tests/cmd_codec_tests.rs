@@ -22,7 +22,7 @@ fn samples_cover_every_tag_once() {
     let mut all = ALL_TAGS.to_vec();
     all.sort_unstable();
     assert_eq!(seen, all, "one_of_each must hold exactly one value per variant");
-    assert_eq!(all, (1..=59).collect::<Vec<u16>>());
+    assert_eq!(all, (1..=60).collect::<Vec<u16>>());
 }
 
 #[test]
@@ -59,7 +59,7 @@ fn stream_round_trips_and_has_header() {
     let bytes = encode_stream(&cmds);
     assert_eq!(&bytes[0..4], b"OVKC");
     assert_eq!(u16::from_le_bytes([bytes[4], bytes[5]]), 1);
-    assert_eq!(u32::from_le_bytes([bytes[8], bytes[9], bytes[10], bytes[11]]), 59);
+    assert_eq!(u32::from_le_bytes([bytes[8], bytes[9], bytes[10], bytes[11]]), 60);
     assert_eq!(decode_stream(&bytes), Ok(cmds));
     assert_eq!(decode_stream(&encode_stream(&[])), Ok(Vec::new()));
 }

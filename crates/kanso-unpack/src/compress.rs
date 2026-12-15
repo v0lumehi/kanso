@@ -209,7 +209,7 @@ pub fn extract_compressed_romfs<W, R, P>(
     cancel: &CancelToken,
     progress: &mut P,
     prog_state: &mut UnpackProgress,
-) -> Result<(), UnpackError>
+) -> Result<u64, UnpackError>
 where
     W: UnpackFile,
     P: ProgressSink,
@@ -307,7 +307,7 @@ where
 
     flush_write_buf(wf, &mut write_buf, &mut written, progress, prog_state)?;
     wf.flush()?;
-    Ok(())
+    Ok(written)
 }
 
 #[cfg(test)]

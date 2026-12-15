@@ -9,32 +9,33 @@ use kanso_vk::cmd_ir::{make_counter_report_for_kind, OVK_FIF, OVK_MAX_VTX_STREAM
 
 use crate::ffi_switch::{arm_get_system_tick, svcSleepThread};
 use crate::ovk_nvn::{ovk_cpu_ptr_range, NVN_TABLES, OVK_VK};
-use crate::ovk_types::{OuncePool, OvkSubmitCtx, PendingCounterReport, OVK_MAX_SW_IMAGES};
+use crate::ovk_types::{OuncePool, OvkSubmitCtx, PendingBufferReadback, PendingCounterReport, OVK_MAX_SW_IMAGES};
 use crate::ovk_vk::mem::{find_mem_type, find_mem_type_from_props};
 use crate::prof::SpinLock;
 use crate::shims::core::{kanso_shims_tls_enter, kanso_shims_tls_exit, log_rust_locked};
 use crate::shims::diag::{clear_ovk_abort_ctx, set_ovk_abort_ctx};
 use crate::vk_ffi::{
     vkAllocateCommandBuffers, vkAllocateMemory, vkBeginCommandBuffer, vkBindBufferMemory, vkBindImageMemory,
-    vkCmdCopyBufferToImage, vkCmdPipelineBarrier, vkCreateBuffer, vkCreateBufferView, vkCreateDescriptorPool,
-    vkCreateDescriptorSetLayout, vkCreateFence, vkCreateImage, vkCreateImageView, vkCreateSampler, vkDestroyBuffer,
-    vkDestroyBufferView, vkDestroyDescriptorPool, vkDestroyDescriptorSetLayout, vkDestroyFence, vkDestroyImage,
-    vkDestroyImageView, vkDestroySampler, vkDeviceWaitIdle, vkEndCommandBuffer, vkFreeMemory,
-    vkGetBufferMemoryRequirements, vkGetFenceStatus, vkGetImageMemoryRequirements, vkGetPhysicalDeviceMemoryProperties,
-    vkMapMemory, vkQueueSubmit, vkResetCommandBuffer, vkResetDescriptorPool, vkResetFences, vkUnmapMemory,
-    vkWaitForFences, VkBuffer, VkBufferCreateInfo, VkBufferImageCopy, VkBufferView, VkBufferViewCreateInfo,
-    VkCommandBuffer, VkCommandBufferAllocateInfo, VkCommandBufferBeginInfo, VkComponentMapping,
-    VkDescriptorPoolCreateInfo, VkDescriptorPoolSize, VkDescriptorSetLayoutCreateInfo, VkDevice, VkDeviceMemory,
-    VkDeviceSize, VkExtent3D, VkFence, VkFenceCreateInfo, VkImage, VkImageAspectFlags, VkImageCreateInfo,
-    VkImageLayout, VkImageMemoryBarrier, VkImageSubresourceLayers, VkImageSubresourceRange, VkImageViewCreateInfo,
-    VkMemoryAllocateInfo, VkMemoryRequirements, VkOffset3D, VkPhysicalDeviceMemoryProperties, VkSamplerCreateInfo,
-    VkSubmitInfo, VK_ACCESS_COLOR_ATTACHMENT_READ_BIT, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
-    VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT, VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
-    VK_ACCESS_MEMORY_READ_BIT, VK_ACCESS_MEMORY_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT, VK_ACCESS_SHADER_WRITE_BIT,
-    VK_ACCESS_TRANSFER_READ_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, VK_BUFFER_USAGE_INDEX_BUFFER_BIT,
-    VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, VK_BUFFER_USAGE_STORAGE_TEXEL_BUFFER_BIT, VK_BUFFER_USAGE_TRANSFER_DST_BIT,
-    VK_BUFFER_USAGE_TRANSFER_SRC_BIT, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, VK_BUFFER_USAGE_UNIFORM_TEXEL_BUFFER_BIT,
-    VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, VK_COMMAND_BUFFER_LEVEL_PRIMARY, VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT,
+    vkCmdCopyBuffer, vkCmdCopyBufferToImage, vkCmdPipelineBarrier, vkCreateBuffer, vkCreateBufferView,
+    vkCreateDescriptorPool, vkCreateDescriptorSetLayout, vkCreateFence, vkCreateImage, vkCreateImageView,
+    vkCreateSampler, vkDestroyBuffer, vkDestroyBufferView, vkDestroyDescriptorPool, vkDestroyDescriptorSetLayout,
+    vkDestroyFence, vkDestroyImage, vkDestroyImageView, vkDestroySampler, vkDeviceWaitIdle, vkEndCommandBuffer,
+    vkFreeMemory, vkGetBufferMemoryRequirements, vkGetFenceStatus, vkGetImageMemoryRequirements,
+    vkGetPhysicalDeviceMemoryProperties, vkMapMemory, vkQueueSubmit, vkResetCommandBuffer, vkResetDescriptorPool,
+    vkResetFences, vkUnmapMemory, vkWaitForFences, VkBuffer, VkBufferCopy, VkBufferCreateInfo, VkBufferImageCopy,
+    VkBufferView, VkBufferViewCreateInfo, VkCommandBuffer, VkCommandBufferAllocateInfo, VkCommandBufferBeginInfo,
+    VkComponentMapping, VkDescriptorPoolCreateInfo, VkDescriptorPoolSize, VkDescriptorSetLayoutCreateInfo, VkDevice,
+    VkDeviceMemory, VkDeviceSize, VkExtent3D, VkFence, VkFenceCreateInfo, VkImage, VkImageAspectFlags,
+    VkImageCreateInfo, VkImageLayout, VkImageMemoryBarrier, VkImageSubresourceLayers, VkImageSubresourceRange,
+    VkImageViewCreateInfo, VkMemoryAllocateInfo, VkMemoryBarrier, VkMemoryRequirements, VkOffset3D,
+    VkPhysicalDeviceMemoryProperties, VkSamplerCreateInfo, VkSubmitInfo, VK_ACCESS_COLOR_ATTACHMENT_READ_BIT,
+    VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT,
+    VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT, VK_ACCESS_MEMORY_READ_BIT, VK_ACCESS_MEMORY_WRITE_BIT,
+    VK_ACCESS_SHADER_READ_BIT, VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
+    VK_BUFFER_USAGE_INDEX_BUFFER_BIT, VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+    VK_BUFFER_USAGE_STORAGE_TEXEL_BUFFER_BIT, VK_BUFFER_USAGE_TRANSFER_DST_BIT, VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+    VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, VK_BUFFER_USAGE_UNIFORM_TEXEL_BUFFER_BIT, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT,
+    VK_COMMAND_BUFFER_LEVEL_PRIMARY, VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT,
     VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, VK_DESCRIPTOR_TYPE_SAMPLER,
     VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER,
     VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC,
@@ -49,18 +50,20 @@ use crate::vk_ffi::{
     VK_NULL_HANDLE, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
     VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT,
     VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT,
-    VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_QUEUE_FAMILY_IGNORED,
-    VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE, VK_SAMPLER_MIPMAP_MODE_LINEAR, VK_SAMPLE_COUNT_1_BIT,
-    VK_SHARING_MODE_EXCLUSIVE, VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, VK_STRUCTURE_TYPE_BUFFER_VIEW_CREATE_INFO,
-    VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO, VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
-    VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO, VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
-    VK_STRUCTURE_TYPE_FENCE_CREATE_INFO, VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
-    VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO, VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
+    VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_VERTEX_SHADER_BIT,
+    VK_QUEUE_FAMILY_IGNORED, VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE, VK_SAMPLER_MIPMAP_MODE_LINEAR,
+    VK_SAMPLE_COUNT_1_BIT, VK_SHARING_MODE_EXCLUSIVE, VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
+    VK_STRUCTURE_TYPE_BUFFER_VIEW_CREATE_INFO, VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO,
+    VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
+    VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, VK_STRUCTURE_TYPE_FENCE_CREATE_INFO,
+    VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
+    VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO, VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, VK_STRUCTURE_TYPE_MEMORY_BARRIER,
     VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO, VK_STRUCTURE_TYPE_SUBMIT_INFO, VK_SUCCESS, VK_TRUE,
 };
 
 static WORK_LOCK: AtomicBool = AtomicBool::new(false);
 static SUBMITTED_REPORT_SLOTS: AtomicU32 = AtomicU32::new(0);
+static LAST_COMPLETED_SEQ: AtomicU64 = AtomicU64::new(0);
 static LAST_SLEEP_REPORT_POLL_TICK: AtomicU64 = AtomicU64::new(0);
 const SLEEP_REPORT_POLL_HZ: u64 = 2000;
 static UPLOAD_REMAINING: AtomicUsize = AtomicUsize::new(0);
@@ -1638,6 +1641,7 @@ pub(crate) unsafe fn ensure_pool_vk_buffer(pool: *mut OuncePool) {
         | VK_BUFFER_USAGE_STORAGE_TEXEL_BUFFER_BIT
         | VK_BUFFER_USAGE_VERTEX_BUFFER_BIT
         | VK_BUFFER_USAGE_INDEX_BUFFER_BIT
+        | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT
         | VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT
         | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
     if crate::ovk_vk::xfb::enabled() {
@@ -1647,8 +1651,14 @@ pub(crate) unsafe fn ensure_pool_vk_buffer(pool: *mut OuncePool) {
         let mut mapped = null_mut();
         if vkMapMemory(dev, mem, 0, (*pool).size as u64, 0, &mut mapped) == VK_SUCCESS {
             let words = (*pool).size.div_ceil(4096).div_ceil(64);
-            (*pool).synced_pages.resize(words, 0);
-            (*pool).synced_pages.fill(0);
+            let new_words = alloc::vec![0u64; words];
+            let old_words = {
+                let _tbl = NVN_TABLES.lock();
+                let old = core::mem::replace(&mut (*pool).synced_pages, new_words);
+                (*pool).synced_pages_len.store(words, Ordering::Release);
+                old
+            };
+            drop(old_words);
             (*pool).vk_buf = buf;
             (*pool).vk_mem = mem;
             (*pool).vk_sz = (*pool).size;
@@ -1663,29 +1673,33 @@ pub(crate) unsafe fn ensure_pool_vk_buffer(pool: *mut OuncePool) {
 }
 
 pub(crate) unsafe fn pool_mark_dirty_pages(pool: *mut OuncePool, off: usize, len: usize) {
-    if pool.is_null() || len == 0 {
+    if pool.is_null() || len == 0 || (*pool).synced_pages_len.load(Ordering::Acquire) == 0 {
         return;
     }
-    let words = &mut (*pool).synced_pages;
-    if words.is_empty() {
-        return;
-    }
-    let first = off >> 12;
-    let last = off.saturating_add(len - 1) >> 12;
-    let max_pages = words.len() * 64;
-    if first >= max_pages {
-        return;
-    }
-    let end = last.min(max_pages - 1);
-    let mut cleared_any = false;
-    for p in first..=end {
-        let w = p >> 6;
-        let bit = 1u64 << (p & 63);
-        if (words[w] & bit) != 0 {
-            words[w] &= !bit;
-            cleared_any = true;
+    let cleared_any = {
+        let _tbl = NVN_TABLES.lock();
+        let words = &mut (*pool).synced_pages;
+        if words.is_empty() {
+            return;
         }
-    }
+        let first = off >> 12;
+        let last = off.saturating_add(len - 1) >> 12;
+        let max_pages = words.len() * 64;
+        if first >= max_pages {
+            return;
+        }
+        let end = last.min(max_pages - 1);
+        let mut cleared = false;
+        for p in first..=end {
+            let w = p >> 6;
+            let bit = 1u64 << (p & 63);
+            if (words[w] & bit) != 0 {
+                words[w] &= !bit;
+                cleared = true;
+            }
+        }
+        cleared
+    };
     if cleared_any {
         bump_persistent_buf_epoch();
     }
@@ -1704,30 +1718,44 @@ pub(crate) unsafe fn pool_sync_pages_locked(pool: *mut OuncePool, poff: usize, l
     let pool_sz = (*pool).size;
     let first_page = poff >> 12;
     let last_page = (poff + len - 1) >> 12;
-    let words = &mut (*pool).synced_pages;
     let mut p = first_page;
     while p <= last_page {
-        let w = p >> 6;
-        let b = p & 63;
-        if w < words.len() && (words[w] & (1u64 << b)) != 0 {
-            p += 1;
-            continue;
-        }
-        let run_start = p;
-        while p <= last_page {
-            let cw = p >> 6;
-            let cb = p & 63;
-            if cw < words.len() {
-                if (words[cw] & (1u64 << cb)) != 0 {
-                    break;
-                }
-                words[cw] |= 1u64 << cb;
+        let mut runs = [(0usize, 0usize); 32];
+        let mut n_runs = 0usize;
+        {
+            let _tbl = NVN_TABLES.lock();
+            let words = &mut (*pool).synced_pages;
+            if words.is_empty() {
+                break;
             }
-            p += 1;
+            while p <= last_page && n_runs < runs.len() {
+                let w = p >> 6;
+                let b = p & 63;
+                if w < words.len() && (words[w] & (1u64 << b)) != 0 {
+                    p += 1;
+                    continue;
+                }
+                let run_start = p;
+                while p <= last_page {
+                    let cw = p >> 6;
+                    let cb = p & 63;
+                    if cw < words.len() {
+                        if (words[cw] & (1u64 << cb)) != 0 {
+                            break;
+                        }
+                        words[cw] |= 1u64 << cb;
+                    }
+                    p += 1;
+                }
+                let byte_start = run_start << 12;
+                let byte_end = (p << 12).min(pool_sz);
+                if byte_end > byte_start {
+                    runs[n_runs] = (byte_start, byte_end);
+                    n_runs += 1;
+                }
+            }
         }
-        let byte_start = run_start << 12;
-        let byte_end = (p << 12).min(pool_sz);
-        if byte_end > byte_start {
+        for &(byte_start, byte_end) in &runs[..n_runs] {
             core::ptr::copy_nonoverlapping(
                 (*pool).cpu.add(byte_start),
                 ((*pool).mapped as *mut u8).add(byte_start),
@@ -1879,7 +1907,7 @@ pub(crate) unsafe fn alloc_const_buf_locked(
     Some((buf, 0, range))
 }
 
-unsafe fn range_overlaps_gpu_writes(sc: &OvkSubmitCtx, addr: u64, len: u64) -> bool {
+pub(crate) unsafe fn range_overlaps_gpu_writes(sc: &OvkSubmitCtx, addr: u64, len: u64) -> bool {
     if len == 0 {
         return false;
     }
@@ -2348,6 +2376,89 @@ unsafe fn land_pending_reports(reports: &[PendingCounterReport]) {
     }
 }
 
+pub(crate) unsafe fn land_pending_readbacks(readbacks: &[PendingBufferReadback]) {
+    if let Some(first) = readbacks.iter().find(|r| r.addr != 0 && r.size > 0) {
+        static LOG_RB: AtomicBool = AtomicBool::new(false);
+        if !LOG_RB.swap(true, Ordering::Relaxed) {
+            log_rust_locked(format_args!(
+                "[ouncevk] first land_pending_readbacks n={} addr=0x{:x} size={}",
+                readbacks.len(),
+                first.addr,
+                first.size
+            ));
+        }
+    }
+    for rb in readbacks {
+        if rb.addr == 0 || rb.size == 0 {
+            continue;
+        }
+        let Some((pool, poff, pavail)) = find_pool_range_for_gpu(rb.addr) else {
+            continue;
+        };
+        if !(*pool).cpu.is_null() && !(*pool).mapped.is_null() && rb.size <= pavail {
+            core::ptr::copy_nonoverlapping(((*pool).mapped as *const u8).add(poff), (*pool).cpu.add(poff), rb.size);
+            invalidate_buffer_range(rb.addr, rb.size);
+            if crate::ovk_vk::draw::GPU_WRITTEN_SSBOS_LEN.load(Ordering::Acquire) > 0 {
+                let guard = kanso_shims_tls_enter();
+                {
+                    let mut vk = OVK_VK.lock();
+                    crate::ovk_vk::shader_writes::refresh_gpu_written_hashes(
+                        &mut vk.gpu_written_ssbos,
+                        rb.addr,
+                        rb.size as u64,
+                        (*pool).gpu_base,
+                        (*pool).cpu,
+                        (*pool).size,
+                    );
+                }
+                kanso_shims_tls_exit(guard);
+            }
+        }
+    }
+}
+
+pub(crate) unsafe fn sync_gpu_written_to_cpu_range(addr: u64, size: usize) {
+    if addr == 0 || size == 0 || crate::ovk_vk::draw::GPU_WRITTEN_SSBOS_LEN.load(Ordering::Acquire) == 0 {
+        return;
+    }
+    let guard = kanso_shims_tls_enter();
+    let seq_opt = {
+        let vk = OVK_VK.lock();
+        if vk.gpu_written_ssbos.iter().any(|r| r.overlaps_live(addr, size as u64)) {
+            Some(vk.submit_seq)
+        } else {
+            None
+        }
+    };
+    kanso_shims_tls_exit(guard);
+    let Some(seq) = seq_opt else {
+        return;
+    };
+    wait_for_seq_and_drain(seq);
+    if let Some((pool, poff, pavail)) = find_pool_range_for_gpu(addr) {
+        if !(*pool).cpu.is_null() && !(*pool).mapped.is_null() && pavail > 0 {
+            let n = size.min(pavail);
+            core::ptr::copy_nonoverlapping(((*pool).mapped as *const u8).add(poff), (*pool).cpu.add(poff), n);
+            invalidate_buffer_range(addr, n);
+            if crate::ovk_vk::draw::GPU_WRITTEN_SSBOS_LEN.load(Ordering::Acquire) > 0 {
+                let guard = kanso_shims_tls_enter();
+                {
+                    let mut vk = OVK_VK.lock();
+                    crate::ovk_vk::shader_writes::refresh_gpu_written_hashes(
+                        &mut vk.gpu_written_ssbos,
+                        addr,
+                        n as u64,
+                        (*pool).gpu_base,
+                        (*pool).cpu,
+                        (*pool).size,
+                    );
+                }
+                kanso_shims_tls_exit(guard);
+            }
+        }
+    }
+}
+
 fn is_immediate_query_report(r: &PendingCounterReport) -> bool {
     matches!(
         r.kind,
@@ -2358,36 +2469,69 @@ fn is_immediate_query_report(r: &PendingCounterReport) -> bool {
 }
 
 fn update_submitted_report_slots(slots: &[crate::ovk_types::OvkWorkSlot]) {
-    let n = slots.iter().filter(|s| s.submitted && !s.pending_reports.is_empty()).count() as u32;
+    let n = slots
+        .iter()
+        .filter(|s| s.submitted && (!s.pending_reports.is_empty() || !s.pending_readbacks.is_empty()))
+        .count() as u32;
     if n == 0 {
         LAST_SLEEP_REPORT_POLL_TICK.store(0, Ordering::Relaxed);
     }
     SUBMITTED_REPORT_SLOTS.store(n, Ordering::Release);
 }
 
+fn submitted_slots_by_seq(slots: &[crate::ovk_types::OvkWorkSlot]) -> ([usize; OVK_FIF], usize) {
+    let mut order = [0usize; OVK_FIF];
+    let mut len = 0usize;
+    for (i, s) in slots.iter().enumerate() {
+        if s.submitted {
+            order[len] = i;
+            len += 1;
+        }
+    }
+    for i in 1..len {
+        let idx = order[i];
+        let seq = slots[idx].seq;
+        let mut j = i;
+        while j > 0 && slots[order[j - 1]].seq > seq {
+            order[j] = order[j - 1];
+            j -= 1;
+        }
+        order[j] = idx;
+    }
+    (order, len)
+}
+
 pub(crate) unsafe fn finish_completed_slot_locked(slot_idx: usize) {
-    let (dev, seq, submit_tick, reports, bufs, mems) = {
+    let (dev, seq, submit_tick, reports, readbacks, bufs, mems) = {
         let mut vk = OVK_VK.lock();
         let dev = vk.dev;
         let seq = vk.slots[slot_idx].seq;
         let submit_tick = core::mem::take(&mut vk.slots[slot_idx].submit_tick);
-        if seq > vk.last_completed_seq {
-            vk.last_completed_seq = seq;
-        }
-        vk.slots[slot_idx].submitted = false;
         let reports = core::mem::take(&mut vk.slots[slot_idx].pending_reports);
+        let readbacks = core::mem::take(&mut vk.slots[slot_idx].pending_readbacks);
         let bufs = core::mem::take(&mut vk.slots[slot_idx].cleanup_bufs);
         let mems = core::mem::take(&mut vk.slots[slot_idx].cleanup_mems);
-        update_submitted_report_slots(&vk.slots);
-        (dev, seq, submit_tick, reports, bufs, mems)
+        (dev, seq, submit_tick, reports, readbacks, bufs, mems)
     };
-    let _ = seq;
     if submit_tick != 0 {
         GPU_DONE_TICKS.fetch_add(arm_get_system_tick().saturating_sub(submit_tick), Ordering::Relaxed);
         GPU_DONE_COUNT.fetch_add(1, Ordering::Relaxed);
     }
+    if !readbacks.is_empty() {
+        land_pending_readbacks(&readbacks);
+        core::sync::atomic::fence(Ordering::Release);
+    }
     if !reports.is_empty() {
         land_pending_reports(&reports);
+    }
+    {
+        let mut vk = OVK_VK.lock();
+        if seq > vk.last_completed_seq {
+            vk.last_completed_seq = seq;
+        }
+        vk.slots[slot_idx].submitted = false;
+        update_submitted_report_slots(&vk.slots);
+        LAST_COMPLETED_SEQ.store(vk.last_completed_seq, Ordering::Release);
     }
     if !dev.is_null() {
         crate::ovk_vk::gpu_prof::on_slot_completed(slot_idx, dev);
@@ -2419,7 +2563,7 @@ pub(crate) unsafe fn wait_fence_fast_unlocked(slot_idx: usize) {
         return;
     }
 
-    for tries in 0..60_000u32 {
+    for tries in 0..10_000u32 {
         let guard = kanso_shims_tls_enter();
         let fst = vkGetFenceStatus(dev, fence);
         if fst == VK_SUCCESS {
@@ -2441,7 +2585,14 @@ pub(crate) unsafe fn wait_fence_fast_unlocked(slot_idx: usize) {
             return;
         }
         kanso_shims_tls_exit(guard);
-        svcSleepThread(if tries < 16 { 0 } else { 50_000 });
+        let sleep_ns = if tries < 2 {
+            0
+        } else if tries < 10 {
+            100_000
+        } else {
+            250_000
+        };
+        svcSleepThread(sleep_ns as i64);
     }
     if WORK_ERR_LOGS.fetch_add(1, Ordering::Relaxed) < 16 {
         crate::shims::core::log_rust(format_args!("[ouncevk] work fence TIMEOUT"));
@@ -2481,7 +2632,11 @@ pub(crate) unsafe fn work_acquire_slot_unlocked() -> usize {
 }
 
 pub(crate) unsafe fn work_drain_unlocked() {
-    for i in 0..OVK_FIF {
+    let (order, len) = {
+        let vk = OVK_VK.lock();
+        submitted_slots_by_seq(&vk.slots)
+    };
+    for &i in &order[..len] {
         wait_fence_fast_unlocked(i);
     }
     {
@@ -2514,29 +2669,78 @@ pub(crate) unsafe fn drain_work_all() {
     work_unlock();
 }
 
-unsafe fn poll_slot_fence_unlocked(slot_idx: usize, dev: VkDevice, fence: VkFence) {
-    let guard = kanso_shims_tls_enter();
+unsafe fn poll_slot_fence_try_unlocked(slot_idx: usize, dev: VkDevice, fence: VkFence) -> Option<bool> {
+    let guard = crate::shims::core::kanso_shims_tls_try_enter()?;
     let fst = vkGetFenceStatus(dev, fence);
-    if fst == VK_SUCCESS {
+    let done = if fst == VK_SUCCESS {
         vkResetFences(dev, 1, &fence);
         finish_completed_slot_locked(slot_idx);
+        true
     } else if fst != 1 {
         if fst == VK_ERROR_DEVICE_LOST {
             DEVICE_LOST.store(true, Ordering::Release);
         }
         finish_completed_slot_locked(slot_idx);
-    }
+        true
+    } else {
+        false
+    };
     kanso_shims_tls_exit(guard);
+    Some(done)
 }
 
-unsafe fn poll_completed_report_slots_unlocked() {
-    for i in 0..OVK_FIF {
-        let (need, dev, fence) = {
-            let vk = OVK_VK.lock();
-            (vk.slots[i].submitted && !vk.slots[i].pending_reports.is_empty(), vk.dev, vk.slots[i].fence)
-        };
-        if need && !dev.is_null() && fence != VK_NULL_HANDLE {
-            poll_slot_fence_unlocked(i, dev, fence);
+unsafe fn poll_slot_fence_unlocked(slot_idx: usize, dev: VkDevice, fence: VkFence) -> bool {
+    let guard = kanso_shims_tls_enter();
+    let fst = vkGetFenceStatus(dev, fence);
+    let done = if fst == VK_SUCCESS {
+        vkResetFences(dev, 1, &fence);
+        finish_completed_slot_locked(slot_idx);
+        true
+    } else if fst != 1 {
+        if fst == VK_ERROR_DEVICE_LOST {
+            DEVICE_LOST.store(true, Ordering::Release);
+        }
+        finish_completed_slot_locked(slot_idx);
+        true
+    } else {
+        false
+    };
+    kanso_shims_tls_exit(guard);
+    done
+}
+
+unsafe fn poll_completed_report_slots_unlocked(try_only: bool) {
+    let (order, len, max_pos, dev, fences) = {
+        let vk = OVK_VK.lock();
+        let (order, len) = submitted_slots_by_seq(&vk.slots);
+        let mut max_pos = None;
+        let mut fences = [VK_NULL_HANDLE; OVK_FIF];
+        for pos in 0..len {
+            let idx = order[pos];
+            fences[idx] = vk.slots[idx].fence;
+            if !vk.slots[idx].pending_reports.is_empty() || !vk.slots[idx].pending_readbacks.is_empty() {
+                max_pos = Some(pos);
+            }
+        }
+        (order, len, max_pos, vk.dev, fences)
+    };
+    let Some(end_pos) = max_pos else {
+        return;
+    };
+    if dev.is_null() {
+        return;
+    }
+    for &idx in &order[..=end_pos.min(len.saturating_sub(1))] {
+        let fence = fences[idx];
+        if fence != VK_NULL_HANDLE {
+            let done = if try_only {
+                matches!(poll_slot_fence_try_unlocked(idx, dev, fence), Some(true))
+            } else {
+                poll_slot_fence_unlocked(idx, dev, fence)
+            };
+            if !done {
+                break;
+            }
         }
     }
 }
@@ -2546,7 +2750,7 @@ pub(crate) unsafe fn poll_completed_reports() {
         return;
     }
     work_lock();
-    poll_completed_report_slots_unlocked();
+    poll_completed_report_slots_unlocked(false);
     work_unlock();
 }
 
@@ -2565,7 +2769,7 @@ pub(crate) unsafe fn try_poll_completed_reports() {
     if !try_work_lock() {
         return;
     }
-    poll_completed_report_slots_unlocked();
+    poll_completed_report_slots_unlocked(true);
     work_unlock();
 }
 
@@ -2580,12 +2784,20 @@ pub(crate) unsafe fn try_poll_completed_reports_throttled() {
     try_poll_completed_reports();
 }
 
+pub(crate) fn reset_last_completed_seq() {
+    LAST_COMPLETED_SEQ.store(0, Ordering::Release);
+}
+
 pub(crate) unsafe fn wait_for_seq_and_drain(target_seq: u64) {
-    if target_seq == 0 {
+    if target_seq == 0 || target_seq <= LAST_COMPLETED_SEQ.load(Ordering::Acquire) {
         return;
     }
     work_lock();
-    for i in 0..OVK_FIF {
+    let (order, len) = {
+        let vk = OVK_VK.lock();
+        submitted_slots_by_seq(&vk.slots)
+    };
+    for &i in &order[..len] {
         let need = {
             let vk = OVK_VK.lock();
             vk.slots[i].submitted && vk.slots[i].seq <= target_seq
@@ -2597,19 +2809,101 @@ pub(crate) unsafe fn wait_for_seq_and_drain(target_seq: u64) {
     work_unlock();
 }
 
+/// Waits for `target_seq` up to `timeout_ns` without holding `work_lock()` or `SHIM_LOCK` across sleeps.
+/// Returns `0` (`NVN_SYNC_WAIT_ALREADY_SIGNALED`), `1` (`NVN_SYNC_WAIT_CONDITION_SATISFIED`), or
+/// `2` (`NVN_SYNC_WAIT_TIMEOUT_EXPIRED`).
+pub(crate) unsafe fn wait_for_seq_with_timeout(target_seq: u64, timeout_ns: u64) -> i32 {
+    if target_seq == 0
+        || target_seq <= LAST_COMPLETED_SEQ.load(Ordering::Acquire)
+        || DEVICE_LOST.load(Ordering::Acquire)
+    {
+        return if timeout_ns == 0 { 0 } else { 1 };
+    }
+    if poll_seq_nonblocking(target_seq) {
+        return if timeout_ns == 0 { 0 } else { 1 };
+    }
+    if timeout_ns == 0 {
+        return 2;
+    }
+
+    let freq = crate::ffi_switch::arm_get_system_tick_freq().max(1);
+    let is_finite = timeout_ns < 2_000_000_000;
+    let cap_ns = timeout_ns.min(2_000_000_000);
+    let start = arm_get_system_tick();
+    let budget_ticks = ((cap_ns as u128).saturating_mul(freq as u128) / 1_000_000_000) as u64;
+    let deadline = start.saturating_add(budget_ticks.max(1));
+
+    for tries in 0..4_000u32 {
+        let now = arm_get_system_tick();
+        let rem_ns = if is_finite && now > start {
+            if now >= deadline {
+                return 2;
+            }
+            ((deadline - now) as u128 * 1_000_000_000 / freq as u128) as u64
+        } else {
+            cap_ns
+        };
+        let base_sleep_ns = if tries < 2 {
+            100_000
+        } else if tries < 8 {
+            250_000
+        } else {
+            500_000
+        };
+        let sleep_ns = if is_finite { rem_ns.max(50_000).min(base_sleep_ns) } else { base_sleep_ns };
+        svcSleepThread(sleep_ns as i64);
+        if target_seq <= LAST_COMPLETED_SEQ.load(Ordering::Acquire) || DEVICE_LOST.load(Ordering::Acquire) {
+            return 1;
+        }
+        if poll_seq_nonblocking(target_seq) {
+            return 1;
+        }
+        let after = arm_get_system_tick();
+        if after > start && after >= deadline {
+            if is_finite {
+                return 2;
+            }
+            break;
+        }
+    }
+    if is_finite {
+        return 2;
+    }
+    wait_for_seq_and_drain(target_seq);
+    1
+}
+
 /// Non-blocking poll for `nvnSyncWait(sync, 0)`. Returns `true` if `target_seq` is satisfied.
 pub(crate) unsafe fn poll_seq_nonblocking(target_seq: u64) -> bool {
-    if target_seq == 0 {
+    if target_seq == 0 || target_seq <= LAST_COMPLETED_SEQ.load(Ordering::Acquire) {
         return true;
     }
-    work_lock();
-    for i in 0..OVK_FIF {
-        let (need, dev, fence) = {
-            let vk = OVK_VK.lock();
-            (vk.slots[i].submitted && vk.slots[i].seq <= target_seq, vk.dev, vk.slots[i].fence)
-        };
-        if need && !dev.is_null() && fence != VK_NULL_HANDLE {
-            poll_slot_fence_unlocked(i, dev, fence);
+    if !try_work_lock() {
+        return false;
+    }
+    let (order, len, dev, fences) = {
+        let vk = OVK_VK.lock();
+        let (order, len) = submitted_slots_by_seq(&vk.slots);
+        let mut fences = [VK_NULL_HANDLE; OVK_FIF];
+        for pos in 0..len {
+            let idx = order[pos];
+            fences[idx] = vk.slots[idx].fence;
+        }
+        (order, len, vk.dev, fences)
+    };
+    if !dev.is_null() {
+        for &i in &order[..len] {
+            let seq_ok = {
+                let vk = OVK_VK.lock();
+                vk.slots[i].submitted && vk.slots[i].seq <= target_seq
+            };
+            if !seq_ok {
+                break;
+            }
+            let fence = fences[i];
+            if fence != VK_NULL_HANDLE && !matches!(poll_slot_fence_try_unlocked(i, dev, fence), Some(true)) {
+                break;
+            }
         }
     }
     let satisfied = {
@@ -2683,6 +2977,7 @@ pub(crate) unsafe fn submit_work_cmd_sync_locked(slot: usize) {
 
 pub(crate) unsafe fn submit_work_slot_async_locked(sc: &mut OvkSubmitCtx) -> i32 {
     let all_reports = core::mem::take(&mut sc.pending_reports);
+    let pending_syncs = core::mem::take(&mut sc.pending_syncs);
     let mut immediate_reports = Vec::new();
     let mut deferred_reports = Vec::new();
     let mut ts_cnt = 0u32;
@@ -2715,6 +3010,7 @@ pub(crate) unsafe fn submit_work_slot_async_locked(sc: &mut OvkSubmitCtx) -> i32
         let s = sc.slot;
         vk.slots[s].seq = next_seq;
         vk.slots[s].pending_reports = deferred_reports;
+        vk.slots[s].pending_readbacks = core::mem::take(&mut sc.pending_readbacks);
         vk.slots[s].cleanup_bufs = core::mem::take(&mut sc.cleanup_bufs);
         vk.slots[s].cleanup_mems = core::mem::take(&mut sc.cleanup_mems);
         (vk.q, vk.slots[s].cmd, vk.slots[s].fence, next_seq)
@@ -2751,6 +3047,9 @@ pub(crate) unsafe fn submit_work_slot_async_locked(sc: &mut OvkSubmitCtx) -> i32
         vk.cur_slot = (sc.slot + 1) % OVK_FIF;
         update_submitted_report_slots(&vk.slots);
         drop(vk);
+        for sync_addr in pending_syncs {
+            crate::ovk_nvn::device::sync_bind_seq(sync_addr, seq);
+        }
         if !immediate_reports.is_empty() {
             land_pending_reports(&immediate_reports);
         }
@@ -2768,6 +3067,9 @@ pub(crate) unsafe fn submit_work_slot_async_locked(sc: &mut OvkSubmitCtx) -> i32
             land_pending_reports(&immediate_reports);
         }
         finish_completed_slot_locked(sc.slot);
+        for sync_addr in pending_syncs {
+            crate::ovk_nvn::device::sync_bind_seq(sync_addr, seq);
+        }
     }
     let mut ws = WORK_STATE.lock();
     ws.upload_off = ws.upload_base;
@@ -2808,8 +3110,9 @@ pub(crate) unsafe fn submit_reports_without_slot_unlocked(reports: Vec<PendingCo
 
     let unattached_deferred = {
         let mut vk = OVK_VK.lock();
-        let last_slot = (vk.cur_slot + OVK_FIF - 1) % OVK_FIF;
-        if vk.slots[last_slot].submitted {
+        if let Some(last_slot) =
+            vk.slots.iter().enumerate().filter(|(_, s)| s.submitted).max_by_key(|(_, s)| s.seq).map(|(i, _)| i)
+        {
             if !deferred_reports.is_empty() {
                 vk.slots[last_slot].pending_reports.extend(deferred_reports);
                 update_submitted_report_slots(&vk.slots);
@@ -2827,6 +3130,19 @@ pub(crate) unsafe fn submit_reports_without_slot_unlocked(reports: Vec<PendingCo
     }
 }
 
+pub(crate) unsafe fn bind_syncs_without_slot_unlocked(syncs: &[u64]) {
+    if syncs.is_empty() {
+        return;
+    }
+    let target_seq = {
+        let vk = OVK_VK.lock();
+        vk.slots.iter().filter(|s| s.submitted).map(|s| s.seq).max().unwrap_or(vk.last_completed_seq)
+    };
+    for &sync_addr in syncs {
+        crate::ovk_nvn::device::sync_bind_seq(sync_addr, target_seq);
+    }
+}
+
 pub(crate) unsafe fn flush_work_cmd_locked(sc: &mut OvkSubmitCtx, reset_desc_pool: bool) {
     let _phase = crate::ovk_vk::progress::enter(crate::ovk_vk::progress::Phase::SyncWait);
     flush_ubo_upload_acc(sc);
@@ -2834,6 +3150,18 @@ pub(crate) unsafe fn flush_work_cmd_locked(sc: &mut OvkSubmitCtx, reset_desc_poo
     crate::ovk_vk::cmd_capture::watch_flush(sc);
     crate::ovk_vk::draw::end_rp_locked(sc);
     submit_work_cmd_sync_locked(sc.slot);
+    let readbacks = core::mem::take(&mut sc.pending_readbacks);
+    if !readbacks.is_empty() {
+        land_pending_readbacks(&readbacks);
+        core::sync::atomic::fence(Ordering::Release);
+    }
+    let pending_syncs = core::mem::take(&mut sc.pending_syncs);
+    if !pending_syncs.is_empty() {
+        let done_seq = OVK_VK.lock().last_completed_seq;
+        for sync_addr in pending_syncs {
+            crate::ovk_nvn::device::sync_bind_seq(sync_addr, done_seq);
+        }
+    }
     crate::ovk_vk::cmd_capture::watch_flushed();
     if reset_desc_pool {
         let (dev, dp) = {
@@ -2873,6 +3201,7 @@ pub(crate) unsafe fn flush_work_cmd_locked(sc: &mut OvkSubmitCtx, reset_desc_poo
     sc.dyn_blend_set = false;
     sc.dyn_stencil_set = false;
     sc.flush_count += 1;
+    sc.unaligned_tb_views.clear();
     sc.cmd = begin_work_cmd_locked(sc.slot);
     sc.upload_off = WORK_STATE.lock().upload_off;
     // A draw can be in progress during this flush: give the new command buffer the depth bounds state it had.
@@ -2927,14 +3256,26 @@ pub(crate) unsafe fn alloc_upload_sc_locked(
     min_alloc: usize,
     init_data: *const u8,
 ) -> Option<usize> {
+    alloc_upload_aligned_sc_locked(sc, size, min_alloc, 256, init_data)
+}
+
+pub(crate) unsafe fn alloc_upload_aligned_sc_locked(
+    sc: Option<&mut OvkSubmitCtx>,
+    size: usize,
+    min_alloc: usize,
+    align: usize,
+    init_data: *const u8,
+) -> Option<usize> {
     let real_sz = size.max(min_alloc);
-    let aligned = align_up_usize(if real_sz > 0 { real_sz } else { 256 }, 256);
+    let a = align.max(256);
+    let aligned = align_up_usize(if real_sz > 0 { real_sz } else { a }, a);
     let need_flush = {
         let ws = WORK_STATE.lock();
+        let aligned_off = align_up_usize(ws.upload_off, a);
         if aligned > ws.upload_limit.saturating_sub(ws.upload_base) {
             return None;
         }
-        ws.upload_off + aligned > ws.upload_limit
+        aligned_off + aligned > ws.upload_limit
     };
     if need_flush {
         let sc_ref = sc?;
@@ -2943,8 +3284,11 @@ pub(crate) unsafe fn alloc_upload_sc_locked(
     }
     crate::ovk_vk::progress::uploaded(aligned);
     let mut ws = WORK_STATE.lock();
-    let off = ws.upload_off;
-    ws.upload_off += aligned;
+    let off = align_up_usize(ws.upload_off, a);
+    if off + aligned > ws.upload_limit {
+        return None;
+    }
+    ws.upload_off = off + aligned;
     sync_upload_remaining(&ws);
     if !ws.upload_ptr.is_null() {
         if !init_data.is_null() && size > 0 {
@@ -2958,6 +3302,41 @@ pub(crate) unsafe fn alloc_upload_sc_locked(
         }
     }
     Some(off)
+}
+
+pub(crate) unsafe fn cmd_copy_buffer_to_shader_read(
+    cmd: VkCommandBuffer,
+    src_buf: VkBuffer,
+    src_off: u64,
+    dst_buf: VkBuffer,
+    dst_off: u64,
+    size: u64,
+) {
+    if cmd.is_null() || src_buf == VK_NULL_HANDLE || dst_buf == VK_NULL_HANDLE || size == 0 {
+        return;
+    }
+    let region = VkBufferCopy { srcOffset: src_off, dstOffset: dst_off, size };
+    vkCmdCopyBuffer(cmd, src_buf, dst_buf, 1, &region);
+    let mb = VkMemoryBarrier {
+        sType: VK_STRUCTURE_TYPE_MEMORY_BARRIER,
+        pNext: null(),
+        srcAccessMask: VK_ACCESS_TRANSFER_WRITE_BIT,
+        dstAccessMask: VK_ACCESS_SHADER_READ_BIT,
+    };
+    vkCmdPipelineBarrier(
+        cmd,
+        VK_PIPELINE_STAGE_TRANSFER_BIT,
+        VK_PIPELINE_STAGE_VERTEX_SHADER_BIT
+            | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT
+            | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+        0,
+        1,
+        &mb,
+        0,
+        null(),
+        0,
+        null(),
+    );
 }
 
 /// Fast batch upload-slice lookup (exact or sub-range) without guest reads or hashing.
@@ -3404,6 +3783,7 @@ pub(crate) unsafe fn init_resources() -> bool {
         | VK_BUFFER_USAGE_STORAGE_TEXEL_BUFFER_BIT
         | VK_BUFFER_USAGE_VERTEX_BUFFER_BIT
         | VK_BUFFER_USAGE_INDEX_BUFFER_BIT
+        | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT
         | VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT
         | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
     let Some((up_buf, up_mem, up_flags)) = create_host_buffer(OVK_UPLOAD_CAP as u64, up_usage) else {
@@ -3451,7 +3831,8 @@ pub(crate) unsafe fn init_resources() -> bool {
         | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT
         | VK_BUFFER_USAGE_UNIFORM_TEXEL_BUFFER_BIT
         | VK_BUFFER_USAGE_STORAGE_TEXEL_BUFFER_BIT
-        | VK_BUFFER_USAGE_VERTEX_BUFFER_BIT;
+        | VK_BUFFER_USAGE_VERTEX_BUFFER_BIT
+        | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT;
     if crate::ovk_vk::xfb::enabled() {
         dummy_usage |= crate::vk_ffi::VK_BUFFER_USAGE_TRANSFORM_FEEDBACK_BUFFER_BIT_EXT;
     }
@@ -3982,6 +4363,7 @@ mod tests {
             vk_buf: fake_vk_buf,
             vk_sz: cpu.len(),
             synced_pages: vec![0u64; 1],
+            synced_pages_len: core::sync::atomic::AtomicUsize::new(1),
             ..OuncePool::default()
         };
         unsafe {
@@ -4459,6 +4841,7 @@ mod tests {
         let mut words = [u64::MAX; 1];
         let mut pool = OuncePool::default();
         pool.synced_pages.extend_from_slice(&words);
+        pool.synced_pages_len.store(pool.synced_pages.len(), Ordering::Release);
         unsafe {
             pool_mark_dirty_pages(&mut pool, 0, 4096);
         }
@@ -4861,5 +5244,97 @@ mod tests {
             update_submitted_report_slots(&vk.slots);
         }
         crate::ovk_nvn::NVN_TABLES.lock().pools.retain(|p| p.key_obj != GPU_ADDR);
+    }
+
+    #[test]
+    fn submitted_slots_by_seq_orders_ascending() {
+        let mut slots: [crate::ovk_types::OvkWorkSlot; OVK_FIF] = Default::default();
+        slots[0].submitted = true;
+        slots[0].seq = 10;
+        slots[1].submitted = true;
+        slots[1].seq = 9;
+        let (order, len) = submitted_slots_by_seq(&slots);
+        assert_eq!(len, 2);
+        assert_eq!(&order[..len], &[1, 0]);
+    }
+
+    #[test]
+    fn bind_syncs_without_slot_uses_max_submitted_seq_or_last_completed() {
+        let _guard = crate::ovk_nvn::TEST_OVK_VK_MUTEX.lock().unwrap();
+        let (prev_sub, prev_seq, prev_last) = {
+            let mut vk = OVK_VK.lock();
+            let sub = [vk.slots[0].submitted, vk.slots[1].submitted];
+            let seq = [vk.slots[0].seq, vk.slots[1].seq];
+            let last = vk.last_completed_seq;
+            vk.slots[0].submitted = true;
+            vk.slots[0].seq = 42;
+            vk.slots[1].submitted = true;
+            vk.slots[1].seq = 41;
+            vk.last_completed_seq = 17;
+            (sub, seq, last)
+        };
+        let mut sync = crate::ovk_nvn::device::NvnSyncInline::default();
+        unsafe {
+            crate::ovk_nvn::device::sync_mark_pending(&mut sync);
+            bind_syncs_without_slot_unlocked(&[(&mut sync as *mut _) as usize as u64]);
+            assert_eq!(sync.seq, 42);
+
+            {
+                let mut vk = OVK_VK.lock();
+                vk.slots[0].submitted = false;
+                vk.slots[1].submitted = false;
+            }
+            crate::ovk_nvn::device::sync_mark_pending(&mut sync);
+            bind_syncs_without_slot_unlocked(&[(&mut sync as *mut _) as usize as u64]);
+            assert_eq!(sync.seq, 17);
+        }
+        {
+            let mut vk = OVK_VK.lock();
+            vk.slots[0].submitted = prev_sub[0];
+            vk.slots[1].submitted = prev_sub[1];
+            vk.slots[0].seq = prev_seq[0];
+            vk.slots[1].seq = prev_seq[1];
+            vk.last_completed_seq = prev_last;
+        }
+    }
+
+    #[test]
+    fn wait_for_seq_with_timeout_fast_paths_completed_seq() {
+        let _guard = crate::ovk_nvn::TEST_OVK_VK_MUTEX.lock().unwrap();
+        let prev_atomic = LAST_COMPLETED_SEQ.swap(25, Ordering::AcqRel);
+        unsafe {
+            assert_eq!(wait_for_seq_with_timeout(0, 0), 0);
+            assert_eq!(wait_for_seq_with_timeout(0, 1_000_000), 1);
+            assert_eq!(wait_for_seq_with_timeout(20, 0), 0);
+            assert_eq!(wait_for_seq_with_timeout(25, 1_000_000), 1);
+        }
+        LAST_COMPLETED_SEQ.store(prev_atomic, Ordering::Release);
+    }
+
+    #[test]
+    fn try_poll_completed_reports_nonblocking_when_slots_pending_and_no_dev() {
+        let _guard = crate::ovk_nvn::TEST_OVK_VK_MUTEX.lock().unwrap();
+        let (prev_sub, prev_rep, prev_dev) = {
+            let mut vk = OVK_VK.lock();
+            let sub = vk.slots[0].submitted;
+            let rep = core::mem::take(&mut vk.slots[0].pending_reports);
+            let dev = vk.dev;
+            vk.slots[0].submitted = true;
+            vk.slots[0].pending_reports.push(PendingCounterReport { kind: None, val: 1, counter: 0, addr: 0 });
+            vk.dev = null_mut();
+            update_submitted_report_slots(&vk.slots);
+            (sub, rep, dev)
+        };
+        unsafe {
+            try_poll_completed_reports();
+            poll_completed_report_slots_unlocked(true);
+        }
+        {
+            let mut vk = OVK_VK.lock();
+            vk.slots[0].submitted = prev_sub;
+            vk.slots[0].pending_reports = prev_rep;
+            vk.dev = prev_dev;
+            update_submitted_report_slots(&vk.slots);
+        }
     }
 }

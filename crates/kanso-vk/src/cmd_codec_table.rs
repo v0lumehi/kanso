@@ -69,6 +69,7 @@ pub mod tags {
     pub const END_TRANSFORM_FEEDBACK: u16 = 57;
     pub const SET_TEX_POOL_BASE: u16 = 58;
     pub const SET_SAMP_POOL_BASE: u16 = 59;
+    pub const FENCE_SYNC: u16 = 60;
 }
 
 use tags::*;
@@ -183,4 +184,5 @@ codec_table! {
     EndTransformFeedback = END_TRANSFORM_FEEDBACK { control },
     SetTexPoolBase = SET_TEX_POOL_BASE { base },
     SetSampPoolBase = SET_SAMP_POOL_BASE { base },
+    FenceSync = FENCE_SYNC { sync_addr },
 }

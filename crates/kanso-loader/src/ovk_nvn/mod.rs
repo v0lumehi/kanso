@@ -50,8 +50,9 @@ pub(crate) fn cb_from_index(key: u64) -> *mut OunceCmdBuf {
     CB_INDEX
         .get(key, |at| unsafe {
             let c = at as *const OunceCmdBuf;
-            core::ptr::read_volatile(core::ptr::addr_of!((*c).in_use))
-                && core::ptr::read_volatile(core::ptr::addr_of!((*c).key_obj)) == key
+            let in_use = core::ptr::read_volatile(core::ptr::addr_of!((*c).in_use));
+            core::sync::atomic::fence(core::sync::atomic::Ordering::Acquire);
+            in_use && core::ptr::read_volatile(core::ptr::addr_of!((*c).key_obj)) == key
         })
         .map_or(null_mut(), |at| at as *mut OunceCmdBuf)
 }

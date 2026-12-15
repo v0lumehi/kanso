@@ -248,6 +248,7 @@ pub(crate) fn try_solid_ncz_direct_extract<F: UnpackFs, Z: ZstdCodec, P: Progres
     }
     rom_f.flush()?;
     drop(rom_f);
+    crate::unpack::validate_romfs_file(&rom_path, ivfc_size, fs)?;
     write_exefs_from_pfs0(&exefs_buf, out_dir, fs)?;
     Ok(true)
 }

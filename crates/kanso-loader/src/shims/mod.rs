@@ -25,10 +25,10 @@ use crate::elf_link::Linker;
 use crate::ffi_switch::{
     accountExit, accountInitialize, accountListAllUsers, appletGetAppletResourceUserId, appletGetOperationMode,
     envGetUserIdStorage, heapGetFreeSize, heapGetTotalSize, r_succeeded, setExit, setGetLanguageCode, setInitialize,
-    svcSetHeapSize, AccountUid, KansoGameRuntimeConfig, NnOsMemoryInfo, ACCOUNT_SERVICE_TYPE_APPLICATION,
+    svcGetInfo, svcSetHeapSize, AccountUid, KansoGameRuntimeConfig, NnOsMemoryInfo, ACCOUNT_SERVICE_TYPE_APPLICATION,
     ACC_USER_LIST_SIZE, RES_OK, RES_OS_OUT_OF_MEMORY,
 };
-use crate::heap_plan::game_view_free;
+use crate::heap_plan::{game_view_free, query_memory_free};
 use crate::prof::SpinLock;
 use crate::shims::core::{
     close_log_fd_locked, init_libounce_tls_tail, kanso_shims_tls_enter, kanso_shims_tls_exit, log_rust_locked,
@@ -520,7 +520,16 @@ unsafe extern "C" fn shim_os_QueryMemoryInfo(out: *mut NnOsMemoryInfo) {
     let guard = kanso_shims_tls_enter();
     let mut st = GAME_HEAP.lock();
     let rem = if st.dynamic_mode {
-        game_view_free(heapGetFreeSize(), heapGetTotalSize())
+        let mut proc_total = 0u64;
+        let mut proc_used = 0u64;
+        let proc_free = if svcGetInfo(&mut proc_total, 6, 0xFFFF_8001, 0) == 0
+            && svcGetInfo(&mut proc_used, 7, 0xFFFF_8001, 0) == 0
+        {
+            Some(proc_total.saturating_sub(proc_used))
+        } else {
+            None
+        };
+        query_memory_free(game_view_free(heapGetFreeSize(), heapGetTotalSize()), proc_free)
     } else {
         (st.pool_size.saturating_sub(st.pool_used)) as u64
     };

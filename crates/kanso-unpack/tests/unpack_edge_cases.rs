@@ -440,3 +440,33 @@ fn test_solid_ncz_packed_ram_fallback_and_keystore_search() {
     assert_eq!(fs.read_file("sdmc:/out_solid_ram/romfs.bin").as_deref(), Some(rom.as_slice()));
     assert!(!fs.all_paths().iter().any(|p| p.contains(".kanso_ncz_tmp_")));
 }
+
+#[test]
+fn validate_romfs_file_accepts_valid_header_and_rejects_truncated_metadata() {
+    let fs = MemFs::new();
+    let mut valid = vec![0u8; 0x1000];
+    w_u64le(&mut valid, 0x00, 0x50);
+    w_u64le(&mut valid, 0x08, 0x200); // dir_hash
+    w_u64le(&mut valid, 0x10, 0x40);
+    w_u64le(&mut valid, 0x18, 0x300); // dir_meta
+    w_u64le(&mut valid, 0x20, 0x80);
+    w_u64le(&mut valid, 0x28, 0x400); // file_hash
+    w_u64le(&mut valid, 0x30, 0x100);
+    w_u64le(&mut valid, 0x38, 0x600); // file_meta
+    w_u64le(&mut valid, 0x40, 0x200);
+    w_u64le(&mut valid, 0x48, 0x200); // file_data_off
+    fs.write_file("/ok/romfs.bin", &valid);
+    kanso_unpack::unpack::validate_romfs_file("/ok/romfs.bin", valid.len() as u64, &fs)
+        .expect("complete RomFS must pass validation");
+
+    // Truncated before file_meta end (reproducing Jamboree issue #17 where file ended 48 MiB early).
+    let truncated = &valid[..0x700];
+    fs.write_file("/trunc_meta/romfs.bin", truncated);
+    let err =
+        kanso_unpack::unpack::validate_romfs_file("/trunc_meta/romfs.bin", truncated.len() as u64, &fs).unwrap_err();
+    assert!(matches!(err, kanso_unpack::UnpackError::InvalidFormat(_)), "unexpected error: {err}");
+
+    // Shorter than expected_size.
+    let err = kanso_unpack::unpack::validate_romfs_file("/ok/romfs.bin", (valid.len() + 4096) as u64, &fs).unwrap_err();
+    assert!(matches!(err, kanso_unpack::UnpackError::InvalidFormat(_)), "unexpected error: {err}");
+}

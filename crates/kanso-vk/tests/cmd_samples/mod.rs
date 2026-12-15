@@ -70,6 +70,7 @@ pub fn expected_tag(cmd: &OvkCmd) -> u16 {
         OvkCmd::EndTransformFeedback { .. } => 57,
         OvkCmd::SetTexPoolBase { .. } => 58,
         OvkCmd::SetSampPoolBase { .. } => 59,
+        OvkCmd::FenceSync { .. } => 60,
     }
 }
 
@@ -219,5 +220,6 @@ pub fn one_of_each() -> Vec<OvkCmd> {
         OvkCmd::EndTransformFeedback { control: 0x1000 },
         OvkCmd::SetTexPoolBase { base: 256 },
         OvkCmd::SetSampPoolBase { base: 64 },
+        OvkCmd::FenceSync { sync_addr: 0x80_0000_8000 },
     ]
 }

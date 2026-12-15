@@ -276,6 +276,7 @@ pub fn guest_refs(cmd: &OvkCmd, f: &mut dyn FnMut(GuestRef)) {
         | OvkCmd::BeginTransformFeedback { .. }
         | OvkCmd::EndTransformFeedback { .. }
         | OvkCmd::SetTexPoolBase { .. }
-        | OvkCmd::SetSampPoolBase { .. } => {}
+        | OvkCmd::SetSampPoolBase { .. }
+        | OvkCmd::FenceSync { .. } => {}
     }
 }

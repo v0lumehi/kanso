@@ -39,7 +39,10 @@ pub fn s1_total_size(avail: u64, nso_res: u64) -> u64 {
 /// Super Smash Bros. Ultimate mapped 1831 MiB above what was in use after the heap split (run ssbu39,
 /// 6474 -> 8305 of 9120 MiB). With a donor of 6869 MiB the heap took all but 4 MiB, and Smash stopped at its
 /// first large map (run ssbu43, 2026-12-10).
-pub const S1_GAME_OUTSIDE_RESERVE: u64 = 2048 * MIB;
+pub const S1_GAME_OUTSIDE_RESERVE: u64 = 2560 * MIB;
+/// Safety margin kept when capping `QueryMemoryInfo` free memory to process physical memory free
+/// outside the kernel heap, so alignment/page-table overhead does not push a full-free map over the limit.
+const QUERY_MEM_OUTSIDE_MARGIN: u64 = 4 * MIB;
 /// The host's part of the heap (driver, shader pack) that a smaller heap keeps before the game's view shrinks.
 /// Not measured yet: the `[mem]` line logs the free host heap for it.
 pub const S1_HOST_MIN: u64 = 1024 * MIB;
@@ -67,6 +70,16 @@ pub fn game_view_free(free: u64, total: u64) -> u64 {
 
 fn game_view_free_for(free: u64, total: u64, view: u64) -> u64 {
     free.saturating_sub(total.saturating_sub(view))
+}
+
+/// Caps the reported free memory (`heap_free`) to what the process actually has free outside the
+/// kernel heap (`process_free`, when available from `svcGetInfo`), so games that size
+/// `MapPhysicalMemory` from `nn::os::QueryMemoryInfo()` never request more than the kernel can map.
+pub fn query_memory_free(heap_free: u64, process_free: Option<u64>) -> u64 {
+    match process_free {
+        Some(pf) => heap_free.min(pf.saturating_sub(QUERY_MEM_OUTSIDE_MARGIN)),
+        None => heap_free,
+    }
 }
 
 /// Only an actual heap shortfall prevents launch. The NPDM SystemResourceSize
@@ -311,5 +324,13 @@ mod tests {
         assert_eq!(base + told - s2_game_used(base, 1000 * MIB, 32 * MIB, told, max), max - 1032 * MIB);
         // Told no more than is there: as before.
         assert_eq!(s2_game_used(base, 5 * MIB, 0, 7000 * MIB, 7772 * MIB), base + 5 * MIB);
+    }
+
+    #[test]
+    fn query_memory_free_caps_to_actual_process_free_memory() {
+        assert_eq!(query_memory_free(3282 * MIB, None), 3282 * MIB);
+        assert_eq!(query_memory_free(3282 * MIB, Some(3280 * MIB)), 3276 * MIB);
+        assert_eq!(query_memory_free(2680 * MIB, Some(2560 * MIB)), 2556 * MIB);
+        assert_eq!(query_memory_free(2680 * MIB, Some(3 * MIB)), 0);
     }
 }

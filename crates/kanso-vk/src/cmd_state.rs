@@ -345,6 +345,7 @@ impl OvkReplayState {
             OvkCmd::EndTransformFeedback { .. } => self.tf_active = false,
             OvkCmd::SetTexPoolBase { base } => self.tex_pool_base = base,
             OvkCmd::SetSampPoolBase { base } => self.samp_pool_base = base,
+            OvkCmd::FenceSync { .. } => {}
             _ => {}
         }
     }

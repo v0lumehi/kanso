@@ -50,13 +50,15 @@ unsafe fn find_or_alloc_cb(cb_obj: *mut c_void) -> *mut OunceCmdBuf {
             &mut **c as *mut OunceCmdBuf
         } else if let Some(free_slot) = tbl.cmdbufs.iter_mut().find(|c| !c.in_use) {
             *free_slot.as_mut() = OunceCmdBuf::default();
-            free_slot.in_use = true;
             free_slot.key_obj = key;
+            core::sync::atomic::fence(core::sync::atomic::Ordering::Release);
+            free_slot.in_use = true;
             &mut **free_slot as *mut OunceCmdBuf
         } else {
             let mut boxed = Box::new(OunceCmdBuf::default());
-            boxed.in_use = true;
             boxed.key_obj = key;
+            core::sync::atomic::fence(core::sync::atomic::Ordering::Release);
+            boxed.in_use = true;
             let ptr = &mut *boxed as *mut OunceCmdBuf;
             tbl.cmdbufs.push(boxed);
             ptr
@@ -155,6 +157,8 @@ unsafe extern "C" fn ovk_nvnCbFinalize(cb: *mut c_void) {
         let mut tbl = NVN_TABLES.lock();
         if let Some(mut old) = tbl.cmdbufs.iter_mut().find(|c| c.in_use && c.key_obj == key).map(|c| {
             c.in_use = false;
+            core::sync::atomic::fence(core::sync::atomic::Ordering::Release);
+            c.key_obj = 0;
             core::mem::take(&mut c.cmds)
         }) {
             if old.capacity() >= 1024 && tbl.recycled_cmd_vecs.len() < 4 {
@@ -1449,6 +1453,14 @@ unsafe extern "C" fn ovk_nvnCbSignalEvent(
     }
 }
 
+unsafe extern "C" fn ovk_nvnCbFenceSync(cb: *mut c_void, sync: *mut c_void, _cond: i32, _flags: i32) {
+    if sync.is_null() {
+        return;
+    }
+    crate::ovk_nvn::device::sync_mark_pending(sync as *mut crate::ovk_nvn::device::NvnSyncInline);
+    cb_push_cmd(cb, OvkCmd::FenceSync { sync_addr: sync as usize as u64 });
+}
+
 /// `nvnCommandBufferBindMultisampleState`. The loader renders with one sample per pixel, which is what a
 /// state that was never set up asks for (all bytes zero; the `nvnMultisampleStateSet*` functions are not
 /// there, so a game that wants more samples shows up in the list of missing calls first). A state with other
@@ -1573,7 +1585,7 @@ pub fn register_cmdbuf_procs(table: &mut BTreeMap<&'static str, usize>) {
         ("nvnCommandBufferRestoreZCullData", ovk_nvnCbNoop as *const () as usize),
         ("nvnCommandBufferBarrier", ovk_nvnCbNoop as *const () as usize),
         ("nvnCommandBufferWaitSync", ovk_nvnCbNoop as *const () as usize),
-        ("nvnCommandBufferFenceSync", ovk_nvnCbNoop as *const () as usize),
+        ("nvnCommandBufferFenceSync", ovk_nvnCbFenceSync as *const () as usize),
         ("nvnCommandBufferSetShaderScratchMemory", ovk_nvnCbNoop as *const () as usize),
         ("nvnCommandBufferSetTiledCacheAction", ovk_nvnCbNoop as *const () as usize),
         ("nvnCommandBufferSetTiledCacheTileSize", ovk_nvnCbNoop as *const () as usize),
