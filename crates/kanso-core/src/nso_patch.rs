@@ -183,13 +183,13 @@ fn parse_ips_records(bytes: &[u8]) -> Option<Vec<IpsRecord>> {
     None
 }
 
-/// Decompresses a raw LZ4 block (`src`) whose exact uncompressed length is `expected_len`.
-pub fn lz4_decompress_block(src: &[u8], expected_len: usize) -> Option<Vec<u8>> {
-    if expected_len == 0 {
-        return Some(Vec::new());
+/// Decompresses a raw LZ4 block (`src`) directly into `out`, returning `true` iff `out` was filled exactly.
+pub fn lz4_decompress_block_into(src: &[u8], out: &mut [u8]) -> bool {
+    if out.is_empty() {
+        return true;
     }
-    let mut out = Vec::with_capacity(expected_len);
     let mut pos = 0usize;
+    let mut out_pos = 0usize;
 
     while pos < src.len() {
         let token = src[pos];
@@ -198,58 +198,78 @@ pub fn lz4_decompress_block(src: &[u8], expected_len: usize) -> Option<Vec<u8>> 
         let mut lit_len = (token >> 4) as usize;
         if lit_len == 15 {
             loop {
-                let extra = *src.get(pos)?;
+                let Some(&extra) = src.get(pos) else {
+                    return false;
+                };
                 pos += 1;
-                lit_len = lit_len.checked_add(extra as usize)?;
+                let Some(next) = lit_len.checked_add(extra as usize) else {
+                    return false;
+                };
+                lit_len = next;
                 if extra != 255 {
                     break;
                 }
             }
         }
 
-        if pos.checked_add(lit_len)? > src.len() || out.len().checked_add(lit_len)? > expected_len {
-            return None;
+        let (Some(src_end), Some(lit_end)) = (pos.checked_add(lit_len), out_pos.checked_add(lit_len)) else {
+            return false;
+        };
+        if src_end > src.len() || lit_end > out.len() {
+            return false;
         }
-        out.extend_from_slice(&src[pos..pos + lit_len]);
-        pos += lit_len;
+        out[out_pos..lit_end].copy_from_slice(&src[pos..src_end]);
+        out_pos = lit_end;
+        pos = src_end;
 
-        if out.len() == expected_len || pos >= src.len() {
+        if out_pos == out.len() || pos >= src.len() {
             break;
         }
 
-        let lo = *src.get(pos)? as usize;
-        let hi = *src.get(pos + 1)? as usize;
+        let (Some(&lo), Some(&hi)) = (src.get(pos), src.get(pos + 1)) else {
+            return false;
+        };
         pos += 2;
-        let distance = lo | (hi << 8);
-        if distance == 0 || distance > out.len() {
-            return None;
+        let distance = (lo as usize) | ((hi as usize) << 8);
+        if distance == 0 || distance > out_pos {
+            return false;
         }
 
         let mut match_len = (token & 0x0F) as usize + 4;
         if (token & 0x0F) == 15 {
             loop {
-                let extra = *src.get(pos)?;
+                let Some(&extra) = src.get(pos) else {
+                    return false;
+                };
                 pos += 1;
-                match_len = match_len.checked_add(extra as usize)?;
+                let Some(next) = match_len.checked_add(extra as usize) else {
+                    return false;
+                };
+                match_len = next;
                 if extra != 255 {
                     break;
                 }
             }
         }
-        if out.len().checked_add(match_len)? > expected_len {
-            return None;
+        if out_pos.checked_add(match_len).is_none_or(|end| end > out.len()) {
+            return false;
         }
         for _ in 0..match_len {
-            let b = out[out.len() - distance];
-            out.push(b);
+            out[out_pos] = out[out_pos - distance];
+            out_pos += 1;
         }
     }
 
-    if out.len() == expected_len {
-        Some(out)
-    } else {
-        None
+    out_pos == out.len()
+}
+
+/// Decompresses a raw LZ4 block (`src`) whose exact uncompressed length is `expected_len`.
+pub fn lz4_decompress_block(src: &[u8], expected_len: usize) -> Option<Vec<u8>> {
+    if expected_len == 0 {
+        return Some(Vec::new());
     }
+    let mut out = vec![0u8; expected_len];
+    lz4_decompress_block_into(src, &mut out).then_some(out)
 }
 
 /// Applies one or more IPS / IPS32 patches directly to a Switch NSO0 binary, decompressing
@@ -542,6 +562,22 @@ mod tests {
         let compressed = [0x50, b'a', b'b', b'c', b'd', b'e', 0x05, 0x00];
         let decomp = lz4_decompress_block(&compressed, 9).unwrap();
         assert_eq!(decomp, b"abcdeabcd");
+    }
+
+    #[test]
+    fn lz4_decompress_into_handles_rle_and_errors() {
+        // 1 literal 'X', match dist=1 len=5 -> "XXXXXX"
+        let rle = [0x11, b'X', 0x01, 0x00];
+        let mut out = [0u8; 6];
+        assert!(lz4_decompress_block_into(&rle, &mut out));
+        assert_eq!(&out, b"XXXXXX");
+
+        let mut short = [0u8; 5];
+        assert!(!lz4_decompress_block_into(&rle, &mut short));
+        let mut long = [0u8; 7];
+        assert!(!lz4_decompress_block_into(&rle, &mut long));
+        let bad_dist = [0x10, b'X', 0x05, 0x00];
+        assert!(!lz4_decompress_block_into(&bad_dist, &mut out));
     }
 
     #[test]

@@ -16,7 +16,7 @@ use crate::ffi_switch::{
     ZSTD_decompress, ZSTD_isError, HID_NPAD_BUTTON_B, HID_NPAD_BUTTON_PLUS, HID_NPAD_STYLE_SET_STANDARD, O_RDONLY,
     SEEK_END, SEEK_SET,
 };
-use crate::nso::{nro0_size, nso_to_nro0_into, rd32};
+use crate::nso::{nro0_size, nro0_size_from_header, nso_to_nro0_into, nso_to_nro0_streaming, rd32};
 use crate::prof::{SpinLock, StackBuf};
 use crate::shims::core::log_rust;
 use crate::shims::diag::kanso_shims_generic_abort_addr;
@@ -111,6 +111,21 @@ pub fn to_sd_path(src: &str) -> String {
     } else {
         format!("sdmc:/{}", src)
     }
+}
+
+unsafe fn read_exact_at(fd: i32, off: usize, dst: &mut [u8]) -> Result<(), String> {
+    if lseek(fd, off as i64, SEEK_SET) < 0 {
+        return Err(format!("Failed seeking to offset {off:#x}"));
+    }
+    let mut done = 0usize;
+    while done < dst.len() {
+        let r = read(fd, dst[done..].as_mut_ptr() as *mut c_void, dst.len() - done);
+        if r <= 0 {
+            return Err(format!("Short read at offset {off:#x} ({done}/{} bytes)", dst.len()));
+        }
+        done += r as usize;
+    }
+    Ok(())
 }
 
 pub(crate) unsafe fn read_file_bytes(path: &str) -> Option<Vec<u8>> {
@@ -267,25 +282,77 @@ pub(crate) unsafe fn load_single_nso(
     nso_path: &str,
     patch_dir: &str,
 ) -> Result<(), String> {
-    let nso_raw = read_file_bytes(nso_path).ok_or_else(|| format!("Failed reading {}", nso_path))?;
-    let build_id = kanso_core::nso_patch::read_nso_build_id(&nso_raw).unwrap_or([0u8; 32]);
+    let mut path_z = Vec::with_capacity(nso_path.len() + 1);
+    path_z.extend_from_slice(nso_path.as_bytes());
+    path_z.push(0);
+    let fd = open(path_z.as_ptr() as *const c_char, O_RDONLY, 0u32);
+    if fd < 0 {
+        return Err(format!("Failed opening {}", nso_path));
+    }
+    let mut hdr = [0u8; 0x100];
+    if let Err(e) = read_exact_at(fd, 0, &mut hdr) {
+        let _ = close(fd);
+        return Err(format!("Failed reading {} header: {}", nso_path, e));
+    }
+    let end = lseek(fd, 0, SEEK_END);
+    if end < 0 {
+        let _ = close(fd);
+        return Err(format!("Failed sizing {}", nso_path));
+    }
+    let file_len = end as usize;
+
+    let build_id = kanso_core::nso_patch::read_nso_build_id(&hdr).unwrap_or([0u8; 32]);
     let patch_vecs = collect_patches_for_nso(patch_dir, &build_id);
     let patch_count = patch_vecs.len();
-    let patch_refs: Vec<&[u8]> = patch_vecs.iter().map(|v| v.as_slice()).collect();
 
-    // The image is written straight into the NSO arena: no whole copy of the module on the heap.
-    let nso =
-        if patch_refs.is_empty() { nso_raw } else { kanso_core::nso_patch::patch_nso_bytes(nso_raw, &patch_refs)? };
-    drop(patch_refs);
-    drop(patch_vecs);
-    let nro_len = nro0_size(&nso)?;
-    let nro_buf = alloc_nso_mem(nro_len);
-    if nro_buf.is_null() {
-        return Err(format!("Out of memory mapping {} (nro={} bytes)", mod_name, nro_len));
+    let (nro_len, nro_buf, nro): (usize, *mut u8, crate::nso::Nro0Layout);
+    if patch_vecs.is_empty() {
+        nro_len = match nro0_size_from_header(&hdr, file_len) {
+            Ok(len) => len,
+            Err(e) => {
+                let _ = close(fd);
+                return Err(e);
+            }
+        };
+        nro_buf = alloc_nso_mem(nro_len);
+        if nro_buf.is_null() {
+            let _ = close(fd);
+            return Err(format!("Out of memory mapping {} (nro={} bytes)", mod_name, nro_len));
+        }
+        let nro_slice = core::slice::from_raw_parts_mut(nro_buf, nro_len);
+        let res = nso_to_nro0_streaming(&hdr, file_len, Some(zstd_decompress), nro_slice, |off, dst| {
+            read_exact_at(fd, off, dst)
+        });
+        let _ = close(fd);
+        nro = match res {
+            Ok(layout) => layout,
+            Err(e) => {
+                free_nso_mem(nro_buf, nro_len);
+                return Err(e);
+            }
+        };
+    } else {
+        let _ = close(fd);
+        let patch_refs: Vec<&[u8]> = patch_vecs.iter().map(|v| v.as_slice()).collect();
+        let nso_raw = read_file_bytes(nso_path).ok_or_else(|| format!("Failed reading {}", nso_path))?;
+        let nso = kanso_core::nso_patch::patch_nso_bytes(nso_raw, &patch_refs)?;
+        drop(patch_refs);
+        drop(patch_vecs);
+        nro_len = nro0_size(&nso)?;
+        nro_buf = alloc_nso_mem(nro_len);
+        if nro_buf.is_null() {
+            return Err(format!("Out of memory mapping {} (nro={} bytes)", mod_name, nro_len));
+        }
+        let nro_slice = core::slice::from_raw_parts_mut(nro_buf, nro_len);
+        nro = match nso_to_nro0_into(&nso, Some(zstd_decompress), nro_slice) {
+            Ok(layout) => layout,
+            Err(e) => {
+                free_nso_mem(nro_buf, nro_len);
+                return Err(e);
+            }
+        };
     }
     let nro_slice = core::slice::from_raw_parts_mut(nro_buf, nro_len);
-    let nro = nso_to_nro0_into(&nso, Some(zstd_decompress), nro_slice)?;
-    drop(nso);
 
     let bss_alloc = if nro.bss_size > 0 { nro.bss_size } else { 0x1000 };
     let bss_buf = alloc_nso_mem(bss_alloc);

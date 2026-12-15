@@ -6,7 +6,7 @@ use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
 
-use kanso_core::nso_patch::{lz4_decompress_block, patch_nso_bytes, read_nso_build_id};
+use kanso_core::nso_patch::{lz4_decompress_block_into, patch_nso_bytes, read_nso_build_id};
 
 pub const PAGE_SIZE: usize = 0x1000;
 const NSO_HEADER_SIZE: usize = 0x100;
@@ -201,20 +201,20 @@ struct Segment {
     len: usize,
 }
 
-fn read_segments(nso: &[u8]) -> Result<[Segment; 3], String> {
-    if nso.len() < NSO_HEADER_SIZE || &nso[0..4] != b"NSO0" {
+fn read_segments_from_header(hdr: &[u8], file_len: usize) -> Result<[Segment; 3], String> {
+    if hdr.len() < NSO_HEADER_SIZE || &hdr[0..4] != b"NSO0" {
         return Err(String::from("Invalid NSO0 header"));
     }
-    let flags = rd32(nso, 0x0C);
+    let flags = rd32(hdr, 0x0C);
     let mut segs = [Segment { file_off: 0, mem_off: 0, decomp_sz: 0, packed_sz: 0, compressed: false, len: 0 }; 3];
     for (i, seg) in segs.iter_mut().enumerate() {
-        let hdr = 0x10 + i * 0x10;
-        let file_off = rd32(nso, hdr) as usize;
-        let mem_off = rd32(nso, hdr + 4) as usize;
-        let decomp_sz = rd32(nso, hdr + 8) as usize;
+        let off = 0x10 + i * 0x10;
+        let file_off = rd32(hdr, off) as usize;
+        let mem_off = rd32(hdr, off + 4) as usize;
+        let decomp_sz = rd32(hdr, off + 8) as usize;
         let compressed = (flags & (1u32 << i)) != 0;
-        let packed_sz = if compressed { rd32(nso, 0x60 + i * 4) as usize } else { decomp_sz };
-        if file_off > nso.len() || packed_sz > nso.len() - file_off || (packed_sz > 0 && file_off < NSO_HEADER_SIZE) {
+        let packed_sz = if compressed { rd32(hdr, 0x60 + i * 4) as usize } else { decomp_sz };
+        if file_off > file_len || packed_sz > file_len - file_off || (packed_sz > 0 && file_off < NSO_HEADER_SIZE) {
             return Err(format!("NSO segment {i} out of bounds"));
         }
         // A compressed segment with no size given keeps its packed bytes, as an uncompressed one does.
@@ -222,6 +222,10 @@ fn read_segments(nso: &[u8]) -> Result<[Segment; 3], String> {
         *seg = Segment { file_off, mem_off, decomp_sz, packed_sz, compressed, len };
     }
     Ok(segs)
+}
+
+fn read_segments(nso: &[u8]) -> Result<[Segment; 3], String> {
+    read_segments_from_header(nso, nso.len())
 }
 
 /// Offsets of the flat image (without the NRO header page): text end, rodata start and end,
@@ -244,58 +248,51 @@ fn flat_offsets(segs: &[Segment; 3]) -> (usize, usize, usize, usize) {
     (ro_start, data_start, text_size_raw, align_up(data_end, PAGE_SIZE))
 }
 
-/// Size in bytes of the `NRO0` image that [`nso_to_nro0_into`] writes for `nso` (already patched).
-pub fn nro0_size(nso: &[u8]) -> Result<usize, String> {
-    let segs = read_segments(nso)?;
+/// Size in bytes of the `NRO0` image for an NSO0 whose header (`>= 0x100`) and file length are known.
+pub fn nro0_size_from_header(hdr: &[u8], file_len: usize) -> Result<usize, String> {
+    let segs = read_segments_from_header(hdr, file_len)?;
     let (_, _, _, flat_len) = flat_offsets(&segs);
     Ok(PAGE_SIZE + flat_len)
 }
 
-/// Converts `nso` (already patched) into an `NRO0` image in `out`, which must be [`nro0_size`] bytes.
-/// Each segment is decompressed straight into its place in `out`: a large game module needs no
-/// second whole copy on the heap (Mario Kart World's main is 55 MiB; the loader's heap is 256 MiB
-/// in blocks of 32 MiB, and the copies did not fit).
-pub fn nso_to_nro0_into(nso: &[u8], zstd_fn: Option<ZstdDecompressFn>, out: &mut [u8]) -> Result<Nro0Layout, String> {
-    let segs = read_segments(nso)?;
-    let (ro_start, mut data_start, text_size_raw, flat_len) = flat_offsets(&segs);
-    let total_size = PAGE_SIZE + flat_len;
-    if out.len() != total_size {
-        return Err(format!("NRO0 buffer is {} bytes, the image needs {total_size}", out.len()));
-    }
-    out.fill(0);
-    let is_zbic = (rd32(nso, 0x0C) & 0x80) != 0;
-    let build_id = read_nso_build_id(nso).unwrap_or([0u8; 32]);
-    let nso_bss_size = rd32(nso, 0x3C) as usize;
+/// Size in bytes of the `NRO0` image that [`nso_to_nro0_into`] writes for `nso` (already patched).
+pub fn nro0_size(nso: &[u8]) -> Result<usize, String> {
+    nro0_size_from_header(nso, nso.len())
+}
 
-    {
-        let flat = &mut out[PAGE_SIZE..];
-        for (i, seg) in segs.iter().enumerate() {
-            if seg.len == 0 {
-                continue;
+fn decompress_segment_into(
+    i: usize,
+    is_zbic: bool,
+    seg: &Segment,
+    raw: &[u8],
+    dst: &mut [u8],
+    zstd_fn: Option<ZstdDecompressFn>,
+) -> Result<(), String> {
+    if seg.compressed && seg.decomp_sz > 0 {
+        if is_zbic && raw.len() >= 4 && &raw[0..4] == b"ZBIC" {
+            let zstd_cb = zstd_fn.ok_or_else(|| String::from("ZBIC NSO requires zstd decompressor"))?;
+            let frames = crate::zbic::zbic_to_zstd(raw)?;
+            let got = unsafe { zstd_cb(dst.as_mut_ptr(), dst.len(), frames.as_ptr(), frames.len()) };
+            if got != seg.decomp_sz {
+                return Err(format!(
+                    "ZBIC Zstd decompression failed for NSO segment {i} (got {got}, expected {})",
+                    seg.decomp_sz
+                ));
             }
-            let raw = &nso[seg.file_off..seg.file_off + seg.packed_sz];
-            let dst = &mut flat[seg.mem_off..seg.mem_off + seg.len];
-            if seg.compressed && seg.decomp_sz > 0 {
-                if is_zbic && raw.len() >= 4 && &raw[0..4] == b"ZBIC" {
-                    let zstd_cb = zstd_fn.ok_or_else(|| String::from("ZBIC NSO requires zstd decompressor"))?;
-                    let frames = crate::zbic::zbic_to_zstd(raw)?;
-                    let got = unsafe { zstd_cb(dst.as_mut_ptr(), dst.len(), frames.as_ptr(), frames.len()) };
-                    if got != seg.decomp_sz {
-                        return Err(format!(
-                            "ZBIC Zstd decompression failed for NSO segment {i} (got {got}, expected {})",
-                            seg.decomp_sz
-                        ));
-                    }
-                } else {
-                    let plain = lz4_decompress_block(raw, seg.decomp_sz)
-                        .ok_or_else(|| format!("LZ4 decompression failed for NSO segment {i}"))?;
-                    dst.copy_from_slice(&plain);
-                }
-            } else {
-                dst.copy_from_slice(raw);
-            }
+        } else if !lz4_decompress_block_into(raw, dst) {
+            return Err(format!("LZ4 decompression failed for NSO segment {i}"));
         }
+    } else {
+        dst.copy_from_slice(raw);
     }
+    Ok(())
+}
+
+fn finalize_nro0(hdr: &[u8], segs: &[Segment; 3], out: &mut [u8]) -> Nro0Layout {
+    let (ro_start, mut data_start, text_size_raw, flat_len) = flat_offsets(segs);
+    let build_id = read_nso_build_id(hdr).unwrap_or([0u8; 32]);
+    let nso_bss_size = rd32(hdr, 0x3C) as usize;
+    let total_size = PAGE_SIZE + flat_len;
 
     let flat = &out[PAGE_SIZE..];
     let (min_ro_reloc, mod0_bss_end) = inspect_flat_relro(flat, ro_start, data_start);
@@ -308,28 +305,27 @@ pub fn nso_to_nro0_into(nso: &[u8], zstd_fn: Option<ZstdDecompressFn>, out: &mut
     let extra_bss = mod0_bss_end.saturating_sub(flat_len);
     let bss_size = align_up(nso_bss_size.max(extra_bss), PAGE_SIZE);
 
-    let nro = out;
     // NroStart at 0x00..0x0C (carry Switch 2 SDK module-table second word when present)
-    wr32(nro, 0x00, orig_w0);
-    wr32(nro, 0x04, (PAGE_SIZE + orig_mod0) as u32);
-    wr32(nro, 0x08, if orig_w2 != 0 { (PAGE_SIZE + orig_w2) as u32 } else { 0 });
+    wr32(out, 0x00, orig_w0);
+    wr32(out, 0x04, (PAGE_SIZE + orig_mod0) as u32);
+    wr32(out, 0x08, if orig_w2 != 0 { (PAGE_SIZE + orig_w2) as u32 } else { 0 });
     // NroHeader at 0x10
-    nro[0x10..0x14].copy_from_slice(b"NRO0");
-    wr32(nro, 0x18, total_size as u32);
+    out[0x10..0x14].copy_from_slice(b"NRO0");
+    wr32(out, 0x18, total_size as u32);
     // segments[0]: header page + .text (mapped R-X)
-    wr32(nro, 0x20, 0);
-    wr32(nro, 0x24, (PAGE_SIZE + ro_start) as u32);
+    wr32(out, 0x20, 0);
+    wr32(out, 0x24, (PAGE_SIZE + ro_start) as u32);
     // segments[1]: .rodata (mapped R--)
-    wr32(nro, 0x28, (PAGE_SIZE + ro_start) as u32);
-    wr32(nro, 0x2C, (data_start - ro_start) as u32);
+    wr32(out, 0x28, (PAGE_SIZE + ro_start) as u32);
+    wr32(out, 0x2C, (data_start - ro_start) as u32);
     // segments[2]: .data (mapped RW-)
-    wr32(nro, 0x30, (PAGE_SIZE + data_start) as u32);
-    wr32(nro, 0x34, (flat_len - data_start) as u32);
+    wr32(out, 0x30, (PAGE_SIZE + data_start) as u32);
+    wr32(out, 0x34, (flat_len - data_start) as u32);
     // bss_size & build_id
-    wr32(nro, 0x38, bss_size as u32);
-    nro[0x40..0x60].copy_from_slice(&build_id);
+    wr32(out, 0x38, bss_size as u32);
+    out[0x40..0x60].copy_from_slice(&build_id);
 
-    Ok(Nro0Layout {
+    Nro0Layout {
         bss_size,
         build_id,
         game_base_offset: PAGE_SIZE,
@@ -337,7 +333,73 @@ pub fn nso_to_nro0_into(nso: &[u8], zstd_fn: Option<ZstdDecompressFn>, out: &mut
         ro_start,
         data_start,
         mod0_offset: orig_mod0,
-    })
+    }
+}
+
+/// Converts `nso` (already patched) into an `NRO0` image in `out`, which must be [`nro0_size`] bytes.
+/// Each segment is decompressed straight into its place in `out`: a large game module needs no
+/// second whole copy on the heap (Mario Kart World's main is 55 MiB; the loader's heap is 256 MiB
+/// in blocks of 32 MiB, and the copies did not fit).
+pub fn nso_to_nro0_into(nso: &[u8], zstd_fn: Option<ZstdDecompressFn>, out: &mut [u8]) -> Result<Nro0Layout, String> {
+    let segs = read_segments(nso)?;
+    let (_, _, _, flat_len) = flat_offsets(&segs);
+    let total_size = PAGE_SIZE + flat_len;
+    if out.len() != total_size {
+        return Err(format!("NRO0 buffer is {} bytes, the image needs {total_size}", out.len()));
+    }
+    out.fill(0);
+    let is_zbic = (rd32(nso, 0x0C) & 0x80) != 0;
+    {
+        let flat = &mut out[PAGE_SIZE..];
+        for (i, seg) in segs.iter().enumerate() {
+            if seg.len == 0 {
+                continue;
+            }
+            let raw = &nso[seg.file_off..seg.file_off + seg.packed_sz];
+            let dst = &mut flat[seg.mem_off..seg.mem_off + seg.len];
+            decompress_segment_into(i, is_zbic, seg, raw, dst, zstd_fn)?;
+        }
+    }
+    Ok(finalize_nro0(nso, &segs, out))
+}
+
+/// Streams an unpatched `NSO0` one segment at a time directly into `out`, holding only the single
+/// active compressed segment on the heap (and zero heap buffers for uncompressed segments).
+pub fn nso_to_nro0_streaming<R>(
+    hdr: &[u8],
+    file_len: usize,
+    zstd_fn: Option<ZstdDecompressFn>,
+    out: &mut [u8],
+    mut read_range: R,
+) -> Result<Nro0Layout, String>
+where
+    R: FnMut(usize, &mut [u8]) -> Result<(), String>,
+{
+    let segs = read_segments_from_header(hdr, file_len)?;
+    let (_, _, _, flat_len) = flat_offsets(&segs);
+    let total_size = PAGE_SIZE + flat_len;
+    if out.len() != total_size {
+        return Err(format!("NRO0 buffer is {} bytes, the image needs {total_size}", out.len()));
+    }
+    out.fill(0);
+    let is_zbic = (rd32(hdr, 0x0C) & 0x80) != 0;
+    {
+        let flat = &mut out[PAGE_SIZE..];
+        for (i, seg) in segs.iter().enumerate() {
+            if seg.len == 0 {
+                continue;
+            }
+            let dst = &mut flat[seg.mem_off..seg.mem_off + seg.len];
+            if !seg.compressed || seg.decomp_sz == 0 {
+                read_range(seg.file_off, dst)?;
+            } else {
+                let mut packed = vec![0u8; seg.packed_sz];
+                read_range(seg.file_off, &mut packed)?;
+                decompress_segment_into(i, is_zbic, seg, &packed, dst, zstd_fn)?;
+            }
+        }
+    }
+    Ok(finalize_nro0(hdr, &segs, out))
 }
 
 #[cfg(test)]
@@ -442,5 +504,28 @@ mod tests {
         let size = nro0_size(&nso).unwrap();
         let mut out = vec![0u8; size - PAGE_SIZE];
         assert!(nso_to_nro0_into(&nso, None, &mut out).is_err());
+    }
+
+    #[test]
+    fn streaming_conversion_matches_in_memory_conversion_byte_for_byte() {
+        let nso = small_lz4_nso();
+        let hdr = &nso[..NSO_HEADER_SIZE];
+        let size = nro0_size_from_header(hdr, nso.len()).unwrap();
+        assert_eq!(size, nro0_size(&nso).unwrap());
+
+        let mut expected = vec![0u8; size];
+        let expected_layout = nso_to_nro0_into(&nso, None, &mut expected).unwrap();
+
+        let mut streamed = vec![0xA5u8; size];
+        let streamed_layout = nso_to_nro0_streaming(hdr, nso.len(), None, &mut streamed, |off, dst| {
+            dst.copy_from_slice(&nso[off..off + dst.len()]);
+            Ok(())
+        })
+        .unwrap();
+
+        assert_eq!(streamed, expected);
+        assert_eq!(streamed_layout.bss_size, expected_layout.bss_size);
+        assert_eq!(streamed_layout.data_start, expected_layout.data_start);
+        assert_eq!(streamed_layout.build_id, expected_layout.build_id);
     }
 }
