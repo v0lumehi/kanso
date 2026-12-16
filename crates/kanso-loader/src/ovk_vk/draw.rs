@@ -100,10 +100,11 @@ pub(crate) fn support_buf_binds_seen() -> u64 {
 
 #[inline(always)]
 fn effective_ubo_upload_size(usz: usize, max_read: usize) -> usize {
-    if max_read > 0 && max_read < usz {
-        crate::ovk_vk::core::align_up_usize(max_read, 256).min(usz)
+    let capped = usz.min(65536);
+    if max_read > 0 && max_read < capped {
+        crate::ovk_vk::core::align_up_usize(max_read, 256).min(capped)
     } else {
-        usz
+        capped
     }
 }
 
@@ -2107,12 +2108,17 @@ unsafe fn resolve_shader_descriptor_set_locked(
                     if !bound_persistent_ssbo {
                         let max_read = cs_ref.binding_max_ubo_read.get(bidx).copied().unwrap_or(0) as usize;
                         let eff_usz = if b.kind == 0 { effective_ubo_upload_size(usz, max_read) } else { usz };
-                        let eff_declared = if b.kind == 0 && max_read > 0 {
-                            if b.size_bytes > 0 {
-                                max_read.min(b.size_bytes as usize)
+                        let eff_declared = if b.kind == 0 {
+                            let decl = if max_read > 0 {
+                                if b.size_bytes > 0 {
+                                    max_read.min(b.size_bytes as usize)
+                                } else {
+                                    max_read
+                                }
                             } else {
-                                max_read
-                            }
+                                b.size_bytes as usize
+                            };
+                            decl.min(65536)
                         } else {
                             b.size_bytes as usize
                         };
@@ -4998,6 +5004,8 @@ mod tests {
         // 0 or >= usz preserves usz.
         assert_eq!(effective_ubo_upload_size(4096, 0), 4096);
         assert_eq!(effective_ubo_upload_size(1024, 2048), 1024);
+        // Bounds above 65536 bytes cap to Maxwell's 64 KiB constant buffer limit.
+        assert_eq!(effective_ubo_upload_size(131072, 0), 65536);
     }
 
     #[test]

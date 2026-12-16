@@ -30,6 +30,8 @@ static PROF_DSET_L1_SKIP: AtomicU32 = AtomicU32::new(0);
 static PROF_DSET_L1_DYN: AtomicU32 = AtomicU32::new(0);
 static PROF_DSET_L2_HIT: AtomicU32 = AtomicU32::new(0);
 static PROF_DSET_ALLOC: AtomicU32 = AtomicU32::new(0);
+static PROF_DSET_FULL_RESETS: AtomicU32 = AtomicU32::new(0);
+static PROF_DSET_INVAL_SETS: AtomicU32 = AtomicU32::new(0);
 
 use kanso_nvn::format::nvn_format_info;
 use kanso_nvn::layout::tex_level_geom_layer;
@@ -52,12 +54,13 @@ use crate::ovk_types::{
 };
 use crate::ovk_vk::core::{
     alloc_upload_sc_locked, apply_pool_ubo_updates_locked, apply_ubo_updates_locked, begin_work_cmd_locked,
-    current_batch_gen, current_desc_epoch, current_persistent_buf_epoch, ensure_cap_buffer_locked,
-    ensure_pool_vk_buffer, find_pool_range_for_gpu, flush_ubo_shadow_range, flush_ubo_shadows, flush_ubo_upload_acc,
-    flush_work_cmd_locked, init_resources, invalidate_buffer_range, invalidate_slice_cache,
-    invalidate_static_buf_range, is_res_ready, pool_mark_dirty_pages, range_overlaps_gpu_writes,
-    submit_work_cmd_sync_locked, submit_work_slot_async_locked, take_gpu_report_stats, take_ubo_shadow_stats,
-    upload_buf_handle, upload_ptr_base, work_acquire_slot_unlocked, work_lock, work_unlock, DEVICE_LOST,
+    collect_destroyed_desc_handles, current_batch_gen, current_desc_epoch, current_desc_handle_seq,
+    current_persistent_buf_epoch, ensure_cap_buffer_locked, ensure_pool_vk_buffer, find_pool_range_for_gpu,
+    flush_ubo_shadow_range, flush_ubo_shadows, flush_ubo_upload_acc, flush_work_cmd_locked, init_resources,
+    invalidate_buffer_range, invalidate_slice_cache, invalidate_static_buf_range, is_res_ready, pool_mark_dirty_pages,
+    range_overlaps_gpu_writes, submit_work_cmd_sync_locked, submit_work_slot_async_locked, take_gpu_report_stats,
+    take_ubo_shadow_stats, upload_buf_handle, upload_ptr_base, work_acquire_slot_unlocked, work_lock, work_unlock,
+    DEVICE_LOST,
 };
 use crate::ovk_vk::draw::{
     collect_live_persistent_for_pool, current_scissor_rect, device_origin, dispatch_compute_indirect_locked,
@@ -358,6 +361,10 @@ pub fn replay_reset() {
     }
     vk.submit_seq = 0;
     vk.last_completed_seq = 0;
+    for s in &mut vk.slots {
+        s.desc_epoch = 0;
+        s.desc_handle_seq = 0;
+    }
     crate::ovk_vk::core::reset_last_completed_seq();
 }
 
@@ -2062,6 +2069,7 @@ pub(crate) unsafe fn execute_cmdbufs(handles: &[u64]) {
         has_robust_buffer_access2,
         mut desc_cache,
         mut slot_desc_epoch,
+        mut slot_desc_handle_seq,
         mut slot_desc_alloc_count,
         mut lookups,
         mut replay_state,
@@ -2087,21 +2095,36 @@ pub(crate) unsafe fn execute_cmdbufs(handles: &[u64]) {
             vk.has_robust_buffer_access2,
             dc,
             vk.slots[slot].desc_epoch,
+            vk.slots[slot].desc_handle_seq,
             vk.slots[slot].desc_alloc_count,
             lk,
             st,
         )
     };
     let cur_epoch = current_desc_epoch();
-    if desc_pool != VK_NULL_HANDLE
-        && (slot_desc_epoch != cur_epoch
-            || slot_desc_alloc_count > 12_000
-            || desc_cache.pool.len() + 1024 > DESC_CACHE_POOL_CAP)
-    {
+    let cur_hseq = current_desc_handle_seq();
+    let mut need_full_reset = slot_desc_epoch != cur_epoch
+        || slot_desc_alloc_count > 12_000
+        || desc_cache.pool.len() + 1024 > DESC_CACHE_POOL_CAP;
+    if !need_full_reset && slot_desc_handle_seq != cur_hseq {
+        let mut dead = [0u64; 64];
+        if let Some((n, new_hseq)) = collect_destroyed_desc_handles(slot_desc_handle_seq, &mut dead) {
+            if n > 0 {
+                let removed = desc_cache.invalidate_handles(&dead[..n]);
+                PROF_DSET_INVAL_SETS.fetch_add(removed as u32, Ordering::Relaxed);
+            }
+            slot_desc_handle_seq = new_hseq;
+        } else {
+            need_full_reset = true;
+        }
+    }
+    if desc_pool != VK_NULL_HANDLE && need_full_reset {
         vkResetDescriptorPool(dev, desc_pool, 0);
         desc_cache.reset();
         slot_desc_epoch = cur_epoch;
+        slot_desc_handle_seq = cur_hseq;
         slot_desc_alloc_count = 0;
+        PROF_DSET_FULL_RESETS.fetch_add(1, Ordering::Relaxed);
     }
     lookups.reset_batch(
         current_persistent_buf_epoch(),
@@ -2133,6 +2156,7 @@ pub(crate) unsafe fn execute_cmdbufs(handles: &[u64]) {
         upload_ptr: upload_ptr_base(),
         desc_cache: Some(desc_cache),
         desc_epoch: slot_desc_epoch,
+        desc_handle_seq: slot_desc_handle_seq,
         desc_alloc_count: slot_desc_alloc_count,
         lookups: Some(lookups),
         batch_gen: current_batch_gen(),
@@ -2220,6 +2244,7 @@ pub(crate) unsafe fn execute_cmdbufs(handles: &[u64]) {
         vk.batch_lookups = returned_lookups;
         vk.slots[slot].desc_cache = returned_desc_cache;
         vk.slots[slot].desc_epoch = sc.desc_epoch;
+        vk.slots[slot].desc_handle_seq = sc.desc_handle_seq;
         vk.slots[slot].desc_alloc_count = sc.desc_alloc_count;
         vk.submit_seq = vk.submit_seq.max(1);
         (vk.submit_seq, vk.frame_count, vk.depth_mode, vk.window_origin_mode)
@@ -2269,6 +2294,8 @@ pub(crate) unsafe fn execute_cmdbufs(handles: &[u64]) {
         let l1_dyn = PROF_DSET_L1_DYN.swap(0, Ordering::Relaxed) / 320;
         let l2_hit = PROF_DSET_L2_HIT.swap(0, Ordering::Relaxed) / 320;
         let d_alloc = PROF_DSET_ALLOC.swap(0, Ordering::Relaxed) / 320;
+        let d_resets = PROF_DSET_FULL_RESETS.swap(0, Ordering::Relaxed);
+        let d_invals = PROF_DSET_INVAL_SETS.swap(0, Ordering::Relaxed);
         let (sh_hit, sh_miss) = take_ubo_shadow_stats();
         let (gpu_ticks, gpu_n, rep_v, rep_ts, rep_imm) = take_gpu_report_stats();
         let gpu_us = if gpu_n > 0 { gpu_ticks.saturating_mul(1_000_000) / (u64::from(gpu_n) * freq) } else { 0 };
@@ -2289,7 +2316,7 @@ pub(crate) unsafe fn execute_cmdbufs(handles: &[u64]) {
         );
         let gpu_wr = GPU_WRITTEN_SSBOS_LEN.load(Ordering::Relaxed);
         log_rust(format_args!(
-            "[ouncevk] exec profile (n={}): wait={}.{:02}ms ubo_upd={}.{:02}ms tex_sync={}.{:02}ms pipe={}.{:02}ms dyn={}.{:02}ms desc_res={}.{:02}ms(u={}.{:02} s={}.{:02} t={}.{:02}) desc_vk={}.{:02}ms vtx_draw={}.{:02}ms sub={}.{:02}ms | dset l1_skip={} l1_dyn={} l2_hit={} alloc={} | ubo_sh hit={} miss={} | gpu={}.{:02}ms gpu_wr={} rep={}/{}/{}",
+            "[ouncevk] exec profile (n={}): wait={}.{:02}ms ubo_upd={}.{:02}ms tex_sync={}.{:02}ms pipe={}.{:02}ms dyn={}.{:02}ms desc_res={}.{:02}ms(u={}.{:02} s={}.{:02} t={}.{:02}) desc_vk={}.{:02}ms vtx_draw={}.{:02}ms sub={}.{:02}ms | dset l1_skip={} l1_dyn={} l2_hit={} alloc={} rst={}/{} | ubo_sh hit={} miss={} | gpu={}.{:02}ms gpu_wr={} rep={}/{}/{}",
             n_samp,
             w_ms / 1000, (w_ms % 1000) / 10,
             u_ms / 1000, (u_ms % 1000) / 10,
@@ -2303,7 +2330,7 @@ pub(crate) unsafe fn execute_cmdbufs(handles: &[u64]) {
             dv_ms / 1000, (dv_ms % 1000) / 10,
             v_ms / 1000, (v_ms % 1000) / 10,
             s_ms / 1000, (s_ms % 1000) / 10,
-            l1_skip, l1_dyn, l2_hit, d_alloc,
+            l1_skip, l1_dyn, l2_hit, d_alloc, d_resets, d_invals,
             sh_hit / 320, sh_miss / 320,
             gpu_us / 1000, (gpu_us % 1000) / 10,
             gpu_wr,

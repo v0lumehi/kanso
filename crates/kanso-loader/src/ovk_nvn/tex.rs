@@ -1539,19 +1539,27 @@ unsafe extern "C" fn ovk_nvnTexPoolRegTex(
     let p = ovk_find_tex_pool(tp_obj);
     let base = if p.is_null() { 0 } else { (*p).base_slot as usize };
     let slot_idx = base + (id as usize);
-    {
+    let ot = ovk_find_texture(tex_obj);
+    let unchanged = {
         let guard = kanso_shims_tls_enter();
-        {
+        let hit = {
             let mut tbl = NVN_TABLES.lock();
             if tbl.tex_slots.len() <= slot_idx {
                 tbl.tex_slots.resize_with(slot_idx + 1, OunceTexSlot::default);
             }
-        }
+            tbl.tex_slots.get(slot_idx).is_some_and(|slot| {
+                let has_v = !view.is_null();
+                slot.tex == ot && slot.has_view == has_v && (!has_v || slot.view == *view)
+            })
+        };
         kanso_shims_tls_exit(guard);
+        hit
+    };
+    if unchanged {
+        return;
     }
     drop_slot_tex_ref(slot_idx);
 
-    let ot = ovk_find_texture(tex_obj);
     let mut tbl = NVN_TABLES.lock();
     if let Some(slot) = tbl.tex_slots.get_mut(slot_idx) {
         slot.tex = ot;
@@ -2841,6 +2849,42 @@ mod tests {
             ovk_nvnTexFinalize(tex_depth);
             ovk_nvnTexFinalize(tex_buf);
             NVN_TABLES.lock().pools.retain(|p| p.key_obj != key_pool);
+        }
+    }
+
+    #[test]
+    fn tex_pool_reg_tex_skips_identical_reregistration_without_bumping_epoch() {
+        let _guard = crate::ovk_nvn::TEST_OVK_VK_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
+        let mut tex_obj = [0u8; 128];
+        let tex = tex_obj.as_mut_ptr() as *mut c_void;
+        const SLOT: i32 = 17_100;
+
+        unsafe {
+            let mut tb = NvnTexBuilderShadow::default();
+            ovk_nvnTexBuilderSetDefaults(&mut tb);
+            ovk_nvnTexBuilderSetTarget(&mut tb, 1);
+            ovk_nvnTexBuilderSetSize2D(&mut tb, 32, 32);
+            ovk_nvnTexBuilderSetFormat(&mut tb, 0x25);
+            assert_eq!(ovk_nvnTexInitialize(tex, &tb), 1);
+
+            let mut v1 = NvnTexViewShadow::default();
+            v1.set_levels(0, 1);
+
+            ovk_nvnTexPoolRegTex(null_mut(), SLOT, tex, &v1);
+            let ep1 = crate::ovk_nvn::current_tex_slot_epoch();
+
+            // Exact same texture + view does not drop/rebind or bump TEX_SLOT_EPOCH.
+            ovk_nvnTexPoolRegTex(null_mut(), SLOT, tex, &v1);
+            assert_eq!(crate::ovk_nvn::current_tex_slot_epoch(), ep1);
+
+            // Different view DOES update and bump TEX_SLOT_EPOCH.
+            let mut v2 = NvnTexViewShadow::default();
+            v2.set_levels(1, 1);
+            ovk_nvnTexPoolRegTex(null_mut(), SLOT, tex, &v2);
+            assert!(crate::ovk_nvn::current_tex_slot_epoch() > ep1);
+
+            ovk_nvnTexPoolRegTex(null_mut(), SLOT, core::ptr::null(), core::ptr::null());
+            ovk_nvnTexFinalize(tex);
         }
     }
 }

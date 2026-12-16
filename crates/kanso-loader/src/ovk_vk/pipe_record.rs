@@ -21,12 +21,14 @@ use kanso_vk::pipe_gaps::{
 };
 
 use crate::ffi_switch::{
-    arm_get_system_tick, arm_get_system_tick_freq, close, fsync, open, rename, unlink, write, O_CREAT, O_TRUNC,
-    O_WRONLY,
+    arm_get_system_tick, arm_get_system_tick_freq, close, fsync, open, rename, svcSleepThread, unlink, write, O_CREAT,
+    O_TRUNC, O_WRONLY,
 };
 use crate::ovk_nvn::{ovk_find_program, OVK_VK};
 use crate::ovk_types::OunceProgram;
-use crate::shims::core::{ensure_dir_tree, kanso_shims_tls_exit, kanso_shims_tls_try_enter, log_rust_locked};
+use crate::shims::core::{
+    ensure_dir_tree, kanso_shims_tls_enter, kanso_shims_tls_exit, kanso_shims_tls_try_enter, log_rust_locked,
+};
 use crate::vk_ffi::VK_NULL_HANDLE;
 
 /// Missing shader keys of this run.
@@ -235,6 +237,65 @@ pub(crate) unsafe fn write_file_atomic_locked(path: &str, bytes: &[u8]) -> bool 
     commit_new_file(&mut names)
 }
 
+unsafe fn with_shim_timed<R>(max_ticks: &mut u64, f: impl FnOnce() -> R) -> R {
+    let guard = kanso_shims_tls_enter();
+    let t0 = arm_get_system_tick();
+    let res = f();
+    let dt = arm_get_system_tick().saturating_sub(t0);
+    if dt > *max_ticks {
+        *max_ticks = dt;
+    }
+    kanso_shims_tls_exit(guard);
+    res
+}
+
+/// Writes `bytes` to `path` atomically, acquiring `SHIM_LOCK` only around the open, each 256 KiB write
+/// chunk (with a 4 ms yield between chunks), and the fsync/close/commit step. Returns `(ok, max_lock_ms)`.
+///
+/// # Safety
+/// Caller MUST NOT hold `SHIM_LOCK` or any table lock.
+pub(crate) unsafe fn write_file_atomic_chunked(path: &str, bytes: &[u8]) -> (bool, u64) {
+    const CHUNK_BYTES: usize = 256 * 1024;
+    let freq = arm_get_system_tick_freq().max(1);
+    let mut names = CommitPaths::new(path);
+    let mut max_ticks = 0u64;
+
+    let fd = with_shim_timed(&mut max_ticks, || {
+        if let Some(slash) = path.rfind('/') {
+            ensure_dir_tree(&path.as_bytes()[..slash]);
+        }
+        open(names.ptr(CommitName::New), O_WRONLY | O_CREAT | O_TRUNC, 0o644u32)
+    });
+    if fd < 0 {
+        return (false, max_ticks.saturating_mul(1000) / freq);
+    }
+
+    let mut off = 0usize;
+    while off < bytes.len() {
+        let end = (off + CHUNK_BYTES).min(bytes.len());
+        let w = with_shim_timed(&mut max_ticks, || write(fd, bytes[off..end].as_ptr() as *const c_void, end - off));
+        if w <= 0 {
+            break;
+        }
+        off += w as usize;
+        if off < bytes.len() {
+            svcSleepThread(4_000_000);
+        }
+    }
+
+    let ok = with_shim_timed(&mut max_ticks, || {
+        let _ = fsync(fd);
+        let _ = close(fd);
+        if off != bytes.len() {
+            let _ = unlink(names.ptr(CommitName::New));
+            false
+        } else {
+            commit_new_file(&mut names)
+        }
+    });
+    (ok, max_ticks.saturating_mul(1000) / freq)
+}
+
 /// Writes `shader_gaps.txt` if anything changed since the last write.
 ///
 /// # Safety
@@ -327,10 +388,20 @@ fn retry_final(mut save: impl FnMut() -> SnapshotResult, mut pause: impl FnMut()
 }
 
 unsafe fn snapshot_with(force: bool) -> SnapshotResult {
+    if !force {
+        crate::ovk_vk::init::maybe_save_pipeline_cache(crate::ovk_vk::present::present_count());
+    } else {
+        for _ in 0..300 {
+            if !crate::ovk_vk::init::pipe_cache_bg_in_flight() {
+                break;
+            }
+            svcSleepThread(10_000_000);
+        }
+    }
     let Some(guard) = kanso_shims_tls_try_enter() else {
         return SnapshotResult::Busy;
     };
-    let cache_ok = crate::ovk_vk::init::save_pipeline_cache_if_dirty_locked(force);
+    let cache_ok = if force { crate::ovk_vk::init::save_pipeline_cache_if_dirty_locked(true) } else { true };
     let gaps_ok = write_gaps_locked();
     kanso_shims_tls_exit(guard);
     if cache_ok && gaps_ok {

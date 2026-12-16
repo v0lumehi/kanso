@@ -824,6 +824,7 @@ pub struct DescSetCache {
     pub gen: u32,
     pub evict_toggle: u8,
     pub slots: Vec<DescCacheSlot>,
+    pub live_slots: Vec<u16>,
     pub pool: Vec<BoundDescEntry>,
 }
 
@@ -833,6 +834,7 @@ impl DescSetCache {
             gen: 1,
             evict_toggle: 0,
             slots: alloc::vec![DescCacheSlot::default(); DESC_CACHE_SLOTS],
+            live_slots: Vec::with_capacity(512),
             pool: Vec::with_capacity(512),
         }
     }
@@ -845,6 +847,7 @@ impl DescSetCache {
                 s.gen = 0;
             }
         }
+        self.live_slots.clear();
         self.pool.clear();
     }
 
@@ -882,9 +885,39 @@ impl DescSetCache {
             self.evict_toggle = self.evict_toggle.wrapping_add(1);
             base + way
         };
+        if self.slots[slot_idx].gen != self.gen {
+            self.live_slots.push(slot_idx as u16);
+        }
         let start = self.pool.len() as u32;
         self.pool.extend_from_slice(entries);
         self.slots[slot_idx] = DescCacheSlot { gen: self.gen, hash, dsl, dset, start, len: entries.len() as u8 };
+    }
+
+    /// Invalidates cached descriptor sets that reference any handle in `handles` (`e.a` or `e.b`).
+    pub fn invalidate_handles(&mut self, handles: &[u64]) -> usize {
+        if handles.is_empty() || self.live_slots.is_empty() {
+            return 0;
+        }
+        let mut removed = 0usize;
+        let cur_gen = self.gen;
+        let slots = &mut self.slots;
+        let pool = &self.pool;
+        self.live_slots.retain(|&idx| {
+            let s = &mut slots[idx as usize];
+            if s.gen != cur_gen {
+                return false;
+            }
+            let start = s.start as usize;
+            let end = start + s.len as usize;
+            if end <= pool.len() && pool[start..end].iter().any(|e| handles.contains(&e.a) || handles.contains(&e.b)) {
+                s.gen = 0;
+                s.dset = VK_NULL_HANDLE;
+                removed += 1;
+                return false;
+            }
+            true
+        });
+        removed
     }
 }
 
@@ -1554,6 +1587,7 @@ pub struct OvkSubmitCtx {
     pub cur_dsls: [VkDescriptorSetLayout; 3],
     pub desc_cache: Option<Box<DescSetCache>>,
     pub desc_epoch: u32,
+    pub desc_handle_seq: u32,
     pub desc_alloc_count: u32,
     pub lookups: Option<Box<BatchLookups>>,
     pub cur_vb: [(VkBuffer, u64); OVK_MAX_VTX_STREAMS],
@@ -1698,6 +1732,7 @@ impl Default for OvkSubmitCtx {
             cur_dsls: [VK_NULL_HANDLE; 3],
             desc_cache: None,
             desc_epoch: 0,
+            desc_handle_seq: 0,
             desc_alloc_count: 0,
             lookups: None,
             cur_vb: [(VK_NULL_HANDLE, 0); OVK_MAX_VTX_STREAMS],
@@ -1756,6 +1791,7 @@ pub struct OvkWorkSlot {
     pub desc_pool: VkDescriptorPool,
     pub desc_cache: Option<Box<DescSetCache>>,
     pub desc_epoch: u32,
+    pub desc_handle_seq: u32,
     pub desc_alloc_count: u32,
     pub upload_buf: VkBuffer,
     pub upload_mem: VkDeviceMemory,
@@ -1782,6 +1818,7 @@ impl Default for OvkWorkSlot {
             desc_pool: VK_NULL_HANDLE,
             desc_cache: None,
             desc_epoch: 0,
+            desc_handle_seq: 0,
             desc_alloc_count: 0,
             upload_buf: VK_NULL_HANDLE,
             upload_mem: VK_NULL_HANDLE,
@@ -2304,5 +2341,42 @@ mod tests {
         assert!(batches.contains_key(&1));
         assert!(!batches.contains_key(&2));
         assert!(!batches.contains_key(&3));
+    }
+
+    #[test]
+    fn desc_set_cache_invalidate_handles_evicts_only_referencing_entries() {
+        let mut dc = DescSetCache::new();
+        let dsl = 0x10;
+        let dead_view = 0xAA01;
+        let live_view = 0xAA02;
+        let dead_buf = 0xBB01;
+        let live_buf = 0xBB02;
+
+        let e_view = [BoundDescEntry { binding: 0, desc_type: 1, a: 0x3333, b: dead_view, c: 1 }];
+        let e_buf = [BoundDescEntry { binding: 1, desc_type: 7, a: dead_buf, b: 0, c: 256 }];
+        let e_live = [BoundDescEntry { binding: 0, desc_type: 1, a: live_buf, b: live_view, c: 1 }];
+
+        dc.insert(0x1111, dsl, 0xD001, &e_view);
+        dc.insert(0x2222, dsl, 0xD002, &e_buf);
+        dc.insert(0x3333, dsl, 0xD003, &e_live);
+        assert_eq!(dc.live_slots.len(), 3);
+
+        // Destroyed view (`e.b`) and destroyed buffer (`e.a`) invalidate their entries, keeping unrelated ones.
+        let removed = dc.invalidate_handles(&[dead_view, dead_buf]);
+        assert_eq!(removed, 2);
+        assert_eq!(dc.lookup(0x1111, dsl, &e_view), None);
+        assert_eq!(dc.lookup(0x2222, dsl, &e_buf), None);
+        assert_eq!(dc.lookup(0x3333, dsl, &e_live), Some(0xD003));
+        assert_eq!(dc.live_slots.len(), 1);
+
+        // Re-inserting into previously invalidated slot does not duplicate `live_slots`.
+        dc.insert(0x1111, dsl, 0xD004, &e_view);
+        assert_eq!(dc.lookup(0x1111, dsl, &e_view), Some(0xD004));
+        assert_eq!(dc.live_slots.len(), 2);
+
+        // Reset clears `live_slots` and invalidates everything.
+        dc.reset();
+        assert!(dc.live_slots.is_empty());
+        assert_eq!(dc.lookup(0x3333, dsl, &e_live), None);
     }
 }

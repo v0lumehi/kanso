@@ -96,6 +96,55 @@ pub(crate) fn bump_desc_epoch() {
     DESC_EPOCH.fetch_add(1, Ordering::Release);
 }
 
+pub(crate) const DESC_HANDLE_LOG_CAP: usize = 256;
+
+struct DescHandleLog {
+    ring: [u64; DESC_HANDLE_LOG_CAP],
+    seq: u32,
+}
+
+impl DescHandleLog {
+    const fn new() -> Self {
+        Self { ring: [0u64; DESC_HANDLE_LOG_CAP], seq: 0 }
+    }
+}
+
+static DESC_HANDLE_SEQ: AtomicU32 = AtomicU32::new(0);
+static DESC_HANDLE_LOG: SpinLock<DescHandleLog> = SpinLock::new_ranked(DescHandleLog::new(), "DESC_HANDLE_LOG", 38);
+
+#[inline]
+pub(crate) fn current_desc_handle_seq() -> u32 {
+    DESC_HANDLE_SEQ.load(Ordering::Acquire)
+}
+
+pub(crate) fn note_destroyed_desc_handle(handle: u64) {
+    if handle == VK_NULL_HANDLE {
+        return;
+    }
+    let mut log = DESC_HANDLE_LOG.lock();
+    let idx = (log.seq as usize) & (DESC_HANDLE_LOG_CAP - 1);
+    log.ring[idx] = handle;
+    log.seq = log.seq.wrapping_add(1);
+    DESC_HANDLE_SEQ.store(log.seq, Ordering::Release);
+}
+
+pub(crate) fn collect_destroyed_desc_handles(since_seq: u32, out: &mut [u64]) -> Option<(usize, u32)> {
+    let log = DESC_HANDLE_LOG.lock();
+    let cur = log.seq;
+    let delta = cur.wrapping_sub(since_seq) as usize;
+    if delta == 0 {
+        return Some((0, cur));
+    }
+    if delta > DESC_HANDLE_LOG_CAP || delta > out.len() {
+        return None;
+    }
+    for (i, dst) in out.iter_mut().take(delta).enumerate() {
+        let idx = (since_seq.wrapping_add(i as u32) as usize) & (DESC_HANDLE_LOG_CAP - 1);
+        *dst = log.ring[idx];
+    }
+    Some((delta, cur))
+}
+
 #[inline]
 pub(crate) fn current_persistent_buf_epoch() -> u32 {
     PERSISTENT_BUF_EPOCH.load(Ordering::Acquire)
@@ -2211,7 +2260,8 @@ pub(crate) unsafe fn destroy_pool_vk_buffer(pool: *mut OuncePool) {
     if pool.is_null() {
         return;
     }
-    let had_buf = (*pool).vk_buf != VK_NULL_HANDLE;
+    let old_buf = (*pool).vk_buf;
+    let had_buf = old_buf != VK_NULL_HANDLE;
     let dev = OVK_VK.lock().dev;
     if !dev.is_null() && defer_pool_vk_buffer(pool) {
         POOL_VK_BYTES.fetch_sub(((*pool).vk_sz as u64).min(POOL_VK_BYTES.load(Ordering::Relaxed)), Ordering::Relaxed);
@@ -2229,7 +2279,7 @@ pub(crate) unsafe fn destroy_pool_vk_buffer(pool: *mut OuncePool) {
         }
     }
     if had_buf {
-        bump_desc_epoch();
+        note_destroyed_desc_handle(old_buf);
         bump_persistent_buf_epoch();
     }
     (*pool).vk_buf = VK_NULL_HANDLE;
@@ -2584,9 +2634,9 @@ pub(crate) unsafe fn finish_completed_slot_locked(slot_idx: usize) {
             for b in bufs {
                 if b != VK_NULL_HANDLE {
                     vkDestroyBuffer(dev, b, null());
+                    note_destroyed_desc_handle(b);
                 }
             }
-            bump_desc_epoch();
             bump_persistent_buf_epoch();
         }
         for m in mems {
@@ -3225,6 +3275,7 @@ pub(crate) unsafe fn flush_work_cmd_locked(sc: &mut OvkSubmitCtx, reset_desc_poo
         }
         sc.desc_alloc_count = 0;
         sc.desc_epoch = current_desc_epoch();
+        sc.desc_handle_seq = current_desc_handle_seq();
     }
     sc.cur_pipe = VK_NULL_HANDLE;
     sc.cur_pipe_layout = VK_NULL_HANDLE;
@@ -3835,6 +3886,7 @@ pub(crate) unsafe fn init_resources() -> bool {
         vk.slots[i].cmd = work_cmds[i];
         vk.slots[i].fence = f;
         vk.slots[i].submitted = false;
+        vk.slots[i].desc_handle_seq = current_desc_handle_seq();
     }
 
     let up_usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT
@@ -4917,6 +4969,29 @@ mod tests {
         let de0 = current_desc_epoch();
         bump_desc_epoch();
         assert!(current_desc_epoch() > de0);
+    }
+
+    #[test]
+    fn desc_handle_log_collects_non_null_handles_and_reports_overflow() {
+        let mut s0 = current_desc_handle_seq();
+        note_destroyed_desc_handle(VK_NULL_HANDLE);
+        assert_eq!(current_desc_handle_seq(), s0);
+
+        note_destroyed_desc_handle(0x1111);
+        note_destroyed_desc_handle(0x2222);
+        let mut out = [0u64; 16];
+        let (n, s1) = collect_destroyed_desc_handles(s0, &mut out).expect("within capacity");
+        assert!(n >= 2);
+        assert!(out[..n].contains(&0x1111));
+        assert!(out[..n].contains(&0x2222));
+        assert_eq!(collect_destroyed_desc_handles(s1, &mut out), Some((0, s1)));
+        s0 = s1;
+
+        for i in 0..(DESC_HANDLE_LOG_CAP + 4) {
+            note_destroyed_desc_handle(0x10_0000 + i as u64);
+        }
+        let mut big = [0u64; DESC_HANDLE_LOG_CAP + 16];
+        assert_eq!(collect_destroyed_desc_handles(s0, &mut big), None);
     }
 
     #[test]

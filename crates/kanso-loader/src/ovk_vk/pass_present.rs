@@ -18,7 +18,10 @@ use crate::nso_loader::read_file_bytes;
 use crate::ovk_nvn::OVK_VK;
 use crate::ovk_types::OVK_MAX_SW_IMAGES;
 use crate::ovk_vk::core::{cmd_barrier_image, DEVICE_LOST};
-use crate::ovk_vk::init::{log_vi2_state, maybe_save_pipeline_cache, maybe_save_pipeline_cache_locked};
+use crate::ovk_vk::init::{
+    log_vi2_state, mark_pipe_cache_stopping, maybe_save_pipeline_cache, pipe_cache_bg_in_flight,
+    save_pipeline_cache_if_dirty_locked,
+};
 use crate::ovk_vk::mem::find_mem_type;
 use crate::ovk_vk::pass_cmds::pick_swap_format_locked;
 use crate::ovk_vk::toast::{hud_update, render_overlays_before_present, toast_push};
@@ -303,10 +306,13 @@ pub(crate) unsafe fn on_device_destroy_locked(dev: VkDevice) {
     }
     let pc = PP.lock().pcache;
     if pc != VK_NULL_HANDLE {
-        maybe_save_pipeline_cache_locked(pass_present_count().max(1));
-        vkDestroyPipelineCache(dev, pc, null());
+        mark_pipe_cache_stopping();
+        if !pipe_cache_bg_in_flight() {
+            let _ = save_pipeline_cache_if_dirty_locked(true);
+        }
         PP.lock().pcache = VK_NULL_HANDLE;
         OVK_VK.lock().pipe_cache = VK_NULL_HANDLE;
+        vkDestroyPipelineCache(dev, pc, null());
     }
     destroy_pass_swap_resources_locked(dev);
     crate::ovk_vk::toast::toast_shutdown();

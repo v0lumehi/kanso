@@ -717,7 +717,7 @@ unsafe fn texel_buffer_view_inner_locked(
         }
         if tex.vk_buf_view != VK_NULL_HANDLE {
             vkDestroyBufferView(dev, tex.vk_buf_view, null());
-            crate::ovk_vk::core::bump_desc_epoch();
+            crate::ovk_vk::core::note_destroyed_desc_handle(tex.vk_buf_view);
             tex.vk_buf_view = VK_NULL_HANDLE;
             tex.vk_buf_view_fmt = 0;
         }
@@ -1349,39 +1349,35 @@ pub(crate) unsafe fn destroy_texture_work_locked(t: *mut OunceTexture) {
     };
     let dev = OVK_VK.lock().dev;
     if !dev.is_null() {
-        let mut destroyed_desc_view = false;
         for &(_, _, sv) in &tex.slice_views {
             if sv != VK_NULL_HANDLE {
                 invalidate_fbs_for_view_locked(sv);
                 vkDestroyImageView(dev, sv, null());
-                destroyed_desc_view = true;
+                crate::ovk_vk::core::note_destroyed_desc_handle(sv);
             }
         }
         tex.slice_views.clear();
         if tex.vk_rt_view != VK_NULL_HANDLE && tex.vk_rt_view != tex.vk_sample_view {
             invalidate_fbs_for_view_locked(tex.vk_rt_view);
             vkDestroyImageView(dev, tex.vk_rt_view, null());
-            destroyed_desc_view = true;
+            crate::ovk_vk::core::note_destroyed_desc_handle(tex.vk_rt_view);
         }
         if tex.vk_view != VK_NULL_HANDLE && tex.vk_view != tex.vk_sample_view {
             invalidate_fbs_for_view_locked(tex.vk_view);
             vkDestroyImageView(dev, tex.vk_view, null());
-            destroyed_desc_view = true;
+            crate::ovk_vk::core::note_destroyed_desc_handle(tex.vk_view);
         }
         if tex.vk_sample_view != VK_NULL_HANDLE {
             invalidate_fbs_for_view_locked(tex.vk_sample_view);
             vkDestroyImageView(dev, tex.vk_sample_view, null());
-            destroyed_desc_view = true;
+            crate::ovk_vk::core::note_destroyed_desc_handle(tex.vk_sample_view);
         }
         if owns_backing && tex.vk_img != VK_NULL_HANDLE {
             vkDestroyImage(dev, tex.vk_img, null());
         }
         if tex.vk_buf_view != VK_NULL_HANDLE {
             vkDestroyBufferView(dev, tex.vk_buf_view, null());
-            destroyed_desc_view = true;
-        }
-        if destroyed_desc_view {
-            crate::ovk_vk::core::bump_desc_epoch();
+            crate::ovk_vk::core::note_destroyed_desc_handle(tex.vk_buf_view);
         }
         if owns_backing && tex.vk_mem != VK_NULL_HANDLE {
             mem_free_image_locked(tex.vk_slab_idx, tex.vk_mem, tex.vk_slab_off, tex.vk_slab_size);
@@ -1428,18 +1424,14 @@ static RETIRED_IMAGE_BYTES: AtomicU64 = AtomicU64::new(0);
 /// Destroys the retired buffer views that no frame in flight can use. The caller holds the shim lock.
 unsafe fn destroy_free_buf_views_locked() {
     let dev = OVK_VK.lock().dev;
-    let mut destroyed = false;
     loop {
         let Some(view) = RETIRED_BUF_VIEWS.lock().pop_free() else {
             break;
         };
         if !dev.is_null() && view != VK_NULL_HANDLE {
             vkDestroyBufferView(dev, view, null());
-            destroyed = true;
+            crate::ovk_vk::core::note_destroyed_desc_handle(view);
         }
-    }
-    if destroyed {
-        crate::ovk_vk::core::bump_desc_epoch();
     }
 }
 
@@ -1447,7 +1439,6 @@ unsafe fn destroy_free_buf_views_locked() {
 /// The caller holds `SHIM_LOCK` and neither `OVK_VK` nor `NVN_TABLES`.
 unsafe fn destroy_free_retired_images_locked() {
     let dev = OVK_VK.lock().dev;
-    let mut destroyed_desc_view = false;
     loop {
         let Some(r) = RETIRED_IMAGES.lock().pop_free() else {
             break;
@@ -1472,7 +1463,7 @@ unsafe fn destroy_free_retired_images_locked() {
             for &v in &unique_views[..nv] {
                 invalidate_fbs_for_view_locked(v);
                 vkDestroyImageView(dev, v, null());
-                destroyed_desc_view = true;
+                crate::ovk_vk::core::note_destroyed_desc_handle(v);
             }
             if r.img != VK_NULL_HANDLE {
                 vkDestroyImage(dev, r.img, null());
@@ -1489,11 +1480,8 @@ unsafe fn destroy_free_retired_images_locked() {
         if !dev.is_null() && v != VK_NULL_HANDLE {
             invalidate_fbs_for_view_locked(v);
             vkDestroyImageView(dev, v, null());
-            destroyed_desc_view = true;
+            crate::ovk_vk::core::note_destroyed_desc_handle(v);
         }
-    }
-    if destroyed_desc_view {
-        crate::ovk_vk::core::bump_desc_epoch();
     }
 }
 
@@ -1633,7 +1621,6 @@ pub(crate) unsafe fn retire_or_destroy_textures(texs: &[*mut OunceTexture], extr
     work_lock();
     let mut guard = kanso_shims_tls_enter();
     let mut drained = false;
-    let mut destroyed_extra = false;
     let all_view = RetireList::<VkImageView, RETIRED_VIEWS_MAX>::all_slots(OVK_FIF);
 
     for &t in texs {
@@ -1666,13 +1653,10 @@ pub(crate) unsafe fn retire_or_destroy_textures(texs: &[*mut OunceTexture], extr
         if !dev.is_null() {
             invalidate_fbs_for_view_locked(v);
             vkDestroyImageView(dev, v, null());
-            destroyed_extra = true;
+            crate::ovk_vk::core::note_destroyed_desc_handle(v);
         }
     }
 
-    if destroyed_extra {
-        crate::ovk_vk::core::bump_desc_epoch();
-    }
     kanso_shims_tls_exit(guard);
     work_unlock();
 }
