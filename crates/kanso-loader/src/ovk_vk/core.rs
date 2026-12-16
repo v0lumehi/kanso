@@ -79,6 +79,7 @@ static UBO_SHADOW_HAS_DIRTY: AtomicBool = AtomicBool::new(false);
 static DESC_EPOCH: AtomicU32 = AtomicU32::new(1);
 static PERSISTENT_BUF_EPOCH: AtomicU32 = AtomicU32::new(1);
 static SLICE_EPOCH: AtomicU32 = AtomicU32::new(1);
+static SLICE_CACHE_LIVE: AtomicU32 = AtomicU32::new(0);
 static BATCH_GEN: AtomicU32 = AtomicU32::new(1);
 
 #[inline]
@@ -470,6 +471,7 @@ impl SliceCache {
                 self.link_state.push(if is_non_ubo { SLICE_NON_UBO } else { 0 });
                 self.buckets[pos] = idx;
                 self.live_count += 1;
+                SLICE_CACHE_LIVE.store(self.live_count as u32, Ordering::Relaxed);
                 self.min_addr = self.min_addr.min(addr);
                 self.max_end = self.max_end.max(end);
                 if size >= SLICE_LARGE_MIN_BYTES {
@@ -485,6 +487,7 @@ impl SliceCache {
                 let was_live = self.allocations[idx].0 != SLICE_DEAD;
                 if !was_live {
                     self.live_count += 1;
+                    SLICE_CACHE_LIVE.store(self.live_count as u32, Ordering::Relaxed);
                 } else if (self.link_state[idx] & SLICE_NON_UBO) != 0 {
                     bump_slice_epoch();
                 }
@@ -591,6 +594,7 @@ impl SliceCache {
             self.min_addr = u64::MAX;
             self.max_end = 0;
         }
+        SLICE_CACHE_LIVE.store(self.live_count as u32, Ordering::Relaxed);
         if hit_non_ubo {
             bump_slice_epoch();
         }
@@ -613,6 +617,7 @@ impl SliceCache {
             self.block_heads.fill(SLICE_EMPTY);
         }
         self.live_count = 0;
+        SLICE_CACHE_LIVE.store(0, Ordering::Relaxed);
         self.min_addr = u64::MAX;
         self.max_end = 0;
         bump_slice_epoch();
@@ -838,6 +843,7 @@ impl StaticBufCache {
         self.ensure_allocated();
         self.buckets.fill(STATIC_EMPTY);
         self.live_count = 0;
+        SLICE_CACHE_LIVE.store(0, Ordering::Relaxed);
         self.min_addr = u64::MAX;
         self.max_end = 0;
         self.block_bloom = [0; 64];
@@ -878,6 +884,7 @@ impl StaticBufCache {
                 self.entries.push(entry);
                 self.buckets[pos] = idx;
                 self.live_count += 1;
+                SLICE_CACHE_LIVE.store(self.live_count as u32, Ordering::Relaxed);
                 self.track_range(addr, end);
                 return;
             }
@@ -969,6 +976,7 @@ impl StaticBufCache {
         self.batch_synced_large.clear();
         self.batch_synced_gen = 0;
         self.live_count = 0;
+        SLICE_CACHE_LIVE.store(0, Ordering::Relaxed);
         self.min_addr = u64::MAX;
         self.max_end = 0;
         self.block_bloom = [0; 64];
@@ -2288,18 +2296,11 @@ pub(crate) unsafe fn destroy_pool_vk_buffer(pool: *mut OuncePool) {
     (*pool).vk_sz = 0;
 }
 
-pub(crate) unsafe fn cmd_barrier_image(
-    cmd: VkCommandBuffer,
-    image: VkImage,
-    aspect: VkImageAspectFlags,
-    levels: u32,
-    layers: u32,
+pub(crate) fn image_layout_barrier_params(
     old_layout: VkImageLayout,
     new_layout: VkImageLayout,
-) {
-    if old_layout == new_layout || image == VK_NULL_HANDLE {
-        return;
-    }
+    aspect: VkImageAspectFlags,
+) -> (u32, u32, u32, u32) {
     let (mut src_access, mut src_stage) = match old_layout {
         VK_IMAGE_LAYOUT_UNDEFINED | VK_IMAGE_LAYOUT_PRESENT_SRC_KHR => (0, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT),
         VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL => (VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT),
@@ -2359,7 +2360,44 @@ pub(crate) unsafe fn cmd_barrier_image(
             dst_access |= VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
         }
     }
+    (src_access, src_stage, dst_access, dst_stage)
+}
 
+pub(crate) unsafe fn cmd_barrier_image_batch(
+    cmd: VkCommandBuffer,
+    barriers: &[VkImageMemoryBarrier],
+    src_stage: u32,
+    dst_stage: u32,
+) {
+    if !barriers.is_empty() && !cmd.is_null() {
+        vkCmdPipelineBarrier(
+            cmd,
+            src_stage,
+            dst_stage,
+            0,
+            0,
+            null(),
+            0,
+            null(),
+            barriers.len() as u32,
+            barriers.as_ptr(),
+        );
+    }
+}
+
+pub(crate) unsafe fn cmd_barrier_image(
+    cmd: VkCommandBuffer,
+    image: VkImage,
+    aspect: VkImageAspectFlags,
+    levels: u32,
+    layers: u32,
+    old_layout: VkImageLayout,
+    new_layout: VkImageLayout,
+) {
+    if old_layout == new_layout || image == VK_NULL_HANDLE {
+        return;
+    }
+    let (src_access, src_stage, dst_access, dst_stage) = image_layout_barrier_params(old_layout, new_layout, aspect);
     let b = VkImageMemoryBarrier {
         sType: VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
         pNext: null(),
@@ -3453,7 +3491,7 @@ pub(crate) unsafe fn cmd_copy_buffer_to_shader_read(
 /// Fast batch upload-slice lookup (exact or sub-range) without guest reads or hashing.
 pub(crate) fn try_get_cached_slice(gpu_addr: u64, size: usize, cache_align: usize, min_alloc: usize) -> Option<usize> {
     let requested = size.min(8 * 1024 * 1024);
-    if requested == 0 {
+    if requested == 0 || SLICE_CACHE_LIVE.load(Ordering::Relaxed) == 0 {
         return None;
     }
     WORK_STATE.lock().slices.get_mut_mark(gpu_addr, requested, cache_align, min_alloc, true)
@@ -3564,15 +3602,7 @@ pub(crate) unsafe fn upload_slice_cached_locked(
     // A zero size means the rest of the pool, which must be resolved first.
     let is_non_ubo = site != crate::ovk_vk::upload_stats::Source::Ubo;
     let requested = size.min(8 * 1024 * 1024);
-    let cur_cpu_epoch = crate::ovk_nvn::current_cpu_pool_epoch();
-    let rg_on = crate::ovk_nvn::read_guard::ON.load(Ordering::Relaxed);
-    let fast_cpu = if requested != 0 && !rg_on {
-        sc.as_deref_mut()
-            .and_then(|s| s.lookups.as_deref_mut())
-            .and_then(|lk| lk.lookup_cpu_pool(gpu_addr, cur_cpu_epoch))
-    } else {
-        None
-    };
+    let mut fast_cpu: Option<(*const u8, usize)> = None;
     let is_readahead_site =
         matches!(site, crate::ovk_vk::upload_stats::Source::Vertex | crate::ovk_vk::upload_stats::Source::Index);
     let mut shadow_real_sz = 0usize;
@@ -3643,6 +3673,15 @@ pub(crate) unsafe fn upload_slice_cached_locked(
         if UBO_SHADOW_HAS_DIRTY.load(Ordering::Relaxed) {
             ws.ubo_shadows.flush_overlapping(gpu_addr, requested);
         }
+        let cur_cpu_epoch = crate::ovk_nvn::current_cpu_pool_epoch();
+        let rg_on = crate::ovk_nvn::read_guard::ON.load(Ordering::Relaxed);
+        fast_cpu = if !rg_on {
+            sc.as_deref_mut()
+                .and_then(|s| s.lookups.as_deref_mut())
+                .and_then(|lk| lk.lookup_cpu_pool(gpu_addr, cur_cpu_epoch))
+        } else {
+            None
+        };
         if let Some((src, avail)) = fast_cpu {
             let wants_readahead = is_readahead_site
                 && requested >= SLICE_READAHEAD_MIN_SZ
@@ -3684,7 +3723,7 @@ pub(crate) unsafe fn upload_slice_cached_locked(
     };
     if let (Some((base, end, cpu)), Some(sc_ref)) = (pool_range, sc.as_deref_mut()) {
         if let Some(lk) = sc_ref.lookups.as_deref_mut() {
-            lk.insert_cpu_pool(cur_cpu_epoch, base, end, cpu);
+            lk.insert_cpu_pool(crate::ovk_nvn::current_cpu_pool_epoch(), base, end, cpu);
         }
     }
     if src.is_null() || avail == 0 {

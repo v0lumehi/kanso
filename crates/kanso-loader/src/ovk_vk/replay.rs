@@ -73,11 +73,11 @@ use crate::ovk_vk::pipe::{comp_pipe_err_count, gfx_pipe_err_count};
 use crate::ovk_vk::progress;
 use crate::ovk_vk::shader::max_shader_binds_seen;
 use crate::ovk_vk::tex::{
-    cmd_copy_tex_to_tex_locked, cmd_transition_tex, ensure_texture_locked, image_aspect_for_tex,
-    nvn_target_to_vk_image_type, tex_layer_count, upload_from_pool_locked, vk_tex_dims,
+    cmd_copy_tex_to_tex_locked, cmd_transition_tex, cmd_transition_tex_batch, ensure_texture_locked,
+    image_aspect_for_tex, nvn_target_to_vk_image_type, tex_layer_count, upload_from_pool_locked, vk_tex_dims,
 };
 use crate::ovk_vk::toast::toast_record_exec_us;
-use crate::shims::core::{kanso_shims_tls_enter, kanso_shims_tls_exit, log_rust, log_rust_locked};
+use crate::shims::core::{kanso_shims_tls_enter, kanso_shims_tls_exit, log_rust, log_rust_locked, log_rust_nosync};
 use crate::shims::diag::{clear_ovk_abort_ctx, set_ovk_abort_ctx};
 use crate::vk_ffi::{
     vkCmdBlitImage, vkCmdClearAttachments, vkCmdClearColorImage, vkCmdClearDepthStencilImage, vkCmdCopyBuffer,
@@ -950,6 +950,9 @@ unsafe fn replay_one_cmd_locked(sc: &mut OvkSubmitCtx, st: &mut OvkReplayState, 
                 let still_bound = |t: *mut OunceTexture| -> bool {
                     (*t).key_obj == st.depth || st.colors[..st.num_colors].contains(&(*t).key_obj)
                 };
+                let mut batch =
+                    [(core::ptr::null_mut(), VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL); OVK_MAX_COLOR_TARGETS + 1];
+                let mut n = 0usize;
                 for old in prev_cols[..prev_n].iter().copied().chain(core::iter::once(prev_depth)) {
                     if !old.is_null()
                         && !(*old).is_swapchain_target
@@ -959,8 +962,12 @@ unsafe fn replay_one_cmd_locked(sc: &mut OvkSubmitCtx, st: &mut OvkReplayState, 
                             VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL | VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL
                         )
                     {
-                        cmd_transition_tex(sc.cmd, old, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+                        batch[n] = (old, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+                        n += 1;
                     }
+                }
+                if n > 0 {
+                    cmd_transition_tex_batch(sc.cmd, &batch[..n]);
                 }
             }
         }
@@ -1509,13 +1516,7 @@ unsafe fn replay_one_cmd_locked(sc: &mut OvkSubmitCtx, st: &mut OvkReplayState, 
                             }
                         }
                         if !src_gpu_written {
-                            let mut vk = OVK_VK.lock();
-                            crate::ovk_vk::shader_writes::invalidate_gpu_written(
-                                &mut vk.gpu_written_ssbos,
-                                *dst_addr,
-                                *size,
-                            );
-                            crate::ovk_vk::draw::sync_gpu_written_meta(&vk.gpu_written_ssbos);
+                            crate::ovk_vk::draw::invalidate_gpu_written_if_overlaps(sc, *dst_addr, *size);
                         }
                         invalidate_buffer_range(*dst_addr, sz);
                         crate::ovk_vk::shader_writes::invalidate_interval(&mut sc.synced_cpu_gaps, *dst_addr, *size);
@@ -1585,11 +1586,7 @@ unsafe fn replay_one_cmd_locked(sc: &mut OvkSubmitCtx, st: &mut OvkReplayState, 
                             }
                         }
                     }
-                    if crate::ovk_vk::draw::GPU_WRITTEN_SSBOS_LEN.load(Ordering::Relaxed) > 0 {
-                        let mut vk = OVK_VK.lock();
-                        crate::ovk_vk::shader_writes::invalidate_gpu_written(&mut vk.gpu_written_ssbos, *addr, *size);
-                        crate::ovk_vk::draw::sync_gpu_written_meta(&vk.gpu_written_ssbos);
-                    }
+                    crate::ovk_vk::draw::invalidate_gpu_written_if_overlaps(sc, *addr, *size);
                     invalidate_buffer_range(*addr, sz);
                     crate::ovk_vk::shader_writes::invalidate_interval(&mut sc.synced_cpu_gaps, *addr, *size);
                     crate::ovk_vk::shader_writes::invalidate_interval(&mut sc.validated_gpu_reads, *addr, *size);
@@ -1933,15 +1930,7 @@ unsafe fn replay_ubo_updates(sc: &mut OvkSubmitCtx, cmds: &[OvkCmd], start_addr:
     if let Some((pool, pbase, pend, pcpu)) = pool_hit {
         let (consumed, dirty) = apply_pool_ubo_updates_locked(pbase, pend, pcpu, cmds);
         if let Some((dirty_addr, dirty_sz)) = dirty {
-            if crate::ovk_vk::draw::GPU_WRITTEN_SSBOS_LEN.load(Ordering::Relaxed) > 0 {
-                let mut vk = OVK_VK.lock();
-                crate::ovk_vk::shader_writes::invalidate_gpu_written(
-                    &mut vk.gpu_written_ssbos,
-                    dirty_addr,
-                    dirty_sz as u64,
-                );
-                crate::ovk_vk::draw::sync_gpu_written_meta(&vk.gpu_written_ssbos);
-            }
+            crate::ovk_vk::draw::invalidate_gpu_written_if_overlaps(sc, dirty_addr, dirty_sz as u64);
             pool_mark_dirty_pages(pool, (dirty_addr - pbase) as usize, dirty_sz);
             crate::ovk_vk::shader_writes::invalidate_interval(&mut sc.synced_cpu_gaps, dirty_addr, dirty_sz as u64);
             crate::ovk_vk::shader_writes::invalidate_interval(&mut sc.validated_gpu_reads, dirty_addr, dirty_sz as u64);
@@ -1955,15 +1944,7 @@ unsafe fn replay_ubo_updates(sc: &mut OvkSubmitCtx, cmds: &[OvkCmd], start_addr:
     }
     let (consumed, dirty) = apply_ubo_updates_locked(start_addr, dp, avail, cmds);
     if let Some((dirty_addr, dirty_sz)) = dirty {
-        if crate::ovk_vk::draw::GPU_WRITTEN_SSBOS_LEN.load(Ordering::Relaxed) > 0 {
-            let mut vk = OVK_VK.lock();
-            crate::ovk_vk::shader_writes::invalidate_gpu_written(
-                &mut vk.gpu_written_ssbos,
-                dirty_addr,
-                dirty_sz as u64,
-            );
-            crate::ovk_vk::draw::sync_gpu_written_meta(&vk.gpu_written_ssbos);
-        }
+        crate::ovk_vk::draw::invalidate_gpu_written_if_overlaps(sc, dirty_addr, dirty_sz as u64);
         crate::ovk_vk::shader_writes::invalidate_interval(&mut sc.synced_cpu_gaps, dirty_addr, dirty_sz as u64);
         crate::ovk_vk::shader_writes::invalidate_interval(&mut sc.validated_gpu_reads, dirty_addr, dirty_sz as u64);
     }
@@ -2315,7 +2296,7 @@ pub(crate) unsafe fn execute_cmdbufs(handles: &[u64]) {
             us_per(t_sub),
         );
         let gpu_wr = GPU_WRITTEN_SSBOS_LEN.load(Ordering::Relaxed);
-        log_rust(format_args!(
+        log_rust_nosync(format_args!(
             "[ouncevk] exec profile (n={}): wait={}.{:02}ms ubo_upd={}.{:02}ms tex_sync={}.{:02}ms pipe={}.{:02}ms dyn={}.{:02}ms desc_res={}.{:02}ms(u={}.{:02} s={}.{:02} t={}.{:02}) desc_vk={}.{:02}ms vtx_draw={}.{:02}ms sub={}.{:02}ms | dset l1_skip={} l1_dyn={} l2_hit={} alloc={} rst={}/{} | ubo_sh hit={} miss={} | gpu={}.{:02}ms gpu_wr={} rep={}/{}/{}",
             n_samp,
             w_ms / 1000, (w_ms % 1000) / 10,

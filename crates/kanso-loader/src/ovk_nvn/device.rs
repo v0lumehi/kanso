@@ -729,7 +729,8 @@ fn invalidate_gpu_written_range(addr: u64, len: u64) {
             }
             let mut i = 0usize;
             while i < vk.gpu_written_ssbos.len() {
-                if vk.gpu_written_ssbos[i].invalidate_overlap(addr, len) {
+                let (keep, _) = vk.gpu_written_ssbos[i].invalidate_overlap(addr, len);
+                if keep {
                     i += 1;
                 } else if n_ev < evicted.len() {
                     evicted[n_ev] = Some(vk.gpu_written_ssbos.swap_remove(i));

@@ -2,22 +2,22 @@
 
 use core::ffi::c_void;
 use core::ptr::null;
-use core::sync::atomic::{AtomicBool, Ordering};
+use core::sync::atomic::{AtomicU8, Ordering};
 
 use kanso_vk::cmd_ir::OVK_FIF;
 use kanso_vk::shaders::{k_ovk_fsr1_easu_spv, k_ovk_fsr1_rcas_spv, k_ovk_pixel_sharp_spv, k_ovk_upscale_vs_spv};
 use kanso_vk::upscale::{
-    pass_select_upscaler, rcas_attenuation, upscale_select_mode, upscale_select_mode_with_fallback, UpscaleMode,
+    pass_select_upscaler, rcas_attenuation, upscale_select_mode, upscale_select_mode_with_fallback_level, UpscaleMode,
 };
 
-static AUTO_TENSOR_FALLBACK_FSR: AtomicBool = AtomicBool::new(false);
+static AUTO_FALLBACK_LEVEL: AtomicU8 = AtomicU8::new(0);
 
-pub(crate) fn set_auto_tensor_fallback_fsr(v: bool) {
-    AUTO_TENSOR_FALLBACK_FSR.store(v, Ordering::Relaxed);
+pub(crate) fn set_auto_fallback_level(v: u8) {
+    AUTO_FALLBACK_LEVEL.store(v, Ordering::Relaxed);
 }
 
-pub(crate) fn auto_tensor_fallback_fsr() -> bool {
-    AUTO_TENSOR_FALLBACK_FSR.load(Ordering::Relaxed)
+pub(crate) fn auto_fallback_level() -> u8 {
+    AUTO_FALLBACK_LEVEL.load(Ordering::Relaxed)
 }
 
 use crate::ovk_nvn::OVK_VK;
@@ -713,7 +713,7 @@ unsafe fn upscale_shutdown_with_ops(ops: &UpscaleVkOps) {
         }
     }
     *st = UpscaleState::empty();
-    AUTO_TENSOR_FALLBACK_FSR.store(false, Ordering::Relaxed);
+    AUTO_FALLBACK_LEVEL.store(0, Ordering::Relaxed);
 }
 
 pub(crate) unsafe fn upscale_shutdown_locked() {
@@ -736,7 +736,7 @@ unsafe fn upscale_init_with_ops(ops: &UpscaleVkOps) {
         let mut st = UP.lock();
         st.init_tried = true;
     }
-    AUTO_TENSOR_FALLBACK_FSR.store(false, Ordering::Relaxed);
+    AUTO_FALLBACK_LEVEL.store(0, Ordering::Relaxed);
 
     let sci = VkSamplerCreateInfo {
         sType: VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO,
@@ -1137,7 +1137,7 @@ pub fn select_mode_for_frame(crop_w: i32, crop_h: i32) -> UpscaleMode {
         (st.ready, st.fsr_ready)
     };
     let _ = (pass_select_upscaler, upscale_select_mode);
-    upscale_select_mode_with_fallback(
+    upscale_select_mode_with_fallback_level(
         &cfg,
         up_ready,
         fsr_ready,
@@ -1146,7 +1146,7 @@ pub fn select_mode_for_frame(crop_w: i32, crop_h: i32) -> UpscaleMode {
         crop_h,
         sw_w,
         sw_h,
-        auto_tensor_fallback_fsr(),
+        auto_fallback_level(),
     )
 }
 

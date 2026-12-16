@@ -249,51 +249,127 @@ unsafe fn with_shim_timed<R>(max_ticks: &mut u64, f: impl FnOnce() -> R) -> R {
     res
 }
 
-/// Writes `bytes` to `path` atomically, acquiring `SHIM_LOCK` only around the open, each 256 KiB write
-/// chunk (with a 4 ms yield between chunks), and the fsync/close/commit step. Returns `(ok, max_lock_ms)`.
+/// Acquires `SHIM_LOCK` politely without contending with an active render thread, polling
+/// `try_enter` up to 25 times (2 ms sleep each) before falling back to blocking `enter`.
+/// Returns `None` immediately if `should_stop()` becomes true before the lock is taken.
+unsafe fn with_shim_polite<R>(
+    max_ticks: &mut u64,
+    should_stop: &impl Fn() -> bool,
+    f: impl FnOnce() -> R,
+) -> Option<R> {
+    let mut guard = None;
+    for _ in 0..25 {
+        if should_stop() {
+            return None;
+        }
+        if let Some(g) = kanso_shims_tls_try_enter() {
+            guard = Some(g);
+            break;
+        }
+        svcSleepThread(2_000_000);
+    }
+    if should_stop() {
+        if let Some(g) = guard {
+            kanso_shims_tls_exit(g);
+        }
+        return None;
+    }
+    let guard = guard.unwrap_or_else(|| kanso_shims_tls_enter());
+    let t0 = arm_get_system_tick();
+    let res = f();
+    let dt = arm_get_system_tick().saturating_sub(t0);
+    if dt > *max_ticks {
+        *max_ticks = dt;
+    }
+    kanso_shims_tls_exit(guard);
+    Some(res)
+}
+
+/// Writes `bytes` to `path` atomically, acquiring `SHIM_LOCK` politely only around the open, each
+/// 32 KiB write chunk (with a 10 ms yield between chunks), `fsync`, and close/commit steps. Aborts
+/// early if `should_stop()` returns true. Returns `(ok, max_lock_ms)`.
 ///
 /// # Safety
 /// Caller MUST NOT hold `SHIM_LOCK` or any table lock.
-pub(crate) unsafe fn write_file_atomic_chunked(path: &str, bytes: &[u8]) -> (bool, u64) {
-    const CHUNK_BYTES: usize = 256 * 1024;
+pub(crate) unsafe fn write_file_atomic_chunked(
+    path: &str,
+    bytes: &[u8],
+    should_stop: impl Fn() -> bool,
+) -> (bool, u64) {
+    const CHUNK_BYTES: usize = 32 * 1024;
+    const CHUNK_SLEEP_NS: i64 = 10_000_000;
     let freq = arm_get_system_tick_freq().max(1);
     let mut names = CommitPaths::new(path);
     let mut max_ticks = 0u64;
+    let max_ms = |ticks: u64| ticks.saturating_mul(1000) / freq;
 
-    let fd = with_shim_timed(&mut max_ticks, || {
+    let Some(fd) = with_shim_polite(&mut max_ticks, &should_stop, || {
         if let Some(slash) = path.rfind('/') {
             ensure_dir_tree(&path.as_bytes()[..slash]);
         }
         open(names.ptr(CommitName::New), O_WRONLY | O_CREAT | O_TRUNC, 0o644u32)
-    });
+    }) else {
+        return (false, max_ms(max_ticks));
+    };
     if fd < 0 {
-        return (false, max_ticks.saturating_mul(1000) / freq);
+        return (false, max_ms(max_ticks));
     }
 
     let mut off = 0usize;
     while off < bytes.len() {
+        if should_stop() {
+            break;
+        }
         let end = (off + CHUNK_BYTES).min(bytes.len());
-        let w = with_shim_timed(&mut max_ticks, || write(fd, bytes[off..end].as_ptr() as *const c_void, end - off));
+        let Some(w) = with_shim_polite(&mut max_ticks, &should_stop, || {
+            write(fd, bytes[off..end].as_ptr() as *const c_void, end - off)
+        }) else {
+            break;
+        };
         if w <= 0 {
             break;
         }
         off += w as usize;
-        if off < bytes.len() {
-            svcSleepThread(4_000_000);
+        if off < bytes.len() && !should_stop() {
+            svcSleepThread(CHUNK_SLEEP_NS);
         }
     }
 
-    let ok = with_shim_timed(&mut max_ticks, || {
+    let cleanup_new = |ticks: &mut u64, paths: &CommitPaths| {
+        with_shim_timed(ticks, || {
+            let _ = close(fd);
+            let _ = unlink(paths.ptr(CommitName::New));
+        });
+    };
+
+    if off != bytes.len() {
+        cleanup_new(&mut max_ticks, &names);
+        return (false, max_ms(max_ticks));
+    }
+
+    if with_shim_polite(&mut max_ticks, &should_stop, || {
         let _ = fsync(fd);
+    })
+    .is_none()
+    {
+        cleanup_new(&mut max_ticks, &names);
+        return (false, max_ms(max_ticks));
+    }
+
+    if should_stop() {
+        cleanup_new(&mut max_ticks, &names);
+        return (false, max_ms(max_ticks));
+    }
+    svcSleepThread(CHUNK_SLEEP_NS);
+
+    let Some(ok) = with_shim_polite(&mut max_ticks, &should_stop, || {
         let _ = close(fd);
-        if off != bytes.len() {
-            let _ = unlink(names.ptr(CommitName::New));
-            false
-        } else {
-            commit_new_file(&mut names)
-        }
-    });
-    (ok, max_ticks.saturating_mul(1000) / freq)
+        commit_new_file(&mut names)
+    }) else {
+        cleanup_new(&mut max_ticks, &names);
+        return (false, max_ms(max_ticks));
+    };
+    (ok, max_ms(max_ticks))
 }
 
 /// Writes `shader_gaps.txt` if anything changed since the last write.
@@ -391,6 +467,7 @@ unsafe fn snapshot_with(force: bool) -> SnapshotResult {
     if !force {
         crate::ovk_vk::init::maybe_save_pipeline_cache(crate::ovk_vk::present::present_count());
     } else {
+        crate::ovk_vk::init::mark_pipe_cache_stopping();
         for _ in 0..300 {
             if !crate::ovk_vk::init::pipe_cache_bg_in_flight() {
                 break;

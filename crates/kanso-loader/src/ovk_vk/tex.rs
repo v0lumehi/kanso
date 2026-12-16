@@ -25,9 +25,9 @@ use crate::ovk_nvn::{ovk_cpu_ptr_range, NVN_TABLES, OVK_VK};
 use crate::ovk_types::{OunceTexture, OvkSubmitCtx, SharedVkImage};
 use crate::ovk_vk::core::{
     alloc_upload_aligned_sc_locked, alloc_upload_locked, alloc_upload_sc_locked, begin_work_cmd_locked,
-    cmd_barrier_image, cmd_copy_buffer_to_shader_read, ensure_cap_buffer_locked, ensure_pool_vk_buffer,
-    submit_work_cmd_sync_locked, upload_buf_handle, upload_ptr_base, upload_share, work_acquire_slot_unlocked,
-    work_drain_unlocked, work_lock, work_unlock,
+    cmd_barrier_image, cmd_barrier_image_batch, cmd_copy_buffer_to_shader_read, ensure_cap_buffer_locked,
+    ensure_pool_vk_buffer, image_layout_barrier_params, submit_work_cmd_sync_locked, upload_buf_handle,
+    upload_ptr_base, upload_share, work_acquire_slot_unlocked, work_drain_unlocked, work_lock, work_unlock,
 };
 use crate::ovk_vk::draw::{collect_live_persistent_for_pool, end_rp_locked, sync_pool_cpu_gaps};
 use crate::ovk_vk::mem::{mem_alloc_image_locked, mem_free_image_locked, refusal_is_logged};
@@ -41,9 +41,9 @@ use crate::vk_ffi::{
     vkGetImageMemoryRequirements, vkGetPhysicalDeviceFormatProperties, VkBufferImageCopy, VkBufferView,
     VkBufferViewCreateInfo, VkCommandBuffer, VkComponentMapping, VkDeviceMemory, VkExtent3D, VkFilter, VkFormat,
     VkFormatProperties, VkImage, VkImageAspectFlags, VkImageBlit, VkImageCopy, VkImageCreateInfo, VkImageLayout,
-    VkImageSubresourceLayers, VkImageSubresourceRange, VkImageUsageFlags, VkImageView, VkImageViewCreateInfo,
-    VkImageViewUsageCreateInfo, VkMemoryRequirements, VkOffset3D, VK_FILTER_LINEAR, VK_FILTER_NEAREST,
-    VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_ASPECT_DEPTH_BIT,
+    VkImageMemoryBarrier, VkImageSubresourceLayers, VkImageSubresourceRange, VkImageUsageFlags, VkImageView,
+    VkImageViewCreateInfo, VkImageViewUsageCreateInfo, VkMemoryRequirements, VkOffset3D, VK_FILTER_LINEAR,
+    VK_FILTER_NEAREST, VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_ASPECT_DEPTH_BIT,
     VK_IMAGE_ASPECT_STENCIL_BIT, VK_IMAGE_CREATE_2D_ARRAY_COMPATIBLE_BIT, VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT,
     VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
     VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_UNDEFINED,
@@ -51,8 +51,9 @@ use crate::vk_ffi::{
     VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT, VK_IMAGE_USAGE_SAMPLED_BIT, VK_IMAGE_USAGE_STORAGE_BIT,
     VK_IMAGE_USAGE_TRANSFER_DST_BIT, VK_IMAGE_USAGE_TRANSFER_SRC_BIT, VK_IMAGE_VIEW_TYPE_1D,
     VK_IMAGE_VIEW_TYPE_1D_ARRAY, VK_IMAGE_VIEW_TYPE_2D, VK_IMAGE_VIEW_TYPE_2D_ARRAY, VK_IMAGE_VIEW_TYPE_3D,
-    VK_IMAGE_VIEW_TYPE_CUBE, VK_IMAGE_VIEW_TYPE_CUBE_ARRAY, VK_NULL_HANDLE, VK_SAMPLE_COUNT_1_BIT,
-    VK_SHARING_MODE_EXCLUSIVE, VK_STRUCTURE_TYPE_BUFFER_VIEW_CREATE_INFO, VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
+    VK_IMAGE_VIEW_TYPE_CUBE, VK_IMAGE_VIEW_TYPE_CUBE_ARRAY, VK_NULL_HANDLE, VK_QUEUE_FAMILY_IGNORED,
+    VK_SAMPLE_COUNT_1_BIT, VK_SHARING_MODE_EXCLUSIVE, VK_STRUCTURE_TYPE_BUFFER_VIEW_CREATE_INFO,
+    VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
     VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO, VK_STRUCTURE_TYPE_IMAGE_VIEW_USAGE_CREATE_INFO, VK_SUCCESS,
 };
 
@@ -140,6 +141,56 @@ pub(crate) unsafe fn cmd_transition_tex(cmd: VkCommandBuffer, t: *mut OunceTextu
     let (_, _, _, layers, mips) = vk_tex_dims(tex);
     cmd_barrier_image(cmd, tex.vk_img, tex.vk_aspect, mips, layers, prev, new_layout);
     tex.set_current_layout(new_layout);
+}
+
+pub(crate) unsafe fn cmd_transition_tex_batch(cmd: VkCommandBuffer, items: &[(*mut OunceTexture, VkImageLayout)]) {
+    if items.is_empty() || cmd.is_null() {
+        return;
+    }
+    for chunk in items.chunks(16) {
+        let mut barriers = [core::mem::MaybeUninit::<VkImageMemoryBarrier>::uninit(); 16];
+        let mut n = 0usize;
+        let mut src_stage = 0u32;
+        let mut dst_stage = 0u32;
+        for &(t, new_layout) in chunk {
+            if t.is_null() || (*t).vk_img == VK_NULL_HANDLE {
+                continue;
+            }
+            let tex = &mut *t;
+            let prev = tex.current_layout();
+            if prev == new_layout {
+                continue;
+            }
+            let (sa, ss, da, ds) = image_layout_barrier_params(prev, new_layout, tex.vk_aspect);
+            let (_, _, _, layers, mips) = vk_tex_dims(tex);
+            barriers[n].write(VkImageMemoryBarrier {
+                sType: VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
+                pNext: null(),
+                srcAccessMask: sa,
+                dstAccessMask: da,
+                oldLayout: prev,
+                newLayout: new_layout,
+                srcQueueFamilyIndex: VK_QUEUE_FAMILY_IGNORED,
+                dstQueueFamilyIndex: VK_QUEUE_FAMILY_IGNORED,
+                image: tex.vk_img,
+                subresourceRange: VkImageSubresourceRange {
+                    aspectMask: tex.vk_aspect,
+                    baseMipLevel: 0,
+                    levelCount: mips.max(1),
+                    baseArrayLayer: 0,
+                    layerCount: layers.max(1),
+                },
+            });
+            n += 1;
+            src_stage |= ss;
+            dst_stage |= ds;
+            tex.set_current_layout(new_layout);
+        }
+        if n > 0 {
+            let slice = core::slice::from_raw_parts(barriers.as_ptr() as *const VkImageMemoryBarrier, n);
+            cmd_barrier_image_batch(cmd, slice, src_stage, dst_stage);
+        }
+    }
 }
 
 pub(crate) fn image_aspect_for_tex(t: &OunceTexture) -> u32 {

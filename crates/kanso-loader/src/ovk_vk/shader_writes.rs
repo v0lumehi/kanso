@@ -243,19 +243,27 @@ impl GpuWrittenRange {
     }
 
     /// Invalidates all chunks overlapping `[clear_addr, clear_addr + clear_len)` in-place without allocation.
-    /// Returns `true` if any live chunk remains in this range.
-    pub fn invalidate_overlap(&mut self, clear_addr: u64, clear_len: u64) -> bool {
+    /// Returns `(keep, changed)` where `keep` is `true` if any live chunk remains and `changed` is `true`
+    /// if a live chunk hash was cleared (or an unhashed range was dropped).
+    pub fn invalidate_overlap(&mut self, clear_addr: u64, clear_len: u64) -> (bool, bool) {
         let Some((first, last_excl)) = self.chunk_span(clear_addr, clear_len) else {
-            return self.chunk_hashes.is_empty() || self.chunk_hashes.iter().any(|&h| h != 0);
+            let keep = self.chunk_hashes.is_empty() || self.chunk_hashes.iter().any(|&h| h != 0);
+            return (keep, false);
         };
         if self.chunk_hashes.is_empty() {
-            return false;
+            return (false, true);
         }
+        let mut changed = false;
         for h in &mut self.chunk_hashes[first..last_excl] {
-            *h = 0;
+            if *h != 0 {
+                *h = 0;
+                changed = true;
+            }
         }
-        self.reval_batch = 0;
-        self.chunk_hashes.iter().any(|&h| h != 0)
+        if changed {
+            self.reval_batch = 0;
+        }
+        (self.chunk_hashes.iter().any(|&h| h != 0), changed)
     }
 
     /// Revalidates live chunks overlapping `[query_addr, query_addr + query_len)` against current `pool_cpu` bytes
@@ -334,11 +342,20 @@ impl GpuWrittenRange {
 }
 
 /// Invalidates overlapping GPU-written chunks across `list` without allocating.
-pub(crate) fn invalidate_gpu_written(list: &mut Vec<GpuWrittenRange>, addr: u64, len: u64) {
+/// Returns `true` iff any range was modified or removed.
+pub(crate) fn invalidate_gpu_written(list: &mut Vec<GpuWrittenRange>, addr: u64, len: u64) -> bool {
     if len == 0 {
-        return;
+        return false;
     }
-    list.retain_mut(|r| r.invalidate_overlap(addr, len));
+    let mut any_changed = false;
+    list.retain_mut(|r| {
+        let (keep, changed) = r.invalidate_overlap(addr, len);
+        if changed || !keep {
+            any_changed = true;
+        }
+        keep
+    });
+    any_changed
 }
 
 /// Records a newly GPU-written range, replacing any invalidated overlap and evicting the oldest entry at capacity.
@@ -611,14 +628,18 @@ mod tests {
         let mut list = Vec::new();
         let cpu = [0x11u8; 8192];
         record_gpu_written(&mut list, GpuWrittenRange::from_cpu_slice(0x1000_0000, &cpu));
+        // Disjoint invalidation leaves the list untouched and reports no change.
+        assert!(!invalidate_gpu_written(&mut list, 0x2000_0000, 4096));
         // Partial invalidation clears only the first chunk, leaving the second chunk live.
-        invalidate_gpu_written(&mut list, 0x1000_0000, 4096);
+        assert!(invalidate_gpu_written(&mut list, 0x1000_0000, 4096));
+        // Repeating the same cleared invalidation reports no further change.
+        assert!(!invalidate_gpu_written(&mut list, 0x1000_0000, 4096));
         assert_eq!(list.len(), 1);
         assert!(!list[0].overlaps_live(0x1000_0000, 4096));
         assert!(list[0].overlaps_live(0x1000_1000, 4096));
 
         // Full invalidation removes the entry.
-        invalidate_gpu_written(&mut list, 0x1000_1000, 4096);
+        assert!(invalidate_gpu_written(&mut list, 0x1000_1000, 4096));
         assert!(list.is_empty());
 
         // Reaching GPU_WRITTEN_CAP evicts the oldest entry when a new range is recorded.
@@ -695,7 +716,7 @@ mod tests {
         assert!(!r.is_covering_all_live(0x10_1000, 8192));
 
         // Invalidating only chunk 0 preserves coverage of chunk 1.
-        assert!(r.invalidate_overlap(0x10_0000, 4096));
+        assert_eq!(r.invalidate_overlap(0x10_0000, 4096), (true, true));
         assert!(!r.is_covering_all_live(0x10_0000, 4096));
         assert!(r.is_covering_all_live(0x10_1000, 4096));
         assert!(!r.is_covering_all_live(0x10_0800, 4096));

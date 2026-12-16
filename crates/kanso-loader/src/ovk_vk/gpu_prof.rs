@@ -27,6 +27,11 @@ static CHECKED: AtomicBool = AtomicBool::new(false);
 static ARMED: AtomicBool = AtomicBool::new(false);
 static ACTIVE: AtomicBool = AtomicBool::new(false);
 static ANY_SLOT_PENDING: AtomicBool = AtomicBool::new(false);
+
+#[inline(always)]
+pub(crate) fn is_any_slot_pending() -> bool {
+    ANY_SLOT_PENDING.load(Ordering::Relaxed)
+}
 static TARGET_FRAME: AtomicU32 = AtomicU32::new(DEFAULT_TARGET_FRAME);
 
 #[derive(Clone, Copy, Debug, Default)]

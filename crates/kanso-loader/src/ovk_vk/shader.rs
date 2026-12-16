@@ -194,6 +194,10 @@ pub(crate) unsafe fn get_or_create_shader(
     let dyn_budget = if stage == 5 { max_dyn_ubo.min(16) } else { (max_dyn_ubo / 3).min(16) };
     let mut dyn_ubo_mask = 0u64;
     let mut dyn_used = 0u32;
+    let mut has_writable_storage = false;
+    let mut has_texel_bufs = false;
+    let mut tex_sync_mask = 0u64;
+    let mut has_tex_sync_overflow = false;
     let mut binding_max_ubo_read = Vec::with_capacity(bindings.len());
     for (bidx, rec) in bindings.iter().enumerate() {
         let ubo_max = if rec.kind == 0 {
@@ -214,6 +218,16 @@ pub(crate) unsafe fn get_or_create_shader(
         let is_tb_stor = tb_match.unwrap_or(false) || (is_tb && rec.kind == 5);
         if is_tb {
             texel_hit_cnt += 1;
+        }
+        has_writable_storage |= is_tb_stor || rec.kind == 5 || (rec.kind == 1 && rec.writable != 0);
+        if matches!(rec.kind, 2 | 4 | 5) && rec.has_tex_source() {
+            if is_tb {
+                has_texel_bufs = true;
+            } else if bidx < 64 {
+                tex_sync_mask |= 1u64 << bidx;
+            } else {
+                has_tex_sync_overflow = true;
+            }
         }
         // `clamp_ubo_dynamic_indices` clamps dynamic UBO indices to < 65536 bytes and `draw.rs` caps UBO
         // upload/descriptor ranges at 65536 bytes, so `ubo_max == 0` also uses UNIFORM_BUFFER_DYNAMIC.
@@ -345,6 +359,10 @@ pub(crate) unsafe fn get_or_create_shader(
         push_const_size: (push_cnt as u32) * 16,
         uses_c1,
         has_xfb,
+        has_writable_storage,
+        has_texel_bufs,
+        tex_sync_mask,
+        has_tex_sync_overflow,
     });
     let ptr = &mut *boxed as *mut CachedShader;
     tbl.shaders.push(boxed);

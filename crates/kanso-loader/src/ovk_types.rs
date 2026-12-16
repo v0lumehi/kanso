@@ -323,6 +323,10 @@ pub struct CachedShader {
     pub push_const_size: u32,
     pub uses_c1: bool,
     pub has_xfb: bool,
+    pub has_writable_storage: bool,
+    pub has_texel_bufs: bool,
+    pub tex_sync_mask: u64,
+    pub has_tex_sync_overflow: bool,
 }
 
 impl Default for CachedShader {
@@ -342,6 +346,10 @@ impl Default for CachedShader {
             push_const_size: 0,
             uses_c1: false,
             has_xfb: false,
+            has_writable_storage: false,
+            has_texel_bufs: false,
+            tex_sync_mask: 0,
+            has_tex_sync_overflow: false,
         }
     }
 }
@@ -1559,6 +1567,9 @@ pub struct OvkSubmitCtx {
     pub gpu_wr_cache_gen: u32,
     /// Per-submit snapshot of `(addr, end)` spans from persistent `gpu_written_ssbos`.
     pub gpu_wr_cache: Vec<(u64, u64)>,
+    /// 256-bit 64 KiB block bloom filter for `gpu_wr_cache`.
+    pub gpu_wr_bloom: [u64; 4],
+    pub gpu_wr_bloom_overflow: bool,
     /// Guest ranges already copied from `pool.cpu` to `pool.mapped` during this batch (`sync_pool_cpu_gaps`).
     pub synced_cpu_gaps: Vec<(u64, u64)>,
     /// Graphics pipeline stage mask (`VK_PIPELINE_STAGE_*`) that wrote to storage since the last graphics barrier.
@@ -1714,6 +1725,8 @@ impl Default for OvkSubmitCtx {
             shader_writes: Vec::new(),
             gpu_wr_cache_gen: 0,
             gpu_wr_cache: Vec::new(),
+            gpu_wr_bloom: [0; 4],
+            gpu_wr_bloom_overflow: false,
             synced_cpu_gaps: Vec::new(),
             gfx_ssbo_write_stages: 0,
             gfx_ssbo_read_stages: 0,

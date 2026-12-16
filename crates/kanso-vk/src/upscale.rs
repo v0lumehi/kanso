@@ -81,7 +81,7 @@ pub fn upscale_select_mode(
     swap_w: u32,
     swap_h: u32,
 ) -> UpscaleMode {
-    upscale_select_mode_with_fallback(cfg, up_ready, fsr_ready, tensor_ready, crop_w, crop_h, swap_w, swap_h, false)
+    upscale_select_mode_with_fallback_level(cfg, up_ready, fsr_ready, tensor_ready, crop_w, crop_h, swap_w, swap_h, 0)
 }
 
 /// Selects the per-frame upscaler mode, allowing `Auto` + `Auto` to step down from `Tensor3D` to `Fsr1`.
@@ -96,6 +96,32 @@ pub fn upscale_select_mode_with_fallback(
     swap_w: u32,
     swap_h: u32,
     tensor_fallback_fsr: bool,
+) -> UpscaleMode {
+    upscale_select_mode_with_fallback_level(
+        cfg,
+        up_ready,
+        fsr_ready,
+        tensor_ready,
+        crop_w,
+        crop_h,
+        swap_w,
+        swap_h,
+        u8::from(tensor_fallback_fsr),
+    )
+}
+
+/// Selects the per-frame upscaler mode, allowing `Auto` + `Auto` to step down `Tensor3D -> Fsr1 -> Off`.
+#[allow(clippy::too_many_arguments)]
+pub fn upscale_select_mode_with_fallback_level(
+    cfg: &RuntimeConfig,
+    up_ready: bool,
+    fsr_ready: bool,
+    tensor_ready: bool,
+    crop_w: i32,
+    crop_h: i32,
+    swap_w: u32,
+    swap_h: u32,
+    fallback_level: u8,
 ) -> UpscaleMode {
     if !up_ready || crop_w <= 0 || crop_h <= 0 || swap_w == 0 || swap_h == 0 {
         return UpscaleMode::Off;
@@ -147,9 +173,9 @@ pub fn upscale_select_mode_with_fallback(
             }
         }
         _ => {
-            if tensor_ready && !tensor_fallback_fsr {
+            if fallback_level == 0 && tensor_ready {
                 UpscaleMode::Tensor3D
-            } else if fsr_ready {
+            } else if fallback_level <= 1 && fsr_ready {
                 UpscaleMode::Fsr1
             } else {
                 UpscaleMode::Off
@@ -292,13 +318,13 @@ pub fn calc_tex_extent(
     }
 }
 
-/// Tracks sustained `Auto` (`Tensor3D`) frame times and latches fallback to `FSR1` when GPU+CPU time misses target FPS.
+/// Tracks sustained `Auto` frame times and steps down `Tensor3D -> FSR1 -> Off` when GPU+CPU time misses target FPS.
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub struct AutoUpscalerBudget {
     window_frames: u32,
     window_dt_us: u64,
     slow_windows: u8,
-    fallback_fsr: bool,
+    fallback_level: u8,
 }
 
 impl AutoUpscalerBudget {
@@ -308,11 +334,15 @@ impl AutoUpscalerBudget {
     pub const SPIKE_CAP_US: u64 = 100_000;
 
     pub const fn new() -> Self {
-        Self { window_frames: 0, window_dt_us: 0, slow_windows: 0, fallback_fsr: false }
+        Self { window_frames: 0, window_dt_us: 0, slow_windows: 0, fallback_level: 0 }
     }
 
     pub fn is_fallback_fsr(&self) -> bool {
-        self.fallback_fsr
+        self.fallback_level >= 1
+    }
+
+    pub fn fallback_level(&self) -> u8 {
+        self.fallback_level
     }
 
     pub fn observe(
@@ -323,10 +353,11 @@ impl AutoUpscalerBudget {
         dt_us: u64,
         compile_us: u64,
         captured: bool,
-    ) -> Option<(u64, u64)> {
-        if self.fallback_fsr
+    ) -> Option<(UpscaleMode, u64, u64)> {
+        let can_step = (self.fallback_level == 0 && mode == UpscaleMode::Tensor3D)
+            || (self.fallback_level <= 1 && mode == UpscaleMode::Fsr1);
+        if !can_step
             || frame_num < Self::BOOT_GRACE_FRAMES
-            || mode != UpscaleMode::Tensor3D
             || cfg.custom_upscaler != CustomUpscaler::Auto
             || cfg.gfx_preset != GraphicsPreset::Auto
             || compile_us > 0
@@ -352,8 +383,13 @@ impl AutoUpscalerBudget {
         if avg_dt_us > threshold_us {
             self.slow_windows = self.slow_windows.saturating_add(1);
             if self.slow_windows >= Self::SLOW_WINDOWS_REQUIRED {
-                self.fallback_fsr = true;
-                return Some((avg_dt_us, threshold_us));
+                self.slow_windows = 0;
+                if mode == UpscaleMode::Tensor3D {
+                    self.fallback_level = 1;
+                    return Some((UpscaleMode::Fsr1, avg_dt_us, threshold_us));
+                }
+                self.fallback_level = 2;
+                return Some((UpscaleMode::Off, avg_dt_us, threshold_us));
             }
         } else {
             self.slow_windows = 0;
@@ -380,23 +416,42 @@ mod tests {
         }
         // End of window 1 (frame 89 = 30th sample): slow_windows = 1, not tripped yet.
         assert_eq!(budget.observe(&cfg, 89, UpscaleMode::Tensor3D, 18_100, 0, false), None);
+        assert_eq!(budget.fallback_level(), 0);
         assert!(!budget.is_fallback_fsr());
 
         for f in 90..119 {
             assert_eq!(budget.observe(&cfg, f, UpscaleMode::Tensor3D, 18_100, 0, false), None);
         }
-        // End of window 2 (frame 119 = 60th sample): trips fallback.
-        assert_eq!(budget.observe(&cfg, 119, UpscaleMode::Tensor3D, 18_100, 0, false), Some((18_100, 17_350)));
+        // End of window 2 (frame 119 = 60th sample): trips Tensor3D -> Fsr1.
+        assert_eq!(
+            budget.observe(&cfg, 119, UpscaleMode::Tensor3D, 18_100, 0, false),
+            Some((UpscaleMode::Fsr1, 18_100, 17_350))
+        );
+        assert_eq!(budget.fallback_level(), 1);
         assert!(budget.is_fallback_fsr());
         assert_eq!(
-            upscale_select_mode_with_fallback(&cfg, true, true, true, 1280, 720, 1920, 1080, true),
+            upscale_select_mode_with_fallback_level(&cfg, true, true, true, 1280, 720, 1920, 1080, 1),
             UpscaleMode::Fsr1
+        );
+
+        // Two more slow windows in Fsr1 step down Fsr1 -> Off (bilinear blit).
+        for f in 120..179 {
+            assert_eq!(budget.observe(&cfg, f, UpscaleMode::Fsr1, 17_800, 0, false), None);
+        }
+        assert_eq!(
+            budget.observe(&cfg, 179, UpscaleMode::Fsr1, 17_800, 0, false),
+            Some((UpscaleMode::Off, 17_800, 17_350))
+        );
+        assert_eq!(budget.fallback_level(), 2);
+        assert_eq!(
+            upscale_select_mode_with_fallback_level(&cfg, true, true, true, 1280, 720, 1920, 1080, 2),
+            UpscaleMode::Off
         );
 
         let mut pinned = cfg;
         pinned.custom_upscaler = CustomUpscaler::Tensor3D;
         assert_eq!(
-            upscale_select_mode_with_fallback(&pinned, true, true, true, 1280, 720, 1920, 1080, true),
+            upscale_select_mode_with_fallback_level(&pinned, true, true, true, 1280, 720, 1920, 1080, 2),
             UpscaleMode::Tensor3D
         );
     }

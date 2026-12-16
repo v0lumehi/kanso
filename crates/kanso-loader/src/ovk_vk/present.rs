@@ -21,7 +21,7 @@ use crate::ovk_vk::tex::cmd_transition_tex;
 use crate::ovk_vk::toast::{hud_update, render_overlays_before_present, toast_push, toast_take_exec_stats};
 use crate::ovk_vk::upscale::{select_mode_for_frame, upscale_init_locked, upscale_record_locked};
 use crate::prof::SpinLock;
-use crate::shims::core::{kanso_shims_tls_enter, kanso_shims_tls_exit, log_rust};
+use crate::shims::core::{kanso_shims_tls_enter, kanso_shims_tls_exit, log_rust, log_rust_nosync};
 use crate::vk_ffi::{
     vkAcquireNextImageKHR, vkAllocateCommandBuffers, vkBeginCommandBuffer, vkCmdBlitImage, vkCmdClearColorImage,
     vkCmdCopyImageToBuffer, vkCreateFence, vkDestroyFence, vkDeviceWaitIdle, vkEndCommandBuffer, vkGetFenceStatus,
@@ -456,12 +456,6 @@ pub(crate) unsafe fn present_frame(win: *mut OunceWindow, tex_idx: i32) {
             cap_info = ensure_cap_buffer_locked((phys_w as usize) * (phys_h as usize) * 4);
         }
     }
-    if next_frame.is_multiple_of(60) {
-        // Re-read the trace channel file, so a channel can be switched while the game runs. The shim
-        // lock is held here and no table lock; `load_from_file` enters the shim lock again.
-        crate::tracechan::load_from_file(crate::tracechan::TRACE_FILE);
-    }
-
     vkResetCommandBuffer(pcmd, 0);
     let bi = VkCommandBufferBeginInfo {
         sType: VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
@@ -822,10 +816,13 @@ pub(crate) unsafe fn present_frame(win: *mut OunceWindow, tex_idx: i32) {
                 }
             }
         }
-        if let Some((avg_us, thresh_us)) = auto_step {
-            crate::ovk_vk::upscale::set_auto_tensor_fallback_fsr(true);
-            log_rust(format_args!(
-                "[ouncevk] auto upscaler: Tensor3D -> FSR1 (avg {}.{}ms > {}.{}ms)",
+        if let Some((next_mode, avg_us, thresh_us)) = auto_step {
+            let level = if next_mode == UpscaleMode::Off { 2 } else { 1 };
+            crate::ovk_vk::upscale::set_auto_fallback_level(level);
+            let label = if next_mode == UpscaleMode::Off { "FSR1 -> Off (bilinear)" } else { "Tensor3D -> FSR1" };
+            log_rust_nosync(format_args!(
+                "[ouncevk] auto upscaler: {} (avg {}.{}ms > {}.{}ms)",
+                label,
                 avg_us / 1000,
                 (avg_us % 1000) / 100,
                 thresh_us / 1000,
@@ -839,18 +836,18 @@ pub(crate) unsafe fn present_frame(win: *mut OunceWindow, tex_idx: i32) {
             let max_ms = pacing.worst_dt as f64 / 1000.0;
             let (ex_us, ex_n) = toast_take_exec_stats();
             let ex_ms = if ex_n > 0 { (ex_us as f64) / (1000.0 * (ex_n as f64)) } else { 0.0 };
-            log_rust(format_args!(
+            log_rust_nosync(format_args!(
                 "[ouncevk] perf: fps={:.1} frames={} dt_max={:.1}ms exec={:.2}ms pres={:.2}ms acq={:.2}ms total={}",
                 fps, n, max_ms, ex_ms, pr_ms, aq_ms, hb_count
             ));
-            log_rust(format_args!(
+            log_rust_nosync(format_args!(
                 "[ouncevk] pacing: over20ms={} over50ms={} captures={} worst_frame={} compile_in_interval_us={} captured={}",
                 pacing.over_20ms, pacing.over_50ms, pacing.captures, pacing.worst_frame,
                 pacing.worst_compile, pacing.worst_capture
             ));
             crate::ovk_vk::upload_stats::STATS
-                .report_and_reset(crate::ovk_vk::progress::now_ms(), &mut |a| log_rust(a));
-            crate::ovk_vk::progress::log_memory(&mut |a| log_rust(a));
+                .report_and_reset(crate::ovk_vk::progress::now_ms(), &mut |a| log_rust_nosync(a));
+            crate::ovk_vk::progress::log_memory(&mut |a| log_rust_nosync(a));
         }
     }
 }

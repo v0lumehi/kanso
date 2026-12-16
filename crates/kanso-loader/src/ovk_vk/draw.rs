@@ -48,7 +48,7 @@ use crate::ovk_vk::pipe::{
 };
 use crate::ovk_vk::pipe_record::{note_rp_drop, note_stage_missing, note_unresolved_in};
 use crate::ovk_vk::tex::{
-    cmd_transition_tex, ensure_texture_locked, get_or_create_3d_layered_rt_view_locked,
+    cmd_transition_tex, cmd_transition_tex_batch, ensure_texture_locked, get_or_create_3d_layered_rt_view_locked,
     get_or_create_3d_slice_view_locked, get_or_create_cube_view_locked, get_or_create_layered_rt_view_locked,
     get_or_create_rt_view_locked, get_slot_view_locked, nvn_target_to_vk_view_type, sync_buffer_tex_aliases_locked,
     tex_layer_count, texel_buffer_view_for_submit_locked, upload_from_pool_locked, vk_tex_dims,
@@ -61,13 +61,14 @@ use crate::vk_ffi::{
     vkCmdDrawIndexedIndirect, vkCmdDrawIndirect, vkCmdEndRenderPass, vkCmdPipelineBarrier, vkCmdSetBlendConstants,
     vkCmdSetScissor, vkCmdSetStencilCompareMask, vkCmdSetStencilReference, vkCmdSetStencilWriteMask, vkCmdSetViewport,
     vkUpdateDescriptorSets, VkBuffer, VkBufferView, VkClearValue, VkDescriptorBufferInfo, VkDescriptorImageInfo,
-    VkDescriptorSet, VkDescriptorSetAllocateInfo, VkExtent2D, VkImageBlit, VkImageSubresourceLayers, VkMemoryBarrier,
-    VkOffset2D, VkOffset3D, VkPipeline, VkPipelineLayout, VkRect2D, VkRenderPassBeginInfo, VkSampler, VkViewport,
-    VkWriteDescriptorSet, VK_ACCESS_HOST_READ_BIT, VK_ACCESS_INDEX_READ_BIT, VK_ACCESS_INDIRECT_COMMAND_READ_BIT,
-    VK_ACCESS_SHADER_READ_BIT, VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
-    VK_ACCESS_VERTEX_ATTRIBUTE_READ_BIT, VK_ATTACHMENT_LOAD_OP_LOAD, VK_FILTER_LINEAR, VK_IMAGE_ASPECT_COLOR_BIT,
-    VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
-    VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+    VkDescriptorSet, VkDescriptorSetAllocateInfo, VkExtent2D, VkImageBlit, VkImageLayout, VkImageSubresourceLayers,
+    VkMemoryBarrier, VkOffset2D, VkOffset3D, VkPipeline, VkPipelineLayout, VkRect2D, VkRenderPassBeginInfo, VkSampler,
+    VkViewport, VkWriteDescriptorSet, VK_ACCESS_HOST_READ_BIT, VK_ACCESS_INDEX_READ_BIT,
+    VK_ACCESS_INDIRECT_COMMAND_READ_BIT, VK_ACCESS_SHADER_READ_BIT, VK_ACCESS_SHADER_WRITE_BIT,
+    VK_ACCESS_TRANSFER_READ_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_VERTEX_ATTRIBUTE_READ_BIT,
+    VK_ATTACHMENT_LOAD_OP_LOAD, VK_FILTER_LINEAR, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+    VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_GENERAL,
+    VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
     VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_VIEW_TYPE_CUBE,
     VK_IMAGE_VIEW_TYPE_CUBE_ARRAY, VK_INDEX_TYPE_UINT16, VK_INDEX_TYPE_UINT32, VK_NULL_HANDLE,
     VK_PIPELINE_BIND_POINT_COMPUTE, VK_PIPELINE_BIND_POINT_GRAPHICS, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
@@ -519,10 +520,7 @@ unsafe fn emit_pre_draw_storage_barrier_locked(
 
 #[inline]
 unsafe fn shader_write_stage_bit(s: *const CachedShader, stage_bit: u32) -> u32 {
-    if !s.is_null()
-        && ((*s).binding_texel_storage.iter().any(|&v| v)
-            || (*s).bindings.iter().any(|b| b.kind == 5 || (b.kind == 1 && b.writable != 0)))
-    {
+    if !s.is_null() && (*s).has_writable_storage {
         stage_bit
     } else {
         0
@@ -721,17 +719,17 @@ unsafe fn sync_pool_textures_and_detect_depth_sample_locked(
 
     for cs_opt in shaders.iter().flatten() {
         let cs = &**cs_opt;
+        if cs.tex_sync_mask == 0 && !cs.has_tex_sync_overflow {
+            continue;
+        }
         let Some(ns) = map_nvn_stage_slot(cs.stage as i32) else {
             continue;
         };
-        for (bidx, b) in cs.bindings.iter().take(MAX_SHADER_BINDINGS).enumerate() {
-            let is_tb = cs.binding_is_texel_buf.get(bidx).copied().unwrap_or(false);
-            if is_tb || !matches!(b.kind, 2 | 4 | 5) || !b.has_tex_source() {
-                continue;
-            }
+        let mut process_tex_binding = |bidx: usize| {
+            let b = &cs.bindings[bidx];
             let (img_tid, tex_tid) = bound_tex_slot_ids(st, ns, b);
             if img_tid.is_none() && tex_tid.is_none() {
-                continue;
+                return;
             }
             let cached_tex = sc.lookups.as_deref_mut().and_then(|lk| {
                 img_tid.and_then(|id| lk.lookup_tid_tex(id, tex_epoch_snap)).or_else(|| {
@@ -756,6 +754,20 @@ unsafe fn sync_pool_textures_and_detect_depth_sample_locked(
                 let stex = bound_texture(st, ns, b, b.kind == 5, None, None);
                 if !stex.is_null() {
                     overflow.push((stex, b.kind));
+                }
+            }
+        };
+        let mut m = cs.tex_sync_mask;
+        while m != 0 {
+            let bidx = m.trailing_zeros() as usize;
+            m &= m - 1;
+            process_tex_binding(bidx);
+        }
+        if cs.has_tex_sync_overflow {
+            for (bidx, b) in cs.bindings.iter().take(MAX_SHADER_BINDINGS).enumerate().skip(64) {
+                let is_tb = cs.binding_is_texel_buf.get(bidx).copied().unwrap_or(false);
+                if !is_tb && matches!(b.kind, 2 | 4 | 5) && b.has_tex_source() {
+                    process_tex_binding(bidx);
                 }
             }
         }
@@ -857,6 +869,9 @@ unsafe fn prewarm_texel_bufs_for_shaders_locked(
 ) {
     for cs_opt in shaders.iter().flatten() {
         let cs = &**cs_opt;
+        if !cs.has_texel_bufs {
+            continue;
+        }
         let Some(ns) = map_nvn_stage_slot(cs.stage as i32) else {
             continue;
         };
@@ -1133,6 +1148,8 @@ pub(crate) unsafe fn ensure_pass_locked(
         }
     }
 
+    let mut layout_batch = [(null_mut(), 0 as VkImageLayout); OVK_MAX_COLOR_TARGETS + 1];
+    let mut n_layout = 0usize;
     for (i, &col) in cols.iter().take(n_cols).enumerate() {
         if col.is_null() {
             continue;
@@ -1145,10 +1162,12 @@ pub(crate) unsafe fn ensure_pass_locked(
                 let (_, _, _, layers, mips) = vk_tex_dims(&*col);
                 cmd_barrier_image_general_sync(sc.cmd, (*col).vk_img, (*col).vk_aspect, mips, layers);
             } else {
-                cmd_transition_tex(sc.cmd, col, VK_IMAGE_LAYOUT_GENERAL);
+                layout_batch[n_layout] = (col, VK_IMAGE_LAYOUT_GENERAL);
+                n_layout += 1;
             }
         } else {
-            cmd_transition_tex(sc.cmd, col, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+            layout_batch[n_layout] = (col, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+            n_layout += 1;
         }
         (*col).set_content_dirty(false);
         crate::ovk_vk::cmd_capture::watch_write(col, "a pass, as a colour target,");
@@ -1156,7 +1175,8 @@ pub(crate) unsafe fn ensure_pass_locked(
     let dlay = if !dt.is_null() {
         let target_dlay =
             if depth_sampled { VK_IMAGE_LAYOUT_GENERAL } else { VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL };
-        cmd_transition_tex(sc.cmd, dt, target_dlay);
+        layout_batch[n_layout] = (dt, target_dlay);
+        n_layout += 1;
         (*dt).set_content_dirty(false);
         let first_layer = if rt_layers > 1 { 0 } else { single_layer(st.depth_layer) };
         crate::ovk_vk::cmd_capture::watch_pass(sc, dt, first_layer, rt_layers, min_w, min_h, gs_active);
@@ -1164,6 +1184,9 @@ pub(crate) unsafe fn ensure_pass_locked(
     } else {
         VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL
     };
+    if n_layout > 0 {
+        cmd_transition_tex_batch(sc.cmd, &layout_batch[..n_layout]);
+    }
 
     let mut clear_value = VkClearValue::default();
     let clear = pending_depth.filter(|_| has_depth && !has_stencil && full_depth_clear(st, min_w, min_h));
@@ -1294,8 +1317,35 @@ pub(crate) fn sync_gpu_written_meta(list: &[shader_writes::GpuWrittenRange]) {
     GPU_WRITTEN_GEN.fetch_add(1, Ordering::Release);
 }
 
+#[inline(always)]
+fn gpu_wr_bloom_bit(block: u64) -> (usize, u64) {
+    let h = (block.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 56) as usize;
+    (h >> 6, 1u64 << (h & 63))
+}
+
+#[inline(always)]
+fn gpu_wr_bloom_may_overlap(sc: &OvkSubmitCtx, addr: u64, end: u64) -> bool {
+    if sc.gpu_wr_bloom_overflow || end <= addr {
+        return true;
+    }
+    let b0 = addr >> 16;
+    let b1 = (end - 1) >> 16;
+    if b1.saturating_sub(b0) >= 8 {
+        return true;
+    }
+    for b in b0..=b1 {
+        let (w, bit) = gpu_wr_bloom_bit(b);
+        if (sc.gpu_wr_bloom[w] & bit) != 0 {
+            return true;
+        }
+    }
+    false
+}
+
 unsafe fn refresh_gpu_wr_cache(sc: &mut OvkSubmitCtx) {
     sc.validated_gpu_reads.clear();
+    sc.gpu_wr_bloom = [0; 4];
+    sc.gpu_wr_bloom_overflow = false;
     let len = GPU_WRITTEN_SSBOS_LEN.load(Ordering::Acquire);
     if len == 0 {
         sc.gpu_wr_cache.clear();
@@ -1305,7 +1355,21 @@ unsafe fn refresh_gpu_wr_cache(sc: &mut OvkSubmitCtx) {
     let vk = OVK_VK.lock();
     sc.gpu_wr_cache.clear();
     for r in &vk.gpu_written_ssbos {
-        sc.gpu_wr_cache.push((r.addr, r.addr.saturating_add(r.len)));
+        let s = r.addr;
+        let e = r.addr.saturating_add(r.len);
+        sc.gpu_wr_cache.push((s, e));
+        if e > s && !sc.gpu_wr_bloom_overflow {
+            let b0 = s >> 16;
+            let b1 = (e - 1) >> 16;
+            if b1.saturating_sub(b0) >= 64 {
+                sc.gpu_wr_bloom_overflow = true;
+            } else {
+                for b in b0..=b1 {
+                    let (w, bit) = gpu_wr_bloom_bit(b);
+                    sc.gpu_wr_bloom[w] |= bit;
+                }
+            }
+        }
     }
     sc.gpu_wr_cache_gen = GPU_WRITTEN_GEN.load(Ordering::Acquire);
 }
@@ -1329,7 +1393,32 @@ pub(crate) unsafe fn range_overlaps_gpu_writes_cached(sc: &mut OvkSubmitCtx, add
     if sc.gpu_wr_cache_gen != cur_gen {
         refresh_gpu_wr_cache(sc);
     }
+    if !gpu_wr_bloom_may_overlap(sc, addr, end) {
+        return false;
+    }
     sc.gpu_wr_cache.iter().any(|&(s, e)| s < end && addr < e)
+}
+
+#[inline]
+pub(crate) unsafe fn invalidate_gpu_written_if_overlaps(sc: &mut OvkSubmitCtx, addr: u64, len: u64) {
+    if len == 0 || GPU_WRITTEN_SSBOS_LEN.load(Ordering::Acquire) == 0 {
+        return;
+    }
+    let end = addr.saturating_add(len);
+    if end <= GPU_WRITTEN_MIN.load(Ordering::Acquire) || addr >= GPU_WRITTEN_MAX.load(Ordering::Acquire) {
+        return;
+    }
+    let cur_gen = GPU_WRITTEN_GEN.load(Ordering::Acquire);
+    if sc.gpu_wr_cache_gen != cur_gen {
+        refresh_gpu_wr_cache(sc);
+    }
+    if !gpu_wr_bloom_may_overlap(sc, addr, end) || !sc.gpu_wr_cache.iter().any(|&(s, e)| s < end && addr < e) {
+        return;
+    }
+    let mut vk = OVK_VK.lock();
+    if shader_writes::invalidate_gpu_written(&mut vk.gpu_written_ssbos, addr, len) {
+        sync_gpu_written_meta(&vk.gpu_written_ssbos);
+    }
 }
 
 /// Revalidates overlapping persistent `gpu_written_ssbos` for `addr..addr+len` against `pool`'s CPU backing and
@@ -2910,14 +2999,26 @@ fn record_with_flush_retry(sc: &mut OvkSubmitCtx, mut record: impl FnMut(&mut Ov
 }
 
 #[inline(always)]
-unsafe fn bind_vb_dedup(sc: &mut OvkSubmitCtx, slot: usize, buf: VkBuffer, off: u64) {
+unsafe fn stage_vb_dedup(
+    sc: &mut OvkSubmitCtx,
+    slot: usize,
+    buf: VkBuffer,
+    off: u64,
+    dirty_mask: &mut u32,
+    bufs: &mut [VkBuffer; OVK_MAX_VTX_STREAMS],
+    offs: &mut [u64; OVK_MAX_VTX_STREAMS],
+) {
     if slot < sc.cur_vb.len() {
         if sc.cur_vb[slot] == (buf, off) {
             return;
         }
         sc.cur_vb[slot] = (buf, off);
+        *dirty_mask |= 1u32 << slot;
+        bufs[slot] = buf;
+        offs[slot] = off;
+    } else {
+        vkCmdBindVertexBuffers(sc.cmd, slot as u32, 1, &buf, &off);
     }
-    vkCmdBindVertexBuffers(sc.cmd, slot as u32, 1, &buf, &off);
 }
 
 #[inline(always)]
@@ -3233,6 +3334,9 @@ unsafe fn bind_and_draw_one_locked(
     let mut resolved = [ResolvedDescSet::default(); 3];
     for (set, prog, idx, shader) in [(0usize, prog_vs, vs_idx, vs), (1, prog_fs, fs_idx, fs), (2, prog_gs, gs_idx, gs)]
     {
+        if shader.is_null() {
+            continue;
+        }
         let Some(r) = resolve_shader_descriptor_set_locked(
             sc,
             st,
@@ -3269,26 +3373,42 @@ unsafe fn bind_and_draw_one_locked(
     let mut cur_r = [(0u64, 0u64); 8];
     let mut cur_r_len = 0u8;
     let mut cur_r_ov = false;
-    for r in &resolved {
-        let wn = (r.write_len as usize).min(r.write_ranges.len());
-        for &(s, e) in &r.write_ranges[..wn] {
-            ranges_push(&mut cur_w, &mut cur_w_len, &mut cur_w_ov, s, e);
+    let (raw_or_rmw_overlap, war_overlap) = if draw_write_stages != 0
+        || draw_read_stages != 0
+        || sc.gfx_ssbo_write_stages != 0
+    {
+        for r in &resolved {
+            if r.write_len == 0 && !r.write_overflow && r.read_len == 0 && !r.read_overflow {
+                continue;
+            }
+            let wn = (r.write_len as usize).min(r.write_ranges.len());
+            for &(s, e) in &r.write_ranges[..wn] {
+                ranges_push(&mut cur_w, &mut cur_w_len, &mut cur_w_ov, s, e);
+            }
+            cur_w_ov |= r.write_overflow;
+            let rn = (r.read_len as usize).min(r.read_ranges.len());
+            for &(s, e) in &r.read_ranges[..rn] {
+                ranges_push(&mut cur_r, &mut cur_r_len, &mut cur_r_ov, s, e);
+            }
+            cur_r_ov |= r.read_overflow;
         }
-        cur_w_ov |= r.write_overflow;
-        let rn = (r.read_len as usize).min(r.read_ranges.len());
-        for &(s, e) in &r.read_ranges[..rn] {
-            ranges_push(&mut cur_r, &mut cur_r_len, &mut cur_r_ov, s, e);
-        }
-        cur_r_ov |= r.read_overflow;
-    }
-    let pend_w = &sc.gfx_ssbo_written_ranges[..(sc.gfx_ssbo_written_len as usize).min(8)];
-    let pend_r = &sc.gfx_ssbo_read_ranges[..(sc.gfx_ssbo_read_len as usize).min(8)];
-    let raw_or_rmw_overlap = sc.gfx_ssbo_write_stages != 0
-        && (ranges_overlap(pend_w, sc.gfx_ssbo_written_overflow, &cur_r[..(cur_r_len as usize).min(8)], cur_r_ov)
-            || ranges_overlap(pend_w, sc.gfx_ssbo_written_overflow, &cur_w[..(cur_w_len as usize).min(8)], cur_w_ov));
-    let war_overlap = draw_write_stages != 0
-        && sc.gfx_ssbo_read_stages != 0
-        && ranges_overlap(pend_r, sc.gfx_ssbo_read_overflow, &cur_w[..(cur_w_len as usize).min(8)], cur_w_ov);
+        let pend_w = &sc.gfx_ssbo_written_ranges[..(sc.gfx_ssbo_written_len as usize).min(8)];
+        let pend_r = &sc.gfx_ssbo_read_ranges[..(sc.gfx_ssbo_read_len as usize).min(8)];
+        let raw = sc.gfx_ssbo_write_stages != 0
+            && (ranges_overlap(pend_w, sc.gfx_ssbo_written_overflow, &cur_r[..(cur_r_len as usize).min(8)], cur_r_ov)
+                || ranges_overlap(
+                    pend_w,
+                    sc.gfx_ssbo_written_overflow,
+                    &cur_w[..(cur_w_len as usize).min(8)],
+                    cur_w_ov,
+                ));
+        let war = draw_write_stages != 0
+            && sc.gfx_ssbo_read_stages != 0
+            && ranges_overlap(pend_r, sc.gfx_ssbo_read_overflow, &cur_w[..(cur_w_len as usize).min(8)], cur_w_ov);
+        (raw, war)
+    } else {
+        (false, false)
+    };
     let runs = coalesce_bind_runs(needs_bind);
     if runs[0].1 > 0 {
         let vk_t0 = if sc.prof_sample { crate::ffi_switch::arm_get_system_tick() } else { 0 };
@@ -3386,6 +3506,9 @@ unsafe fn bind_and_draw_one_locked(
     let mut cur_se = current_slice_epoch();
     let mut cur_pe = current_persistent_buf_epoch();
     let sw_len = sc.shader_writes.len() as u16;
+    let mut vb_dirty_mask = 0u32;
+    let mut vb_bufs = [VK_NULL_HANDLE; OVK_MAX_VTX_STREAMS];
+    let mut vb_offs = [0u64; OVK_MAX_VTX_STREAMS];
     let mut mask = sc.cached_stream_used_mask;
     while mask != 0 {
         let s = mask.trailing_zeros() as usize;
@@ -3424,7 +3547,7 @@ unsafe fn bind_and_draw_one_locked(
         let mut voff = 0u64;
         if st.vb_addr[s] != 0 {
             if let Some((buf, off)) = shader_written_pool_buffer(sc, st.vb_addr[s], eff_vb_size_u64) {
-                bind_vb_dedup(sc, s, buf, off);
+                stage_vb_dedup(sc, s, buf, off, &mut vb_dirty_mask, &mut vb_bufs, &mut vb_offs);
                 if s < sc.cur_vb_guest.len() {
                     sc.cur_vb_guest[s] = guest_key;
                 }
@@ -3434,7 +3557,7 @@ unsafe fn bind_and_draw_one_locked(
             if eff_vb_size != 0 {
                 let check_slice = match lookup_pbuf_fast(sc, st.vb_addr[s], eff_vb_size, 1, cur_pe) {
                     PbufLookup::Hit(buf, off) => {
-                        bind_vb_dedup(sc, s, buf, off);
+                        stage_vb_dedup(sc, s, buf, off, &mut vb_dirty_mask, &mut vb_bufs, &mut vb_offs);
                         if s < sc.cur_vb_guest.len() {
                             sc.cur_vb_guest[s] = guest_key;
                         }
@@ -3463,7 +3586,7 @@ unsafe fn bind_and_draw_one_locked(
                                 upload_ptr_base().add(off),
                             );
                         }
-                        bind_vb_dedup(sc, s, up_buf, off as u64);
+                        stage_vb_dedup(sc, s, up_buf, off as u64, &mut vb_dirty_mask, &mut vb_bufs, &mut vb_offs);
                         if s < sc.cur_vb_guest.len() {
                             sc.cur_vb_guest[s] = guest_key;
                         }
@@ -3474,7 +3597,7 @@ unsafe fn bind_and_draw_one_locked(
             if !skip_pbuf_miss {
                 if let Some((buf, off, _)) = try_bind_persistent_buf_after_miss(sc, st.vb_addr[s], eff_vb_size, 1) {
                     cur_pe = current_persistent_buf_epoch();
-                    bind_vb_dedup(sc, s, buf, off);
+                    stage_vb_dedup(sc, s, buf, off, &mut vb_dirty_mask, &mut vb_bufs, &mut vb_offs);
                     if s < sc.cur_vb_guest.len() {
                         sc.cur_vb_guest[s] = (st.vb_addr[s], eff_vb_size_u64, cur_se, cur_pe, sw_len);
                     }
@@ -3520,7 +3643,7 @@ unsafe fn bind_and_draw_one_locked(
                 }
             }
         }
-        bind_vb_dedup(sc, s, vbuf, voff);
+        stage_vb_dedup(sc, s, vbuf, voff, &mut vb_dirty_mask, &mut vb_bufs, &mut vb_offs);
         if s < sc.cur_vb_guest.len() {
             sc.cur_vb_guest[s] = if st.vb_addr[s] != 0 && vbuf != dummy_buf {
                 (st.vb_addr[s], eff_vb_size_u64, cur_se, cur_pe, sc.shader_writes.len() as u16)
@@ -3531,6 +3654,19 @@ unsafe fn bind_and_draw_one_locked(
     }
     if !sc.rp_active {
         return false;
+    }
+    while vb_dirty_mask != 0 {
+        let first = vb_dirty_mask.trailing_zeros() as usize;
+        let run = (vb_dirty_mask >> first).trailing_ones() as usize;
+        vkCmdBindVertexBuffers(
+            sc.cmd,
+            first as u32,
+            run as u32,
+            vb_bufs.as_ptr().add(first),
+            vb_offs.as_ptr().add(first),
+        );
+        let clear_mask = if run >= 32 { u32::MAX } else { ((1u32 << run) - 1) << first };
+        vb_dirty_mask &= !clear_mask;
     }
 
     if mode == 7 && indirect.is_none() {
@@ -3657,99 +3793,38 @@ unsafe fn bind_and_draw_one_locked(
         let idx_bytes = if indirect.is_some() { 0 } else { (count as usize) * elem_sz };
         let idx_type = if elem_sz == 4 { VK_INDEX_TYPE_UINT32 } else { VK_INDEX_TYPE_UINT16 };
         let ib_key = (index_addr, idx_bytes, elem_sz, cur_se, cur_pe, sw_len);
-        let pbuf_lu = if elem_sz >= 2 && idx_bytes > 0 {
-            lookup_pbuf_fast(sc, index_addr, idx_bytes, elem_sz, cur_pe)
-        } else {
-            PbufLookup::Miss
-        };
-        if let Some((buf, off)) = if elem_sz >= 2 {
-            shader_written_pool_buffer(sc, index_addr, idx_bytes as u64)
-                .filter(|&(_, o)| o.is_multiple_of(elem_sz as u64))
-        } else {
-            None
-        } {
-            bind_ib_dedup(sc, buf, off, idx_type);
-            sc.cur_ib_guest = if idx_bytes > 0 { ib_key } else { (0, 0, 0, 0, 0, 0) };
-        } else if !watch && elem_sz >= 2 && idx_bytes > 0 && sc.cur_ib.0 != VK_NULL_HANDLE && sc.cur_ib_guest == ib_key
+        if !watch
+            && elem_sz >= 2
+            && idx_bytes > 0
+            && index_addr != 0
+            && sc.cur_ib.0 != VK_NULL_HANDLE
+            && sc.cur_ib_guest == ib_key
         {
             // Fast path: index buffer already bound for this exact guest slice with no intervening invalidation.
-        } else if let PbufLookup::Hit(buf, off) = pbuf_lu {
-            bind_ib_dedup(sc, buf, off, idx_type);
-            sc.cur_ib_guest = ib_key;
         } else {
-            let cached_idx_off = if elem_sz >= 2 && idx_bytes > 0 {
-                crate::ovk_vk::core::try_get_cached_slice(index_addr, idx_bytes, elem_sz, 1)
+            let pbuf_lu = if elem_sz >= 2 && idx_bytes > 0 {
+                lookup_pbuf_fast(sc, index_addr, idx_bytes, elem_sz, cur_pe)
+            } else {
+                PbufLookup::Miss
+            };
+            if let Some((buf, off)) = if elem_sz >= 2 {
+                shader_written_pool_buffer(sc, index_addr, idx_bytes as u64)
+                    .filter(|&(_, o)| o.is_multiple_of(elem_sz as u64))
             } else {
                 None
-            };
-            if let Some(out_off) = cached_idx_off {
-                if watch {
-                    let mut avail = 0usize;
-                    let src = ovk_cpu_ptr_range(index_addr, &mut avail);
-                    crate::ovk_vk::cmd_capture::watch_input(
-                        sc,
-                        "index",
-                        0,
-                        0,
-                        index_addr,
-                        idx_bytes.min(avail),
-                        src,
-                        upload_ptr_base().add(out_off),
-                    );
-                }
-                bind_ib_dedup(sc, up_buf, out_off as u64, idx_type);
+            } {
+                bind_ib_dedup(sc, buf, off, idx_type);
+                sc.cur_ib_guest = if idx_bytes > 0 { ib_key } else { (0, 0, 0, 0, 0, 0) };
+            } else if let PbufLookup::Hit(buf, off) = pbuf_lu {
+                bind_ib_dedup(sc, buf, off, idx_type);
                 sc.cur_ib_guest = ib_key;
             } else {
-                let persistent = if elem_sz >= 2 && pbuf_lu != PbufLookup::Dynamic {
-                    try_bind_persistent_buf_after_miss(sc, index_addr, idx_bytes, elem_sz)
-                        .filter(|&(_, _, len)| len >= idx_bytes)
+                let cached_idx_off = if elem_sz >= 2 && idx_bytes > 0 {
+                    crate::ovk_vk::core::try_get_cached_slice(index_addr, idx_bytes, elem_sz, 1)
                 } else {
                     None
                 };
-                if let Some((buf, off, _)) = persistent {
-                    bind_ib_dedup(sc, buf, off, idx_type);
-                    sc.cur_ib_guest = (index_addr, idx_bytes, elem_sz, cur_se, current_persistent_buf_epoch(), sw_len);
-                } else if elem_sz == 1 {
-                    flush_ubo_shadow_range(index_addr, idx_bytes);
-                    let mut avail = 0usize;
-                    let src = ovk_cpu_ptr_range(index_addr, &mut avail);
-                    if src.is_null() || avail < idx_bytes {
-                        return false;
-                    }
-                    let Some(out_off) = crate::ovk_vk::upload_stats::with_source(
-                        crate::ovk_vk::upload_stats::Source::ByteIndex,
-                        0,
-                        0,
-                        || alloc_upload_sc_locked(Some(sc), (count as usize) * 2, 256, null()),
-                    ) else {
-                        return false;
-                    };
-                    if !sc.rp_active {
-                        return false;
-                    }
-                    let up_base = upload_ptr_base();
-                    if !up_base.is_null() {
-                        let dst = up_base.add(out_off) as *mut u16;
-                        for k in 0..(count as usize) {
-                            *dst.add(k) = *src.add(k) as u16;
-                        }
-                    }
-                    bind_ib_dedup(sc, up_buf, out_off as u64, VK_INDEX_TYPE_UINT16);
-                    sc.cur_ib_guest = (0, 0, 0, 0, 0, 0);
-                } else {
-                    let Some(out_off) = upload_slice_cached_locked(
-                        Some(sc),
-                        index_addr,
-                        idx_bytes,
-                        1,
-                        elem_sz,
-                        crate::ovk_vk::upload_stats::Source::Index,
-                    ) else {
-                        return false;
-                    };
-                    if !sc.rp_active {
-                        return false;
-                    }
+                if let Some(out_off) = cached_idx_off {
                     if watch {
                         let mut avail = 0usize;
                         let src = ovk_cpu_ptr_range(index_addr, &mut avail);
@@ -3765,18 +3840,87 @@ unsafe fn bind_and_draw_one_locked(
                         );
                     }
                     bind_ib_dedup(sc, up_buf, out_off as u64, idx_type);
-                    sc.cur_ib_guest = if idx_bytes > 0 {
-                        (
+                    sc.cur_ib_guest = ib_key;
+                } else {
+                    let persistent = if elem_sz >= 2 && pbuf_lu != PbufLookup::Dynamic {
+                        try_bind_persistent_buf_after_miss(sc, index_addr, idx_bytes, elem_sz)
+                            .filter(|&(_, _, len)| len >= idx_bytes)
+                    } else {
+                        None
+                    };
+                    if let Some((buf, off, _)) = persistent {
+                        bind_ib_dedup(sc, buf, off, idx_type);
+                        sc.cur_ib_guest =
+                            (index_addr, idx_bytes, elem_sz, cur_se, current_persistent_buf_epoch(), sw_len);
+                    } else if elem_sz == 1 {
+                        flush_ubo_shadow_range(index_addr, idx_bytes);
+                        let mut avail = 0usize;
+                        let src = ovk_cpu_ptr_range(index_addr, &mut avail);
+                        if src.is_null() || avail < idx_bytes {
+                            return false;
+                        }
+                        let Some(out_off) = crate::ovk_vk::upload_stats::with_source(
+                            crate::ovk_vk::upload_stats::Source::ByteIndex,
+                            0,
+                            0,
+                            || alloc_upload_sc_locked(Some(sc), (count as usize) * 2, 256, null()),
+                        ) else {
+                            return false;
+                        };
+                        if !sc.rp_active {
+                            return false;
+                        }
+                        let up_base = upload_ptr_base();
+                        if !up_base.is_null() {
+                            let dst = up_base.add(out_off) as *mut u16;
+                            for k in 0..(count as usize) {
+                                *dst.add(k) = *src.add(k) as u16;
+                            }
+                        }
+                        bind_ib_dedup(sc, up_buf, out_off as u64, VK_INDEX_TYPE_UINT16);
+                        sc.cur_ib_guest = (0, 0, 0, 0, 0, 0);
+                    } else {
+                        let Some(out_off) = upload_slice_cached_locked(
+                            Some(sc),
                             index_addr,
                             idx_bytes,
+                            1,
                             elem_sz,
-                            current_slice_epoch(),
-                            current_persistent_buf_epoch(),
-                            sc.shader_writes.len() as u16,
-                        )
-                    } else {
-                        (0, 0, 0, 0, 0, 0)
-                    };
+                            crate::ovk_vk::upload_stats::Source::Index,
+                        ) else {
+                            return false;
+                        };
+                        if !sc.rp_active {
+                            return false;
+                        }
+                        if watch {
+                            let mut avail = 0usize;
+                            let src = ovk_cpu_ptr_range(index_addr, &mut avail);
+                            crate::ovk_vk::cmd_capture::watch_input(
+                                sc,
+                                "index",
+                                0,
+                                0,
+                                index_addr,
+                                idx_bytes.min(avail),
+                                src,
+                                upload_ptr_base().add(out_off),
+                            );
+                        }
+                        bind_ib_dedup(sc, up_buf, out_off as u64, idx_type);
+                        sc.cur_ib_guest = if idx_bytes > 0 {
+                            (
+                                index_addr,
+                                idx_bytes,
+                                elem_sz,
+                                current_slice_epoch(),
+                                current_persistent_buf_epoch(),
+                                sc.shader_writes.len() as u16,
+                            )
+                        } else {
+                            (0, 0, 0, 0, 0, 0)
+                        };
+                    }
                 }
             }
         }
@@ -3898,12 +4042,14 @@ unsafe fn bind_and_draw_one_locked(
     }
 
     sc.draw_count += 1;
-    let vs_hash = if vs.is_null() { 0 } else { u64::from_be_bytes((*vs).hash) };
-    let fs_hash = if fs.is_null() { 0 } else { u64::from_be_bytes((*fs).hash) };
-    let dw = ovk_unpack64(st.depth_state, 1, 1) != 0;
-    let sw = ovk_unpack64(st.depth_state, 6, 1) != 0;
-    let verts = if indirect.is_some() { 0 } else { (count.max(0) as u64).saturating_mul(inst_cnt.max(1) as u64) };
-    crate::ovk_vk::gpu_prof::on_draw(sc.slot, vs_hash, fs_hash, dw, sw, verts);
+    if crate::ovk_vk::gpu_prof::is_any_slot_pending() {
+        let vs_hash = if vs.is_null() { 0 } else { u64::from_be_bytes((*vs).hash) };
+        let fs_hash = if fs.is_null() { 0 } else { u64::from_be_bytes((*fs).hash) };
+        let dw = ovk_unpack64(st.depth_state, 1, 1) != 0;
+        let sw = ovk_unpack64(st.depth_state, 6, 1) != 0;
+        let verts = if indirect.is_some() { 0 } else { (count.max(0) as u64).saturating_mul(inst_cnt.max(1) as u64) };
+        crate::ovk_vk::gpu_prof::on_draw(sc.slot, vs_hash, fs_hash, dw, sw, verts);
+    }
     if sc.prof_sample {
         sc.prof_vtx_draw += crate::ffi_switch::arm_get_system_tick().saturating_sub(vtx_t0);
     }

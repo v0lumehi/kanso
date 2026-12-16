@@ -653,7 +653,7 @@ unsafe fn shim_enter_for_log() -> Option<KansoTlsGuard> {
     }
 }
 
-pub fn log_rust(args: fmt::Arguments<'_>) {
+fn log_rust_with_sync(args: fmt::Arguments<'_>, sync: bool) {
     if !LOG_ENABLED.load(Ordering::Acquire) {
         return;
     }
@@ -663,9 +663,22 @@ pub fn log_rust(args: fmt::Arguments<'_>) {
         let Some(guard) = shim_enter_for_log() else {
             return;
         };
-        write_log_line_locked(sb.as_bytes());
+        if sync {
+            write_log_line_locked(sb.as_bytes());
+        } else {
+            write_log_line_nosync_locked(sb.as_bytes());
+        }
         kanso_shims_tls_exit(guard);
     }
+}
+
+pub fn log_rust(args: fmt::Arguments<'_>) {
+    log_rust_with_sync(args, true);
+}
+
+/// Like [`log_rust`], without synchronous `fsync(fd)` to the SD card on each line.
+pub fn log_rust_nosync(args: fmt::Arguments<'_>) {
+    log_rust_with_sync(args, false);
 }
 
 /// [`log_rust`] that does not wait for the shim lock. Returns `false`, and writes nothing, when another thread
@@ -684,22 +697,6 @@ pub fn log_rust_try(args: fmt::Arguments<'_>) -> bool {
         kanso_shims_tls_exit(guard);
     }
     true
-}
-
-/// [`log_rust`] without the fsync, for high-rate diagnostics (the boot watchdog).
-pub fn log_rust_nosync(args: fmt::Arguments<'_>) {
-    if !LOG_ENABLED.load(Ordering::Acquire) {
-        return;
-    }
-    let mut sb = StackBuf::<1024>::new();
-    let _ = sb.write_fmt(args);
-    unsafe {
-        let Some(guard) = shim_enter_for_log() else {
-            return;
-        };
-        write_log_line(sb.as_bytes(), false);
-        kanso_shims_tls_exit(guard);
-    }
 }
 
 pub fn log_rust_locked(args: fmt::Arguments<'_>) {

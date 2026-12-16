@@ -24,7 +24,9 @@ use crate::ovk_types::OVK_MAX_SW_IMAGES;
 use crate::ovk_vk::core::{get_cmd_pool, set_cmd_pool};
 use crate::ovk_vk::pipe_record::{write_file_atomic_chunked, write_file_atomic_locked, LAST_CREATE_TICK, TOTALS};
 use crate::prof::SpinLock;
-use crate::shims::core::{kanso_shims_tls_enter, kanso_shims_tls_exit, log_rust, log_rust_locked};
+use crate::shims::core::{
+    kanso_shims_tls_enter, kanso_shims_tls_exit, kanso_shims_tls_try_enter, log_rust, log_rust_locked,
+};
 use crate::spvpack::parse_switch2_pack_meta;
 use crate::vk_ffi::{
     vkAcquireNextImageKHR, vkAllocateCommandBuffers, vkCreateCommandPool, vkCreateFence, vkCreateImageView,
@@ -690,8 +692,26 @@ unsafe fn save_pipeline_cache_bg(cur_frame: u32) {
     let _in_flight = BgSaveInFlightGuard;
     let freq = arm_get_system_tick_freq().max(1);
 
+    let mut init_guard = None;
+    for _ in 0..15 {
+        if PIPE_SAVE_STOP.load(Ordering::Acquire) {
+            return;
+        }
+        if let Some(g) = kanso_shims_tls_try_enter() {
+            init_guard = Some(g);
+            break;
+        }
+        svcSleepThread(2_000_000);
+    }
+    if PIPE_SAVE_STOP.load(Ordering::Acquire) {
+        if let Some(g) = init_guard {
+            kanso_shims_tls_exit(g);
+        }
+        return;
+    }
+
     let (created, ppath, buf, get_ms, stopped) = {
-        let guard = kanso_shims_tls_enter();
+        let guard = init_guard.unwrap_or_else(|| kanso_shims_tls_enter());
         let t0 = arm_get_system_tick();
         let stopped = PIPE_SAVE_STOP.load(Ordering::Acquire);
         let created = PIPES_CREATED_COUNT.load(Ordering::Relaxed);
@@ -728,6 +748,7 @@ unsafe fn save_pipeline_cache_bg(cur_frame: u32) {
     let mut unchanged = false;
     let mut ok = false;
     let mut write_ms = 0u64;
+    let mut chunk_max_ms = 0u64;
     let mut max_lock_ms = get_ms;
 
     if sz >= 32 {
@@ -738,9 +759,13 @@ unsafe fn save_pipeline_cache_bg(cur_frame: u32) {
             ok = true;
         } else {
             let tw0 = arm_get_system_tick();
-            let (w_ok, chunk_max_ms) = write_file_atomic_chunked(&ppath, &buf);
+            let (w_ok, cmax) = write_file_atomic_chunked(&ppath, &buf, || PIPE_SAVE_STOP.load(Ordering::Acquire));
             write_ms = arm_get_system_tick().saturating_sub(tw0).saturating_mul(1000) / freq;
+            chunk_max_ms = cmax;
             max_lock_ms = max_lock_ms.max(chunk_max_ms);
+            if !w_ok && PIPE_SAVE_STOP.load(Ordering::Acquire) {
+                return;
+            }
             if w_ok {
                 SAVED_CACHE_SIZE.store(sz as u32, Ordering::Relaxed);
                 SAVED_CACHE_HASH.store(h, Ordering::Relaxed);
@@ -766,8 +791,8 @@ unsafe fn save_pipeline_cache_bg(cur_frame: u32) {
                 150,
             );
             log_rust_locked(format_args!(
-                "[ouncevk] saved vk_pipeline.cache ({} bytes, pipes={}, bg get={}ms write={}ms max_lock={}ms)",
-                saved_bytes, created, get_ms, write_ms, max_lock_ms
+                "[ouncevk] saved vk_pipeline.cache ({} bytes, pipes={}, bg get={}ms write={}ms chunk_max={}ms max_lock={}ms)",
+                saved_bytes, created, get_ms, write_ms, chunk_max_ms, max_lock_ms
             ));
             kanso_shims_tls_exit(guard);
         }
@@ -783,10 +808,15 @@ unsafe fn save_pipeline_cache_bg(cur_frame: u32) {
 
 #[cfg(all(target_arch = "aarch64", target_os = "none"))]
 unsafe extern "C" fn pipe_cache_bg_entry(_arg: *mut c_void) {
+    let mut trace_ticks = 0u32;
     while !PIPE_SAVE_STOP.load(Ordering::Acquire) {
         svcSleepThread(250_000_000);
         if PIPE_SAVE_STOP.load(Ordering::Acquire) {
             break;
+        }
+        trace_ticks = trace_ticks.wrapping_add(1);
+        if trace_ticks.is_multiple_of(8) {
+            crate::tracechan::load_from_file(crate::tracechan::TRACE_FILE);
         }
         let req_frame = PIPE_SAVE_REQUESTED.swap(0, Ordering::AcqRel);
         if req_frame == 0 {
