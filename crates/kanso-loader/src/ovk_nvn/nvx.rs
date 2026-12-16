@@ -1,7 +1,7 @@
 #![allow(dead_code, non_snake_case)]
 
 use core::ffi::{c_char, c_void, CStr};
-use core::sync::atomic::{AtomicU32, AtomicU8, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU8, Ordering};
 
 use kanso_nvn::layout::tex_calc_layout;
 
@@ -30,6 +30,18 @@ const NV_KIND_BLOCKLINEAR: u32 = 0xfe;
 static NVX_SURFACE_LOGS: AtomicU32 = AtomicU32::new(0);
 const MAX_NVX_SURFACE_LOGS: u32 = 8;
 static NV_COLOR_FORMAT_ABI: AtomicU8 = AtomicU8::new(0);
+static VIC_DIRTY_LOGGED: AtomicBool = AtomicBool::new(false);
+static NVX_EXPORTED_TEX_COUNT: AtomicU32 = AtomicU32::new(0);
+
+pub(crate) fn dec_nvx_exported_count() {
+    let mut cur = NVX_EXPORTED_TEX_COUNT.load(Ordering::Acquire);
+    while cur > 0 {
+        match NVX_EXPORTED_TEX_COUNT.compare_exchange_weak(cur, cur - 1, Ordering::Release, Ordering::Acquire) {
+            Ok(_) => break,
+            Err(next) => cur = next,
+        }
+    }
+}
 
 /// Retail 88-byte `NvRmSurface` layout returned by `nvnTextureGetNvRmSurfaceNVX`
 /// (verified from Pikmin 4 `sdk` at `0x46c670`).
@@ -219,6 +231,9 @@ pub(crate) unsafe extern "C" fn ovk_nvnTextureGetNvRmSurfaceNVX(
             {
                 let _tbl = NVN_TABLES.lock();
                 if (*t).in_use {
+                    if (*t).nvx_nvmap_handle == 0 && new_handle != 0 {
+                        NVX_EXPORTED_TEX_COUNT.fetch_add(1, Ordering::Release);
+                    }
                     (*t).nvx_nvmap_handle = new_handle;
                     (*t).nvx_cpu_addr = page_base;
                     (*t).nvx_cpu_size = u64::from(aligned_size);
@@ -294,25 +309,88 @@ pub(crate) unsafe extern "C" fn ovk_nvnSyncInitializeFromNvRmSyncNVX(
     1
 }
 
-/// Marks any live `nvx`-exported textures whose CPU backing overlaps `[cpu, cpu + size)` as dirty so the
-/// next Vulkan submission uploads frames written by VIC. Caller must hold no spinlocks.
+/// Marks any live `nvx`-exported or pool-backed textures whose CPU backing overlaps `[cpu, cpu + size)`
+/// as dirty so the next Vulkan submission uploads frames written by VIC. Caller must hold no spinlocks.
 pub(crate) fn mark_textures_dirty_for_cpu_range(cpu: u64, size: u64, linear_pitch: u32) {
     if cpu == 0 || size == 0 {
         return;
     }
     let end = cpu.saturating_add(size);
-    let mut tbl = NVN_TABLES.lock();
-    for t in tbl.textures.iter_mut() {
-        if !t.in_use || t.nvx_nvmap_handle == 0 || t.nvx_cpu_addr == 0 || t.nvx_cpu_size == 0 {
-            continue;
+    let mut nvx_hits = 0u32;
+    let mut pool_hits = 0u32;
+    let mut tex_hits = 0u32;
+    let nvx_count = NVX_EXPORTED_TEX_COUNT.load(Ordering::Acquire);
+    {
+        let mut tbl = NVN_TABLES.lock();
+        let crate::ovk_types::OvkNvnTables { pools, pool_cpu_ranges, textures, .. } = &mut *tbl;
+
+        // Collect indices of non-virtual pools whose CPU backing overlaps the VIC output range.
+        let mut hit_pool_idxs: [usize; 16] = [0; 16];
+        let mut n_pools = 0usize;
+        let first_range = pool_cpu_ranges.partition_point(|&(_, pe, _)| pe <= cpu);
+        for &(ps, _pe, idx) in &pool_cpu_ranges[first_range..] {
+            if ps >= end {
+                break;
+            }
+            if pools.get(idx).is_some_and(|p| p.in_use && !p.is_virtual && !p.cpu.is_null() && p.size > 0) {
+                pool_hits = pool_hits.saturating_add(1);
+                if n_pools < hit_pool_idxs.len() {
+                    hit_pool_idxs[n_pools] = idx;
+                    n_pools += 1;
+                }
+            }
         }
-        let t_start = t.nvx_cpu_addr;
-        let t_end = t_start.saturating_add(t.nvx_cpu_size);
-        if cpu < t_end && t_start < end {
-            t.content_dirty = true;
-            t.dirty_by = crate::ovk_vk::upload_stats::Reason::Immediate as u8;
-            t.nvx_linear_pitch = linear_pitch;
+
+        if nvx_count > 0 {
+            for t in textures.iter_mut() {
+                if !t.in_use {
+                    continue;
+                }
+                if t.nvx_nvmap_handle != 0 && t.nvx_cpu_addr != 0 && t.nvx_cpu_size != 0 {
+                    let t_start = t.nvx_cpu_addr;
+                    let t_end = t_start.saturating_add(t.nvx_cpu_size);
+                    if cpu < t_end && t_start < end {
+                        t.set_content_dirty(true);
+                        t.dirty_by = crate::ovk_vk::upload_stats::Reason::Immediate as u8;
+                        t.nvx_linear_pitch = linear_pitch;
+                        nvx_hits = nvx_hits.saturating_add(1);
+                    }
+                }
+            }
         }
+
+        for &pool_idx in &hit_pool_idxs[..n_pools] {
+            let p = &pools[pool_idx];
+            if p.flushable_texs.is_empty() {
+                continue;
+            }
+            let p_cpu = p.cpu as usize as u64;
+            let p_size = p.size as u64;
+            for &(t_off_start, t_off_end, tex_idx) in &p.flushable_texs {
+                if t_off_start >= p_size {
+                    continue;
+                }
+                let t_start = p_cpu.saturating_add(t_off_start);
+                let t_end = p_cpu.saturating_add(t_off_end.min(p_size));
+                if cpu < t_end && t_start < end {
+                    if let Some(t) = textures.get_mut(tex_idx as usize) {
+                        if t.in_use && t.nvx_nvmap_handle == 0 {
+                            t.set_content_dirty(true);
+                            t.dirty_by = crate::ovk_vk::upload_stats::Reason::Immediate as u8;
+                            if linear_pitch != 0 && (t.flags & kanso_vk::nvn_shadow::OVK_TEX_FLAG_LINEAR) == 0 {
+                                t.nvx_linear_pitch = linear_pitch;
+                            }
+                            tex_hits = tex_hits.saturating_add(1);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if !VIC_DIRTY_LOGGED.swap(true, Ordering::Relaxed) {
+        log_rust(format_args!(
+            "[ouncevk] first VIC dirty check: cpu=0x{cpu:x} size=0x{size:x} linear_pitch={linear_pitch} nvx_hits={nvx_hits} pool_hits={pool_hits} tex_hits={tex_hits}"
+        ));
     }
 }
 
@@ -481,6 +559,13 @@ mod tests {
             crate::nvdrv::release_external_mem(surf_mipped.h_mem);
             crate::nvdrv::release_external_mem(surf_lin.h_mem);
             let mut tbl = NVN_TABLES.lock();
+            for t in tbl.textures.iter() {
+                if (t.key_obj == tex_bl_key || t.key_obj == tex_mipped_key || t.key_obj == tex_lin_key)
+                    && t.nvx_nvmap_handle != 0
+                {
+                    dec_nvx_exported_count();
+                }
+            }
             tbl.textures.retain(|t| t.key_obj != tex_bl_key && t.key_obj != tex_mipped_key && t.key_obj != tex_lin_key);
             tbl.pools.retain(|p| p.key_obj != pool_key);
         }
@@ -554,6 +639,95 @@ mod tests {
         unsafe {
             assert!(probe_nv_color_format_v2(mock_sdk18_to_string));
             assert!(!probe_nv_color_format_v2(mock_sdk16_to_string));
+        }
+    }
+
+    #[test]
+    fn vic_write_dirties_pool_backed_texture_without_nvx_export() {
+        let _vk_guard = crate::ovk_nvn::TEST_OVK_VK_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
+        let mut backing = alloc::vec![0u8; 64 * 1024];
+        let cpu_base = backing.as_mut_ptr();
+        let pool_key = 0xCAFE_B000_0001u64;
+        let hit_tex_key = 0xCAFE_B000_0002u64;
+        let miss_tex_key = 0xCAFE_B000_0003u64;
+
+        {
+            let mut tbl = NVN_TABLES.lock();
+            let pool_idx = tbl.pools.len();
+            tbl.pools.push(Box::new(crate::ovk_types::OuncePool {
+                in_use: true,
+                key_obj: pool_key,
+                cpu: cpu_base,
+                size: backing.len(),
+                gpu_base: 0x10_0000_0000,
+                is_virtual: false,
+                ..Default::default()
+            }));
+            let c_start = cpu_base as usize as u64;
+            let c_end = c_start.saturating_add(backing.len() as u64);
+            let pos = tbl.pool_cpu_ranges.partition_point(|&(b, _, _)| b < c_start);
+            tbl.pool_cpu_ranges.insert(pos, (c_start, c_end, pool_idx));
+            let pool_ptr: *mut crate::ovk_types::OuncePool = &mut **tbl.pools.last_mut().unwrap();
+            let hit_idx = tbl.textures.len() as u32;
+            tbl.textures.push(Box::new(OunceTexture {
+                in_use: true,
+                table_idx: hit_idx,
+                key_obj: hit_tex_key,
+                pool: pool_ptr,
+                pool_offset: 0x1000,
+                target: 1,
+                width: 32,
+                height: 32,
+                depth: 1,
+                levels: 1,
+                format: 0x25,
+                bpp: 4,
+                nvx_nvmap_handle: 0,
+                content_dirty: false,
+                ..OunceTexture::default()
+            }));
+            let miss_idx = tbl.textures.len() as u32;
+            tbl.textures.push(Box::new(OunceTexture {
+                in_use: true,
+                table_idx: miss_idx,
+                key_obj: miss_tex_key,
+                pool: pool_ptr,
+                pool_offset: 0x8000,
+                target: 1,
+                width: 32,
+                height: 32,
+                depth: 1,
+                levels: 1,
+                format: 0x25,
+                bpp: 4,
+                nvx_nvmap_handle: 0,
+                content_dirty: false,
+                ..OunceTexture::default()
+            }));
+            // SAFETY: both textures belong to `tbl.textures` locked above and point to `pool_ptr`.
+            unsafe {
+                crate::ovk_nvn::tex::pool_register_flushable_tex(&tbl.textures[hit_idx as usize]);
+                crate::ovk_nvn::tex::pool_register_flushable_tex(&tbl.textures[miss_idx as usize]);
+            }
+        }
+
+        let vic_cpu = (cpu_base as usize as u64) + 0x1000;
+        mark_textures_dirty_for_cpu_range(vic_cpu, 4096, 256);
+
+        {
+            let mut tbl = NVN_TABLES.lock();
+            let hit = tbl.textures.iter().find(|t| t.key_obj == hit_tex_key).unwrap();
+            let miss = tbl.textures.iter().find(|t| t.key_obj == miss_tex_key).unwrap();
+            assert!(hit.content_dirty);
+            assert_eq!(hit.dirty_by, crate::ovk_vk::upload_stats::Reason::Immediate as u8);
+            assert_eq!(hit.nvx_linear_pitch, 256);
+            assert!(!miss.content_dirty);
+            assert_eq!(miss.nvx_linear_pitch, 0);
+
+            tbl.textures.retain(|t| t.key_obj != hit_tex_key && t.key_obj != miss_tex_key);
+            let crate::ovk_types::OvkNvnTables { pools, pool_cpu_ranges, .. } = &mut *tbl;
+            pool_cpu_ranges.retain(|&(_, _, i)| pools.get(i).is_none_or(|p| p.key_obj != pool_key));
+            pools.retain(|p| p.key_obj != pool_key);
         }
     }
 }

@@ -835,6 +835,17 @@ unsafe extern "C" fn shim_fs_GetDeviceSaveDataSize(out_save_size: *mut i64, out_
     RES_OK
 }
 
+unsafe extern "C" fn shim_fs_GetSaveDataSizeMax(out_save_size: *mut i64, out_journal_size: *mut i64) -> u32 {
+    const DEFAULT_MAX_SAVE_SIZE: i64 = 256 << 20;
+    if !out_save_size.is_null() {
+        *out_save_size = DEFAULT_MAX_SAVE_SIZE;
+    }
+    if !out_journal_size.is_null() {
+        *out_journal_size = DEFAULT_MAX_SAVE_SIZE;
+    }
+    RES_OK
+}
+
 unsafe extern "C" fn shim_fs_GetSaveDataRestoreFlag(out_flag: *mut bool, _name: *const c_char) -> u32 {
     if !out_flag.is_null() {
         *out_flag = false;
@@ -1474,6 +1485,7 @@ pub fn register_fs(linker: &mut Linker) {
     );
     reg("_ZN2nn2fs20ExtendDeviceSaveDataEll", shim_fs_ExtendDeviceSaveData as *const () as usize);
     reg("_ZN2nn2fs21GetDeviceSaveDataSizeEPlS1_", shim_fs_GetDeviceSaveDataSize as *const () as usize);
+    reg("_ZN2nn2fs18GetSaveDataSizeMaxEPlS1_", shim_fs_GetSaveDataSizeMax as *const () as usize);
     reg("_ZN2nn2fs22GetSaveDataRestoreFlagEPbPKc", shim_fs_GetSaveDataRestoreFlag as *const () as usize);
     reg(
         "_ZN2nn2fs26SetPriorityOnCurrentThreadENS0_8PriorityE",
@@ -1822,5 +1834,20 @@ mod tests {
         let got_tail = cache.read_with(eof_off, &mut tail, &mut fetch, &mut direct);
         assert_eq!(got_tail, 500);
         assert_eq!(tail[..500], backing[eof_off as usize..]);
+    }
+
+    #[test]
+    fn get_save_data_size_max_writes_sizes_and_handles_nulls() {
+        let mut save = 0i64;
+        let mut journal = 0i64;
+        unsafe {
+            assert_eq!(shim_fs_GetSaveDataSizeMax(&mut save, &mut journal), RES_OK);
+            assert_eq!(save, 256 << 20);
+            assert_eq!(journal, 256 << 20);
+            assert_eq!(shim_fs_GetSaveDataSizeMax(core::ptr::null_mut(), core::ptr::null_mut()), RES_OK);
+        }
+        let mut linker = Linker::new();
+        register_fs(&mut linker);
+        assert!(linker.resolve_symbol("_ZN2nn2fs18GetSaveDataSizeMaxEPlS1_").1);
     }
 }

@@ -459,7 +459,7 @@ unsafe fn record_sample_copy_locked(
     let total = (sw as usize) * (sh as usize) * bpp;
     let (cap_ptr, cap_buf) = ensure_cap_buffer_locked(total)?;
 
-    let prev = t.vk_layout;
+    let prev = t.current_layout();
     cmd_transition_tex(cmd, tex, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
     let bic = VkBufferImageCopy {
         bufferOffset: 0,

@@ -30,6 +30,20 @@ const NVN_MEMORY_POOL_FLAGS_VIRTUAL: i32 = 0x200;
 const NVN_MEMORY_POOL_FLAGS_CPU_CACHED_GPU_UNCACHED: i32 = 0x4 | 0x10;
 pub(crate) const NVN_SYNC_MAGIC: u32 = 0x5359_4E43; // "SYNC"
 
+static POOL_CPU_MIN: AtomicU64 = AtomicU64::new(u64::MAX);
+static POOL_CPU_MAX: AtomicU64 = AtomicU64::new(0);
+
+fn sync_pool_cpu_bounds(tbl: &crate::ovk_types::OvkNvnTables) {
+    if let Some(&(min_start, _, _)) = tbl.pool_cpu_ranges.first() {
+        let max_end = tbl.pool_cpu_ranges.iter().map(|&(_, end, _)| end).max().unwrap_or(0);
+        POOL_CPU_MIN.store(min_start, Ordering::Release);
+        POOL_CPU_MAX.store(max_end, Ordering::Release);
+    } else {
+        POOL_CPU_MIN.store(u64::MAX, Ordering::Release);
+        POOL_CPU_MAX.store(0, Ordering::Release);
+    }
+}
+
 const VWATCH_QUIET_STEPS: u32 = 60;
 const VWATCH_ZERO_QUIET_STEPS: u32 = 120;
 const VWATCH_MAX_STEPS: u32 = 600;
@@ -156,7 +170,7 @@ pub(crate) unsafe fn vwatch_step_now() -> usize {
             let tbl = NVN_TABLES.lock();
             clean_vtex.clear();
             for t in tbl.textures.iter() {
-                if !t.in_use || t.pool.is_null() || !(*t.pool).is_virtual || t.content_dirty {
+                if !t.in_use || t.pool.is_null() || !(*t.pool).is_virtual || t.is_content_dirty() {
                     continue;
                 }
                 needed += 1;
@@ -219,7 +233,7 @@ pub(crate) unsafe fn vwatch_step_now() -> usize {
         let t_sz = tex_calc_layout(&t.to_desc()).size.max(1) as u64;
         let t_vend = t_vstart.saturating_add(t_sz);
         if changed.iter().any(|&(vp, cs, ce)| vp == tp && cs < t_vend && ce > t_vstart) {
-            t.content_dirty = true;
+            t.set_content_dirty(true);
             t.dirty_by = crate::ovk_vk::upload_stats::Reason::Watch as u8;
             dirtied += 1;
         }
@@ -621,6 +635,9 @@ unsafe extern "C" fn ovk_nvnPoolInitialize(pool_obj: *mut c_void, b: *const NvnP
                 existing.synced_pages_len.store(0, Ordering::Release);
                 existing.alias_color_texs.clear();
                 existing.alias_color_tex_count.store(0, Ordering::Release);
+                existing.flushable_texs.clear();
+                existing.flushable_tex_count.store(0, Ordering::Release);
+                existing.img_by_offset.clear();
                 (at, &mut **existing as *mut OuncePool)
             } else if let Some(at) = tbl.pools.iter().position(|p| !p.in_use) {
                 let free_slot = &mut tbl.pools[at];
@@ -651,7 +668,7 @@ unsafe extern "C" fn ovk_nvnPoolInitialize(pool_obj: *mut c_void, b: *const NvnP
                 tbl.pools.push(boxed);
                 (at, ptr)
             };
-            update_pool_gpu_ranges(&mut tbl, idx, is_virt, gpu_base, sz);
+            update_pool_ranges(&mut tbl, idx, is_virt, (*b).memory, gpu_base, sz);
             ptr
         };
         kanso_shims_tls_exit(guard);
@@ -662,10 +679,11 @@ unsafe extern "C" fn ovk_nvnPoolInitialize(pool_obj: *mut c_void, b: *const NvnP
     1
 }
 
-fn update_pool_gpu_ranges(
+fn update_pool_ranges(
     tbl: &mut crate::ovk_types::OvkNvnTables,
     idx: usize,
     is_virt: bool,
+    cpu: *mut u8,
     gpu_base: u64,
     size: usize,
 ) {
@@ -675,6 +693,14 @@ fn update_pool_gpu_ranges(
         let pos = tbl.pool_gpu_ranges.partition_point(|&(b, _, _)| b < gpu_base);
         tbl.pool_gpu_ranges.insert(pos, (gpu_base, end, idx));
     }
+    tbl.pool_cpu_ranges.retain(|&(_, _, i)| i != idx);
+    if !is_virt && !cpu.is_null() && size > 0 {
+        let c_start = cpu as usize as u64;
+        let c_end = c_start.saturating_add(size as u64);
+        let pos = tbl.pool_cpu_ranges.partition_point(|&(b, _, _)| b < c_start);
+        tbl.pool_cpu_ranges.insert(pos, (c_start, c_end, idx));
+    }
+    sync_pool_cpu_bounds(tbl);
     crate::ovk_nvn::bump_cpu_pool_epoch();
 }
 
@@ -682,17 +708,45 @@ fn invalidate_gpu_written_range(addr: u64, len: u64) {
     if addr == 0 || len == 0 || crate::ovk_vk::draw::GPU_WRITTEN_SSBOS_LEN.load(Ordering::Acquire) == 0 {
         return;
     }
-    // Acquire the shim lock before OVK_VK so dropping evicted GpuWrittenRange
-    // snapshots (Vec<u8> via LibcAlloc::dealloc) preserves shim_lock -> OVK_VK order.
-    let guard = unsafe { kanso_shims_tls_enter() };
+    let end = addr.saturating_add(len);
+    if end <= crate::ovk_vk::draw::GPU_WRITTEN_MIN.load(Ordering::Acquire)
+        || addr >= crate::ovk_vk::draw::GPU_WRITTEN_MAX.load(Ordering::Acquire)
     {
-        let mut vk = OVK_VK.lock();
-        if !vk.gpu_written_ssbos.is_empty() {
-            crate::ovk_vk::shader_writes::invalidate_gpu_written(&mut vk.gpu_written_ssbos, addr, len);
-            crate::ovk_vk::draw::GPU_WRITTEN_SSBOS_LEN.store(vk.gpu_written_ssbos.len() as u32, Ordering::Release);
+        return;
+    }
+    loop {
+        let mut evicted: [Option<crate::ovk_vk::shader_writes::GpuWrittenRange>; 16] = [const { None }; 16];
+        let mut n_ev = 0usize;
+        let mut more = false;
+        {
+            let mut vk = OVK_VK.lock();
+            if vk.gpu_written_ssbos.is_empty() {
+                crate::ovk_vk::draw::sync_gpu_written_meta(&vk.gpu_written_ssbos);
+                return;
+            }
+            if !vk.gpu_written_ssbos.iter().any(|r| r.overlaps_live(addr, len)) {
+                return;
+            }
+            let mut i = 0usize;
+            while i < vk.gpu_written_ssbos.len() {
+                if vk.gpu_written_ssbos[i].invalidate_overlap(addr, len) {
+                    i += 1;
+                } else if n_ev < evicted.len() {
+                    evicted[n_ev] = Some(vk.gpu_written_ssbos.swap_remove(i));
+                    n_ev += 1;
+                } else {
+                    more = true;
+                    i += 1;
+                }
+            }
+            crate::ovk_vk::draw::sync_gpu_written_meta(&vk.gpu_written_ssbos);
+        }
+        // Drop evicted entries outside `OVK_VK` so heap deallocations never run under `OVK_VK.lock()`.
+        drop(evicted);
+        if !more {
+            return;
         }
     }
-    unsafe { kanso_shims_tls_exit(guard) };
 }
 
 unsafe extern "C" fn ovk_nvnPoolFinalize(pool_obj: *mut c_void) {
@@ -731,7 +785,12 @@ unsafe extern "C" fn ovk_nvnPoolFinalize(pool_obj: *mut c_void) {
             tbl.pools[slot_idx].synced_pages_len.store(0, Ordering::Release);
             tbl.pools[slot_idx].alias_color_texs.clear();
             tbl.pools[slot_idx].alias_color_tex_count.store(0, Ordering::Release);
+            tbl.pools[slot_idx].flushable_texs.clear();
+            tbl.pools[slot_idx].flushable_tex_count.store(0, Ordering::Release);
+            tbl.pools[slot_idx].img_by_offset.clear();
             tbl.pool_gpu_ranges.retain(|&(_, _, i)| i != slot_idx);
+            tbl.pool_cpu_ranges.retain(|&(_, _, i)| i != slot_idx);
+            sync_pool_cpu_bounds(&tbl);
             crate::ovk_nvn::bump_cpu_pool_epoch();
         }
     }
@@ -772,6 +831,89 @@ unsafe extern "C" fn ovk_nvnPoolInvalidate(pool_obj: *const c_void, off: i64, sz
     }
 }
 
+pub(crate) unsafe fn flush_cpu_range(addr: *const c_void, size: usize) {
+    if addr.is_null() || size == 0 {
+        return;
+    }
+    let start = addr as usize as u64;
+    let end = start.saturating_add(size as u64);
+    armDCacheFlush(addr as *mut c_void, size);
+    if end <= POOL_CPU_MIN.load(Ordering::Acquire) || start >= POOL_CPU_MAX.load(Ordering::Acquire) {
+        return;
+    }
+    let mut hits: [(usize, u64); 16] = [(0, 0); 16];
+    let mut n_hits = 0usize;
+    let mut cleared_any = false;
+    {
+        let mut tbl = NVN_TABLES.lock();
+        let crate::ovk_types::OvkNvnTables { pools, pool_cpu_ranges, textures, .. } = &mut *tbl;
+        let first_range = pool_cpu_ranges.partition_point(|&(_, pe, _)| pe <= start);
+        for &(ps, _pe, idx) in &pool_cpu_ranges[first_range..] {
+            if ps >= end {
+                break;
+            }
+            let Some(p) = pools.get_mut(idx) else {
+                continue;
+            };
+            if !p.in_use || p.is_virtual || p.cpu.is_null() || p.size == 0 {
+                continue;
+            }
+            let p_start = p.cpu as usize as u64;
+            let p_end = p_start.saturating_add(p.size as u64);
+            if start >= p_end || end <= p_start {
+                continue;
+            }
+            let ov_start = start.max(p_start);
+            let ov_end = end.min(p_end);
+            let poff = (ov_start - p_start) as usize;
+            let len = (ov_end - ov_start) as usize;
+            if len == 0 {
+                continue;
+            }
+            let gpu_addr = p.gpu_base.saturating_add(poff as u64);
+            if n_hits < hits.len() {
+                hits[n_hits] = (len, gpu_addr);
+                n_hits += 1;
+            }
+            let f_start = poff as u64;
+            let f_end = f_start.saturating_add(len as u64);
+            for &(t_start, t_end, tex_idx) in &p.flushable_texs {
+                if f_start < t_end && f_end > t_start {
+                    if let Some(t) = textures.get_mut(tex_idx as usize) {
+                        if t.in_use && !t.is_depth && !t.has_stencil {
+                            t.set_content_dirty(true);
+                            t.dirty_by = crate::ovk_vk::upload_stats::Reason::PoolFlush as u8;
+                        }
+                    }
+                }
+            }
+            if !p.synced_pages.is_empty() {
+                let first_pg = poff >> 12;
+                let last_pg = poff.saturating_add(len - 1) >> 12;
+                let max_pages = p.synced_pages.len() * 64;
+                if first_pg < max_pages {
+                    let end_pg = last_pg.min(max_pages - 1);
+                    for pg in first_pg..=end_pg {
+                        let w = pg >> 6;
+                        let bit = 1u64 << (pg & 63);
+                        if (p.synced_pages[w] & bit) != 0 {
+                            p.synced_pages[w] &= !bit;
+                            cleared_any = true;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if cleared_any {
+        crate::ovk_vk::core::bump_persistent_buf_epoch();
+    }
+    for &(len, gpu_addr) in &hits[..n_hits] {
+        invalidate_gpu_written_range(gpu_addr, len as u64);
+        crate::ovk_vk::core::invalidate_static_buf_range(gpu_addr, len);
+    }
+}
+
 unsafe extern "C" fn ovk_nvnPoolFlush(pool_obj: *const c_void, off: i64, sz: isize) {
     let p = ovk_find_pool(pool_obj);
     if p.is_null() || (*p).cpu.is_null() || off < 0 || sz <= 0 {
@@ -787,20 +929,21 @@ unsafe extern "C" fn ovk_nvnPoolFlush(pool_obj: *const c_void, off: i64, sz: isi
         let mut first_key = 0u64;
         {
             let mut tbl = NVN_TABLES.lock();
-            for t in tbl.textures.iter_mut() {
-                if !t.in_use || t.is_depth || t.has_stencil || !core::ptr::eq(t.pool, p) {
-                    continue;
-                }
-                let t_start = t.pool_offset.max(0) as u64;
-                let t_sz = tex_calc_layout(&t.to_desc()).size.max(1) as u64;
-                let t_end = t_start.saturating_add(t_sz);
-                if f_start < t_end && f_end > t_start {
-                    t.content_dirty = true;
-                    t.dirty_by = crate::ovk_vk::upload_stats::Reason::PoolFlush as u8;
-                    if dirtied == 0 {
-                        first_key = t.key_obj;
+            let crate::ovk_types::OvkNvnTables { pools, textures, .. } = &mut *tbl;
+            if let Some(pool_slot) = pools.iter().find(|slot| core::ptr::eq(&***slot, p)) {
+                for &(t_start, t_end, tex_idx) in &pool_slot.flushable_texs {
+                    if f_start < t_end && f_end > t_start {
+                        if let Some(t) = textures.get_mut(tex_idx as usize) {
+                            if t.in_use && !t.is_depth && !t.has_stencil {
+                                t.set_content_dirty(true);
+                                t.dirty_by = crate::ovk_vk::upload_stats::Reason::PoolFlush as u8;
+                                if dirtied == 0 {
+                                    first_key = t.key_obj;
+                                }
+                                dirtied += 1;
+                            }
+                        }
                     }
-                    dirtied += 1;
                 }
             }
         }
@@ -890,7 +1033,7 @@ unsafe extern "C" fn ovk_nvnPoolMapVirtual(virt_pool: *mut c_void, n_reqs: i32, 
     let mut tbl = NVN_TABLES.lock();
     for t in tbl.textures.iter_mut() {
         if t.in_use && core::ptr::eq(t.pool, vp) {
-            t.content_dirty = true;
+            t.set_content_dirty(true);
             t.dirty_by = crate::ovk_vk::upload_stats::Reason::MapVirtual as u8;
         }
     }
@@ -1031,7 +1174,7 @@ unsafe extern "C" fn ovk_nvnBufFlush(buf: *const NvnBufferInline, off: i64, sz: 
                 let t_sz = tex_calc_layout(&t.to_desc()).size.max(1) as u64;
                 let t_end = t_start.saturating_add(t_sz);
                 if f_start < t_end && f_end > t_start {
-                    t.content_dirty = true;
+                    t.set_content_dirty(true);
                 }
             }
         }
@@ -2155,7 +2298,7 @@ mod tests {
                     &mut vk.gpu_written_ssbos,
                     crate::ovk_vk::shader_writes::GpuWrittenRange::without_cpu(addr, len),
                 );
-                crate::ovk_vk::draw::GPU_WRITTEN_SSBOS_LEN.store(vk.gpu_written_ssbos.len() as u32, Ordering::Release);
+                crate::ovk_vk::draw::sync_gpu_written_meta(&vk.gpu_written_ssbos);
             };
             let is_live =
                 |addr: u64, len: u64| OVK_VK.lock().gpu_written_ssbos.iter().any(|r| r.overlaps_live(addr, len));
@@ -2317,5 +2460,119 @@ mod tests {
             watch.clear();
             VWATCH_LEN.store(0, Ordering::Relaxed);
         }
+    }
+
+    #[test]
+    fn flush_cpu_range_marks_overlapping_pool_pages_and_textures_dirty() {
+        let _vk_guard = crate::ovk_nvn::TEST_OVK_VK_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
+        let mut pool_obj_a = [0u8; 64];
+        let mut pool_obj_b = [0u8; 64];
+        let mut mem_a = [0u8; 8192];
+        let mut mem_b = [0u8; 4096];
+        let mut pb = NvnPoolBuilderShadow::default();
+        unsafe {
+            ovk_nvnPoolBuilderSetDefaults(&mut pb);
+            ovk_nvnPoolBuilderSetStorage(&mut pb, mem_a.as_mut_ptr(), mem_a.len());
+            assert_eq!(ovk_nvnPoolInitialize(pool_obj_a.as_mut_ptr() as *mut c_void, &pb), 1);
+
+            ovk_nvnPoolBuilderSetDefaults(&mut pb);
+            ovk_nvnPoolBuilderSetStorage(&mut pb, mem_b.as_mut_ptr(), mem_b.len());
+            assert_eq!(ovk_nvnPoolInitialize(pool_obj_b.as_mut_ptr() as *mut c_void, &pb), 1);
+
+            let pa = ovk_find_pool(pool_obj_a.as_ptr() as *const c_void);
+            let pb_ptr = ovk_find_pool(pool_obj_b.as_ptr() as *const c_void);
+            assert!(!pa.is_null() && !pb_ptr.is_null());
+
+            let tex_a_key = 0xDEAD_F100_0001u64;
+            let tex_b_key = 0xDEAD_F100_0002u64;
+            {
+                let mut tbl = NVN_TABLES.lock();
+                (*pa).synced_pages = alloc::vec![0b11u64];
+                (*pa).synced_pages_len.store(1, Ordering::Release);
+                let tex_a_idx = tbl.textures.len() as u32;
+                tbl.textures.push(Box::new(crate::ovk_types::OunceTexture {
+                    in_use: true,
+                    table_idx: tex_a_idx,
+                    key_obj: tex_a_key,
+                    pool: pa,
+                    pool_offset: 0x1000,
+                    target: 1,
+                    width: 16,
+                    height: 16,
+                    depth: 1,
+                    levels: 1,
+                    format: 0x25,
+                    content_dirty: false,
+                    ..crate::ovk_types::OunceTexture::default()
+                }));
+                let tex_b_idx = tbl.textures.len() as u32;
+                tbl.textures.push(Box::new(crate::ovk_types::OunceTexture {
+                    in_use: true,
+                    table_idx: tex_b_idx,
+                    key_obj: tex_b_key,
+                    pool: pb_ptr,
+                    pool_offset: 0,
+                    target: 1,
+                    width: 16,
+                    height: 16,
+                    depth: 1,
+                    levels: 1,
+                    format: 0x25,
+                    content_dirty: false,
+                    ..crate::ovk_types::OunceTexture::default()
+                }));
+                crate::ovk_nvn::tex::pool_register_flushable_tex(&tbl.textures[tex_a_idx as usize]);
+                crate::ovk_nvn::tex::pool_register_flushable_tex(&tbl.textures[tex_b_idx as usize]);
+            }
+
+            // Flush outside any pool CPU bounds must be a no-op with zero dirtying.
+            let outside_cpu = [0u8; 64];
+            flush_cpu_range(outside_cpu.as_ptr().cast(), outside_cpu.len());
+            {
+                let tbl = NVN_TABLES.lock();
+                assert!(!tbl.textures.iter().find(|t| t.key_obj == tex_a_key).unwrap().content_dirty);
+                assert!(!tbl.textures.iter().find(|t| t.key_obj == tex_b_key).unwrap().content_dirty);
+            }
+
+            // Flush only page 1 of mem_a; page 0 stays synced and mem_b stays clean.
+            flush_cpu_range(mem_a.as_ptr().add(0x1000).cast(), 0x800);
+            {
+                let tbl = NVN_TABLES.lock();
+                let pa_key = pool_obj_a.as_ptr() as usize as u64;
+                let pa_slot = tbl.pools.iter().find(|p| p.in_use && p.key_obj == pa_key).unwrap();
+                assert_eq!(pa_slot.synced_pages[0], 0b01u64);
+                let ta = tbl.textures.iter().find(|t| t.key_obj == tex_a_key).unwrap();
+                let tb = tbl.textures.iter().find(|t| t.key_obj == tex_b_key).unwrap();
+                assert!(ta.content_dirty);
+                assert!(!tb.content_dirty);
+            }
+
+            NVN_TABLES.lock().textures.retain(|t| t.key_obj != tex_a_key && t.key_obj != tex_b_key);
+            ovk_nvnPoolFinalize(pool_obj_a.as_mut_ptr() as *mut c_void);
+            ovk_nvnPoolFinalize(pool_obj_b.as_mut_ptr() as *mut c_void);
+        }
+    }
+
+    #[test]
+    fn invalidate_gpu_written_range_clears_entries_without_shim_lock() {
+        let _vk_guard = crate::ovk_nvn::TEST_OVK_VK_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
+        let cpu = [0x42u8; 8192];
+        {
+            let mut vk = OVK_VK.lock();
+            vk.gpu_written_ssbos.clear();
+            crate::ovk_vk::shader_writes::record_gpu_written(
+                &mut vk.gpu_written_ssbos,
+                crate::ovk_vk::shader_writes::GpuWrittenRange::from_cpu_slice(0x9000_0000, &cpu),
+            );
+            crate::ovk_vk::draw::sync_gpu_written_meta(&vk.gpu_written_ssbos);
+        }
+        // Outside GPU_WRITTEN_MIN/MAX fast-reject preserves entry.
+        invalidate_gpu_written_range(0x8000_0000, 4096);
+        assert_eq!(crate::ovk_vk::draw::GPU_WRITTEN_SSBOS_LEN.load(Ordering::Acquire), 1);
+        // Full invalidation drops entry and clears bounds/length without touching SHIM_LOCK.
+        invalidate_gpu_written_range(0x9000_0000, 8192);
+        assert_eq!(crate::ovk_vk::draw::GPU_WRITTEN_SSBOS_LEN.load(Ordering::Acquire), 0);
+        assert_eq!(crate::ovk_vk::draw::GPU_WRITTEN_MIN.load(Ordering::Acquire), u64::MAX);
+        assert_eq!(crate::ovk_vk::draw::GPU_WRITTEN_MAX.load(Ordering::Acquire), 0);
     }
 }

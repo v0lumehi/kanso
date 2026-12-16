@@ -75,7 +75,7 @@ pub(crate) unsafe fn texture_text(t: *const crate::ovk_types::OunceTexture) -> S
         t.in_use,
         t.vk_created,
         t.vk_img != crate::vk_ffi::VK_NULL_HANDLE,
-        t.vk_layout,
+        t.current_layout(),
         pool_in_use,
         pool_gpu,
         pool_size,

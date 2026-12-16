@@ -160,6 +160,15 @@ pub type PFN_vkCmdEndTransformFeedbackEXT = unsafe extern "C" fn(
     pCounterBuffers: *const VkBuffer,
     pCounterBufferOffsets: *const VkDeviceSize,
 );
+pub type PFN_vkCmdDrawIndirectByteCountEXT = unsafe extern "C" fn(
+    commandBuffer: VkCommandBuffer,
+    instanceCount: u32,
+    firstInstance: u32,
+    counterBuffer: VkBuffer,
+    counterBufferOffset: VkDeviceSize,
+    counterOffset: u32,
+    vertexStride: u32,
+);
 
 pub const VK_NULL_HANDLE: u64 = 0;
 pub const VK_TRUE: VkBool32 = 1;
@@ -322,6 +331,7 @@ pub const VK_BUFFER_USAGE_INDEX_BUFFER_BIT: VkBufferUsageFlags = 0x40;
 pub const VK_BUFFER_USAGE_VERTEX_BUFFER_BIT: VkBufferUsageFlags = 0x80;
 pub const VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT: VkBufferUsageFlags = 0x100;
 pub const VK_BUFFER_USAGE_TRANSFORM_FEEDBACK_BUFFER_BIT_EXT: VkBufferUsageFlags = 0x0800;
+pub const VK_BUFFER_USAGE_TRANSFORM_FEEDBACK_COUNTER_BUFFER_BIT_EXT: VkBufferUsageFlags = 0x1000;
 
 pub const VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT: VkMemoryPropertyFlags = 0x01;
 pub const VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT: VkMemoryPropertyFlags = 0x02;
@@ -470,6 +480,8 @@ pub const VK_ACCESS_HOST_WRITE_BIT: VkAccessFlags = 0x4000;
 pub const VK_ACCESS_MEMORY_READ_BIT: VkAccessFlags = 0x8000;
 pub const VK_ACCESS_MEMORY_WRITE_BIT: VkAccessFlags = 0x10000;
 pub const VK_ACCESS_TRANSFORM_FEEDBACK_WRITE_BIT_EXT: VkAccessFlags = 0x0200_0000;
+pub const VK_ACCESS_TRANSFORM_FEEDBACK_COUNTER_READ_BIT_EXT: VkAccessFlags = 0x0400_0000;
+pub const VK_ACCESS_TRANSFORM_FEEDBACK_COUNTER_WRITE_BIT_EXT: VkAccessFlags = 0x0800_0000;
 pub const VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TRANSFORM_FEEDBACK_FEATURES_EXT: VkStructureType = 1000028000;
 
 pub const VK_COMMAND_POOL_CREATE_TRANSIENT_BIT: VkCommandPoolCreateFlags = 0x01;

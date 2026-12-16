@@ -4,7 +4,7 @@ This list shows the games that were started with Kanso on a Switch 2, and how fa
 test runs. A game that is not in the list was not tested. To add a game or change a status, open a
 [game report](https://github.com/v0lumehi/kanso/issues/new?template=game_report.yml).
 
-Last update: Kanso 0.2.27, 2026-12-15.
+Last update: Kanso 0.2.28, 2026-12-16.
 
 ## Status levels
 
@@ -39,6 +39,7 @@ Last update: Kanso 0.2.27, 2026-12-15.
 | Hollow Knight | `0100633007d48000` | Playable | 60 fps. |
 | Super Mario Party Jamboree | `0100965017338000` | Playable | 60 fps gameplay (43–44 fps during 1080p video playback). |
 | Final Fantasy Resonance | `0100606026f12000` | Playable | 30 fps. |
+| Xenoblade Chronicles 3 | `010074f013262000` | Playable | 30 fps. |
 
 ## Switch 2 games
 
@@ -51,6 +52,7 @@ Last update: Kanso 0.2.27, 2026-12-15.
 | Pokémon Pokopia | `0400a3a01ee4c000` | Playable | 60 fps. |
 | The Legend of Zelda: Ocarina of Time | `0400486024dec000` | Playable | 60 fps. |
 | Kirby Air Riders | `040077201be50000` | Playable | 60 fps. |
+| Donkey Kong Bananza | `040074a01bf12000` | Playable | |
 
 ## What you need for each game
 

@@ -102,7 +102,7 @@ fn phase_sum(bytes: &[u8], row_bytes: usize, phase: usize) -> (u64, usize) {
 /// `t` must point at a live texture whose pool, when not null, is live.
 pub(crate) unsafe fn mark_if_cpu_changed_locked(t: *mut OunceTexture, frame: u32) -> bool {
     let tex = &mut *t;
-    if OFF.load(Ordering::Relaxed) || tex.content_dirty || tex.cpu_sum_frame == Some(frame) {
+    if OFF.load(Ordering::Relaxed) || tex.is_content_dirty() || tex.cpu_sum_frame == Some(frame) {
         return false;
     }
     let Some((bytes, row_bytes)) = cpu_storage_with_row_bytes(tex) else {
@@ -127,7 +127,7 @@ pub(crate) unsafe fn mark_if_cpu_changed_locked(t: *mut OunceTexture, frame: u32
     if sums[i] == sum {
         return false;
     }
-    tex.content_dirty = true;
+    tex.set_content_dirty(true);
     tex.dirty_by = crate::ovk_vk::upload_stats::Reason::CpuLinear as u8;
     if CHANGES_LOGGED.fetch_add(1, Ordering::Relaxed) < 32 {
         log_rust_locked(format_args!(

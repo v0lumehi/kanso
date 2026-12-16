@@ -339,7 +339,66 @@ fn take_nvx_handle(t: &mut OunceTexture) -> u32 {
     t.nvx_cpu_addr = 0;
     t.nvx_cpu_size = 0;
     t.nvx_linear_pitch = 0;
-    core::mem::replace(&mut t.nvx_nvmap_handle, 0)
+    let h = core::mem::replace(&mut t.nvx_nvmap_handle, 0);
+    if h != 0 {
+        crate::ovk_nvn::nvx::dec_nvx_exported_count();
+    }
+    h
+}
+
+fn is_flushable_tex(t: &OunceTexture) -> bool {
+    t.in_use && !t.is_depth && !t.has_stencil && !t.pool.is_null() && t.pool_offset >= 0
+}
+
+pub(crate) unsafe fn pool_register_flushable_tex(t: &OunceTexture) {
+    if !is_flushable_tex(t) || t.table_idx == u32::MAX {
+        return;
+    }
+    let pool = &mut *t.pool;
+    if !pool.in_use {
+        return;
+    }
+    if !pool.flushable_texs.iter().any(|&(_, _, idx)| idx == t.table_idx) {
+        let t_start = t.pool_offset as u64;
+        let t_sz = tex_calc_layout(&t.to_desc()).size.max(1) as u64;
+        let t_end = t_start.saturating_add(t_sz);
+        pool.flushable_texs.push((t_start, t_end, t.table_idx));
+        pool.flushable_tex_count.store(pool.flushable_texs.len() as u32, core::sync::atomic::Ordering::Release);
+    }
+}
+
+pub(crate) unsafe fn pool_unregister_flushable_tex(t: &OunceTexture) {
+    if t.pool.is_null() || t.table_idx == u32::MAX {
+        return;
+    }
+    let pool = &mut *t.pool;
+    if let Some(pos) = pool.flushable_texs.iter().position(|&(_, _, idx)| idx == t.table_idx) {
+        pool.flushable_texs.swap_remove(pos);
+        pool.flushable_tex_count.store(pool.flushable_texs.len() as u32, core::sync::atomic::Ordering::Release);
+    }
+}
+
+pub(crate) unsafe fn pool_register_img_alias(t: &OunceTexture) {
+    if t.pool.is_null() || t.pool_offset < 0 || t.table_idx == u32::MAX {
+        return;
+    }
+    let pool = &mut *t.pool;
+    if !pool.in_use {
+        return;
+    }
+    let entry = (t.pool_offset, t.table_idx);
+    if !pool.img_by_offset.contains(&entry) {
+        let pos = pool.img_by_offset.partition_point(|&(off, _)| off < t.pool_offset);
+        pool.img_by_offset.insert(pos, entry);
+    }
+}
+
+pub(crate) unsafe fn pool_unregister_img_alias(t: &OunceTexture) {
+    if t.pool.is_null() || t.table_idx == u32::MAX {
+        return;
+    }
+    let pool = &mut *t.pool;
+    pool.img_by_offset.retain(|&(_, idx)| idx != t.table_idx);
 }
 
 fn is_buf_alias_target(t: &OunceTexture) -> bool {
@@ -396,6 +455,8 @@ unsafe fn reclaim_finalized_textures_where(mut pred: impl FnMut(&OunceTexture) -
                 if t.in_use && t.finalized && pred(t) {
                     let is_non_buf = t.target != 10;
                     pool_unregister_alias_tex(t);
+                    pool_unregister_flushable_tex(t);
+                    pool_unregister_img_alias(t);
                     t.pool = null_mut();
                     t.key_obj = 0;
                     let h = take_nvx_handle(t);
@@ -413,6 +474,8 @@ unsafe fn reclaim_finalized_textures_where(mut pred: impl FnMut(&OunceTexture) -
             for (idx, t) in tbl_ref.textures.iter_mut().enumerate() {
                 if t.in_use && t.finalized && pred(t) {
                     pool_unregister_alias_tex(t);
+                    pool_unregister_flushable_tex(t);
+                    pool_unregister_img_alias(t);
                     t.pool = null_mut();
                     t.key_obj = 0;
                     let h = take_nvx_handle(t);
@@ -439,6 +502,7 @@ unsafe fn reclaim_finalized_textures_where(mut pred: impl FnMut(&OunceTexture) -
             for &tp in &doomed_tex {
                 (*tp).slot_refcount = 0;
             }
+            crate::ovk_nvn::bump_tex_slot_epoch();
         }
     }
     if doomed_tex.is_empty() && doomed_views.is_empty() && doomed_nvx.is_empty() {
@@ -569,6 +633,8 @@ unsafe extern "C" fn ovk_nvnTexInitialize(tex_obj: *mut c_void, b: *const NvnTex
             };
             let idx = if let Some(at) = reused_idx {
                 pool_unregister_alias_tex(&tbl.textures[at]);
+                pool_unregister_flushable_tex(&tbl.textures[at]);
+                pool_unregister_img_alias(&tbl.textures[at]);
                 *tbl.textures[at].as_mut() = OunceTexture::default();
                 at
             } else {
@@ -615,6 +681,7 @@ unsafe extern "C" fn ovk_nvnTexInitialize(tex_obj: *mut c_void, b: *const NvnTex
             t.is_compressed = fmt_info.is_compressed;
             t.content_dirty = !t.pool.is_null() || !t.packaged_data.is_null();
             pool_register_alias_tex(t);
+            pool_register_flushable_tex(t);
             entry
         };
         kanso_shims_tls_exit(guard);
@@ -680,6 +747,8 @@ unsafe extern "C" fn ovk_nvnTexFinalize(tex_obj: *mut c_void) {
         if let Some(t) = tbl.textures.get_mut(at) {
             if core::ptr::eq(&**t, t_ptr) && t.finalized && t.slot_refcount == 0 && t.in_use {
                 pool_unregister_alias_tex(t);
+                pool_unregister_flushable_tex(t);
+                pool_unregister_img_alias(t);
                 t.in_use = false;
                 if synced {
                     tbl.tex_index.push_free(at);
@@ -1122,7 +1191,7 @@ unsafe extern "C" fn ovk_nvnTexReadTexelsStrided(
             if img_stride > 0 { img_stride as usize } else { pitch.saturating_mul(region.rows as usize) };
         let layer_out = (data as *mut u8).add((l as usize).saturating_mul(slice_stride));
 
-        if (*t).vk_created && !(*t).content_dirty && (*t).vk_img != VK_NULL_HANDLE {
+        if (*t).vk_created && !(*t).is_content_dirty() && (*t).vk_img != VK_NULL_HANDLE {
             crate::ovk_vk::tex::readback_immediate_locked(
                 t,
                 mip as i32,
@@ -1173,7 +1242,7 @@ unsafe extern "C" fn ovk_nvnTexFlushTexels(
     let t = ovk_find_texture(tex_obj);
     crate::trace!(Channel::Texture, "flush key=0x{:x} known={}", tex_obj as usize, !t.is_null());
     if !t.is_null() {
-        (*t).content_dirty = true;
+        (*t).set_content_dirty(true);
         (*t).dirty_by = crate::ovk_vk::upload_stats::Reason::FlushTexels as u8;
     }
 }
@@ -1344,6 +1413,7 @@ unsafe fn drop_slot_tex_ref(slot_idx: usize) {
         slot.tex = null_mut();
         slot.has_view = false;
         slot.vk_storage_ok = false;
+        crate::ovk_nvn::bump_tex_slot_epoch();
         if !prev.is_null() && (*prev).slot_refcount > 0 {
             (*prev).slot_refcount -= 1;
             if (*prev).slot_refcount == 0 && (*prev).finalized {
@@ -1390,6 +1460,8 @@ unsafe fn drop_slot_tex_ref(slot_idx: usize) {
             let t = &mut tbl.textures[at];
             if t.finalized && t.slot_refcount == 0 && t.in_use {
                 pool_unregister_alias_tex(t);
+                pool_unregister_flushable_tex(t);
+                pool_unregister_img_alias(t);
                 t.in_use = false;
                 if synced {
                     tbl.tex_index.push_free(at);
@@ -1490,6 +1562,7 @@ unsafe extern "C" fn ovk_nvnTexPoolRegTex(
         if !ot.is_null() {
             (*ot).slot_refcount += 1;
         }
+        crate::ovk_nvn::bump_tex_slot_epoch();
     }
 }
 
@@ -1761,6 +1834,7 @@ unsafe extern "C" fn ovk_nvnSampPoolRegSampler(sp_obj: *mut c_void, id: i32, s: 
             slot.sampler = sampler;
             slot.depth_sampler = depth_sampler;
             slot.has_sampler = true;
+            crate::ovk_nvn::bump_tex_slot_epoch();
         }
     }
     kanso_shims_tls_exit(guard);
@@ -1822,6 +1896,7 @@ unsafe extern "C" fn ovk_nvnProgInitialize(prog: *mut c_void, _dev: *mut c_void)
                 boxed.key_obj = key;
                 tbl.programs.push(boxed);
             }
+            crate::ovk_nvn::bump_prog_table_epoch();
         }
     }
     kanso_shims_tls_exit(guard);
@@ -1849,6 +1924,7 @@ unsafe extern "C" fn ovk_nvnProgFinalize(prog: *mut c_void) {
             }
             rec.shaders_resolved = true;
             rec.in_use = false;
+            crate::ovk_nvn::bump_prog_table_epoch();
         }
     }
     kanso_shims_tls_exit(guard);
@@ -1978,6 +2054,7 @@ unsafe fn set_shaders_common(prog: *mut c_void, count: i32, raw: *const u8, stri
             }
         }
         crate::ovk_vk::progress::programs(tbl.programs.len());
+        crate::ovk_nvn::bump_prog_table_epoch();
     }
     kanso_shims_tls_exit(guard);
     if write_mark {

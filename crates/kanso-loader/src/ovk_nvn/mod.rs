@@ -468,6 +468,8 @@ pub(crate) unsafe fn ovk_find_cb(key: *const c_void) -> *mut OunceCmdBuf {
 
 static LAST_CPU_POOL_IDX: AtomicUsize = AtomicUsize::new(0);
 static CPU_POOL_EPOCH: AtomicU32 = AtomicU32::new(1);
+static TEX_SLOT_EPOCH: AtomicU32 = AtomicU32::new(1);
+static PROG_TABLE_EPOCH: AtomicU32 = AtomicU32::new(1);
 
 /// Returns the current CPU physical pool mapping epoch.
 #[inline]
@@ -479,6 +481,30 @@ pub(crate) fn current_cpu_pool_epoch() -> u32 {
 #[inline]
 pub(crate) fn bump_cpu_pool_epoch() {
     CPU_POOL_EPOCH.fetch_add(1, Ordering::Release);
+}
+
+/// Returns the current texture/sampler slot table epoch.
+#[inline]
+pub(crate) fn current_tex_slot_epoch() -> u32 {
+    TEX_SLOT_EPOCH.load(Ordering::Acquire)
+}
+
+/// Bumps the texture/sampler slot table epoch whenever a slot binding changes.
+#[inline]
+pub(crate) fn bump_tex_slot_epoch() {
+    TEX_SLOT_EPOCH.fetch_add(1, Ordering::Release);
+}
+
+/// Returns the current NVN program table epoch.
+#[inline]
+pub(crate) fn current_prog_table_epoch() -> u32 {
+    PROG_TABLE_EPOCH.load(Ordering::Acquire)
+}
+
+/// Bumps the NVN program table epoch whenever a program is initialized, finalized, or rebound.
+#[inline]
+pub(crate) fn bump_prog_table_epoch() {
+    PROG_TABLE_EPOCH.fetch_add(1, Ordering::Release);
 }
 
 #[inline(always)]

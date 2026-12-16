@@ -366,6 +366,10 @@ pub enum OvkCmd {
     EndTransformFeedback {
         control: u64,
     },
+    DrawTransformFeedback {
+        mode: i32,
+        control_addr: u64,
+    },
     SetTexPoolBase {
         base: u32,
     },
@@ -438,6 +442,7 @@ impl OvkCmd {
             OvkCmd::BindTransformFeedbackBuffer { .. } => "BindTransformFeedbackBuffer",
             OvkCmd::BeginTransformFeedback { .. } => "BeginTransformFeedback",
             OvkCmd::EndTransformFeedback { .. } => "EndTransformFeedback",
+            OvkCmd::DrawTransformFeedback { .. } => "DrawTransformFeedback",
             OvkCmd::SetTexPoolBase { .. } => "SetTexPoolBase",
             OvkCmd::SetSampPoolBase { .. } => "SetSampPoolBase",
             OvkCmd::FenceSync { .. } => "FenceSync",

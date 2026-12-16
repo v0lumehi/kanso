@@ -20,6 +20,9 @@ static PROF_TEX_SYNC: AtomicU64 = AtomicU64::new(0);
 static PROF_PIPE: AtomicU64 = AtomicU64::new(0);
 static PROF_DYN_STATE: AtomicU64 = AtomicU64::new(0);
 static PROF_DESC_RES: AtomicU64 = AtomicU64::new(0);
+static PROF_DESC_UBO: AtomicU64 = AtomicU64::new(0);
+static PROF_DESC_SSBO: AtomicU64 = AtomicU64::new(0);
+static PROF_DESC_TEX: AtomicU64 = AtomicU64::new(0);
 static PROF_DESC_VK: AtomicU64 = AtomicU64::new(0);
 static PROF_VTX_DRAW: AtomicU64 = AtomicU64::new(0);
 static PROF_SUBMIT: AtomicU64 = AtomicU64::new(0);
@@ -49,19 +52,19 @@ use crate::ovk_types::{
 };
 use crate::ovk_vk::core::{
     alloc_upload_sc_locked, apply_pool_ubo_updates_locked, apply_ubo_updates_locked, begin_work_cmd_locked,
-    current_desc_epoch, current_persistent_buf_epoch, ensure_cap_buffer_locked, ensure_pool_vk_buffer,
-    find_pool_range_for_gpu, flush_ubo_shadow_range, flush_ubo_shadows, flush_ubo_upload_acc, flush_work_cmd_locked,
-    init_resources, invalidate_buffer_range, invalidate_slice_cache, invalidate_static_buf_range, is_res_ready,
-    pool_mark_dirty_pages, range_overlaps_gpu_writes, submit_work_cmd_sync_locked, submit_work_slot_async_locked,
-    take_gpu_report_stats, take_ubo_shadow_stats, upload_buf_handle, upload_ptr_base, work_acquire_slot_unlocked,
-    work_lock, work_unlock, DEVICE_LOST,
+    current_batch_gen, current_desc_epoch, current_persistent_buf_epoch, ensure_cap_buffer_locked,
+    ensure_pool_vk_buffer, find_pool_range_for_gpu, flush_ubo_shadow_range, flush_ubo_shadows, flush_ubo_upload_acc,
+    flush_work_cmd_locked, init_resources, invalidate_buffer_range, invalidate_slice_cache,
+    invalidate_static_buf_range, is_res_ready, pool_mark_dirty_pages, range_overlaps_gpu_writes,
+    submit_work_cmd_sync_locked, submit_work_slot_async_locked, take_gpu_report_stats, take_ubo_shadow_stats,
+    upload_buf_handle, upload_ptr_base, work_acquire_slot_unlocked, work_lock, work_unlock, DEVICE_LOST,
 };
 use crate::ovk_vk::draw::{
     collect_live_persistent_for_pool, current_scissor_rect, device_origin, dispatch_compute_indirect_locked,
     dispatch_compute_locked, draw_arrays_or_elements_indirect_locked, draw_arrays_or_elements_locked,
-    draw_texture_locked, end_rp_locked, ensure_rp_active_locked, record_pool_shader_write_locked,
-    ro_depth_sample_draws_seen, shader_written_pool_buffer, support_buf_binds_seen, sync_pool_cpu_gaps,
-    target_console_rows, texel_buf_draws_seen,
+    draw_texture_locked, draw_transform_feedback_locked, end_rp_locked, ensure_rp_active_locked,
+    record_pool_shader_write_locked, ro_depth_sample_draws_seen, shader_written_pool_buffer, support_buf_binds_seen,
+    sync_pool_cpu_gaps, target_console_rows, texel_buf_draws_seen, GPU_WRITTEN_SSBOS_LEN,
 };
 use crate::ovk_vk::pipe::{comp_pipe_err_count, gfx_pipe_err_count};
 use crate::ovk_vk::progress;
@@ -533,7 +536,7 @@ unsafe fn copy_buf_to_tex_locked(
     clear_ovk_abort_ctx();
     let dst_lay = if (*dt).vk_storage_ok { VK_IMAGE_LAYOUT_GENERAL } else { VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
     cmd_transition_tex(sc.cmd, dt, dst_lay);
-    (*dt).content_dirty = false;
+    (*dt).set_content_dirty(false);
     crate::ovk_vk::cmd_capture::watch_write(dt, "CopyBufferToTexture");
     let _ = tex_level_geom_layer;
 }
@@ -628,7 +631,7 @@ unsafe fn copy_tex_to_buf_locked(
         return;
     };
     end_rp_locked(sc);
-    let prev = tex.vk_layout;
+    let prev = tex.current_layout();
     cmd_transition_tex(sc.cmd, st, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
     let bic = VkBufferImageCopy {
         bufferOffset: 0,
@@ -727,9 +730,10 @@ unsafe fn read_gpu_words<const N: usize>(addr: u64) -> Option<[u32; N]> {
                 (*pool).gpu_base,
                 (*pool).cpu,
                 (*pool).size,
+                0,
             );
             if vk.gpu_written_ssbos.len() != len {
-                crate::ovk_vk::draw::GPU_WRITTEN_SSBOS_LEN.store(vk.gpu_written_ssbos.len() as u32, Ordering::Relaxed);
+                crate::ovk_vk::draw::sync_gpu_written_meta(&vk.gpu_written_ssbos);
             }
             live
         };
@@ -815,11 +819,11 @@ unsafe fn downsample_locked(sc: &mut OvkSubmitCtx, src_u64: u64, dst_u64: u64) {
     if !ensure_texture_locked(stex) || !ensure_texture_locked(dtex) {
         return;
     }
-    if (*stex).content_dirty {
+    if (*stex).is_content_dirty() {
         upload_from_pool_locked(sc, stex);
     }
-    let src_prev = (*stex).vk_layout;
-    let dst_prev = (*dtex).vk_layout;
+    let src_prev = (*stex).current_layout();
+    let dst_prev = (*dtex).current_layout();
     cmd_transition_tex(sc.cmd, stex, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
     cmd_transition_tex(sc.cmd, dtex, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
 
@@ -874,7 +878,7 @@ unsafe fn downsample_locked(sc: &mut OvkSubmitCtx, src_u64: u64, dst_u64: u64) {
     let dst_back = if dst_prev == VK_IMAGE_LAYOUT_UNDEFINED { fallback_layout(dtex) } else { dst_prev };
     cmd_transition_tex(sc.cmd, stex, src_back);
     cmd_transition_tex(sc.cmd, dtex, dst_back);
-    (*dtex).content_dirty = false;
+    (*dtex).set_content_dirty(false);
     crate::ovk_vk::cmd_capture::watch_write(dtex, "Downsample");
 }
 
@@ -944,7 +948,7 @@ unsafe fn replay_one_cmd_locked(sc: &mut OvkSubmitCtx, st: &mut OvkReplayState, 
                         && !(*old).is_swapchain_target
                         && !still_bound(old)
                         && matches!(
-                            (*old).vk_layout,
+                            (*old).current_layout(),
                             VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL | VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL
                         )
                     {
@@ -954,32 +958,47 @@ unsafe fn replay_one_cmd_locked(sc: &mut OvkSubmitCtx, st: &mut OvkReplayState, 
             }
         }
         OvkCmd::SetViewport { x, y, w, h } => {
-            st.has_vp = true;
-            st.vp_x = *x;
-            st.vp_y = *y;
-            st.vp_w = *w;
-            st.vp_h = *h;
-            sc.vp_sc_ver = sc.vp_sc_ver.wrapping_add(1).max(1);
+            let changed = !st.has_vp
+                || st.vp_x.to_bits() != x.to_bits()
+                || st.vp_y.to_bits() != y.to_bits()
+                || st.vp_w.to_bits() != w.to_bits()
+                || st.vp_h.to_bits() != h.to_bits();
+            if changed {
+                st.has_vp = true;
+                st.vp_x = *x;
+                st.vp_y = *y;
+                st.vp_w = *w;
+                st.vp_h = *h;
+                sc.vp_sc_ver = sc.vp_sc_ver.wrapping_add(1).max(1);
+            }
         }
         OvkCmd::SetViewportSwizzles { first, swizzle } => {
-            if *first == 0 {
+            if *first == 0 && st.vp_swizzle != *swizzle {
                 st.vp_swizzle = *swizzle;
                 sc.vp_sc_ver = sc.vp_sc_ver.wrapping_add(1).max(1);
             }
         }
         OvkCmd::SetDepthRange { near_val, far_val } => {
-            st.has_depth_range = true;
-            st.depth_near = *near_val;
-            st.depth_far = *far_val;
-            sc.vp_sc_ver = sc.vp_sc_ver.wrapping_add(1).max(1);
+            let changed = !st.has_depth_range
+                || st.depth_near.to_bits() != near_val.to_bits()
+                || st.depth_far.to_bits() != far_val.to_bits();
+            if changed {
+                st.has_depth_range = true;
+                st.depth_near = *near_val;
+                st.depth_far = *far_val;
+                sc.vp_sc_ver = sc.vp_sc_ver.wrapping_add(1).max(1);
+            }
         }
         OvkCmd::SetScissor { x, y, w, h } => {
-            st.has_scissor = true;
-            st.sc_x = *x;
-            st.sc_y = *y;
-            st.sc_w = *w;
-            st.sc_h = *h;
-            sc.vp_sc_ver = sc.vp_sc_ver.wrapping_add(1).max(1);
+            let changed = !st.has_scissor || st.sc_x != *x || st.sc_y != *y || st.sc_w != *w || st.sc_h != *h;
+            if changed {
+                st.has_scissor = true;
+                st.sc_x = *x;
+                st.sc_y = *y;
+                st.sc_w = *w;
+                st.sc_h = *h;
+                sc.vp_sc_ver = sc.vp_sc_ver.wrapping_add(1).max(1);
+            }
         }
         OvkCmd::SetBlendColor { rgba } => {
             st.blend_color = *rgba;
@@ -1064,7 +1083,7 @@ unsafe fn replay_one_cmd_locked(sc: &mut OvkSubmitCtx, st: &mut OvkReplayState, 
                                         1,
                                         &rng,
                                     );
-                                    (*ct).content_dirty = false;
+                                    (*ct).set_content_dirty(false);
                                     crate::ovk_vk::cmd_capture::watch_write(ct, "ClearColor outside pass");
                                     cleared_outside_rp = true;
                                 }
@@ -1151,7 +1170,7 @@ unsafe fn replay_one_cmd_locked(sc: &mut OvkSubmitCtx, st: &mut OvkReplayState, 
                                     1,
                                     &rng,
                                 );
-                                (*dt).content_dirty = false;
+                                (*dt).set_content_dirty(false);
                                 crate::ovk_vk::cmd_capture::watch_write(dt, "ClearDepth outside pass");
                                 cleared_outside_rp = true;
                             }
@@ -1193,38 +1212,52 @@ unsafe fn replay_one_cmd_locked(sc: &mut OvkSubmitCtx, st: &mut OvkReplayState, 
         }
         OvkCmd::BindBlend { val } => {
             let tid = ovk_unpack64(*val, 0, 3) as usize;
-            if tid < OVK_MAX_COLOR_TARGETS {
+            if tid < OVK_MAX_COLOR_TARGETS && st.blend[tid] != *val {
                 st.blend[tid] = *val;
                 sc.pipe_state_ver = sc.pipe_state_ver.wrapping_add(1);
             }
         }
         OvkCmd::BindColor { val } => {
-            st.color_state = *val;
-            sc.pipe_state_ver = sc.pipe_state_ver.wrapping_add(1);
+            if st.color_state != *val {
+                st.color_state = *val;
+                sc.pipe_state_ver = sc.pipe_state_ver.wrapping_add(1);
+            }
         }
         OvkCmd::BindChMask { val } => {
-            st.chmask = *val;
-            sc.pipe_state_ver = sc.pipe_state_ver.wrapping_add(1);
+            if st.chmask != *val {
+                st.chmask = *val;
+                sc.pipe_state_ver = sc.pipe_state_ver.wrapping_add(1);
+            }
         }
         OvkCmd::BindPoly { val } => {
-            st.poly = *val;
-            sc.pipe_state_ver = sc.pipe_state_ver.wrapping_add(1);
+            if st.poly != *val {
+                st.poly = *val;
+                sc.pipe_state_ver = sc.pipe_state_ver.wrapping_add(1);
+            }
         }
         OvkCmd::BindDepth { val } => {
-            st.depth_state = *val;
-            sc.pipe_state_ver = sc.pipe_state_ver.wrapping_add(1);
+            if st.depth_state != *val {
+                st.depth_state = *val;
+                sc.pipe_state_ver = sc.pipe_state_ver.wrapping_add(1);
+            }
         }
         OvkCmd::BindVtxAttribs { count, packed } => {
-            st.num_attribs = *count;
-            st.attribs = *packed;
-            sc.pipe_state_ver = sc.pipe_state_ver.wrapping_add(1);
-            sc.vtx_layout_ver = sc.vtx_layout_ver.wrapping_add(1).max(1);
+            let n = (*count as usize).min(packed.len());
+            if st.num_attribs != *count || st.attribs[..n] != packed[..n] {
+                st.num_attribs = *count;
+                st.attribs = *packed;
+                sc.pipe_state_ver = sc.pipe_state_ver.wrapping_add(1);
+                sc.vtx_layout_ver = sc.vtx_layout_ver.wrapping_add(1).max(1);
+            }
         }
         OvkCmd::BindVtxStreams { count, packed } => {
-            st.num_streams = *count;
-            st.streams = *packed;
-            sc.pipe_state_ver = sc.pipe_state_ver.wrapping_add(1);
-            sc.vtx_layout_ver = sc.vtx_layout_ver.wrapping_add(1).max(1);
+            let n = (*count as usize).min(OVK_MAX_VTX_STREAMS);
+            if st.num_streams != *count || st.streams[..n] != packed[..n] {
+                st.num_streams = *count;
+                st.streams = *packed;
+                sc.pipe_state_ver = sc.pipe_state_ver.wrapping_add(1);
+                sc.vtx_layout_ver = sc.vtx_layout_ver.wrapping_add(1).max(1);
+            }
         }
         OvkCmd::BindVtxBuf { idx, addr, size } => {
             if *idx < OVK_MAX_VTX_STREAMS {
@@ -1378,8 +1411,13 @@ unsafe fn replay_one_cmd_locked(sc: &mut OvkSubmitCtx, st: &mut OvkReplayState, 
                             {
                                 if !(*spool).cpu.is_null() {
                                     let mut live_buf = [(0u64, 0u64); 128];
-                                    let (cnt, trunc, _, _) =
-                                        collect_live_persistent_for_pool(*src_addr, *size, spool, &mut live_buf);
+                                    let (cnt, trunc, _, _) = collect_live_persistent_for_pool(
+                                        *src_addr,
+                                        *size,
+                                        spool,
+                                        sc.batch_gen,
+                                        &mut live_buf,
+                                    );
                                     sync_pool_cpu_gaps(
                                         &sc.shader_writes,
                                         &live_buf[..cnt],
@@ -1389,6 +1427,7 @@ unsafe fn replay_one_cmd_locked(sc: &mut OvkSubmitCtx, st: &mut OvkReplayState, 
                                         *src_addr,
                                         *size,
                                         true,
+                                        Some(&mut sc.synced_cpu_gaps),
                                     );
                                 }
                                 end_rp_locked(sc);
@@ -1441,10 +1480,10 @@ unsafe fn replay_one_cmd_locked(sc: &mut OvkSubmitCtx, st: &mut OvkReplayState, 
                                 (*pool).gpu_base,
                                 (*pool).cpu,
                                 (*pool).size,
+                                sc.batch_gen,
                             );
                             if vk.gpu_written_ssbos.len() != len {
-                                crate::ovk_vk::draw::GPU_WRITTEN_SSBOS_LEN
-                                    .store(vk.gpu_written_ssbos.len() as u32, Ordering::Relaxed);
+                                crate::ovk_vk::draw::sync_gpu_written_meta(&vk.gpu_written_ssbos);
                             }
                             live
                         };
@@ -1469,10 +1508,15 @@ unsafe fn replay_one_cmd_locked(sc: &mut OvkSubmitCtx, st: &mut OvkReplayState, 
                                 *dst_addr,
                                 *size,
                             );
-                            crate::ovk_vk::draw::GPU_WRITTEN_SSBOS_LEN
-                                .store(vk.gpu_written_ssbos.len() as u32, Ordering::Relaxed);
+                            crate::ovk_vk::draw::sync_gpu_written_meta(&vk.gpu_written_ssbos);
                         }
                         invalidate_buffer_range(*dst_addr, sz);
+                        crate::ovk_vk::shader_writes::invalidate_interval(&mut sc.synced_cpu_gaps, *dst_addr, *size);
+                        crate::ovk_vk::shader_writes::invalidate_interval(
+                            &mut sc.validated_gpu_reads,
+                            *dst_addr,
+                            *size,
+                        );
                         prune_pending_reports(sc, *dst_addr, sz as u64);
                     }
                 }
@@ -1537,10 +1581,11 @@ unsafe fn replay_one_cmd_locked(sc: &mut OvkSubmitCtx, st: &mut OvkReplayState, 
                     if crate::ovk_vk::draw::GPU_WRITTEN_SSBOS_LEN.load(Ordering::Relaxed) > 0 {
                         let mut vk = OVK_VK.lock();
                         crate::ovk_vk::shader_writes::invalidate_gpu_written(&mut vk.gpu_written_ssbos, *addr, *size);
-                        crate::ovk_vk::draw::GPU_WRITTEN_SSBOS_LEN
-                            .store(vk.gpu_written_ssbos.len() as u32, Ordering::Relaxed);
+                        crate::ovk_vk::draw::sync_gpu_written_meta(&vk.gpu_written_ssbos);
                     }
                     invalidate_buffer_range(*addr, sz);
+                    crate::ovk_vk::shader_writes::invalidate_interval(&mut sc.synced_cpu_gaps, *addr, *size);
+                    crate::ovk_vk::shader_writes::invalidate_interval(&mut sc.validated_gpu_reads, *addr, *size);
                     prune_pending_reports(sc, *addr, sz as u64);
                 }
             }
@@ -1589,7 +1634,7 @@ unsafe fn replay_one_cmd_locked(sc: &mut OvkSubmitCtx, st: &mut OvkReplayState, 
                     VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL
                 };
                 cmd_transition_tex(sc.cmd, ct, back);
-                (*ct).content_dirty = false;
+                (*ct).set_content_dirty(false);
                 crate::ovk_vk::cmd_capture::watch_write(ct, "a clear outside a pass");
             }
         }
@@ -1718,29 +1763,45 @@ unsafe fn replay_one_cmd_locked(sc: &mut OvkSubmitCtx, st: &mut OvkReplayState, 
         }
         OvkCmd::ResetCounter { .. } => {}
         OvkCmd::SetRasterizerDiscard { discard } => {
-            st.rasterizer_discard = *discard;
-            sc.pipe_state_ver = sc.pipe_state_ver.wrapping_add(1);
+            if st.rasterizer_discard != *discard {
+                st.rasterizer_discard = *discard;
+                sc.pipe_state_ver = sc.pipe_state_ver.wrapping_add(1);
+            }
         }
         OvkCmd::SetDepthClamp { enable } => {
-            st.depth_clamp = *enable;
-            sc.pipe_state_ver = sc.pipe_state_ver.wrapping_add(1);
+            if st.depth_clamp != *enable {
+                st.depth_clamp = *enable;
+                sc.pipe_state_ver = sc.pipe_state_ver.wrapping_add(1);
+            }
         }
         OvkCmd::SetPolygonOffsetClamp { factor, units, clamp } => {
-            st.depth_bias_factor = *factor;
-            st.depth_bias_units = *units;
-            st.depth_bias_clamp = *clamp;
-            sc.pipe_state_ver = sc.pipe_state_ver.wrapping_add(1);
+            if st.depth_bias_factor.to_bits() != factor.to_bits()
+                || st.depth_bias_units.to_bits() != units.to_bits()
+                || st.depth_bias_clamp.to_bits() != clamp.to_bits()
+            {
+                st.depth_bias_factor = *factor;
+                st.depth_bias_units = *units;
+                st.depth_bias_clamp = *clamp;
+                sc.pipe_state_ver = sc.pipe_state_ver.wrapping_add(1);
+            }
         }
         OvkCmd::SetPrimitiveRestart { enable, .. } => {
-            st.prim_restart = *enable;
-            sc.pipe_state_ver = sc.pipe_state_ver.wrapping_add(1);
+            if st.prim_restart != *enable {
+                st.prim_restart = *enable;
+                sc.pipe_state_ver = sc.pipe_state_ver.wrapping_add(1);
+            }
         }
         OvkCmd::SetDepthBounds { enable, min, max } => {
             // Only the state changes here; it is recorded into the command buffer before the next draw.
-            st.depth_bounds_enable = *enable;
-            st.depth_bounds_min = *min;
-            st.depth_bounds_max = *max;
-            sc.pipe_state_ver = sc.pipe_state_ver.wrapping_add(1);
+            if st.depth_bounds_enable != *enable
+                || st.depth_bounds_min.to_bits() != min.to_bits()
+                || st.depth_bounds_max.to_bits() != max.to_bits()
+            {
+                st.depth_bounds_enable = *enable;
+                st.depth_bounds_min = *min;
+                st.depth_bounds_max = *max;
+                sc.pipe_state_ver = sc.pipe_state_ver.wrapping_add(1);
+            }
         }
         OvkCmd::BindTransformFeedbackBuffer { index, addr, size } => {
             if sc.tf_vk_active {
@@ -1752,15 +1813,28 @@ unsafe fn replay_one_cmd_locked(sc: &mut OvkSubmitCtx, st: &mut OvkReplayState, 
                 st.tf_size[idx] = *size;
             }
         }
-        OvkCmd::BeginTransformFeedback { .. } => {
+        OvkCmd::BeginTransformFeedback { control } => {
             if sc.tf_vk_active {
                 end_rp_locked(sc);
             }
             st.tf_active = true;
+            st.tf_control = *control;
             sc.pipe_state_ver = sc.pipe_state_ver.wrapping_add(1);
         }
-        OvkCmd::EndTransformFeedback { .. } => {
+        OvkCmd::EndTransformFeedback { control } => {
             let was_active = st.tf_active || sc.tf_vk_active;
+            if sc.tf_vk_active && sc.tf_counter_buf == VK_NULL_HANDLE && *control != 0 {
+                if let Some((ctrl_pool, ctrl_poff, ctrl_avail)) = find_pool_range_for_gpu(*control) {
+                    if (*ctrl_pool).vk_buf == VK_NULL_HANDLE {
+                        ensure_pool_vk_buffer(ctrl_pool);
+                    }
+                    if (*ctrl_pool).vk_buf != VK_NULL_HANDLE && (ctrl_poff & 3) == 0 && ctrl_avail >= 4 {
+                        record_pool_shader_write_locked(sc, ctrl_pool, ctrl_poff, 32usize.min(ctrl_avail), false);
+                        sc.tf_counter_buf = (*ctrl_pool).vk_buf;
+                        sc.tf_counter_off = ctrl_poff as u64;
+                    }
+                }
+            }
             if sc.tf_vk_active || (sc.rp_active && sc.cur_num_colors == 0 && !sc.cur_has_depth) {
                 end_rp_locked(sc);
             }
@@ -1768,7 +1842,43 @@ unsafe fn replay_one_cmd_locked(sc: &mut OvkSubmitCtx, st: &mut OvkReplayState, 
                 crate::ovk_vk::xfb::cmd_barrier_tf_write(sc.cmd);
             }
             st.tf_active = false;
+            st.tf_control = 0;
             sc.pipe_state_ver = sc.pipe_state_ver.wrapping_add(1);
+        }
+        OvkCmd::DrawTransformFeedback { mode, control_addr } => {
+            if st.render_enable && crate::ovk_vk::xfb::draw_indirect_byte_count_enabled() {
+                let stride = (st.streams[0] & 0xFFFF_FFFF) as u32;
+                if stride > 0 {
+                    flush_ubo_shadow_range(*control_addr, 4);
+                    let resolved = if let Some((b, o)) =
+                        shader_written_pool_buffer(sc, *control_addr, 4).filter(|&(_, o)| (o & 3) == 0)
+                    {
+                        Some((b, o))
+                    } else if let Some((pool, poff, pavail)) = find_pool_range_for_gpu(*control_addr) {
+                        if (*pool).vk_buf == VK_NULL_HANDLE {
+                            ensure_pool_vk_buffer(pool);
+                        }
+                        if (*pool).vk_buf != VK_NULL_HANDLE && (poff & 3) == 0 && pavail >= 4 {
+                            if !(*pool).cpu.is_null() && !(*pool).mapped.is_null() {
+                                core::ptr::copy_nonoverlapping(
+                                    (*pool).cpu.add(poff),
+                                    ((*pool).mapped as *mut u8).add(poff),
+                                    4,
+                                );
+                            }
+                            Some(((*pool).vk_buf, poff as u64))
+                        } else {
+                            None
+                        }
+                    } else {
+                        None
+                    };
+                    if let Some((ctrl_buf, ctrl_off)) = resolved {
+                        crate::ovk_vk::depth_bounds::apply_for_draw(sc, st);
+                        draw_transform_feedback_locked(sc, st, *mode, ctrl_buf, ctrl_off, stride);
+                    }
+                }
+            }
         }
         OvkCmd::SetTexPoolBase { base } => st.tex_pool_base = *base,
         OvkCmd::SetSampPoolBase { base } => st.samp_pool_base = *base,
@@ -1823,9 +1933,11 @@ unsafe fn replay_ubo_updates(sc: &mut OvkSubmitCtx, cmds: &[OvkCmd], start_addr:
                     dirty_addr,
                     dirty_sz as u64,
                 );
-                crate::ovk_vk::draw::GPU_WRITTEN_SSBOS_LEN.store(vk.gpu_written_ssbos.len() as u32, Ordering::Relaxed);
+                crate::ovk_vk::draw::sync_gpu_written_meta(&vk.gpu_written_ssbos);
             }
             pool_mark_dirty_pages(pool, (dirty_addr - pbase) as usize, dirty_sz);
+            crate::ovk_vk::shader_writes::invalidate_interval(&mut sc.synced_cpu_gaps, dirty_addr, dirty_sz as u64);
+            crate::ovk_vk::shader_writes::invalidate_interval(&mut sc.validated_gpu_reads, dirty_addr, dirty_sz as u64);
         }
         return consumed;
     }
@@ -1843,8 +1955,10 @@ unsafe fn replay_ubo_updates(sc: &mut OvkSubmitCtx, cmds: &[OvkCmd], start_addr:
                 dirty_addr,
                 dirty_sz as u64,
             );
-            crate::ovk_vk::draw::GPU_WRITTEN_SSBOS_LEN.store(vk.gpu_written_ssbos.len() as u32, Ordering::Relaxed);
+            crate::ovk_vk::draw::sync_gpu_written_meta(&vk.gpu_written_ssbos);
         }
+        crate::ovk_vk::shader_writes::invalidate_interval(&mut sc.synced_cpu_gaps, dirty_addr, dirty_sz as u64);
+        crate::ovk_vk::shader_writes::invalidate_interval(&mut sc.validated_gpu_reads, dirty_addr, dirty_sz as u64);
     }
     consumed
 }
@@ -1989,7 +2103,12 @@ pub(crate) unsafe fn execute_cmdbufs(handles: &[u64]) {
         slot_desc_epoch = cur_epoch;
         slot_desc_alloc_count = 0;
     }
-    lookups.reset_batch(current_persistent_buf_epoch());
+    lookups.reset_batch(
+        current_persistent_buf_epoch(),
+        crate::ovk_vk::pipe::current_pipe_cache_epoch(),
+        crate::ovk_nvn::current_tex_slot_epoch(),
+        crate::ovk_nvn::current_prog_table_epoch(),
+    );
     invalidate_slice_cache();
     let cmd = begin_work_cmd_locked(slot);
 
@@ -2016,6 +2135,7 @@ pub(crate) unsafe fn execute_cmdbufs(handles: &[u64]) {
         desc_epoch: slot_desc_epoch,
         desc_alloc_count: slot_desc_alloc_count,
         lookups: Some(lookups),
+        batch_gen: current_batch_gen(),
         prof_sample,
         prof_wait,
         ..OvkSubmitCtx::default()
@@ -2122,6 +2242,9 @@ pub(crate) unsafe fn execute_cmdbufs(handles: &[u64]) {
         PROF_PIPE.fetch_add(sc.prof_pipe, Ordering::Relaxed);
         PROF_DYN_STATE.fetch_add(sc.prof_dyn_state, Ordering::Relaxed);
         PROF_DESC_RES.fetch_add(sc.prof_desc_res, Ordering::Relaxed);
+        PROF_DESC_UBO.fetch_add(sc.prof_desc_ubo, Ordering::Relaxed);
+        PROF_DESC_SSBO.fetch_add(sc.prof_desc_ssbo, Ordering::Relaxed);
+        PROF_DESC_TEX.fetch_add(sc.prof_desc_tex, Ordering::Relaxed);
         PROF_DESC_VK.fetch_add(sc.prof_desc_vk, Ordering::Relaxed);
         PROF_VTX_DRAW.fetch_add(sc.prof_vtx_draw, Ordering::Relaxed);
         PROF_SUBMIT.fetch_add(sc.prof_submit, Ordering::Relaxed);
@@ -2136,6 +2259,9 @@ pub(crate) unsafe fn execute_cmdbufs(handles: &[u64]) {
         let t_pipe = PROF_PIPE.swap(0, Ordering::Relaxed);
         let t_dyn = PROF_DYN_STATE.swap(0, Ordering::Relaxed);
         let t_dres = PROF_DESC_RES.swap(0, Ordering::Relaxed);
+        let t_dubo = PROF_DESC_UBO.swap(0, Ordering::Relaxed);
+        let t_dssbo = PROF_DESC_SSBO.swap(0, Ordering::Relaxed);
+        let t_dtex = PROF_DESC_TEX.swap(0, Ordering::Relaxed);
         let t_dvk = PROF_DESC_VK.swap(0, Ordering::Relaxed);
         let t_draw = PROF_VTX_DRAW.swap(0, Ordering::Relaxed);
         let t_sub = PROF_SUBMIT.swap(0, Ordering::Relaxed);
@@ -2147,19 +2273,23 @@ pub(crate) unsafe fn execute_cmdbufs(handles: &[u64]) {
         let (gpu_ticks, gpu_n, rep_v, rep_ts, rep_imm) = take_gpu_report_stats();
         let gpu_us = if gpu_n > 0 { gpu_ticks.saturating_mul(1_000_000) / (u64::from(gpu_n) * freq) } else { 0 };
         let us_per = |ticks: u64| ticks.saturating_mul(1_000_000) / (u64::from(n_samp) * freq);
-        let (w_ms, u_ms, tx_ms, p_ms, dy_ms, dr_ms, dv_ms, v_ms, s_ms) = (
+        let (w_ms, u_ms, tx_ms, p_ms, dy_ms, dr_ms, du_ms, ds_ms, dt_ms, dv_ms, v_ms, s_ms) = (
             us_per(t_wait),
             us_per(t_ubo),
             us_per(t_tex),
             us_per(t_pipe),
             us_per(t_dyn),
             us_per(t_dres),
+            us_per(t_dubo),
+            us_per(t_dssbo),
+            us_per(t_dtex),
             us_per(t_dvk),
             us_per(t_draw),
             us_per(t_sub),
         );
+        let gpu_wr = GPU_WRITTEN_SSBOS_LEN.load(Ordering::Relaxed);
         log_rust(format_args!(
-            "[ouncevk] exec profile (n={}): wait={}.{:02}ms ubo_upd={}.{:02}ms tex_sync={}.{:02}ms pipe={}.{:02}ms dyn={}.{:02}ms desc_res={}.{:02}ms desc_vk={}.{:02}ms vtx_draw={}.{:02}ms sub={}.{:02}ms | dset l1_skip={} l1_dyn={} l2_hit={} alloc={} | ubo_sh hit={} miss={} | gpu={}.{:02}ms rep={}/{}/{}",
+            "[ouncevk] exec profile (n={}): wait={}.{:02}ms ubo_upd={}.{:02}ms tex_sync={}.{:02}ms pipe={}.{:02}ms dyn={}.{:02}ms desc_res={}.{:02}ms(u={}.{:02} s={}.{:02} t={}.{:02}) desc_vk={}.{:02}ms vtx_draw={}.{:02}ms sub={}.{:02}ms | dset l1_skip={} l1_dyn={} l2_hit={} alloc={} | ubo_sh hit={} miss={} | gpu={}.{:02}ms gpu_wr={} rep={}/{}/{}",
             n_samp,
             w_ms / 1000, (w_ms % 1000) / 10,
             u_ms / 1000, (u_ms % 1000) / 10,
@@ -2167,12 +2297,16 @@ pub(crate) unsafe fn execute_cmdbufs(handles: &[u64]) {
             p_ms / 1000, (p_ms % 1000) / 10,
             dy_ms / 1000, (dy_ms % 1000) / 10,
             dr_ms / 1000, (dr_ms % 1000) / 10,
+            du_ms / 1000, (du_ms % 1000) / 10,
+            ds_ms / 1000, (ds_ms % 1000) / 10,
+            dt_ms / 1000, (dt_ms % 1000) / 10,
             dv_ms / 1000, (dv_ms % 1000) / 10,
             v_ms / 1000, (v_ms % 1000) / 10,
             s_ms / 1000, (s_ms % 1000) / 10,
             l1_skip, l1_dyn, l2_hit, d_alloc,
             sh_hit / 320, sh_miss / 320,
             gpu_us / 1000, (gpu_us % 1000) / 10,
+            gpu_wr,
             rep_v, rep_ts, rep_imm
         ));
     }

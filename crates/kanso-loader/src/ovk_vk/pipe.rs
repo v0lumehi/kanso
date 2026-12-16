@@ -43,7 +43,7 @@ use crate::vk_ffi::{
     VkSubpassDescription, VkVertexInputAttributeDescription, VkVertexInputBindingDescription,
     VK_ACCESS_COLOR_ATTACHMENT_READ_BIT, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
     VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT, VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
-    VK_ACCESS_SHADER_READ_BIT, VK_ATTACHMENT_LOAD_OP_DONT_CARE, VK_ATTACHMENT_LOAD_OP_LOAD,
+    VK_ACCESS_SHADER_READ_BIT, VK_ACCESS_SHADER_WRITE_BIT, VK_ATTACHMENT_LOAD_OP_DONT_CARE, VK_ATTACHMENT_LOAD_OP_LOAD,
     VK_ATTACHMENT_STORE_OP_DONT_CARE, VK_ATTACHMENT_STORE_OP_STORE, VK_ATTACHMENT_UNUSED,
     VK_DYNAMIC_STATE_BLEND_CONSTANTS, VK_DYNAMIC_STATE_SCISSOR, VK_DYNAMIC_STATE_STENCIL_COMPARE_MASK,
     VK_DYNAMIC_STATE_STENCIL_REFERENCE, VK_DYNAMIC_STATE_STENCIL_WRITE_MASK, VK_DYNAMIC_STATE_VIEWPORT, VK_FALSE,
@@ -51,14 +51,15 @@ use crate::vk_ffi::{
     VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_UNDEFINED,
     VK_NULL_HANDLE, VK_PIPELINE_BIND_POINT_GRAPHICS, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
     VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
-    VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT, VK_POLYGON_MODE_FILL, VK_PRIMITIVE_TOPOLOGY_LINE_STRIP,
-    VK_PRIMITIVE_TOPOLOGY_LINE_STRIP_WITH_ADJACENCY, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_FAN,
-    VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP_WITH_ADJACENCY,
-    VK_SAMPLER_MIPMAP_MODE_LINEAR, VK_SAMPLER_MIPMAP_MODE_NEAREST, VK_SAMPLE_COUNT_1_BIT, VK_SHADER_STAGE_COMPUTE_BIT,
-    VK_SHADER_STAGE_FRAGMENT_BIT, VK_SHADER_STAGE_GEOMETRY_BIT, VK_SHADER_STAGE_VERTEX_BIT,
-    VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO, VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO,
-    VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DEPTH_CLIP_CONTROL_FEATURES_EXT,
-    VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO,
+    VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT, VK_PIPELINE_STAGE_VERTEX_SHADER_BIT, VK_POLYGON_MODE_FILL,
+    VK_PRIMITIVE_TOPOLOGY_LINE_STRIP, VK_PRIMITIVE_TOPOLOGY_LINE_STRIP_WITH_ADJACENCY,
+    VK_PRIMITIVE_TOPOLOGY_TRIANGLE_FAN, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP,
+    VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP_WITH_ADJACENCY, VK_SAMPLER_MIPMAP_MODE_LINEAR, VK_SAMPLER_MIPMAP_MODE_NEAREST,
+    VK_SAMPLE_COUNT_1_BIT, VK_SHADER_STAGE_COMPUTE_BIT, VK_SHADER_STAGE_FRAGMENT_BIT, VK_SHADER_STAGE_GEOMETRY_BIT,
+    VK_SHADER_STAGE_VERTEX_BIT, VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO,
+    VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO, VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO,
+    VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DEPTH_CLIP_CONTROL_FEATURES_EXT, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2,
+    VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO,
     VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO, VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO,
     VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO, VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,
     VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO,
@@ -281,6 +282,16 @@ pub(crate) unsafe fn get_or_create_render_pass_locked(key: &OvkRpKey) -> VkRende
         dep.dstStageMask |= VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
         dep.dstAccessMask |= VK_ACCESS_SHADER_READ_BIT;
     }
+    let self_dep = VkSubpassDependency {
+        srcSubpass: 0,
+        dstSubpass: 0,
+        srcStageMask: VK_PIPELINE_STAGE_VERTEX_SHADER_BIT,
+        dstStageMask: VK_PIPELINE_STAGE_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+        srcAccessMask: VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT,
+        dstAccessMask: VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT,
+        dependencyFlags: 0,
+    };
+    let deps = [dep, self_dep];
     let rpci = VkRenderPassCreateInfo {
         sType: VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO,
         pNext: null(),
@@ -289,8 +300,8 @@ pub(crate) unsafe fn get_or_create_render_pass_locked(key: &OvkRpKey) -> VkRende
         pAttachments: if att_cnt > 0 { atts.as_ptr() } else { null() },
         subpassCount: 1,
         pSubpasses: &sub,
-        dependencyCount: if att_cnt > 0 { 1 } else { 0 },
-        pDependencies: if att_cnt > 0 { &dep } else { null() },
+        dependencyCount: if att_cnt > 0 { 2 } else { 1 },
+        pDependencies: if att_cnt > 0 { deps.as_ptr() } else { &self_dep },
     };
     let mut rp = VK_NULL_HANDLE;
     if vkCreateRenderPass(dev, &rpci, null(), &mut rp) != VK_SUCCESS || rp == VK_NULL_HANDLE {
@@ -694,6 +705,37 @@ pub(crate) unsafe fn get_or_create_gfx_pipe_locked(
     num_colors: usize,
     console_rows: bool,
 ) -> Option<(VkPipeline, VkPipelineLayout)> {
+    get_or_create_gfx_pipe_inner_locked(vs, fs, gs, rp, st, mode, num_colors, console_rows, None)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) unsafe fn get_or_create_gfx_pipe_with_key_locked(
+    vs: *const CachedShader,
+    fs: *const CachedShader,
+    gs: *const CachedShader,
+    rp: VkRenderPass,
+    st: &OvkReplayState,
+    mode: i32,
+    num_colors: usize,
+    console_rows: bool,
+    key: &OvkPipeKey,
+    key_hash: u64,
+) -> Option<(VkPipeline, VkPipelineLayout)> {
+    get_or_create_gfx_pipe_inner_locked(vs, fs, gs, rp, st, mode, num_colors, console_rows, Some((key, key_hash)))
+}
+
+#[allow(clippy::too_many_arguments)]
+unsafe fn get_or_create_gfx_pipe_inner_locked(
+    vs: *const CachedShader,
+    fs: *const CachedShader,
+    gs: *const CachedShader,
+    rp: VkRenderPass,
+    st: &OvkReplayState,
+    mode: i32,
+    num_colors: usize,
+    console_rows: bool,
+    precomputed: Option<(&OvkPipeKey, u64)>,
+) -> Option<(VkPipeline, VkPipelineLayout)> {
     if vs.is_null() || rp == VK_NULL_HANDLE {
         return None;
     }
@@ -715,11 +757,19 @@ pub(crate) unsafe fn get_or_create_gfx_pipe_locked(
             return None;
         }
         let flip_wind = vk.cfg.pack.flip_y ^ console_rows;
-        let (key, key_hash) =
-            build_gfx_pipe_key(vs_ref, fs_ref, gs_ref, rp, st, mode, num_colors, flip_wind, vk.depth_mode);
-        if let Some(hit) = lookup_gfx_pipe(&vk.pipelines, &vk.pipeline_buckets, &key, key_hash) {
-            return Some(hit);
-        }
+        let (key, key_hash) = if let Some((pk, kh)) = precomputed {
+            if let Some(hit) = lookup_gfx_pipe(&vk.pipelines, &vk.pipeline_buckets, pk, kh) {
+                return Some(hit);
+            }
+            (pk.clone(), kh)
+        } else {
+            let (k, kh) =
+                build_gfx_pipe_key(vs_ref, fs_ref, gs_ref, rp, st, mode, num_colors, flip_wind, vk.depth_mode);
+            if let Some(hit) = lookup_gfx_pipe(&vk.pipelines, &vk.pipeline_buckets, &k, kh) {
+                return Some(hit);
+            }
+            (k, kh)
+        };
         (
             vk.dev,
             vk.pipe_cache,
@@ -1129,12 +1179,20 @@ fn sampler_create_info(p: &NvnSamplerParams) -> VkSamplerCreateInfo {
     }
 }
 
+static PIPE_CACHE_EPOCH: AtomicU32 = AtomicU32::new(1);
+
+#[inline]
+pub(crate) fn current_pipe_cache_epoch() -> u32 {
+    PIPE_CACHE_EPOCH.load(Ordering::Acquire)
+}
+
 pub(crate) unsafe fn destroy_pipe_caches_locked() {
     let mut vk = OVK_VK.lock();
     let dev = vk.dev;
     if dev.is_null() {
         return;
     }
+    PIPE_CACHE_EPOCH.fetch_add(1, Ordering::Release);
     vk.pipeline_buckets.clear();
     for p in vk.pipelines.drain(..) {
         if p.pipe != VK_NULL_HANDLE {

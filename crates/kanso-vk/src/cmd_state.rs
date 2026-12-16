@@ -75,6 +75,7 @@ pub struct OvkReplayState {
     pub depth_bounds_max: f32,
     pub tf_addr: [u64; 4],
     pub tf_size: [u64; 4],
+    pub tf_control: u64,
     pub tf_active: bool,
     pub tex_pool_base: u32,
     pub samp_pool_base: u32,
@@ -160,6 +161,7 @@ impl OvkReplayState {
             depth_bounds_max: 1.0,
             tf_addr: [0; 4],
             tf_size: [0; 4],
+            tf_control: 0,
             tf_active: false,
             tex_pool_base: 0,
             samp_pool_base: 0,
@@ -341,8 +343,14 @@ impl OvkReplayState {
                     self.tf_size[idx] = size;
                 }
             }
-            OvkCmd::BeginTransformFeedback { .. } => self.tf_active = true,
-            OvkCmd::EndTransformFeedback { .. } => self.tf_active = false,
+            OvkCmd::BeginTransformFeedback { control } => {
+                self.tf_active = true;
+                self.tf_control = control;
+            }
+            OvkCmd::EndTransformFeedback { .. } => {
+                self.tf_active = false;
+                self.tf_control = 0;
+            }
             OvkCmd::SetTexPoolBase { base } => self.tex_pool_base = base,
             OvkCmd::SetSampPoolBase { base } => self.samp_pool_base = base,
             OvkCmd::FenceSync { .. } => {}

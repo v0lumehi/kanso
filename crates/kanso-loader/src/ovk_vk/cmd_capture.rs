@@ -1226,7 +1226,7 @@ pub(crate) unsafe fn watch_locked(sc: &mut OvkSubmitCtx) {
             let tex = &*t;
             if !tex.vk_created
                 || tex.vk_img == VK_NULL_HANDLE
-                || tex.vk_layout == VK_IMAGE_LAYOUT_UNDEFINED
+                || tex.current_layout() == VK_IMAGE_LAYOUT_UNDEFINED
                 || !tex.is_depth
                 || tex.vk_format == VK_FORMAT_D16_UNORM
             {
@@ -1243,7 +1243,7 @@ pub(crate) unsafe fn watch_locked(sc: &mut OvkSubmitCtx) {
         let Some((ptr, buf)) = crate::ovk_vk::core::ensure_cap_buffer_locked(total) else {
             continue;
         };
-        let prev = (*t).vk_layout;
+        let prev = (*t).current_layout();
         crate::ovk_vk::tex::cmd_transition_tex(sc.cmd, t, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
         let bic = VkBufferImageCopy {
             bufferOffset: 0,
@@ -1415,7 +1415,7 @@ unsafe fn readback_tex_locked(
         let tex = &*t;
         if !tex.vk_created
             || tex.vk_img == VK_NULL_HANDLE
-            || tex.vk_layout == VK_IMAGE_LAYOUT_UNDEFINED
+            || tex.current_layout() == VK_IMAGE_LAYOUT_UNDEFINED
             || tex.is_compressed
             || tex.target == 10
         {
@@ -1440,7 +1440,7 @@ unsafe fn readback_tex_locked(
     let Some((ptr, buf)) = crate::ovk_vk::core::ensure_cap_buffer_locked(total) else {
         return 0;
     };
-    let prev = (*t).vk_layout;
+    let prev = (*t).current_layout();
     crate::ovk_vk::tex::cmd_transition_tex(sc.cmd, t, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
     let bic = VkBufferImageCopy {
         bufferOffset: 0,
@@ -1545,7 +1545,8 @@ pub(crate) unsafe fn pass_dump_cmd_locked(sc: &mut OvkSubmitCtx, st: &OvkReplayS
         | OvkCmd::DrawArrays { .. }
         | OvkCmd::DrawElements { .. }
         | OvkCmd::DrawArraysIndirect { .. }
-        | OvkCmd::DrawElementsIndirect { .. } => PASS_USED.store(1, Ordering::Relaxed),
+        | OvkCmd::DrawElementsIndirect { .. }
+        | OvkCmd::DrawTransformFeedback { .. } => PASS_USED.store(1, Ordering::Relaxed),
         _ => {}
     }
 }
@@ -1724,7 +1725,7 @@ unsafe fn describe_texture(key: u64, tex: &OunceTexture) -> (CapTexture, Option<
     for (on, bit) in [
         (tex.finalized, tex_state::FINALIZED),
         (tex.vk_created, tex_state::VK_CREATED),
-        (tex.content_dirty, tex_state::CONTENT_DIRTY),
+        (tex.is_content_dirty(), tex_state::CONTENT_DIRTY),
         (tex.is_swapchain_target, tex_state::SWAPCHAIN_TARGET),
         (tex.is_depth, tex_state::IS_DEPTH),
         (tex.has_stencil, tex_state::HAS_STENCIL),

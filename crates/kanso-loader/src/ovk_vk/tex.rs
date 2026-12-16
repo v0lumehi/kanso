@@ -1,5 +1,6 @@
 #![allow(dead_code, non_snake_case)]
 
+use alloc::sync::Arc;
 use alloc::vec;
 use core::ffi::c_void;
 use core::ptr::null;
@@ -21,7 +22,7 @@ use kanso_nvn::vspace::with_global_vspace;
 use kanso_vk::pass::{plan_tex_slot_view, texture_storage_ok};
 
 use crate::ovk_nvn::{ovk_cpu_ptr_range, NVN_TABLES, OVK_VK};
-use crate::ovk_types::{OunceTexture, OvkSubmitCtx};
+use crate::ovk_types::{OunceTexture, OvkSubmitCtx, SharedVkImage};
 use crate::ovk_vk::core::{
     alloc_upload_aligned_sc_locked, alloc_upload_locked, alloc_upload_sc_locked, begin_work_cmd_locked,
     cmd_barrier_image, cmd_copy_buffer_to_shader_read, ensure_cap_buffer_locked, ensure_pool_vk_buffer,
@@ -132,12 +133,13 @@ pub(crate) unsafe fn cmd_transition_tex(cmd: VkCommandBuffer, t: *mut OunceTextu
         return;
     }
     let tex = &mut *t;
-    if tex.vk_layout == new_layout {
+    let prev = tex.current_layout();
+    if prev == new_layout {
         return;
     }
     let (_, _, _, layers, mips) = vk_tex_dims(tex);
-    cmd_barrier_image(cmd, tex.vk_img, tex.vk_aspect, mips, layers, tex.vk_layout, new_layout);
-    tex.vk_layout = new_layout;
+    cmd_barrier_image(cmd, tex.vk_img, tex.vk_aspect, mips, layers, prev, new_layout);
+    tex.set_current_layout(new_layout);
 }
 
 pub(crate) fn image_aspect_for_tex(t: &OunceTexture) -> u32 {
@@ -221,86 +223,145 @@ pub(crate) unsafe fn ensure_texture_locked(t: *mut OunceTexture) -> bool {
         texture_storage_ok(tex.is_depth, tex.has_stencil, tex.is_compressed, fmt_storage && tex.samples <= 1);
     tex.vk_storage_ok = storage_ok;
 
-    let mut usage: VkImageUsageFlags =
-        VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
-    if !tex.is_compressed && tex.samples <= 1 {
-        if tex.is_depth || tex.has_stencil {
-            usage |= VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT;
-        } else {
-            usage |= VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
+    let can_alias = !tex.pool.is_null()
+        && tex.pool_offset >= 0
+        && tex.packaged_data.is_null()
+        && tex.target != 10
+        && !tex.is_swapchain_target;
+    let peer_match: Option<(u64, u8, Arc<SharedVkImage>)> = if can_alias {
+        let tex_ptr = tex as *const OunceTexture;
+        let tbl = NVN_TABLES.lock();
+        let pool_ref = &*tex.pool;
+        let start = pool_ref.img_by_offset.partition_point(|&(off, _)| off < tex.pool_offset);
+        let mut found = None;
+        for &(off, idx) in &pool_ref.img_by_offset[start..] {
+            if off != tex.pool_offset {
+                break;
+            }
+            let Some(peer) = tbl.textures.get(idx as usize) else {
+                continue;
+            };
+            if !peer.in_use
+                || !peer.vk_created
+                || peer.vk_img == VK_NULL_HANDLE
+                || core::ptr::eq(&**peer, tex_ptr)
+                || !peer.packaged_data.is_null()
+                || peer.is_swapchain_target
+                || nvn_target_to_vk_image_type(peer.target).0 != img_type
+                || vk_tex_dims(peer) != (w, h, d, layers, mips)
+                || peer.vk_format != tex.vk_format
+                || peer.samples != tex.samples
+                || peer.is_compressed != tex.is_compressed
+            {
+                continue;
+            }
+            if let Some(shared) = &peer.shared_img {
+                found = Some((peer.key_obj, peer.depth_stencil_mode, Arc::clone(shared)));
+                break;
+            }
         }
-    }
-    if storage_ok {
-        usage |= VK_IMAGE_USAGE_STORAGE_BIT;
-    }
-
-    let mut flags = 0u32;
-    if image_cube_compatible(tex.target, img_type, w, h, layers) {
-        flags |= VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT;
-    }
-    if img_type == VK_IMAGE_TYPE_3D {
-        flags |= VK_IMAGE_CREATE_2D_ARRAY_COMPATIBLE_BIT | VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT;
-    } else if !tex.is_compressed && !tex.is_depth {
-        flags |= VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT;
-    }
-
-    let ici = VkImageCreateInfo {
-        sType: VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
-        pNext: null(),
-        flags,
-        imageType: img_type,
-        format: tex.vk_format,
-        extent: VkExtent3D { width: w, height: h, depth: d },
-        mipLevels: mips,
-        arrayLayers: layers,
-        samples: VK_SAMPLE_COUNT_1_BIT,
-        tiling: VK_IMAGE_TILING_OPTIMAL,
-        usage,
-        sharingMode: VK_SHARING_MODE_EXCLUSIVE,
-        queueFamilyIndexCount: 0,
-        pQueueFamilyIndices: null(),
-        initialLayout: VK_IMAGE_LAYOUT_UNDEFINED,
+        found
+    } else {
+        None
     };
-    let mut img = VK_NULL_HANDLE;
-    set_ovk_abort_ctx_fmt(format_args!(
-        "vkCreateImage t={} {}x{}x{} l={} m={} fmt={:#x} u={:#x} fl={:#x}",
-        ici.imageType,
-        ici.extent.width,
-        ici.extent.height,
-        ici.extent.depth,
-        ici.arrayLayers,
-        ici.mipLevels,
-        ici.format,
-        ici.usage,
-        ici.flags
-    ));
-    let rc_img = vkCreateImage(dev, &ici, null(), &mut img);
-    clear_ovk_abort_ctx();
-    if rc_img != VK_SUCCESS || img == VK_NULL_HANDLE {
-        note_image_not_created(tex, "vkCreateImage failed", rc_img);
-        return false;
-    }
 
-    let mut req = VkMemoryRequirements::default();
-    vkGetImageMemoryRequirements(dev, img, &mut req);
-    let mut mem = VK_NULL_HANDLE;
-    let mut mem_off = 0u64;
-    let mut slab_idx = -1i32;
-    let mut mem_sz = 0u64;
-    let got_mem = mem_alloc_image_locked(&req, &mut mem, &mut mem_off, &mut slab_idx, &mut mem_sz);
-    let rc_bind = if got_mem { vkBindImageMemory(dev, img, mem, mem_off) } else { VK_SUCCESS };
-    if !got_mem || rc_bind != VK_SUCCESS {
-        if got_mem {
-            note_image_not_created(tex, "vkBindImageMemory failed", rc_bind);
-        } else {
-            note_image_not_created(tex, "no memory for the image", 0);
+    let (img, mem, slab_idx, mem_off, mem_sz, shared, alias_info) = if let Some((peer_key, peer_dsm, shared)) =
+        peer_match
+    {
+        (shared.img, shared.mem, shared.slab_idx, shared.slab_off, shared.slab_size, shared, Some((peer_key, peer_dsm)))
+    } else {
+        let mut usage: VkImageUsageFlags =
+            VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
+        if !tex.is_compressed && tex.samples <= 1 {
+            if tex.is_depth || tex.has_stencil {
+                usage |= VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT;
+            } else {
+                usage |= VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
+            }
         }
-        if mem != VK_NULL_HANDLE {
-            mem_free_image_locked(slab_idx, mem, mem_off, mem_sz);
+        if storage_ok {
+            usage |= VK_IMAGE_USAGE_STORAGE_BIT;
         }
-        vkDestroyImage(dev, img, null());
-        return false;
-    }
+
+        let mut flags = 0u32;
+        if image_cube_compatible(tex.target, img_type, w, h, layers) {
+            flags |= VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT;
+        }
+        if img_type == VK_IMAGE_TYPE_3D {
+            flags |= VK_IMAGE_CREATE_2D_ARRAY_COMPATIBLE_BIT | VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT;
+        } else if !tex.is_compressed && !tex.is_depth {
+            flags |= VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT;
+        }
+
+        let ici = VkImageCreateInfo {
+            sType: VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
+            pNext: null(),
+            flags,
+            imageType: img_type,
+            format: tex.vk_format,
+            extent: VkExtent3D { width: w, height: h, depth: d },
+            mipLevels: mips,
+            arrayLayers: layers,
+            samples: VK_SAMPLE_COUNT_1_BIT,
+            tiling: VK_IMAGE_TILING_OPTIMAL,
+            usage,
+            sharingMode: VK_SHARING_MODE_EXCLUSIVE,
+            queueFamilyIndexCount: 0,
+            pQueueFamilyIndices: null(),
+            initialLayout: VK_IMAGE_LAYOUT_UNDEFINED,
+        };
+        let mut img = VK_NULL_HANDLE;
+        set_ovk_abort_ctx_fmt(format_args!(
+            "vkCreateImage t={} {}x{}x{} l={} m={} fmt={:#x} u={:#x} fl={:#x}",
+            ici.imageType,
+            ici.extent.width,
+            ici.extent.height,
+            ici.extent.depth,
+            ici.arrayLayers,
+            ici.mipLevels,
+            ici.format,
+            ici.usage,
+            ici.flags
+        ));
+        let rc_img = vkCreateImage(dev, &ici, null(), &mut img);
+        clear_ovk_abort_ctx();
+        if rc_img != VK_SUCCESS || img == VK_NULL_HANDLE {
+            note_image_not_created(tex, "vkCreateImage failed", rc_img);
+            return false;
+        }
+
+        let mut req = VkMemoryRequirements::default();
+        vkGetImageMemoryRequirements(dev, img, &mut req);
+        let mut mem = VK_NULL_HANDLE;
+        let mut mem_off = 0u64;
+        let mut slab_idx = -1i32;
+        let mut mem_sz = 0u64;
+        let got_mem = mem_alloc_image_locked(&req, &mut mem, &mut mem_off, &mut slab_idx, &mut mem_sz);
+        let rc_bind = if got_mem { vkBindImageMemory(dev, img, mem, mem_off) } else { VK_SUCCESS };
+        if !got_mem || rc_bind != VK_SUCCESS {
+            if got_mem {
+                note_image_not_created(tex, "vkBindImageMemory failed", rc_bind);
+            } else {
+                note_image_not_created(tex, "no memory for the image", 0);
+            }
+            if mem != VK_NULL_HANDLE {
+                mem_free_image_locked(slab_idx, mem, mem_off, mem_sz);
+            }
+            vkDestroyImage(dev, img, null());
+            return false;
+        }
+        let shared = Arc::new(SharedVkImage {
+            img,
+            mem,
+            slab_idx,
+            slab_off: mem_off,
+            slab_size: mem_sz,
+            layout: AtomicU32::new(VK_IMAGE_LAYOUT_UNDEFINED),
+            content_dirty: AtomicBool::new(tex.content_dirty),
+        });
+        (img, mem, slab_idx, mem_off, mem_sz, shared, None)
+    };
+    let reused_peer = alias_info.is_some();
 
     let mut aspect = VK_IMAGE_ASPECT_COLOR_BIT;
     if tex.is_depth {
@@ -355,8 +416,10 @@ pub(crate) unsafe fn ensure_texture_locked(t: *mut OunceTexture) -> bool {
     clear_ovk_abort_ctx();
     if rc_siv != VK_SUCCESS {
         note_image_not_created(tex, "vkCreateImageView failed", rc_siv);
-        mem_free_image_locked(slab_idx, mem, mem_off, mem_sz);
-        vkDestroyImage(dev, img, null());
+        if !reused_peer {
+            mem_free_image_locked(slab_idx, mem, mem_off, mem_sz);
+            vkDestroyImage(dev, img, null());
+        }
         return false;
     }
 
@@ -448,8 +511,23 @@ pub(crate) unsafe fn ensure_texture_locked(t: *mut OunceTexture) -> bool {
     tex.vk_sample_view = sample_view;
     tex.vk_view = storage_view;
     tex.vk_rt_view = if rt_view != VK_NULL_HANDLE { rt_view } else { sample_view };
-    tex.vk_layout = VK_IMAGE_LAYOUT_UNDEFINED;
+    tex.vk_layout = shared.layout.load(Ordering::Acquire);
+    tex.content_dirty = shared.content_dirty.load(Ordering::Acquire);
+    tex.shared_img = Some(shared);
     tex.vk_created = true;
+    if can_alias {
+        let _tbl = NVN_TABLES.lock();
+        crate::ovk_nvn::tex::pool_register_img_alias(tex);
+    }
+    if let Some((peer_key, peer_dsm)) = alias_info {
+        static ALIAS_LOGS: AtomicU32 = AtomicU32::new(0);
+        if ALIAS_LOGS.fetch_add(1, Ordering::Relaxed) < 16 {
+            log_rust_locked(format_args!(
+                "[ouncevk] shared VkImage alias: key=0x{:x} -> peer=0x{:x} pool_off=0x{:x} {}x{} fmt={} dsm={}->{}",
+                tex.key_obj, peer_key, tex.pool_offset, w, h, tex.vk_format, peer_dsm, tex.depth_stencil_mode
+            ));
+        }
+    }
     true
 }
 
@@ -568,21 +646,26 @@ unsafe fn validate_texel_buf_locked(
 }
 
 unsafe fn sync_texel_buf_dirty_to_mapped_locked(
-    sc: Option<&OvkSubmitCtx>,
+    sc: Option<&mut OvkSubmitCtx>,
     t: *mut OunceTexture,
     pool: *mut crate::ovk_types::OuncePool,
     offset: u64,
     range: u64,
 ) {
-    if !(*t).content_dirty || (*pool).cpu.is_null() || (*pool).mapped.is_null() {
+    if !(*t).is_content_dirty() || (*pool).cpu.is_null() || (*pool).mapped.is_null() {
         return;
     }
     let copy_len = (range as usize).min((*pool).size.saturating_sub(offset as usize));
     if copy_len > 0 {
         let gpu_addr = (*pool).gpu_base.wrapping_add(offset);
-        let batch_writes = sc.map_or(&[][..], |s| s.shader_writes.as_slice());
+        let batch_gen = sc.as_deref().map_or(0, |s| s.batch_gen);
         let mut live_buf = [(0u64, 0u64); 128];
-        let (cnt, trunc, _, _) = collect_live_persistent_for_pool(gpu_addr, copy_len as u64, pool, &mut live_buf);
+        let (cnt, trunc, _, _) =
+            collect_live_persistent_for_pool(gpu_addr, copy_len as u64, pool, batch_gen, &mut live_buf);
+        let (batch_writes, synced_gaps) = match sc {
+            Some(s) => (s.shader_writes.as_slice(), Some(&mut s.synced_cpu_gaps)),
+            None => (&[][..], None),
+        };
         sync_pool_cpu_gaps(
             batch_writes,
             &live_buf[..cnt],
@@ -592,9 +675,10 @@ unsafe fn sync_texel_buf_dirty_to_mapped_locked(
             gpu_addr,
             copy_len as u64,
             true,
+            synced_gaps,
         );
     }
-    (*t).content_dirty = false;
+    (*t).set_content_dirty(false);
     crate::ovk_vk::cmd_capture::watch_write(t, "the view of a buffer texture");
 }
 
@@ -614,7 +698,7 @@ pub(crate) unsafe fn texel_buffer_view_for_submit_locked(
 }
 
 unsafe fn texel_buffer_view_inner_locked(
-    sc: Option<&mut OvkSubmitCtx>,
+    mut sc: Option<&mut OvkSubmitCtx>,
     t: *mut OunceTexture,
     writable: bool,
 ) -> Result<VkBufferView, &'static str> {
@@ -627,7 +711,7 @@ unsafe fn texel_buffer_view_inner_locked(
     }
 
     if offset % min_align == 0 {
-        sync_texel_buf_dirty_to_mapped_locked(sc.as_deref(), t, pool, offset, range);
+        sync_texel_buf_dirty_to_mapped_locked(sc.as_deref_mut(), t, pool, offset, range);
         if tex.vk_buf_view != VK_NULL_HANDLE && tex.vk_buf_view_fmt == tex.vk_format {
             return Ok(tex.vk_buf_view);
         }
@@ -674,7 +758,8 @@ unsafe fn texel_buffer_view_inner_locked(
     }
     let gpu_addr = (*pool).gpu_base.wrapping_add(offset);
     let mut live_buf = [(0u64, 0u64); 128];
-    let (cnt, trunc, had_overlap, _) = collect_live_persistent_for_pool(gpu_addr, copy_len as u64, pool, &mut live_buf);
+    let (cnt, trunc, had_overlap, _) =
+        collect_live_persistent_for_pool(gpu_addr, copy_len as u64, pool, sc.batch_gen, &mut live_buf);
     let gpu_end = gpu_addr.saturating_add(copy_len as u64);
     let batch_overlap = !sc.shader_writes.is_empty()
         && sc.shader_writes.iter().any(|&(wa, wl)| wl > 0 && wa < gpu_end && gpu_addr < wa.saturating_add(wl));
@@ -701,7 +786,8 @@ unsafe fn texel_buffer_view_inner_locked(
                 offset as usize,
                 gpu_addr,
                 copy_len as u64,
-                tex.content_dirty,
+                tex.is_content_dirty(),
+                Some(&mut sc.synced_cpu_gaps),
             );
         }
         if sc.rp_active {
@@ -837,7 +923,7 @@ pub(crate) unsafe fn sync_buffer_tex_aliases_locked(sc: &mut OvkSubmitCtx, src_t
         vkCmdCopyBufferToImage(sc.cmd, (*pool).vk_buf, dst.vk_img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &bic);
         let back = if dst.vk_storage_ok { VK_IMAGE_LAYOUT_GENERAL } else { VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
         cmd_transition_tex(sc.cmd, dst_ptr, back);
-        dst.content_dirty = false;
+        dst.set_content_dirty(false);
         crate::ovk_vk::cmd_capture::watch_write(dst_ptr, "the copy between textures that share a buffer");
         static FIRST_ALIAS: AtomicBool = AtomicBool::new(false);
         if !FIRST_ALIAS.swap(true, Ordering::Relaxed) {
@@ -1239,6 +1325,7 @@ pub(crate) unsafe fn destroy_slot_view_locked(slot_idx: usize) {
         invalidate_fbs_for_view_locked(old_view);
         vkDestroyImageView(dev, old_view, null());
         crate::ovk_vk::core::bump_desc_epoch();
+        crate::ovk_nvn::bump_tex_slot_epoch();
     }
 }
 
@@ -1252,6 +1339,14 @@ pub(crate) unsafe fn destroy_texture_work_locked(t: *mut OunceTexture) {
     if !tex.vk_created && tex.vk_buf_view == VK_NULL_HANDLE {
         return;
     }
+    {
+        let _tbl = NVN_TABLES.lock();
+        crate::ovk_nvn::tex::pool_unregister_img_alias(tex);
+    }
+    let owns_backing = match tex.shared_img.take() {
+        Some(arc) => Arc::try_unwrap(arc).is_ok(),
+        None => true,
+    };
     let dev = OVK_VK.lock().dev;
     if !dev.is_null() {
         let mut destroyed_desc_view = false;
@@ -1278,7 +1373,7 @@ pub(crate) unsafe fn destroy_texture_work_locked(t: *mut OunceTexture) {
             vkDestroyImageView(dev, tex.vk_sample_view, null());
             destroyed_desc_view = true;
         }
-        if tex.vk_img != VK_NULL_HANDLE {
+        if owns_backing && tex.vk_img != VK_NULL_HANDLE {
             vkDestroyImage(dev, tex.vk_img, null());
         }
         if tex.vk_buf_view != VK_NULL_HANDLE {
@@ -1288,7 +1383,7 @@ pub(crate) unsafe fn destroy_texture_work_locked(t: *mut OunceTexture) {
         if destroyed_desc_view {
             crate::ovk_vk::core::bump_desc_epoch();
         }
-        if tex.vk_mem != VK_NULL_HANDLE {
+        if owns_backing && tex.vk_mem != VK_NULL_HANDLE {
             mem_free_image_locked(tex.vk_slab_idx, tex.vk_mem, tex.vk_slab_off, tex.vk_slab_size);
         }
     }
@@ -1473,7 +1568,10 @@ unsafe fn try_retire_texture_work_locked(t: *mut OunceTexture) -> bool {
     if !tex.vk_created {
         return true;
     }
-    if RETIRED_IMAGE_BYTES.load(Ordering::Relaxed).saturating_add(tex.vk_slab_size) > RETIRED_IMAGE_BYTES_CAP {
+    let owns_backing = tex.shared_img.as_ref().is_none_or(|s| Arc::strong_count(s) == 1);
+    if owns_backing
+        && RETIRED_IMAGE_BYTES.load(Ordering::Relaxed).saturating_add(tex.vk_slab_size) > RETIRED_IMAGE_BYTES_CAP
+    {
         return false;
     }
     let need_slice = tex.slice_views.iter().filter(|&&(_, _, sv)| sv != VK_NULL_HANDLE).count();
@@ -1482,11 +1580,11 @@ unsafe fn try_retire_texture_work_locked(t: *mut OunceTexture) -> bool {
     }
     let all_img = RetireList::<RetiredImage, RETIRED_IMAGES_MAX>::all_slots(OVK_FIF);
     let rec = RetiredImage {
-        img: tex.vk_img,
-        mem: tex.vk_mem,
-        slab_idx: tex.vk_slab_idx,
-        slab_off: tex.vk_slab_off,
-        slab_size: tex.vk_slab_size,
+        img: if owns_backing { tex.vk_img } else { VK_NULL_HANDLE },
+        mem: if owns_backing { tex.vk_mem } else { VK_NULL_HANDLE },
+        slab_idx: if owns_backing { tex.vk_slab_idx } else { -1 },
+        slab_off: if owns_backing { tex.vk_slab_off } else { 0 },
+        slab_size: if owns_backing { tex.vk_slab_size } else { 0 },
         sample_view: tex.vk_sample_view,
         view: tex.vk_view,
         rt_view: tex.vk_rt_view,
@@ -1506,7 +1604,8 @@ unsafe fn try_retire_texture_work_locked(t: *mut OunceTexture) -> bool {
     } else {
         tex.slice_views.clear();
     }
-    RETIRED_IMAGE_BYTES.fetch_add(tex.vk_slab_size, Ordering::Relaxed);
+    RETIRED_IMAGE_BYTES.fetch_add(rec.slab_size, Ordering::Relaxed);
+    drop(tex.shared_img.take());
     tex.vk_img = VK_NULL_HANDLE;
     tex.vk_mem = VK_NULL_HANDLE;
     tex.vk_sample_view = VK_NULL_HANDLE;
@@ -1517,6 +1616,10 @@ unsafe fn try_retire_texture_work_locked(t: *mut OunceTexture) -> bool {
     tex.vk_slab_idx = -1;
     tex.vk_slab_off = 0;
     tex.vk_slab_size = 0;
+    {
+        let _tbl = NVN_TABLES.lock();
+        crate::ovk_nvn::tex::pool_unregister_img_alias(tex);
+    }
     true
 }
 
@@ -1630,14 +1733,17 @@ pub(crate) unsafe fn upload_from_pool_locked(sc: &mut OvkSubmitCtx, t: *mut Ounc
         return;
     }
     let frame = crate::ovk_vk::present::present_count();
-    if kanso_nvn::layout::is_cpu_written_linear((*t).flags) && !(*t).content_dirty {
+    if kanso_nvn::layout::is_cpu_written_linear((*t).flags) && !(*t).is_content_dirty() {
         crate::ovk_vk::cpu_linear::mark_if_cpu_changed_locked(t, frame);
     }
-    if !(*t).content_dirty {
+    if !(*t).is_content_dirty() {
         return;
     }
     let tex = &mut *t;
     if !ensure_texture_locked(t) {
+        return;
+    }
+    if !tex.is_content_dirty() {
         return;
     }
     let _source = UploadSourceGuard::texture(tex.dirty_by, tex.key_obj);
@@ -1677,7 +1783,7 @@ pub(crate) unsafe fn upload_from_pool_locked(sc: &mut OvkSubmitCtx, t: *mut Ounc
         tex.vk_aspect,
         mips,
         layers,
-        tex.vk_layout,
+        tex.current_layout(),
         VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
     );
 
@@ -1949,9 +2055,9 @@ pub(crate) unsafe fn upload_from_pool_locked(sc: &mut OvkSubmitCtx, t: *mut Ounc
         VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
         target_layout,
     );
-    tex.vk_layout = target_layout;
+    tex.set_current_layout(target_layout);
     if copied_any {
-        tex.content_dirty = false;
+        tex.set_content_dirty(false);
         crate::ovk_vk::cmd_capture::watch_write(t, "the upload from the memory pool");
     } else {
         // The texture stays empty and is tried again at its next use: say why, for the first cases.
@@ -2010,7 +2116,7 @@ pub(crate) unsafe fn upload_packaged_locked(t: *mut OunceTexture) {
                 tex.vk_aspect,
                 mips,
                 layers,
-                tex.vk_layout,
+                tex.current_layout(),
                 VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
             );
 
@@ -2151,9 +2257,9 @@ pub(crate) unsafe fn upload_packaged_locked(t: *mut OunceTexture) {
                 VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
                 dst_lay,
             );
-            tex.vk_layout = dst_lay;
+            tex.set_current_layout(dst_lay);
             if copied_any {
-                tex.content_dirty = false;
+                tex.set_content_dirty(false);
                 crate::ovk_vk::cmd_capture::watch_write(t, "the upload of packaged data");
             }
         }
@@ -2209,7 +2315,7 @@ pub(crate) unsafe fn upload_immediate_locked(
                     crate::ovk_vk::upload_stats::STATS.copied(total_bytes as u64);
                 }
                 let cmd = begin_work_cmd_locked(slot);
-                let prev = tex.vk_layout;
+                let prev = tex.current_layout();
                 cmd_barrier_image(
                     cmd,
                     tex.vk_img,
@@ -2261,8 +2367,8 @@ pub(crate) unsafe fn upload_immediate_locked(
                     VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
                     dst_lay,
                 );
-                tex.vk_layout = dst_lay;
-                tex.content_dirty = false;
+                tex.set_current_layout(dst_lay);
+                tex.set_content_dirty(false);
                 crate::ovk_vk::cmd_capture::watch_write(t, "WriteTexels");
                 submit_work_cmd_sync_locked(slot);
             }
@@ -2300,7 +2406,7 @@ pub(crate) unsafe fn readback_immediate_locked(
     let total = row_bytes * (h as usize) * (d.max(1) as usize);
     if let Some((cap_ptr, cap_buf)) = ensure_cap_buffer_locked(total) {
         let cmd = begin_work_cmd_locked(0);
-        let prev = tex.vk_layout;
+        let prev = tex.current_layout();
         cmd_barrier_image(
             cmd,
             tex.vk_img,
@@ -2344,7 +2450,7 @@ pub(crate) unsafe fn readback_immediate_locked(
             VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
             dst_lay,
         );
-        tex.vk_layout = dst_lay;
+        tex.set_current_layout(dst_lay);
         submit_work_cmd_sync_locked(0);
         let pitch = if row_stride > 0 { row_stride } else { row_bytes };
         for row in 0..(h as usize * d.max(1) as usize) {
@@ -2440,7 +2546,7 @@ unsafe fn copy_tex_to_tex_record_ops(
     if core::ptr::eq(src, dst) {
         let t = &mut *src;
         let layers = tex_layer_count(t);
-        let prev = t.vk_layout;
+        let prev = t.current_layout();
         let aspect = if t.is_depth { VK_IMAGE_ASPECT_DEPTH_BIT } else { VK_IMAGE_ASPECT_COLOR_BIT };
         barrier_fn(cmd, t.vk_img, t.vk_aspect, t.levels.max(1) as u32, layers, prev, VK_IMAGE_LAYOUT_GENERAL);
         record_copy_or_blit(
@@ -2459,8 +2565,8 @@ unsafe fn copy_tex_to_tex_record_ops(
             prev
         };
         barrier_fn(cmd, t.vk_img, t.vk_aspect, t.levels.max(1) as u32, layers, VK_IMAGE_LAYOUT_GENERAL, back);
-        t.vk_layout = back;
-        t.content_dirty = false;
+        t.set_current_layout(back);
+        t.set_content_dirty(false);
         crate::ovk_vk::cmd_capture::watch_write(src, "the upload before a copy between textures");
         return;
     }
@@ -2469,8 +2575,8 @@ unsafe fn copy_tex_to_tex_record_ops(
     let dt = &mut *dst;
     let st_layers = tex_layer_count(st);
     let dt_layers = tex_layer_count(dt);
-    let st_prev = st.vk_layout;
-    let dt_prev = dt.vk_layout;
+    let st_prev = st.current_layout();
+    let dt_prev = dt.current_layout();
     barrier_fn(
         cmd,
         st.vk_img,
@@ -2527,9 +2633,9 @@ unsafe fn copy_tex_to_tex_record_ops(
         VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
         dt_back,
     );
-    st.vk_layout = st_back;
-    dt.vk_layout = dt_back;
-    dt.content_dirty = false;
+    st.set_current_layout(st_back);
+    dt.set_current_layout(dt_back);
+    dt.set_content_dirty(false);
     crate::ovk_vk::cmd_capture::watch_write(dst, "CopyTextureToTexture");
 }
 
@@ -2547,7 +2653,7 @@ pub(crate) unsafe fn cmd_copy_tex_to_tex_locked(
     if !ensure_texture_locked(src) || !ensure_texture_locked(dst) {
         return;
     }
-    if (*src).content_dirty {
+    if (*src).is_content_dirty() {
         upload_from_pool_locked(sc, src);
     }
     unsafe fn live_copy(
@@ -3065,5 +3171,57 @@ mod tests {
             assert!(retire_temp_buf_view(0x9999));
             RETIRED_BUF_VIEWS.lock().all_done();
         }
+    }
+
+    #[test]
+    fn shared_vk_image_syncs_layout_and_dirty_and_keeps_backing_until_last_alias() {
+        use crate::ovk_types::SharedVkImage;
+        use crate::vk_ffi::{VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_GENERAL};
+
+        let shared = Arc::new(SharedVkImage {
+            img: 0xDEAD_BEEF,
+            mem: 0xCAFE_BABE,
+            slab_idx: 2,
+            slab_off: 0x4000,
+            slab_size: 0x10_0000,
+            layout: AtomicU32::new(VK_IMAGE_LAYOUT_UNDEFINED),
+            content_dirty: AtomicBool::new(true),
+        });
+        let mut depth_tex = OunceTexture {
+            in_use: true,
+            vk_created: true,
+            vk_img: shared.img,
+            vk_mem: shared.mem,
+            vk_slab_idx: shared.slab_idx,
+            vk_slab_off: shared.slab_off,
+            vk_slab_size: shared.slab_size,
+            shared_img: Some(Arc::clone(&shared)),
+            ..OunceTexture::default()
+        };
+        let mut stencil_tex = OunceTexture {
+            in_use: true,
+            vk_created: true,
+            vk_img: shared.img,
+            vk_mem: shared.mem,
+            vk_slab_idx: shared.slab_idx,
+            vk_slab_off: shared.slab_off,
+            vk_slab_size: shared.slab_size,
+            depth_stencil_mode: 1,
+            shared_img: Some(shared),
+            ..OunceTexture::default()
+        };
+
+        depth_tex.set_current_layout(VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL);
+        depth_tex.set_content_dirty(false);
+        assert_eq!(stencil_tex.current_layout(), VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL);
+        assert!(!stencil_tex.is_content_dirty());
+
+        stencil_tex.set_current_layout(VK_IMAGE_LAYOUT_GENERAL);
+        assert_eq!(depth_tex.current_layout(), VK_IMAGE_LAYOUT_GENERAL);
+
+        let first_owns = depth_tex.shared_img.take().is_none_or(|arc| Arc::try_unwrap(arc).is_ok());
+        assert!(!first_owns);
+        let second_owns = stencil_tex.shared_img.take().is_none_or(|arc| Arc::try_unwrap(arc).is_ok());
+        assert!(second_owns);
     }
 }

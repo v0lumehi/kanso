@@ -70,6 +70,7 @@ pub mod tags {
     pub const SET_TEX_POOL_BASE: u16 = 58;
     pub const SET_SAMP_POOL_BASE: u16 = 59;
     pub const FENCE_SYNC: u16 = 60;
+    pub const DRAW_TRANSFORM_FEEDBACK: u16 = 61;
 }
 
 use tags::*;
@@ -185,4 +186,5 @@ codec_table! {
     SetTexPoolBase = SET_TEX_POOL_BASE { base },
     SetSampPoolBase = SET_SAMP_POOL_BASE { base },
     FenceSync = FENCE_SYNC { sync_addr },
+    DrawTransformFeedback = DRAW_TRANSFORM_FEEDBACK { mode, control_addr },
 }

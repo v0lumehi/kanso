@@ -1210,6 +1210,10 @@ unsafe extern "C" fn ovk_nvnCbEndTransformFeedback(cb: *mut c_void, control: u64
     cb_push_cmd(cb, OvkCmd::EndTransformFeedback { control });
 }
 
+unsafe extern "C" fn ovk_nvnCbDrawTransformFeedback(cb: *mut c_void, mode: i32, buffer: u64) {
+    cb_push_cmd(cb, OvkCmd::DrawTransformFeedback { mode, control_addr: buffer });
+}
+
 unsafe extern "C" fn ovk_nvnCbSetPolygonOffsetClamp(cb: *mut c_void, factor: f32, units: f32, clamp: f32) {
     cb_push_cmd(cb, OvkCmd::SetPolygonOffsetClamp { factor, units, clamp });
 }
@@ -1597,6 +1601,7 @@ pub fn register_cmdbuf_procs(table: &mut BTreeMap<&'static str, usize>) {
         ("nvnCommandBufferBindTransformFeedbackBuffers", ovk_nvnCbBindTransformFeedbackBuffers as *const () as usize),
         ("nvnCommandBufferBeginTransformFeedback", ovk_nvnCbBeginTransformFeedback as *const () as usize),
         ("nvnCommandBufferEndTransformFeedback", ovk_nvnCbEndTransformFeedback as *const () as usize),
+        ("nvnCommandBufferDrawTransformFeedback", ovk_nvnCbDrawTransformFeedback as *const () as usize),
         ("nvnCommandBufferSetAlphaRef", ovk_nvnCbNoop as *const () as usize),
         ("nvnCommandBufferSetConservativeRasterEnable", ovk_nvnCbNoop as *const () as usize),
         ("nvnCommandBufferSetPointSize", ovk_nvnCbNoop as *const () as usize),
@@ -1864,6 +1869,24 @@ mod tests {
             assert!(table.contains_key("nvnCommandBufferSetDepthClamp"));
             assert!(table.contains_key("nvnCommandBufferSetPolygonOffsetClamp"));
             assert!(table.contains_key("nvnCommandBufferSetPrimitiveRestart"));
+            assert!(table.contains_key("nvnCommandBufferDrawTransformFeedback"));
+        }
+    }
+
+    #[test]
+    fn draw_transform_feedback_records_cmd_and_is_registered() {
+        let _vk_guard = crate::ovk_nvn::TEST_OVK_VK_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
+        let mut cb_obj = [0u8; 64];
+        let cb = cb_obj.as_mut_ptr() as *mut c_void;
+        unsafe {
+            assert_eq!(ovk_nvnCbInit(cb, null_mut()), 1);
+            ovk_nvnCbBegin(cb);
+            ovk_nvnCbDrawTransformFeedback(cb, 4, 0x1_0000_5000);
+            let rec_h = ovk_nvnCbEnd(cb);
+            let cmds = resolve_recorded_cmds(rec_h).expect("recorded cmds");
+            assert_eq!(cmds.len(), 1);
+            assert!(matches!(cmds[0], OvkCmd::DrawTransformFeedback { mode: 4, control_addr: 0x1_0000_5000 }));
+            ovk_nvnCbFinalize(cb);
         }
     }
 

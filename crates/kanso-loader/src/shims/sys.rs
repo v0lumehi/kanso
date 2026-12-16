@@ -195,6 +195,10 @@ unsafe extern "C" fn shim_os_GetSystemTickFrequency() -> u64 {
     19_200_000
 }
 
+unsafe extern "C" fn shim_os_FlushDataCache(addr: *const c_void, size: usize) {
+    crate::ovk_nvn::device::flush_cpu_range(addr, size);
+}
+
 unsafe extern "C" fn shim_os_ConvertToTimeSpan(tick: i64) -> i64 {
     tick_to_timespan_ns(tick)
 }
@@ -280,14 +284,22 @@ unsafe extern "C" fn shim_oe_CopyrightOk() -> u32 {
     RES_OK
 }
 
-static OE_INACTIVITY_EXTENDED: AtomicBool = AtomicBool::new(false);
+static OE_INACTIVITY_EXTENSION_MODE: AtomicI32 = AtomicI32::new(0);
 
 unsafe extern "C" fn shim_oe_SetUserInactivityDetectionTimeExtended(extended: bool) {
-    OE_INACTIVITY_EXTENDED.store(extended, Ordering::Relaxed);
+    OE_INACTIVITY_EXTENSION_MODE.store(i32::from(extended), Ordering::Relaxed);
+}
+
+unsafe extern "C" fn shim_oe_SetUserInactivityDetectionTimeExtendedUnsafe(extended: bool) {
+    OE_INACTIVITY_EXTENSION_MODE.store(if extended { 2 } else { 0 }, Ordering::Relaxed);
 }
 
 unsafe extern "C" fn shim_oe_IsUserInactivityDetectionTimeExtended() -> bool {
-    OE_INACTIVITY_EXTENDED.load(Ordering::Relaxed)
+    OE_INACTIVITY_EXTENSION_MODE.load(Ordering::Relaxed) != 0
+}
+
+unsafe extern "C" fn shim_oe_GetUserInactivityDetectionTimeExtensionMode() -> c_int {
+    OE_INACTIVITY_EXTENSION_MODE.load(Ordering::Relaxed)
 }
 
 fn region_code_from_lang(lang: u64) -> c_int {
@@ -457,6 +469,9 @@ unsafe extern "C" fn shim_oe_GetNotificationMessageEvent() -> *mut c_void {
 }
 
 unsafe extern "C" fn shim_album_SaveScreenshot(_buf: *const c_void, _sz: usize, _a: c_int, _b: c_int) -> u32 {
+    RES_OK
+}
+unsafe extern "C" fn shim_album_SaveCurrentScreenshot(_report_option: c_int) -> u32 {
     RES_OK
 }
 unsafe extern "C" fn shim_album_SaveAndShareScreenshot(
@@ -1080,6 +1095,8 @@ pub fn register_sys(linker: &mut Linker, is_switch2: bool) {
         reg("_ZN2nn2oe15UnmuteRecordingEv", shim_oe_Noop as *const () as usize);
         reg("_ZN2nn2oe16EnableScreenShotEv", shim_oe_Noop as *const () as usize);
         reg("_ZN2nn2oe17DisableScreenShotEv", shim_oe_Noop as *const () as usize);
+        reg("_ZN2nn2oe33EnableAlbumImageTakenNotificationEv", shim_oe_Noop as *const () as usize);
+        reg("_ZN2nn2oe34DisableAlbumImageTakenNotificationEv", shim_oe_Noop as *const () as usize);
         reg("_ZN2nn2oe31EnterExitRequestHandlingSectionEv", shim_oe_Noop as *const () as usize);
         reg("_ZN2nn2oe31LeaveExitRequestHandlingSectionEv", shim_oe_Noop as *const () as usize);
         reg("_ZN2nn2oe29BeginAutoSleepDisabledSectionEv", shim_oe_Noop as *const () as usize);
@@ -1092,11 +1109,15 @@ pub fn register_sys(linker: &mut Linker, is_switch2: bool) {
         );
         reg(
             "_ZN2nn2oe44SetUserInactivityDetectionTimeExtendedUnsafeEb",
-            shim_oe_SetUserInactivityDetectionTimeExtended as *const () as usize,
+            shim_oe_SetUserInactivityDetectionTimeExtendedUnsafe as *const () as usize,
         );
         reg(
             "_ZN2nn2oe37IsUserInactivityDetectionTimeExtendedEv",
             shim_oe_IsUserInactivityDetectionTimeExtended as *const () as usize,
+        );
+        reg(
+            "_ZN2nn2oe43GetUserInactivityDetectionTimeExtensionModeEv",
+            shim_oe_GetUserInactivityDetectionTimeExtensionMode as *const () as usize,
         );
         reg("_ZN2nn2oe13GetRegionCodeEv", shim_oe_GetRegionCode as *const () as usize);
         reg("_ZN2nn2oe21TryPopLaunchParameterEPmPvm", shim_oe_TryPopLaunchParameter as *const () as usize);
@@ -1107,6 +1128,10 @@ pub fn register_sys(linker: &mut Linker, is_switch2: bool) {
         reg("_ZN2nn2oe22SetCopyrightVisibilityEb", shim_oe_NoopBool as *const () as usize);
         reg("_ZN2nn5album10InitializeEv", shim_oe_Noop as *const () as usize);
         reg("_ZN2nn5album8FinalizeEv", shim_oe_Noop as *const () as usize);
+        reg(
+            "_ZN2nn5album21SaveCurrentScreenshotENS0_17AlbumReportOptionE",
+            shim_album_SaveCurrentScreenshot as *const () as usize,
+        );
         reg(
             "_ZN2nn5album14SaveScreenshotEPKvmNS0_9ImageSizeENS0_17AlbumReportOptionE",
             shim_album_SaveScreenshot as *const () as usize,
@@ -1133,6 +1158,8 @@ pub fn register_sys(linker: &mut Linker, is_switch2: bool) {
         reg("_ZN2nn2os13GetSystemTickEv", shim_os_GetSystemTick as *const () as usize);
         reg("_ZN2nn2os20GetSystemTickOrderedEv", shim_os_GetSystemTick as *const () as usize);
         reg("_ZN2nn2os22GetSystemTickFrequencyEv", shim_os_GetSystemTickFrequency as *const () as usize);
+        reg("_ZN2nn2os14FlushDataCacheEPKvm", shim_os_FlushDataCache as *const () as usize);
+        reg("_ZN2nn2os14FlushDataCacheEPvm", shim_os_FlushDataCache as *const () as usize);
         reg("_ZN2nn2os17ConvertToTimeSpanENS0_4TickE", shim_os_ConvertToTimeSpan as *const () as usize);
         reg("_ZNK2nn2os4Tick10ToTimeSpanEv", shim_os_Tick_ToTimeSpan as *const () as usize);
         reg("_ZN2nn2os13ConvertToTickENS_8TimeSpanE", shim_os_ConvertToTick as *const () as usize);
@@ -1372,14 +1399,24 @@ mod tests {
         unsafe {
             shim_oe_SetUserInactivityDetectionTimeExtended(true);
             assert!(shim_oe_IsUserInactivityDetectionTimeExtended());
+            assert_eq!(shim_oe_GetUserInactivityDetectionTimeExtensionMode(), 1);
+            shim_oe_SetUserInactivityDetectionTimeExtendedUnsafe(true);
+            assert!(shim_oe_IsUserInactivityDetectionTimeExtended());
+            assert_eq!(shim_oe_GetUserInactivityDetectionTimeExtensionMode(), 2);
             shim_oe_SetUserInactivityDetectionTimeExtended(false);
             assert!(!shim_oe_IsUserInactivityDetectionTimeExtended());
+            assert_eq!(shim_oe_GetUserInactivityDetectionTimeExtensionMode(), 0);
+            assert_eq!(shim_album_SaveCurrentScreenshot(0), RES_OK);
         }
 
         let mut linker = Linker::new();
         register_sys(&mut linker, false);
         for sym in [
             "_ZN2nn2oe37IsUserInactivityDetectionTimeExtendedEv",
+            "_ZN2nn2oe43GetUserInactivityDetectionTimeExtensionModeEv",
+            "_ZN2nn2oe33EnableAlbumImageTakenNotificationEv",
+            "_ZN2nn2oe34DisableAlbumImageTakenNotificationEv",
+            "_ZN2nn5album21SaveCurrentScreenshotENS0_17AlbumReportOptionE",
             "_ZN2nn2oe13GetRegionCodeEv",
             "_ZN2nn2oe27GetPerformanceConfigurationENS0_15PerformanceModeE",
             "_ZN2nn3apm27GetPerformanceConfigurationENS0_15PerformanceModeE",
