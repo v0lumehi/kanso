@@ -9,7 +9,7 @@ use core::ptr::null_mut;
 use core::sync::atomic::{AtomicBool, Ordering};
 
 use crate::config::{parse_game_cfg, parse_npdm_info};
-use crate::elf_link::Linker;
+use crate::elf_link::{HosModSpan, Linker};
 use crate::ffi_switch::{
     arm_get_system_tick, arm_get_system_tick_freq, close, envGetArgv, envGetHeapOverrideAddr, envGetHeapOverrideSize,
     envGetMainThreadHandle, envHasArgv, envHasHeapOverride, envHasNextLoad, envSetNextLoad, fake_heap_end,
@@ -21,8 +21,9 @@ use crate::ffi_switch::{
     LIBNX_ERROR_HEAP_ALLOC_FAILED, MODULE_LIBNX, O_APPEND, O_CREAT, O_TRUNC, O_WRONLY,
 };
 use crate::nso_loader::{
-    file_exists_non_dir, flush_caches, format_addr_c, format_addr_to_buf, load_single_nso, mod_count, peek_nso_header,
-    read_file_bytes, show_fatal_error, to_sd_path, unload_all_mods,
+    dir_exists, file_exists_non_dir, flush_caches, format_addr_c, format_addr_to_buf, is_mod_disabled, list_subdirs,
+    load_single_nso, mod_count, peek_nso_header, read_file_bytes, show_fatal_error, to_sd_path, unload_all_mods,
+    NsoModPatchConfig, PatchSource,
 };
 use crate::prof::{SpinLock, StackBuf};
 use crate::shims::core::{
@@ -32,6 +33,7 @@ use crate::shims::core::{
 use crate::shims::fs::cstr_bytes;
 use crate::shims::{
     cached_uid, kanso_shims_init, kanso_shims_init_game_heap, kanso_shims_shutdown, register_all, set_active_linker,
+    set_mod_romfs_overrides,
 };
 use crate::svc::{kanso_svc_init, kanso_svc_set_heap_bounds, kanso_svc_set_verbose};
 use crate::{ovk_nvn, splash};
@@ -653,12 +655,79 @@ unsafe fn run_main(argc: c_int, argv: *const *const c_char) -> c_int {
     let tid_hex = format!("{:016x}", cfg.title_id);
     crate::shims::run_logs::select(cfg.title_id, argv_parse_nso_mb() == 0);
     crate::autotest::write_running_result(cfg.title_id);
+    let disabled_mods: Vec<String> = if cfg.title_id != 0 {
+        let dpath = format!("sdmc:/kanso/{}/mods_disabled.txt", tid_hex);
+        read_file_bytes(&dpath)
+            .and_then(|raw| String::from_utf8(raw).ok())
+            .map(|text| text.lines().map(str::trim).filter(|l| !l.is_empty()).map(String::from).collect())
+            .unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+    let mod_roots: Vec<String> = if cfg.title_id != 0 {
+        [format!("sdmc:/kanso/{}", tid_hex), format!("sdmc:/nx2-flow/{}", tid_hex)]
+            .into_iter()
+            .filter(|r| dir_exists(r))
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let mut enabled_packs: Vec<(String, String)> = Vec::new();
+    for root in &mod_roots {
+        let mods_dir = format!("{}/mods", root);
+        for name in list_subdirs(&mods_dir) {
+            if !name.eq_ignore_ascii_case("romfs")
+                && !name.eq_ignore_ascii_case("exefs")
+                && !name.eq_ignore_ascii_case("exefs_patches")
+                && !is_mod_disabled(&disabled_mods, &format!("pack:{name}"))
+            {
+                enabled_packs.push((root.clone(), name));
+            }
+        }
+    }
     if cfg.title_id != 0 {
         set_fixed_str(&mut cfg.save_dir, &format!("sdmc:/kanso/{}/save", tid_hex));
-        set_fixed_str(&mut cfg.mod_romfs_dir, &format!("sdmc:/kanso/{}/mods/romfs", tid_hex));
     } else {
         set_fixed_str(&mut cfg.save_dir, &format!("{}/save", game_dir_s));
     }
+    let mut romfs_candidates: Vec<String> = Vec::new();
+    if cfg.title_id != 0 && !is_mod_disabled(&disabled_mods, "romfs:all") {
+        for root in &mod_roots {
+            for sub in ["mods/romfs", "romfs"] {
+                let d = format!("{}/{}", root, sub);
+                if dir_exists(&d) {
+                    romfs_candidates.push(d);
+                }
+            }
+        }
+    }
+    for (pack_root, pack) in &enabled_packs {
+        let pr = format!("{}/mods/{}/romfs", pack_root, pack);
+        if dir_exists(&pr) {
+            romfs_candidates.push(pr);
+        }
+    }
+    let mut extra_romfs_dirs: Vec<Vec<u8>> = Vec::new();
+    let mut romfs_iter = romfs_candidates.into_iter();
+    if let Some(first_romfs) = romfs_iter.next() {
+        set_fixed_str(&mut cfg.mod_romfs_dir, &first_romfs);
+    }
+    for extra in romfs_iter {
+        extra_romfs_dirs.push(extra.into_bytes());
+    }
+    let disabled_romfs_files: Vec<String> = disabled_mods
+        .iter()
+        .filter_map(|id| {
+            let suffix = id.strip_prefix("romfs:").or_else(|| id.strip_prefix("ROMFS:"))?;
+            if suffix.eq_ignore_ascii_case("all") {
+                None
+            } else {
+                Some(String::from(suffix))
+            }
+        })
+        .collect();
+    let extra_romfs_cnt = extra_romfs_dirs.len();
+    set_mod_romfs_overrides(extra_romfs_dirs, disabled_romfs_files);
 
     let gcfg_path = format!("sdmc:/kanso/{}/game.cfg", tid_hex);
     if let Some(gcfg_raw) = read_file_bytes(&gcfg_path) {
@@ -669,8 +738,31 @@ unsafe fn run_main(argc: c_int, argv: *const *const c_char) -> c_int {
         }
     }
 
-    let mod_exefs_dir = if cfg.title_id != 0 { format!("sdmc:/kanso/{}/mods/exefs", tid_hex) } else { String::new() };
-    let patch_dir = if cfg.title_id != 0 { format!("sdmc:/kanso/{}/exefs_patches", tid_hex) } else { String::new() };
+    let mut patch_sources: Vec<PatchSource> = Vec::new();
+    for root in &mod_roots {
+        patch_sources.push(PatchSource {
+            dir: format!("{}/exefs_patches", root),
+            id_prefix: "ips:",
+            top_dir_prefix: Some("ipsdir:"),
+            recursive: true,
+        });
+        patch_sources.push(PatchSource {
+            dir: format!("{}/exefs", root),
+            id_prefix: "exefs_ips:",
+            top_dir_prefix: None,
+            recursive: false,
+        });
+    }
+    for (pack_root, pack) in &enabled_packs {
+        patch_sources.push(PatchSource {
+            dir: format!("{}/mods/{}/exefs_patches", pack_root, pack),
+            id_prefix: "",
+            top_dir_prefix: None,
+            recursive: true,
+        });
+    }
+    let patch_sources_cnt = patch_sources.len();
+    let patch_cfg = NsoModPatchConfig { sources: patch_sources, disabled_mods: disabled_mods.clone() };
 
     let is_switch2 = (cfg.title_id >> 56) == 0x04;
     const MOD_ORDER: [&str; 12] = [
@@ -680,13 +772,33 @@ unsafe fn run_main(argc: c_int, argv: *const *const c_char) -> c_int {
 
     let mut perm_bytes = 0u64;
     let mut total_mods = 0usize;
+    let mut hos_cursor = 0u64;
+    let mut hos_layout: Vec<HosModSpan> = Vec::new();
     let mut resolved_mods: Vec<(&'static str, String, bool)> = Vec::new();
     for &mname in MOD_ORDER.iter() {
         let mut chosen: Option<(String, bool)> = None;
-        if !mod_exefs_dir.is_empty() {
-            let cand = format!("{}/{}", mod_exefs_dir, mname);
-            if file_exists_non_dir(&cand) {
-                chosen = Some((cand, true));
+        let mod_enabled = !is_mod_disabled(&disabled_mods, &format!("exefs_mod:{mname}"));
+        if mod_enabled {
+            for root in &mod_roots {
+                for sub in ["mods/exefs", "exefs"] {
+                    let cand = format!("{}/{}/{}", root, sub, mname);
+                    if file_exists_non_dir(&cand) {
+                        chosen = Some((cand, true));
+                        break;
+                    }
+                }
+                if chosen.is_some() {
+                    break;
+                }
+            }
+        }
+        if chosen.is_none() && mod_enabled {
+            for (pack_root, pack) in &enabled_packs {
+                let cand = format!("{}/mods/{}/exefs/{}", pack_root, pack, mname);
+                if file_exists_non_dir(&cand) {
+                    chosen = Some((cand, true));
+                    break;
+                }
             }
         }
         if chosen.is_none() {
@@ -697,10 +809,15 @@ unsafe fn run_main(argc: c_int, argv: *const *const c_char) -> c_int {
         }
         if let Some((cand, is_mod)) = chosen {
             total_mods += 1;
-            if let Some(pk) = peek_nso_header(&cand) {
+            let hos_span = if let Some(pk) = peek_nso_header(&cand) {
                 let bss = if pk.bss_sz > 0 { pk.bss_sz } else { 0x1000 };
                 perm_bytes += (0x1000 + pk.flat_len) + bss;
-            }
+                pk.hos_span
+            } else {
+                0
+            };
+            hos_layout.push(HosModSpan { name: mname, hos_off: hos_cursor, hos_span });
+            hos_cursor += hos_span;
             resolved_mods.push((mname, cand, is_mod));
         }
     }
@@ -746,6 +863,16 @@ unsafe fn run_main(argc: c_int, argv: *const *const c_char) -> c_int {
     let mut linker = Linker::new();
     set_active_linker(Some(&mut linker as *mut Linker));
     kanso_shims_init(&cfg);
+    if cfg.title_id != 0 {
+        log_rust(format_args!(
+            "[mods] roots={} packs={} extra_romfs={} disabled={} patch_sources={}",
+            mod_roots.len(),
+            enabled_packs.len(),
+            extra_romfs_cnt,
+            disabled_mods.len(),
+            patch_sources_cnt
+        ));
+    }
     let t_shims_ms = (arm_get_system_tick().wrapping_sub(t_boot0) * 1000) / boot_freq;
     if fit == DonorFit::SmallerReservation {
         log_rust(format_args!(
@@ -869,7 +996,9 @@ unsafe fn run_main(argc: c_int, argv: *const *const c_char) -> c_int {
         let msg = format!("Loading {} ({}/{})...", mname, idx + 1, total_mods.max(1));
         let pct = 15 + ((idx * 40) / total_mods.max(1)) as i32;
         splash::update(&msg, pct);
-        if let Err(err) = load_single_nso(&mut linker, mname, cand, &patch_dir) {
+        if let Err(err) =
+            load_single_nso(&mut linker, mname, cand, &patch_cfg, *is_mod, hos_layout.get(idx), &hos_layout)
+        {
             splash::close();
             show_fatal_error(if *is_mod { "Module load failed (mod override)" } else { "Module load failed" }, &err);
             unload_all_mods();
@@ -939,6 +1068,9 @@ unsafe fn run_main(argc: c_int, argv: *const *const c_char) -> c_int {
         unresolved,
         heapGetFreeSize() >> 20
     ));
+    if report.cross_mod_relocs > 0 {
+        log_rust(format_args!("[nso] cross-mod relocs applied: {}", report.cross_mod_relocs));
+    }
 
     crate::movie_trace::resolve_all(&linker);
 

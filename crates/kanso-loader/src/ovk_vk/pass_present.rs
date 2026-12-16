@@ -45,10 +45,10 @@ use crate::vk_ffi::{
     VkImageSubresourceRange, VkImageUsageFlags, VkImageView, VkImageViewCreateInfo, VkMemoryAllocateInfo,
     VkMemoryRequirements, VkOffset3D, VkPhysicalDevice, VkPipeline, VkPipelineCache, VkPipelineCacheCreateInfo,
     VkPresentInfoKHR, VkQueue, VkResult, VkSemaphore, VkSemaphoreCreateInfo, VkSubmitInfo, VkSurfaceCapabilitiesKHR,
-    VkSwapchainCreateInfoKHR, VkSwapchainKHR, VK_COMMAND_BUFFER_LEVEL_PRIMARY,
+    VkSurfaceKHR, VkSwapchainCreateInfoKHR, VkSwapchainKHR, VK_COMMAND_BUFFER_LEVEL_PRIMARY,
     VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT, VK_ERROR_DEVICE_LOST, VK_ERROR_INITIALIZATION_FAILED,
-    VK_FENCE_CREATE_SIGNALED_BIT, VK_FILTER_LINEAR, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
-    VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+    VK_ERROR_OUT_OF_DATE_KHR, VK_FENCE_CREATE_SIGNALED_BIT, VK_FILTER_LINEAR, VK_IMAGE_ASPECT_COLOR_BIT,
+    VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
     VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_TILING_OPTIMAL, VK_IMAGE_TYPE_2D,
     VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT, VK_IMAGE_USAGE_SAMPLED_BIT, VK_IMAGE_USAGE_TRANSFER_DST_BIT,
     VK_IMAGE_USAGE_TRANSFER_SRC_BIT, VK_IMAGE_VIEW_TYPE_2D, VK_INCOMPLETE, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,
@@ -58,12 +58,20 @@ use crate::vk_ffi::{
     VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO, VK_STRUCTURE_TYPE_FENCE_CREATE_INFO,
     VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
     VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, VK_STRUCTURE_TYPE_PRESENT_INFO_KHR,
-    VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO, VK_STRUCTURE_TYPE_SUBMIT_INFO, VK_SUCCESS, VK_TIMEOUT, VK_TRUE,
+    VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO, VK_STRUCTURE_TYPE_SUBMIT_INFO, VK_SUBOPTIMAL_KHR, VK_SUCCESS, VK_TIMEOUT,
+    VK_TRUE,
 };
 
 struct PassPresState {
     queue: VkQueue,
     swap: VkSwapchainKHR,
+    real_swap: VkSwapchainKHR,
+    swap_destroyed: bool,
+    orphan_game_swap: VkSwapchainKHR,
+    orphan_real_swap: VkSwapchainKHR,
+    orphan_swap_destroyed: bool,
+    surface: VkSurfaceKHR,
+    real_ci: Option<VkSwapchainCreateInfoKHR>,
     game_w: u32,
     game_h: u32,
     /// The format of the game's own images (`virt_imgs`).
@@ -101,6 +109,13 @@ impl PassPresState {
         Self {
             queue: null_mut(),
             swap: VK_NULL_HANDLE,
+            real_swap: VK_NULL_HANDLE,
+            swap_destroyed: false,
+            orphan_game_swap: VK_NULL_HANDLE,
+            orphan_real_swap: VK_NULL_HANDLE,
+            orphan_swap_destroyed: false,
+            surface: VK_NULL_HANDLE,
+            real_ci: None,
             game_w: 0,
             game_h: 0,
             game_fmt: 0,
@@ -317,6 +332,13 @@ pub(crate) unsafe fn on_device_destroy_locked(dev: VkDevice) {
     destroy_pass_swap_resources_locked(dev);
     crate::ovk_vk::toast::toast_shutdown();
     PP.lock().swap = VK_NULL_HANDLE;
+    PP.lock().real_swap = VK_NULL_HANDLE;
+    PP.lock().swap_destroyed = false;
+    PP.lock().orphan_game_swap = VK_NULL_HANDLE;
+    PP.lock().orphan_real_swap = VK_NULL_HANDLE;
+    PP.lock().orphan_swap_destroyed = false;
+    PP.lock().surface = VK_NULL_HANDLE;
+    PP.lock().real_ci = None;
     PP.lock().queue = null_mut();
     OVK_VK.lock().dev = null_mut();
     let _ = (open, write, close, fsync, unlink, rename, fnv1a64, O_WRONLY, O_CREAT, O_TRUNC);
@@ -499,6 +521,13 @@ pub(crate) unsafe extern "C" fn pass_create_swapchain(
         ),
     );
     let g = kanso_shims_tls_enter();
+    let (prev_game_swap, prev_real_swap, prev_swap_destroyed) = {
+        let pp = PP.lock();
+        (pp.swap, pp.real_swap, pp.swap_destroyed)
+    };
+    if lci.oldSwapchain != VK_NULL_HANDLE && lci.oldSwapchain == prev_game_swap {
+        lci.oldSwapchain = if prev_real_swap != VK_NULL_HANDLE { prev_real_swap } else { VK_NULL_HANDLE };
+    }
     destroy_pass_swap_resources_locked(dev);
 
     let phys = OVK_VK.lock().phys;
@@ -594,8 +623,23 @@ pub(crate) unsafe extern "C" fn pass_create_swapchain(
             }
         }
         {
+            let mut saved_lci = lci;
+            saved_lci.pNext = null();
+            saved_lci.imageSharingMode = VK_SHARING_MODE_EXCLUSIVE;
+            saved_lci.queueFamilyIndexCount = 0;
+            saved_lci.pQueueFamilyIndices = null();
+            saved_lci.oldSwapchain = VK_NULL_HANDLE;
             let mut pp = PP.lock();
+            if prev_game_swap != VK_NULL_HANDLE && prev_game_swap != sc {
+                pp.orphan_game_swap = prev_game_swap;
+                pp.orphan_real_swap = prev_real_swap;
+                pp.orphan_swap_destroyed = prev_swap_destroyed;
+            }
             pp.swap = sc;
+            pp.real_swap = sc;
+            pp.swap_destroyed = false;
+            pp.surface = ci_ref.surface;
+            pp.real_ci = Some(saved_lci);
             pp.game_w = ci_ref.imageExtent.width;
             pp.game_h = ci_ref.imageExtent.height;
             pp.cmd_pool = cp;
@@ -664,12 +708,59 @@ pub(crate) unsafe extern "C" fn pass_destroy_swapchain(
     _alloc: *const VkAllocationCallbacks,
 ) {
     let g = kanso_shims_tls_enter();
-    let cur = PP.lock().swap;
-    if sc != VK_NULL_HANDLE && sc == cur {
+    let (cur_game, cur_real, cur_destroyed, orph_game, orph_real, orph_destroyed) = {
+        let mut pp = PP.lock();
+        if sc != VK_NULL_HANDLE && sc == pp.swap {
+            let info = (pp.swap, pp.real_swap, pp.swap_destroyed, VK_NULL_HANDLE, VK_NULL_HANDLE, false);
+            pp.swap = VK_NULL_HANDLE;
+            pp.real_swap = VK_NULL_HANDLE;
+            pp.swap_destroyed = false;
+            pp.surface = VK_NULL_HANDLE;
+            pp.real_ci = None;
+            info
+        } else if sc != VK_NULL_HANDLE && sc == pp.orphan_game_swap {
+            let info = (
+                VK_NULL_HANDLE,
+                VK_NULL_HANDLE,
+                false,
+                pp.orphan_game_swap,
+                pp.orphan_real_swap,
+                pp.orphan_swap_destroyed,
+            );
+            pp.orphan_game_swap = VK_NULL_HANDLE;
+            pp.orphan_real_swap = VK_NULL_HANDLE;
+            pp.orphan_swap_destroyed = false;
+            info
+        } else {
+            (VK_NULL_HANDLE, VK_NULL_HANDLE, false, VK_NULL_HANDLE, VK_NULL_HANDLE, false)
+        }
+    };
+    if sc != VK_NULL_HANDLE && sc == cur_game {
         destroy_pass_swap_resources_locked(dev);
-        PP.lock().swap = VK_NULL_HANDLE;
+        let to_destroy = if cur_real != VK_NULL_HANDLE {
+            cur_real
+        } else if !cur_destroyed {
+            sc
+        } else {
+            VK_NULL_HANDLE
+        };
+        if to_destroy != VK_NULL_HANDLE {
+            vkDestroySwapchainKHR(dev, to_destroy, null());
+        }
+    } else if sc != VK_NULL_HANDLE && sc == orph_game {
+        let to_destroy = if orph_real != VK_NULL_HANDLE {
+            orph_real
+        } else if !orph_destroyed {
+            sc
+        } else {
+            VK_NULL_HANDLE
+        };
+        if to_destroy != VK_NULL_HANDLE {
+            vkDestroySwapchainKHR(dev, to_destroy, null());
+        }
+    } else {
+        vkDestroySwapchainKHR(dev, sc, null());
     }
-    vkDestroySwapchainKHR(dev, sc, null());
     kanso_shims_tls_exit(g);
 }
 
@@ -679,9 +770,10 @@ pub(crate) unsafe extern "C" fn pass_get_swapchain_images(
     cnt: *mut u32,
     imgs: *mut VkImage,
 ) -> VkResult {
-    let (is_virt, vcnt, vimgs) = {
+    let (real_sc, is_virt, vcnt, vimgs) = {
         let pp = PP.lock();
-        (pp.virtual_mode && sc == pp.swap && pp.virt_count > 0, pp.virt_count, pp.virt_imgs)
+        let real = if sc == pp.swap && pp.real_swap != VK_NULL_HANDLE { pp.real_swap } else { sc };
+        (real, pp.virtual_mode && sc == pp.swap && pp.virt_count > 0, pp.virt_count, pp.virt_imgs)
     };
     if is_virt {
         if cnt.is_null() {
@@ -700,7 +792,7 @@ pub(crate) unsafe extern "C" fn pass_get_swapchain_images(
         return r;
     }
     let g = kanso_shims_tls_enter();
-    let r = vkGetSwapchainImagesKHR(dev, sc, cnt, imgs);
+    let r = vkGetSwapchainImagesKHR(dev, real_sc, cnt, imgs);
     kanso_shims_tls_exit(g);
     r
 }
@@ -827,11 +919,19 @@ pub(crate) unsafe extern "C" fn pass_acquire_next_image(
         return VK_SUCCESS;
     }
 
+    let real_sc = {
+        let pp = PP.lock();
+        if sc == pp.swap && pp.real_swap != VK_NULL_HANDLE {
+            pp.real_swap
+        } else {
+            sc
+        }
+    };
     let freq = arm_get_system_tick_freq();
     let start = arm_get_system_tick();
     for tries in 0u32.. {
         let g = kanso_shims_tls_enter();
-        let rc = vkAcquireNextImageKHR(dev, sc, 0, sem, fence, idx);
+        let rc = vkAcquireNextImageKHR(dev, real_sc, 0, sem, fence, idx);
         kanso_shims_tls_exit(g);
         if rc != VK_TIMEOUT && rc != VK_NOT_READY {
             PROF_IN_VK.store(0, Ordering::Relaxed);
@@ -851,6 +951,139 @@ pub(crate) unsafe extern "C" fn pass_acquire_next_image(
         svcSleepThread(if tries < 16 { 0 } else { 50_000 });
     }
     VK_TIMEOUT
+}
+
+/// Returns `(rebuilt_virt, tell_game_ood)` for live hot-dock (`1080p <-> 4K`) transitions.
+/// Must be called OUTSIDE `kanso_shims_tls_enter()` with no locks held.
+unsafe fn maybe_hot_dock_rebuild_pass(dev: VkDevice, cur_sw_w: u32, cur_sw_h: u32, force: bool) -> (bool, bool) {
+    let g = kanso_shims_tls_enter();
+    let mode_changed = crate::shims::pump_applet_messages_locked();
+    let (phys, cfg, fp16) = {
+        let vk = OVK_VK.lock();
+        (vk.phys, vk.cfg, vk.fp16_enabled)
+    };
+    let (is_virt, surface, old_real_swap, saved_ci, gw, gh) = {
+        let pp = PP.lock();
+        (pp.virtual_mode, pp.surface, pp.real_swap, pp.real_ci, pp.game_w, pp.game_h)
+    };
+    if phys.is_null() || dev.is_null() || surface == VK_NULL_HANDLE || old_real_swap == VK_NULL_HANDLE {
+        kanso_shims_tls_exit(g);
+        return (false, false);
+    }
+    let mut caps = VkSurfaceCapabilitiesKHR::default();
+    if vkGetPhysicalDeviceSurfaceCapabilitiesKHR(phys, surface, &mut caps) != VK_SUCCESS {
+        kanso_shims_tls_exit(g);
+        return (false, false);
+    }
+    let sc = SurfaceCaps {
+        min_image_count: caps.minImageCount,
+        max_image_count: caps.maxImageCount,
+        current_extent: Extent2D { width: caps.currentExtent.width, height: caps.currentExtent.height },
+        min_image_extent: Extent2D { width: caps.minImageExtent.width, height: caps.minImageExtent.height },
+        max_image_extent: Extent2D { width: caps.maxImageExtent.width, height: caps.maxImageExtent.height },
+        supported_transforms: caps.supportedTransforms,
+        current_transform: caps.currentTransform,
+        supported_composite_alpha: caps.supportedCompositeAlpha,
+    };
+    let fallback_ci = saved_ci;
+    let req_min_images = fallback_ci.as_ref().map(|c| c.minImageCount).unwrap_or(caps.minImageCount);
+    let req_alpha = fallback_ci.as_ref().map(|c| c.compositeAlpha).unwrap_or(caps.supportedCompositeAlpha);
+    let req_xform = fallback_ci.as_ref().map(|c| c.preTransform).unwrap_or(caps.currentTransform);
+    let clamped = clamp_swapchain_create(
+        &sc,
+        &SwapchainClampInput {
+            req_extent: Extent2D { width: gw.max(1), height: gh.max(1) },
+            req_min_images,
+            req_composite_alpha: req_alpha,
+            req_pre_transform: req_xform,
+        },
+    );
+    let new_ext = VkExtent2D { width: clamped.extent.width, height: clamped.extent.height };
+    let dim_changed =
+        new_ext.width > 0 && new_ext.height > 0 && (new_ext.width != cur_sw_w || new_ext.height != cur_sw_h);
+    if !dim_changed && !force {
+        kanso_shims_tls_exit(g);
+        return (false, false);
+    }
+    if !is_virt {
+        log_rust_locked(format_args!(
+            "[vk-pass] hot-dock detected ({}x{} -> {}x{}), requesting game swapchain recreate",
+            cur_sw_w, cur_sw_h, new_ext.width, new_ext.height
+        ));
+        kanso_shims_tls_exit(g);
+        return (false, true);
+    }
+    let Some(mut lci) = saved_ci else {
+        kanso_shims_tls_exit(g);
+        return (false, false);
+    };
+    let _ = vkDeviceWaitIdle(dev);
+    upscale_shutdown_locked();
+    lci.imageExtent = new_ext;
+    lci.minImageCount = clamped.min_images;
+    lci.compositeAlpha = clamped.composite_alpha;
+    lci.preTransform = clamped.pre_transform;
+    lci.oldSwapchain = old_real_swap;
+    lci.pNext = null();
+    lci.imageSharingMode = VK_SHARING_MODE_EXCLUSIVE;
+    lci.queueFamilyIndexCount = 0;
+    lci.pQueueFamilyIndices = null();
+
+    let mut new_real = VK_NULL_HANDLE;
+    let rc = vkCreateSwapchainKHR(dev, &lci, null(), &mut new_real);
+    if rc != VK_SUCCESS {
+        log_rust_locked(format_args!("[vk-pass] hot-dock vkCreateSwapchainKHR failed rc={rc}"));
+        if gw != cur_sw_w || gh != cur_sw_h {
+            upscale_init_locked();
+        }
+        kanso_shims_tls_exit(g);
+        return (false, false);
+    }
+    vkDestroySwapchainKHR(dev, old_real_swap, null());
+    let mut imgs = [VK_NULL_HANDLE; OVK_MAX_SW_IMAGES];
+    let mut n_imgs = OVK_MAX_SW_IMAGES as u32;
+    let _ = vkGetSwapchainImagesKHR(dev, new_real, &mut n_imgs, imgs.as_mut_ptr());
+    let n_imgs = n_imgs.min(OVK_MAX_SW_IMAGES as u32);
+    {
+        let mut vk = OVK_VK.lock();
+        vk.swapchain = new_real;
+        vk.sw_w = new_ext.width;
+        vk.sw_h = new_ext.height;
+        vk.sw_img_cnt = n_imgs;
+        vk.sw_imgs = imgs;
+    }
+    let need_upscale = gw != new_ext.width || gh != new_ext.height;
+    if need_upscale {
+        upscale_init_locked();
+    }
+    let up_mode =
+        if need_upscale { pass_select_upscaler(&cfg, crate::ovk_vk::tensor::tensor_ready(), fp16) as u32 } else { 0 };
+    lci.oldSwapchain = VK_NULL_HANDLE;
+    {
+        let mut pp = PP.lock();
+        if old_real_swap == pp.swap {
+            pp.swap_destroyed = true;
+        }
+        pp.real_swap = new_real;
+        pp.real_ci = Some(lci);
+        pp.active_up_mode = up_mode;
+        pp.virt_slot = [-1; OVK_MAX_SW_IMAGES];
+    }
+    log_rust_locked(format_args!(
+        "[vk-pass] hot-dock swapchain rebuilt: {}x{} -> {}x{} (game={}x{} up_mode={} console_op={} mode_changed={})",
+        cur_sw_w,
+        cur_sw_h,
+        new_ext.width,
+        new_ext.height,
+        gw,
+        gh,
+        up_mode,
+        crate::shims::cached_console_op_mode(),
+        mode_changed as u8
+    ));
+    kanso_shims_tls_exit(g);
+    toast_push(&format!("{}x{} -> {}x{}", gw, gh, new_ext.width, new_ext.height), 0, 210);
+    (true, false)
 }
 
 pub(crate) unsafe extern "C" fn pass_queue_present(q: VkQueue, pi: *const VkPresentInfoKHR) -> VkResult {
@@ -883,13 +1116,15 @@ pub(crate) unsafe extern "C" fn pass_queue_present(q: VkQueue, pi: *const VkPres
         let vk = OVK_VK.lock();
         (vk.dev, vk.sw_w, vk.sw_h, vk.sw_img_cnt, vk.sw_imgs, vk.settings.show_perf_hud, vk.settings.show_debug_log)
     };
-    let (sync_ready, pswap, is_virt, gw, gh, vcnt, vimgs, vviews, up_mode, slot, pcmd, pfence, sacq, sdone) = {
+    let (sync_ready, pswap, real_swap, is_virt, gw, gh, vcnt, vimgs, vviews, up_mode, slot, pcmd, pfence, sacq, sdone) = {
         let mut pp = PP.lock();
         let sl = (pp.sub_slot as usize) % OVK_FIF;
         pp.sub_slot = pp.sub_slot.wrapping_add(1);
+        let rswap = if pp.real_swap != VK_NULL_HANDLE { pp.real_swap } else { pp.swap };
         (
             pp.sync_ready,
             pp.swap,
+            rswap,
             pp.virtual_mode,
             pp.game_w,
             pp.game_h,
@@ -905,6 +1140,8 @@ pub(crate) unsafe extern "C" fn pass_queue_present(q: VkQueue, pi: *const VkPres
         )
     };
 
+    let mut acq_suboptimal = false;
+    let mut acq_ood = false;
     if sync_ready
         && !pi.is_null()
         && (*pi).swapchainCount >= 1
@@ -920,15 +1157,18 @@ pub(crate) unsafe extern "C" fn pass_queue_present(q: VkQueue, pi: *const VkPres
             if is_virt {
                 for tries in 0..20_000u32 {
                     let g = kanso_shims_tls_enter();
-                    let arc = vkAcquireNextImageKHR(dev, pswap, 0, sacq, VK_NULL_HANDLE, &mut real_idx);
+                    let arc = vkAcquireNextImageKHR(dev, real_swap, 0, sacq, VK_NULL_HANDLE, &mut real_idx);
                     kanso_shims_tls_exit(g);
-                    if arc == VK_SUCCESS {
+                    if arc == VK_SUCCESS || arc == VK_SUBOPTIMAL_KHR {
                         acq_ok = true;
+                        acq_suboptimal = arc == VK_SUBOPTIMAL_KHR;
                         break;
                     }
                     if arc != VK_TIMEOUT && arc != VK_NOT_READY {
                         if arc == VK_ERROR_DEVICE_LOST {
                             DEVICE_LOST.store(true, Ordering::Release);
+                        } else if arc == VK_ERROR_OUT_OF_DATE_KHR {
+                            acq_ood = true;
                         }
                         break;
                     }
@@ -1113,7 +1353,7 @@ pub(crate) unsafe extern "C" fn pass_queue_present(q: VkQueue, pi: *const VkPres
                         waitSemaphoreCount: 1,
                         pWaitSemaphores: &sdone,
                         swapchainCount: 1,
-                        pSwapchains: &pswap,
+                        pSwapchains: &real_swap,
                         pImageIndices: &real_idx,
                         pResults: null_mut(),
                     };
@@ -1131,7 +1371,9 @@ pub(crate) unsafe extern "C" fn pass_queue_present(q: VkQueue, pi: *const VkPres
     if !handled {
         if DEVICE_LOST.load(Ordering::Acquire) {
             rc = VK_ERROR_DEVICE_LOST;
-        } else {
+        } else if is_virt && acq_ood {
+            rc = VK_ERROR_OUT_OF_DATE_KHR;
+        } else if !pi.is_null() {
             let g = kanso_shims_tls_enter();
             rc = vkQueuePresentKHR(q, pi);
             kanso_shims_tls_exit(g);
@@ -1176,6 +1418,20 @@ pub(crate) unsafe extern "C" fn pass_queue_present(q: VkQueue, pi: *const VkPres
 
     trace_on_present(cnt);
     maybe_save_pipeline_cache(cnt);
+
+    let need_hot_check = acq_ood || acq_suboptimal || rc == VK_ERROR_OUT_OF_DATE_KHR || rc == VK_SUBOPTIMAL_KHR;
+    if need_hot_check || (cnt % 15 == 0) {
+        let (rebuilt_virt, tell_game_ood) = maybe_hot_dock_rebuild_pass(dev, sw_w, sw_h, need_hot_check);
+        if rebuilt_virt && (rc == VK_SUBOPTIMAL_KHR || rc == VK_ERROR_OUT_OF_DATE_KHR) {
+            rc = VK_SUCCESS;
+        }
+        if tell_game_ood {
+            rc = VK_ERROR_OUT_OF_DATE_KHR;
+        }
+    }
+    if cnt % 30 == 0 {
+        crate::shims::hid_applet::poll_controller_mode();
+    }
     rc
 }
 

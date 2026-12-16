@@ -742,6 +742,8 @@ unsafe extern "C" {
 
     pub fn appletGetAppletResourceUserId() -> u64;
     pub fn appletGetOperationMode() -> u32;
+    pub fn appletGetMessage(out_msg: *mut u32) -> ResultCode;
+    pub fn appletProcessMessage(msg: u32) -> bool;
     pub fn appletMainLoop() -> bool;
 
     pub fn setInitialize() -> ResultCode;
@@ -781,6 +783,7 @@ unsafe extern "C" {
     pub fn nwindowGetDefault() -> *mut NWindow;
     pub fn nwindowReleaseVi2Layer(nw: *mut NWindow) -> ResultCode;
     pub fn nwindowGetVi2Display(nw: *mut NWindow, out_display: *mut *mut Vi2Display) -> ResultCode;
+    pub fn nwindowGetDimensions(nw: *mut NWindow, out_w: *mut u32, out_h: *mut u32) -> ResultCode;
     pub fn nwindowSetModeDimensions(nw: *mut NWindow, hh_w: u32, hh_h: u32, dk_w: u32, dk_h: u32) -> ResultCode;
     pub fn nwindowSetFrameRates(nw: *mut NWindow, fps_120: u32, fps_60: u32, vrr: bool) -> ResultCode;
 
@@ -1123,6 +1126,12 @@ mod host_stubs {
     pub unsafe fn appletGetOperationMode() -> u32 {
         0
     }
+    pub unsafe fn appletGetMessage(_out_msg: *mut u32) -> ResultCode {
+        1
+    }
+    pub unsafe fn appletProcessMessage(_msg: u32) -> bool {
+        true
+    }
     pub unsafe fn appletMainLoop() -> bool {
         false
     }
@@ -1202,6 +1211,15 @@ mod host_stubs {
             *out_display = core::ptr::null_mut();
         }
         1
+    }
+    pub unsafe fn nwindowGetDimensions(_nw: *mut NWindow, out_w: *mut u32, out_h: *mut u32) -> ResultCode {
+        if !out_w.is_null() {
+            *out_w = 1920;
+        }
+        if !out_h.is_null() {
+            *out_h = 1080;
+        }
+        0
     }
     pub unsafe fn nwindowSetModeDimensions(
         _nw: *mut NWindow,

@@ -1,7 +1,7 @@
 use kanso_vk::config::{
     compute_window_dims, effective_present_interval, fnv1a64, operation_mode_for_game, parse_caps_line,
     parse_runtime_line, parse_runtime_text, parse_settings_line, title_file_paths, CapsInfo, CustomUpscaler,
-    GraphicsPreset, OutputRes, PackConfig, RuntimeConfig, SettingsConfig, WindowDims,
+    DisplayMode, GraphicsPreset, OutputRes, PackConfig, RuntimeConfig, SettingsConfig, WindowDims,
 };
 use kanso_vk::upscale::{
     calc_tex_extent, pass_select_upscaler, rcas_attenuation, upscale_select_mode, TexExtentInput, TexExtentOutput,
@@ -20,7 +20,7 @@ fn config_parsing_window_dims_and_present_interval() {
     assert_eq!(cfg.pack.present_interval, -1);
 
     parse_runtime_line(&mut cfg, "display_mode=handheld");
-    assert!(cfg.force_handheld);
+    assert_eq!(cfg.display_mode, DisplayMode::Handheld);
 
     parse_runtime_line(&mut cfg, "graphics_preset=custom");
     assert_eq!(cfg.gfx_preset, GraphicsPreset::Custom);
@@ -74,9 +74,12 @@ fn upscaler_selection_and_rcas_attenuation() {
     assert_eq!(upscale_select_mode(&cfg, true, true, true, 1280, 720, 3840, 2160), UpscaleMode::Tensor3D);
     // Equal or downscale guard forces Off.
     assert_eq!(upscale_select_mode(&cfg, true, true, true, 3840, 2160, 3840, 2160), UpscaleMode::Off);
-    // Quality preset bypasses swapchain upscaler.
+    // Quality preset bypasses swapchain upscaler, even if an explicit custom upscaler is set.
     cfg.gfx_preset = GraphicsPreset::Quality;
     assert_eq!(upscale_select_mode(&cfg, true, true, true, 1280, 720, 3840, 2160), UpscaleMode::Off);
+    cfg.custom_upscaler = CustomUpscaler::Fsr1;
+    assert_eq!(upscale_select_mode(&cfg, true, true, true, 1280, 720, 3840, 2160), UpscaleMode::Off);
+    cfg.custom_upscaler = CustomUpscaler::Auto;
 
     cfg.gfx_preset = GraphicsPreset::Custom;
     cfg.custom_fsr_sharp = 0.5;
@@ -151,9 +154,15 @@ fn the_upscaler_the_menu_turns_off_is_off_in_the_loader() {
 #[test]
 fn a_title_set_to_handheld_is_told_handheld_also_when_the_console_is_docked() {
     let mut cfg = RuntimeConfig::default();
-    // No setting: the game is told what the console reports.
+    // Default (Docked): the game is always told docked (1080p), even when console is handheld.
+    assert_eq!(operation_mode_for_game(&cfg, 0), 1);
+    assert_eq!(operation_mode_for_game(&cfg, 1), 1);
+
+    // Auto: follow the console's physical mode so handheld renders 720p for upscaling.
+    parse_runtime_line(&mut cfg, "display_mode=auto");
     assert_eq!(operation_mode_for_game(&cfg, 0), 0);
     assert_eq!(operation_mode_for_game(&cfg, 1), 1);
+
     // The text the menu writes for "Handheld (720p, touch)".
     parse_runtime_text(&mut cfg, "fps_mode=stock\r\ndisplay_mode=handheld\n");
     assert_eq!(operation_mode_for_game(&cfg, 0), 0);
@@ -162,15 +171,13 @@ fn a_title_set_to_handheld_is_told_handheld_also_when_the_console_is_docked() {
 
 #[test]
 fn the_handheld_window_has_the_size_of_the_screen_also_without_a_shader_pack() {
-    // A title without a pack: scale 1 and a 1280x720 picture. Measured on Super Mario Galaxy: a 1280x720
-    // window was shown in the top left corner of the screen and the rest stayed black.
+    // Handheld always uses the 1920x1080 screen; docked auto-tracks TV output via 0x0.
     let cfg = RuntimeConfig::default();
     let dims = compute_window_dims(&cfg);
-    assert_eq!((dims.handheld_w, dims.handheld_h), (1920, 1080));
+    assert_eq!(dims, WindowDims { handheld_w: 1920, handheld_h: 1080, docked_w: 0, docked_h: 0 });
 
-    // A pack with scale 2 gave this size before; it stays.
     let mut scaled = RuntimeConfig::default();
     scaled.pack.resolution_scale = 2.0;
     let dims = compute_window_dims(&scaled);
-    assert_eq!((dims.handheld_w, dims.handheld_h), (1920, 1080));
+    assert_eq!(dims, WindowDims { handheld_w: 1920, handheld_h: 1080, docked_w: 0, docked_h: 0 });
 }

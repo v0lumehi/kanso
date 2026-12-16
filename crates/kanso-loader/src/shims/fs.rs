@@ -20,7 +20,7 @@ use crate::romfs::{RomFsIndex, RomFsRead};
 use crate::shims::core::{
     ensure_dir_tree, ensure_parent_dir, kanso_shims_tls_enter, kanso_shims_tls_exit, log_rust, log_rust_locked,
 };
-use crate::shims::{runtime_cfg_copy, runtime_cfg_mod_romfs_dir};
+use crate::shims::{is_mod_romfs_file_disabled, runtime_cfg_copy, runtime_mod_romfs_dirs};
 
 pub const ROMFS_CACHE_BLOCK: usize = 128 * 1024;
 pub const ROMFS_CACHE_SLOTS: usize = 16;
@@ -678,24 +678,25 @@ pub fn romfs_read_cached_locked(st: &mut RomFsState, abs_off: u64, out: &mut [u8
 /// # Safety
 /// Must be called under `KansoTlsGuard` when invoking libc/newlib FS syscalls.
 pub unsafe fn try_open_romfs_entry(rel: &[u8]) -> Option<FileSlot> {
-    let mod_dir = runtime_cfg_mod_romfs_dir();
     let mut sd = [0u8; 768];
-    if let Some(m) = mod_dir {
-        if join_path_to_buf(&m, rel, &mut sd).is_some() {
-            let fd = open(sd.as_ptr() as *const c_char, O_RDONLY, 0u32);
-            if fd >= 0 {
-                let mut st = CStat::default();
-                if fstat(fd, &mut st) == 0 && !s_isdir(st.st_mode) {
-                    return Some(FileSlot {
-                        used: true,
-                        is_romfs: false,
-                        fd,
-                        data_offset: 0,
-                        size: st.st_size,
-                        mode: 1,
-                    });
+    if !is_mod_romfs_file_disabled(rel) {
+        for m in runtime_mod_romfs_dirs() {
+            if join_path_to_buf(&m, rel, &mut sd).is_some() {
+                let fd = open(sd.as_ptr() as *const c_char, O_RDONLY, 0u32);
+                if fd >= 0 {
+                    let mut st = CStat::default();
+                    if fstat(fd, &mut st) == 0 && !s_isdir(st.st_mode) {
+                        return Some(FileSlot {
+                            used: true,
+                            is_romfs: false,
+                            fd,
+                            data_offset: 0,
+                            size: st.st_size,
+                            mode: 1,
+                        });
+                    }
+                    let _ = close(fd);
                 }
-                let _ = close(fd);
             }
         }
     }

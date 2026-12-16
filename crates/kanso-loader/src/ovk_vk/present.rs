@@ -21,17 +21,18 @@ use crate::ovk_vk::tex::cmd_transition_tex;
 use crate::ovk_vk::toast::{hud_update, render_overlays_before_present, toast_push, toast_take_exec_stats};
 use crate::ovk_vk::upscale::{select_mode_for_frame, upscale_init_locked, upscale_record_locked};
 use crate::prof::SpinLock;
-use crate::shims::core::{kanso_shims_tls_enter, kanso_shims_tls_exit, log_rust, log_rust_nosync};
+use crate::shims::core::{kanso_shims_tls_enter, kanso_shims_tls_exit, log_rust, log_rust_locked, log_rust_nosync};
 use crate::vk_ffi::{
     vkAcquireNextImageKHR, vkAllocateCommandBuffers, vkBeginCommandBuffer, vkCmdBlitImage, vkCmdClearColorImage,
     vkCmdCopyImageToBuffer, vkCreateFence, vkDestroyFence, vkDeviceWaitIdle, vkEndCommandBuffer, vkGetFenceStatus,
-    vkQueuePresentKHR, vkQueueSubmit, vkResetCommandBuffer, vkResetFences, vkWaitForFences, VkBool32,
-    VkBufferImageCopy, VkClearColorValue, VkCommandBuffer, VkCommandBufferAllocateInfo, VkCommandBufferBeginInfo,
-    VkDevice, VkExtent3D, VkFence, VkFenceCreateInfo, VkImageBlit, VkImageSubresourceLayers, VkImageSubresourceRange,
-    VkOffset3D, VkPresentInfoKHR, VkResult, VkSubmitInfo, VK_COMMAND_BUFFER_LEVEL_PRIMARY,
-    VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT, VK_ERROR_DEVICE_LOST, VK_FENCE_CREATE_SIGNALED_BIT, VK_FILTER_LINEAR,
-    VK_FORMAT_B8G8R8A8_SRGB, VK_FORMAT_B8G8R8A8_UNORM, VK_FORMAT_R8G8B8A8_SRGB, VK_FORMAT_R8G8B8A8_UNORM,
-    VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
+    vkGetPhysicalDeviceSurfaceCapabilitiesKHR, vkQueuePresentKHR, vkQueueSubmit, vkResetCommandBuffer, vkResetFences,
+    vkWaitForFences, VkBool32, VkBufferImageCopy, VkClearColorValue, VkCommandBuffer, VkCommandBufferAllocateInfo,
+    VkCommandBufferBeginInfo, VkDevice, VkExtent3D, VkFence, VkFenceCreateInfo, VkImageBlit, VkImageSubresourceLayers,
+    VkImageSubresourceRange, VkOffset3D, VkPresentInfoKHR, VkResult, VkSubmitInfo, VkSurfaceCapabilitiesKHR,
+    VK_COMMAND_BUFFER_LEVEL_PRIMARY, VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT, VK_ERROR_DEVICE_LOST,
+    VK_ERROR_OUT_OF_DATE_KHR, VK_FENCE_CREATE_SIGNALED_BIT, VK_FILTER_LINEAR, VK_FORMAT_B8G8R8A8_SRGB,
+    VK_FORMAT_B8G8R8A8_UNORM, VK_FORMAT_R8G8B8A8_SRGB, VK_FORMAT_R8G8B8A8_UNORM, VK_IMAGE_ASPECT_COLOR_BIT,
+    VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
     VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
     VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_UNDEFINED, VK_NOT_READY, VK_NULL_HANDLE,
     VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
@@ -227,6 +228,61 @@ fn bmp_rows(src: &[u8], width: usize, bgra: bool, batch: &mut [u8], mut emit: im
     used == 0 || emit(&batch[..used])
 }
 
+unsafe fn maybe_hot_dock_rebuild_nvn(dev: VkDevice, cur_sw_w: u32, cur_sw_h: u32, force: bool) -> bool {
+    let g = kanso_shims_tls_enter();
+    let mode_changed = crate::shims::pump_applet_messages_locked();
+    let (phys, surf) = {
+        let vk = OVK_VK.lock();
+        (vk.phys, vk.surface)
+    };
+    if phys.is_null() || dev.is_null() || surf == VK_NULL_HANDLE {
+        kanso_shims_tls_exit(g);
+        return false;
+    }
+    let mut caps = VkSurfaceCapabilitiesKHR::default();
+    if vkGetPhysicalDeviceSurfaceCapabilitiesKHR(phys, surf, &mut caps) != VK_SUCCESS {
+        kanso_shims_tls_exit(g);
+        return false;
+    }
+    let (want_w, want_h) = if caps.currentExtent.width != 0 && caps.currentExtent.width != u32::MAX {
+        (caps.currentExtent.width, caps.currentExtent.height)
+    } else if force {
+        (cur_sw_w, cur_sw_h)
+    } else {
+        kanso_shims_tls_exit(g);
+        return false;
+    };
+    if want_w == 0 || want_h == 0 || (!force && want_w == cur_sw_w && want_h == cur_sw_h) {
+        kanso_shims_tls_exit(g);
+        return false;
+    }
+    let _ = vkDeviceWaitIdle(dev);
+    crate::ovk_vk::upscale::upscale_shutdown_locked();
+    let ok = crate::ovk_vk::init::create_swapchain_and_sync(want_w, want_h);
+    if ok {
+        upscale_init_locked();
+    }
+    let (nw, nh) = {
+        let vk = OVK_VK.lock();
+        (vk.sw_w, vk.sw_h)
+    };
+    log_rust_locked(format_args!(
+        "[ouncevk] hot-dock swapchain rebuilt: {}x{} -> {}x{} (ok={} console_op={} mode_changed={})",
+        cur_sw_w,
+        cur_sw_h,
+        nw,
+        nh,
+        ok as u8,
+        crate::shims::cached_console_op_mode(),
+        mode_changed as u8
+    ));
+    kanso_shims_tls_exit(g);
+    if ok {
+        toast_push(&format!("Display: {}x{}", nw, nh), 0, 180);
+    }
+    ok
+}
+
 pub(crate) unsafe fn write_bmp24_locked(
     tmp_path: &[u8],
     final_path: &[u8],
@@ -409,6 +465,9 @@ pub(crate) unsafe fn present_frame(win: *mut OunceWindow, tex_idx: i32) {
         if acq != VK_TIMEOUT && acq != VK_NOT_READY {
             if acq == VK_ERROR_DEVICE_LOST {
                 DEVICE_LOST.store(true, Ordering::Release);
+            } else if acq == VK_ERROR_OUT_OF_DATE_KHR {
+                let _ = maybe_hot_dock_rebuild_nvn(dev, sw_w, sw_h, true);
+                return;
             }
             log_rust(format_args!("[ouncevk] ovk_present_frame acquire failed rc={} fence={}", acq, fence_rc));
             return;
@@ -480,6 +539,8 @@ pub(crate) unsafe fn present_frame(win: *mut OunceWindow, tex_idx: i32) {
     let mut did_cap = false;
     let mut src_w = 0;
     let mut src_h = 0;
+    let mut render_w = 0;
+    let mut render_h = 0;
     let mut cap_w = 0;
     let mut cap_h = 0;
     let mut up_mode = UpscaleMode::Off;
@@ -572,6 +633,8 @@ pub(crate) unsafe fn present_frame(win: *mut OunceWindow, tex_idx: i32) {
         did_blit = true;
         src_w = phys_w;
         src_h = phys_h;
+        render_w = cw;
+        render_h = ch;
     } else {
         cmd_barrier_image(
             pcmd,
@@ -753,7 +816,9 @@ pub(crate) unsafe fn present_frame(win: *mut OunceWindow, tex_idx: i32) {
                 UpscaleMode::Tensor2D => " Tensor2D",
                 UpscaleMode::Off => "",
             };
-            toast_push(&format!("{} | {}x{}->{}x{}{}", mode_s, src_w, src_h, sw_w, sw_h, up_s), 0, 220);
+            let hud_w = if render_w > 0 && render_h > 0 { render_w } else { src_w };
+            let hud_h = if render_w > 0 && render_h > 0 { render_h } else { src_h };
+            toast_push(&format!("{} | {}x{}->{}x{}{}", mode_s, hud_w, hud_h, sw_w, sw_h, up_s), 0, 220);
         }
     }
 
@@ -830,7 +895,9 @@ pub(crate) unsafe fn present_frame(win: *mut OunceWindow, tex_idx: i32) {
             ));
         }
         if let Some((hfps, dt_ms)) = hud_vals {
-            hud_update(hfps, dt_ms, src_w, src_h, sw_w, sw_h);
+            let hud_w = if render_w > 0 && render_h > 0 { render_w } else { src_w };
+            let hud_h = if render_w > 0 && render_h > 0 { render_h } else { src_h };
+            hud_update(hfps, dt_ms, hud_w, hud_h, sw_w, sw_h);
         }
         if let Some((fps, n, pacing, pr_ms, aq_ms)) = perf_log {
             let max_ms = pacing.worst_dt as f64 / 1000.0;
@@ -849,6 +916,14 @@ pub(crate) unsafe fn present_frame(win: *mut OunceWindow, tex_idx: i32) {
                 .report_and_reset(crate::ovk_vk::progress::now_ms(), &mut |a| log_rust_nosync(a));
             crate::ovk_vk::progress::log_memory(&mut |a| log_rust_nosync(a));
         }
+    }
+
+    let need_rebuild = acq == VK_SUBOPTIMAL_KHR || pres_rc == VK_SUBOPTIMAL_KHR || pres_rc == VK_ERROR_OUT_OF_DATE_KHR;
+    if need_rebuild || (hb_count % 15 == 0) {
+        let _ = maybe_hot_dock_rebuild_nvn(dev, sw_w, sw_h, need_rebuild);
+    }
+    if hb_count % 30 == 0 {
+        crate::shims::hid_applet::poll_controller_mode();
     }
 }
 

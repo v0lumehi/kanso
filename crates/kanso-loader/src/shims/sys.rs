@@ -4,7 +4,7 @@ use alloc::boxed::Box;
 use alloc::vec::Vec;
 use core::ffi::{c_char, c_int, c_void};
 use core::ptr::null_mut;
-use core::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, Ordering};
 
 use crate::elf_link::{ElfModule, Linker};
 use crate::ffi_switch::{
@@ -38,6 +38,23 @@ static TICK_LOGGED: AtomicBool = AtomicBool::new(false);
 
 static OE_NOTIF_EVENT: SpinLock<Option<Box<[u8; 64]>>> = SpinLock::new_ranked(None, "OE_NOTIF_EVENT", 35);
 static OE_NOTIF_ADDR: AtomicU64 = AtomicU64::new(0);
+static OP_MODE_NOTIF_EN: AtomicBool = AtomicBool::new(false);
+static PERF_MODE_NOTIF_EN: AtomicBool = AtomicBool::new(false);
+static PENDING_OE_NOTIFS: AtomicU32 = AtomicU32::new(0);
+
+/// Queues `OperationModeChanged` (`30`) and `PerformanceModeChanged` (`31`) notifications when enabled.
+pub(crate) fn notify_op_mode_changed() {
+    let mut bits = 0u32;
+    if OP_MODE_NOTIF_EN.load(Ordering::Acquire) {
+        bits |= 1 << 0;
+    }
+    if PERF_MODE_NOTIF_EN.load(Ordering::Acquire) {
+        bits |= 1 << 1;
+    }
+    if bits != 0 {
+        PENDING_OE_NOTIFS.fetch_or(bits, Ordering::Release);
+    }
+}
 static AOC_CHANGED_EVENT: SpinLock<Option<Box<[u8; 64]>>> = SpinLock::new_ranked(None, "AOC_CHANGED_EVENT", 35);
 static AOC_CHANGED_ADDR: AtomicU64 = AtomicU64::new(0);
 
@@ -248,12 +265,30 @@ unsafe extern "C" fn shim_oe_FinishStartupLogo() {}
 unsafe extern "C" fn shim_oe_GetDesiredLanguage() -> u64 {
     cached_lang_code()
 }
-unsafe extern "C" fn shim_oe_TryPopNotificationMessage(_out_msg: *mut u32) -> bool {
+unsafe extern "C" fn shim_oe_TryPopNotificationMessage(out_msg: *mut u32) -> bool {
+    let mut cur = PENDING_OE_NOTIFS.load(Ordering::Acquire);
+    while cur != 0 {
+        let bit = 1u32 << cur.trailing_zeros();
+        match PENDING_OE_NOTIFS.compare_exchange_weak(cur, cur & !bit, Ordering::AcqRel, Ordering::Acquire) {
+            Ok(_) => {
+                let msg = if bit == (1 << 0) { 30 } else { 31 };
+                if !out_msg.is_null() {
+                    *out_msg = msg;
+                }
+                return true;
+            }
+            Err(next) => cur = next,
+        }
+    }
     false
 }
-unsafe extern "C" fn shim_oe_SetOperationModeChangedNotificationEnabled(_en: bool) {}
+unsafe extern "C" fn shim_oe_SetOperationModeChangedNotificationEnabled(en: bool) {
+    OP_MODE_NOTIF_EN.store(en, Ordering::Release);
+}
 unsafe extern "C" fn shim_oe_SetResumeNotificationEnabled(_en: bool) {}
-unsafe extern "C" fn shim_oe_SetPerformanceModeChangedNotificationEnabled(_en: bool) {}
+unsafe extern "C" fn shim_oe_SetPerformanceModeChangedNotificationEnabled(en: bool) {
+    PERF_MODE_NOTIF_EN.store(en, Ordering::Release);
+}
 unsafe extern "C" fn shim_oe_GetCurrentFocusState() -> c_int {
     1 // FocusState_InFocus
 }
@@ -1492,6 +1527,33 @@ mod tests {
             assert!(!shim_account_TryOpenPreselectedUser(core::ptr::null_mut()));
             let _ = shim_account_TryOpenPreselectedUser(&mut h);
             assert_eq!(h._data, 0);
+        }
+    }
+
+    #[test]
+    fn oe_notifications_queue_and_pop_in_order() {
+        unsafe {
+            PENDING_OE_NOTIFS.store(0, Ordering::Release);
+            OP_MODE_NOTIF_EN.store(false, Ordering::Release);
+            PERF_MODE_NOTIF_EN.store(false, Ordering::Release);
+
+            notify_op_mode_changed();
+            let mut msg = 0u32;
+            assert!(!shim_oe_TryPopNotificationMessage(&mut msg));
+
+            shim_oe_SetOperationModeChangedNotificationEnabled(true);
+            shim_oe_SetPerformanceModeChangedNotificationEnabled(true);
+            notify_op_mode_changed();
+
+            assert!(shim_oe_TryPopNotificationMessage(&mut msg));
+            assert_eq!(msg, 30);
+            assert!(shim_oe_TryPopNotificationMessage(&mut msg));
+            assert_eq!(msg, 31);
+            assert!(!shim_oe_TryPopNotificationMessage(&mut msg));
+
+            OP_MODE_NOTIF_EN.store(false, Ordering::Release);
+            PERF_MODE_NOTIF_EN.store(false, Ordering::Release);
+            PENDING_OE_NOTIFS.store(0, Ordering::Release);
         }
     }
 }

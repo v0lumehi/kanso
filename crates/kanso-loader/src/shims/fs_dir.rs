@@ -16,7 +16,7 @@ use crate::shims::fs::{
     cstr_bytes, current_errno_to_fs_res, fixed_cstr_bytes, join_path_to_buf, map_writable_sd_path, resolve_sd_path,
     split_vfs_path, try_open_romfs_entry, with_romfs, MOUNTS,
 };
-use crate::shims::{runtime_cfg_copy, runtime_cfg_mod_romfs_dir};
+use crate::shims::{is_mod_romfs_file_disabled, runtime_cfg_copy, runtime_mod_romfs_dirs};
 use kanso_vk::trace_chan::Channel;
 
 pub struct DirSlot {
@@ -192,13 +192,18 @@ unsafe extern "C" fn shim_fs_GetEntryType(out_type: *mut c_int, path: *const c_c
             return r;
         }
         if crate::shims::fs::is_rom_mount(mount) {
-            // Check mod_romfs_dir first
-            if let Some(mdir) = runtime_cfg_mod_romfs_dir() {
-                let mut sd = [0u8; 768];
+            // Check mod RomFS overlay directories first
+            let disabled_file = is_mod_romfs_file_disabled(rel);
+            let mut sd = [0u8; 768];
+            for mdir in runtime_mod_romfs_dirs() {
                 if join_path_to_buf(&mdir, rel, &mut sd).is_some() {
                     let mut st = CStat::default();
                     if stat(sd.as_ptr() as *const c_char, &mut st) == 0 {
-                        *out_type = if s_isdir(st.st_mode) { 0 } else { 1 };
+                        let is_dir = s_isdir(st.st_mode);
+                        if !is_dir && disabled_file {
+                            continue;
+                        }
+                        *out_type = if is_dir { 0 } else { 1 };
                         kanso_shims_tls_exit(guard);
                         return RES_OK;
                     }
@@ -302,11 +307,34 @@ unsafe extern "C" fn shim_fs_OpenDirectory(out_handle: *mut u64, path: *const c_
             return RES_OK;
         }
         if crate::shims::fs::is_rom_mount(mount) {
-            if let Some(mdir) = runtime_cfg_mod_romfs_dir() {
+            let trimmed_rel = {
+                let mut r = rel;
+                while let Some(&b'/' | &b'\\') = r.first() {
+                    r = &r[1..];
+                }
+                core::str::from_utf8(r).unwrap_or("")
+            };
+            for mdir in runtime_mod_romfs_dirs() {
                 let mut sd = [0u8; 768];
                 if let Some(n) = join_path_to_buf(&mdir, rel, &mut sd) {
-                    if collect_sd_dir_entries(&sd[..n], &mut entries, false) {
+                    let prev_len = entries.len();
+                    if collect_sd_dir_entries(&sd[..n], &mut entries, true) {
                         ok = true;
+                        let mut i = prev_len;
+                        while i < entries.len() {
+                            if !entries[i].is_dir {
+                                let child_rel = if trimmed_rel.is_empty() {
+                                    entries[i].name.clone()
+                                } else {
+                                    alloc::format!("{}/{}", trimmed_rel, entries[i].name)
+                                };
+                                if is_mod_romfs_file_disabled(child_rel.as_bytes()) {
+                                    entries.remove(i);
+                                    continue;
+                                }
+                            }
+                            i += 1;
+                        }
                     }
                 }
             }

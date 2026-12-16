@@ -9,10 +9,10 @@ use crate::draw::{DrawList, Rect, TextAlign, TextureId};
 use crate::file_browser::{protected_paths, FileBrowser, FilesDialog, FilesOutcome};
 use crate::font::FontAtlas;
 use crate::game_settings::{
-    load_game_display_mode, load_game_fps_caps, load_game_fps_mode, load_game_graphics_preset, load_game_upscaler,
-    load_switch2_launch_mode, save_game_display_mode, save_game_fps_mode, save_game_graphics_preset,
-    save_game_upscaler, save_switch2_launch_mode, GameDisplayMode, GameFpsCaps, GameFpsMode, GameGraphicsPreset,
-    GameUpscaler, Switch2LaunchMode,
+    is_mod_disabled, load_disabled_mods, load_game_display_mode, load_game_fps_caps, load_game_fps_mode,
+    load_game_render_scale, load_game_upscaler, load_switch2_launch_mode, save_disabled_mods, save_game_display_mode,
+    save_game_fps_mode, save_game_render_scale, save_game_upscaler, save_switch2_launch_mode, GameDisplayMode,
+    GameFpsCaps, GameFpsMode, GameRenderScale, GameUpscaler, Switch2LaunchMode,
 };
 use crate::image::RgbaImage;
 use crate::launch::{find_emulator_for_rom, launch_game, RomEmulator};
@@ -254,9 +254,10 @@ pub struct KansoApp {
     pub game_fps_mode: GameFpsMode,
     pub game_fps_caps: GameFpsCaps,
     pub game_display_mode: GameDisplayMode,
-    pub game_graphics_preset: GameGraphicsPreset,
+    pub game_render_scale: GameRenderScale,
     pub game_upscaler: GameUpscaler,
     pub switch2_launch_mode: Switch2LaunchMode,
+    pub disabled_mods: Vec<String>,
     pub games_root: String,
     pub show_fps: bool,
     pub show_log: bool,
@@ -357,9 +358,10 @@ impl KansoApp {
             game_fps_mode: GameFpsMode::Fps60,
             game_fps_caps: GameFpsCaps::default(),
             game_display_mode: GameDisplayMode::Docked,
-            game_graphics_preset: GameGraphicsPreset::Auto,
-            game_upscaler: GameUpscaler::Auto,
+            game_render_scale: GameRenderScale::Native1x,
+            game_upscaler: GameUpscaler::Tensor3D,
             switch2_launch_mode: Switch2LaunchMode::Direct,
+            disabled_mods: Vec::new(),
             games_root,
             show_fps: settings.show_fps,
             show_log: settings.show_log,
@@ -430,9 +432,10 @@ impl KansoApp {
             game_fps_mode: GameFpsMode::Fps60,
             game_fps_caps: GameFpsCaps::default(),
             game_display_mode: GameDisplayMode::Docked,
-            game_graphics_preset: GameGraphicsPreset::Auto,
-            game_upscaler: GameUpscaler::Auto,
+            game_render_scale: GameRenderScale::Native1x,
+            game_upscaler: GameUpscaler::Tensor3D,
             switch2_launch_mode: Switch2LaunchMode::Direct,
+            disabled_mods: Vec::new(),
             games_root,
             show_fps: false,
             show_log: false,
@@ -1231,9 +1234,10 @@ impl KansoApp {
                         self.game_fps_mode,
                         self.game_fps_caps,
                         self.game_display_mode,
-                        self.game_graphics_preset,
+                        self.game_render_scale,
                         self.game_upscaler,
                         self.switch2_launch_mode,
+                        &self.disabled_mods,
                     ));
                 }
             }
@@ -2363,11 +2367,46 @@ impl KansoApp {
             tid.as_deref().map(|t| caps.clamp_mode(load_game_fps_mode(fs, t))).unwrap_or(GameFpsMode::Fps60);
         self.game_display_mode =
             tid.as_deref().map(|t| load_game_display_mode(fs, t)).unwrap_or(GameDisplayMode::Docked);
-        self.game_graphics_preset =
-            tid.as_deref().map(|t| load_game_graphics_preset(fs, t)).unwrap_or(GameGraphicsPreset::Auto);
-        self.game_upscaler = tid.as_deref().map(|t| load_game_upscaler(fs, t)).unwrap_or(GameUpscaler::Auto);
+        self.game_render_scale =
+            tid.as_deref().map(|t| load_game_render_scale(fs, t)).unwrap_or(GameRenderScale::Native1x);
+        self.game_upscaler = tid.as_deref().map(|t| load_game_upscaler(fs, t)).unwrap_or(GameUpscaler::Tensor3D);
         self.switch2_launch_mode =
             tid.as_deref().map(|t| load_switch2_launch_mode(fs, t)).unwrap_or(Switch2LaunchMode::Direct);
+        self.disabled_mods = tid.as_deref().map(|t| load_disabled_mods(fs, t)).unwrap_or_default();
+    }
+
+    fn toggle_selected_mod(&mut self, fs: &dyn PlatformFs) {
+        let Some(game) = self.games.get(self.selected) else {
+            return;
+        };
+        let Some(mods) = &game.mods else {
+            return;
+        };
+        let tid = game.title_id_hex();
+        if tid == "0000000000000000" {
+            return;
+        }
+        if self.game_row == 0 {
+            let any_enabled = mods.items.iter().any(|item| !is_mod_disabled(&self.disabled_mods, &item.id));
+            if any_enabled {
+                for item in &mods.items {
+                    if !is_mod_disabled(&self.disabled_mods, &item.id) {
+                        self.disabled_mods.push(item.id.clone());
+                    }
+                }
+            } else {
+                self.disabled_mods.clear();
+            }
+        } else if let Some(item) = mods.items.get(self.game_row - 1) {
+            if let Some(pos) = self.disabled_mods.iter().position(|d| d.eq_ignore_ascii_case(&item.id)) {
+                self.disabled_mods.remove(pos);
+            } else {
+                self.disabled_mods.push(item.id.clone());
+            }
+        } else {
+            return;
+        }
+        save_disabled_mods(fs, &tid, &self.disabled_mods);
     }
 
     fn activate_game_page_row(&mut self, fs: &dyn PlatformFs, sys: &dyn PlatformSys) {
@@ -2387,8 +2426,7 @@ impl KansoApp {
                 }
                 None => {}
             },
-            // The Mods tab lists what is installed; the loader takes every mod it finds.
-            GameTab::Mods => {}
+            GameTab::Mods => self.toggle_selected_mod(fs),
             GameTab::Launch => {
                 let Some(row) = launch_rows(game).get(self.game_row).copied() else {
                     return;
@@ -2432,17 +2470,17 @@ impl KansoApp {
                     self.set_toast(format!("Frame rate target: {}", self.game_fps_caps.label_for(next)));
                 }
             }
-            LaunchRow::Graphics => {
-                let next = self.game_graphics_preset.next();
-                self.game_graphics_preset = next;
+            LaunchRow::RenderScale => {
+                let next = self.game_render_scale.next();
+                self.game_render_scale = next;
                 if let Some(tid) = self.selected_title_id_hex() {
-                    save_game_graphics_preset(fs, &tid, next);
+                    save_game_render_scale(fs, &tid, next);
                 }
-                self.set_toast(format!("Graphics: {}", next.label()));
+                self.set_toast(format!("Render scale: {}", next.label()));
             }
             LaunchRow::Upscaler => {
-                if self.game_graphics_preset.bypasses_upscaler() {
-                    self.set_toast("Upscaler bypassed in Quality (2× Native)");
+                if self.game_render_scale.bypasses_upscaler() {
+                    self.set_toast("Upscaler bypassed in 2× (Native 4K)");
                 } else {
                     let next = self.game_upscaler.next();
                     self.game_upscaler = next;
@@ -2453,7 +2491,7 @@ impl KansoApp {
                 }
             }
             LaunchRow::Display => {
-                let next = self.game_display_mode.toggle();
+                let next = self.game_display_mode.next();
                 self.game_display_mode = next;
                 if let Some(tid) = self.selected_title_id_hex() {
                     save_game_display_mode(fs, &tid, next);
@@ -3472,16 +3510,28 @@ mod tests {
         app.game_tab = GameTab::Mods;
         app.game_row = 0;
 
-        // The loader takes every mod it finds, so the tab is a list: the rows can be walked, A changes nothing.
         let mut input = FrameInput::default();
         input.events = alloc::vec![InputAction::Down, InputAction::Activate];
         app.update(&input, &fs, &sys);
         assert_eq!(app.game_row, 1);
+        assert_eq!(app.disabled_mods.len(), 1);
+        assert!(fs.files.borrow().iter().any(|(p, _)| p == "/kanso/0100a3501946e000/mods_disabled.txt"));
+        // Toggle back ON
+        input.events = alloc::vec![InputAction::Activate];
+        app.update(&input, &fs, &sys);
+        assert!(app.disabled_mods.is_empty());
+        // Row 0 toggles all mods OFF then back ON
+        input.events = alloc::vec![InputAction::Up, InputAction::Activate];
+        app.update(&input, &fs, &sys);
+        assert_eq!(app.disabled_mods.len(), 3);
+        input.events = alloc::vec![InputAction::Activate];
+        app.update(&input, &fs, &sys);
+        assert!(app.disabled_mods.is_empty());
+
         input.events = alloc::vec![InputAction::Down, InputAction::Down, InputAction::Down, InputAction::Down];
         app.update(&input, &fs, &sys);
         assert_eq!(app.game_row, 3, "the summary row and the three mods");
         assert_eq!(app.games[ot2_idx].mods.as_ref().unwrap().items.len(), 3);
-        assert!(fs.files.borrow().iter().all(|(p, _)| !p.starts_with("/kanso/mods_state")));
         assert!(app.draw_list.cmds.iter().any(|cmd| matches!(
             cmd,
             crate::draw::DrawCmd::Text { text, .. } if text.contains("3 installed")
@@ -3568,15 +3618,14 @@ mod tests {
         assert_eq!(app.game_fps_mode, GameFpsMode::Fps60);
         assert_eq!(crate::game_settings::load_game_fps_mode(&fs, &tid), GameFpsMode::Fps60);
 
-        // Move to row 2 ("Upscaler") and cycle all modes
-        app.game_row = 2;
+        // Move to row 3 ("Upscaler") and cycle all modes (default is Tensor3D)
+        app.game_row = 3;
         for (expected, expected_ini) in [
-            (GameUpscaler::Tensor3D, Some("upscaler=tensor_3d")),
             (GameUpscaler::Tensor2D, Some("upscaler=tensor_2d")),
             (GameUpscaler::Fsr1, Some("upscaler=fsr1")),
             (GameUpscaler::PixelSharp, Some("upscaler=pixel_sharp")),
             (GameUpscaler::Off, Some("upscaler=off")),
-            (GameUpscaler::Auto, None),
+            (GameUpscaler::Tensor3D, None),
         ] {
             input.events = alloc::vec![InputAction::Activate];
             app.update(&input, &fs, &sys);
@@ -3594,7 +3643,7 @@ mod tests {
     }
 
     #[test]
-    fn quality_preset_bypasses_and_locks_upscaler_preserving_choice() {
+    fn render_scale_2x_bypasses_and_locks_upscaler_preserving_choice() {
         use core::cell::RefCell;
 
         struct RuntimeIniFs {
@@ -3651,20 +3700,20 @@ mod tests {
         app.screen = Screen::GamePage;
         app.game_tab = GameTab::Launch;
 
-        // Pick an explicit upscaler first: Auto -> Tensor3D -> Tensor2D -> Fsr1
-        app.game_row = 2;
+        // Pick an explicit upscaler first: Tensor3D -> Tensor2D -> Fsr1
+        app.game_row = 3;
         let mut input = FrameInput::default();
-        for expected in [GameUpscaler::Tensor3D, GameUpscaler::Tensor2D, GameUpscaler::Fsr1] {
+        for expected in [GameUpscaler::Tensor2D, GameUpscaler::Fsr1] {
             input.events = alloc::vec![InputAction::Activate];
             app.update(&input, &fs, &sys);
             assert_eq!(app.game_upscaler, expected);
         }
 
-        // Switch Graphics preset (row 1) Auto -> Quality (Native 4K)
-        app.game_row = 1;
+        // Switch Render Scale (row 2) 1× -> 2× (Native 4K)
+        app.game_row = 2;
         input.events = alloc::vec![InputAction::Activate];
         app.update(&input, &fs, &sys);
-        assert_eq!(app.game_graphics_preset, GameGraphicsPreset::Quality);
+        assert_eq!(app.game_render_scale, GameRenderScale::Native2x);
         assert_eq!(app.game_upscaler, GameUpscaler::Fsr1);
         assert_eq!(crate::game_settings::load_game_upscaler(&fs, &tid), GameUpscaler::Fsr1);
 
@@ -3676,44 +3725,34 @@ mod tests {
             crate::draw::DrawCmd::Text { text, .. } if text == "Bypassed (2× Native)"
         )));
 
-        // Pressing Activate on Upscaler row (row 2) while Quality is active does NOT mutate game_upscaler
-        app.game_row = 2;
+        // Pressing Activate on Upscaler row (row 3) while 2× is active does NOT mutate game_upscaler
+        app.game_row = 3;
         for _ in 0..3 {
             input.events = alloc::vec![InputAction::Activate];
             app.update(&input, &fs, &sys);
             assert_eq!(app.game_upscaler, GameUpscaler::Fsr1);
             assert_eq!(crate::game_settings::load_game_upscaler(&fs, &tid), GameUpscaler::Fsr1);
-            assert_eq!(app.toast_msg.as_str(), "Upscaler bypassed in Quality (2× Native)");
+            assert_eq!(app.toast_msg.as_str(), "Upscaler bypassed in 2× (Native 4K)");
         }
 
-        // Switching Graphics preset Quality -> Performance restores normal Upscaler selection
-        app.game_row = 1;
+        // Switching Render Scale 2× -> 1× restores normal Upscaler selection
+        app.game_row = 2;
         input.events = alloc::vec![InputAction::Activate];
         app.update(&input, &fs, &sys);
-        assert_eq!(app.game_graphics_preset, GameGraphicsPreset::Performance);
+        assert_eq!(app.game_render_scale, GameRenderScale::Native1x);
         assert_eq!(app.game_upscaler, GameUpscaler::Fsr1);
         assert!(app.draw_list.cmds.iter().any(|cmd| matches!(
             cmd,
             crate::draw::DrawCmd::Text { text, .. } if text == GameUpscaler::Fsr1.label()
         )));
 
-        // Cycling Upscaler in Performance advances Fsr1 -> PixelSharp
-        app.game_row = 2;
+        // Cycling Upscaler in 1× advances Fsr1 -> PixelSharp -> Off
+        app.game_row = 3;
         input.events = alloc::vec![InputAction::Activate];
         app.update(&input, &fs, &sys);
         assert_eq!(app.game_upscaler, GameUpscaler::PixelSharp);
         assert_eq!(crate::game_settings::load_game_upscaler(&fs, &tid), GameUpscaler::PixelSharp);
 
-        // Switching to Off (Native) (Performance -> PixelArt -> Off) keeps Upscaler selectable
-        app.game_row = 1;
-        input.events = alloc::vec![InputAction::Activate];
-        app.update(&input, &fs, &sys);
-        assert_eq!(app.game_graphics_preset, GameGraphicsPreset::PixelArt);
-        input.events = alloc::vec![InputAction::Activate];
-        app.update(&input, &fs, &sys);
-        assert_eq!(app.game_graphics_preset, GameGraphicsPreset::Off);
-
-        app.game_row = 2;
         input.events = alloc::vec![InputAction::Activate];
         app.update(&input, &fs, &sys);
         assert_eq!(app.game_upscaler, GameUpscaler::Off);

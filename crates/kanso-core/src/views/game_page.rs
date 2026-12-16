@@ -7,7 +7,7 @@ use alloc::vec::Vec;
 use crate::draw::{DrawCmd, DrawList, Rect, TextAlign, TextureId};
 use crate::font::{FontAtlas, FontWeight};
 use crate::game_settings::{
-    GameDisplayMode, GameFpsCaps, GameFpsMode, GameGraphicsPreset, GameUpscaler, Switch2LaunchMode,
+    GameDisplayMode, GameFpsCaps, GameFpsMode, GameRenderScale, GameUpscaler, Switch2LaunchMode,
 };
 use crate::launch::RomEmulator;
 use crate::library::{GameEntry, GameFormat, GameKind, GameStatus};
@@ -94,9 +94,9 @@ pub enum LaunchRow {
     Emulator,
     Switch2LaunchMode,
     FrameRate,
-    Graphics,
-    Upscaler,
     Display,
+    RenderScale,
+    Upscaler,
     ImportSave,
     DeletePackages,
 }
@@ -114,9 +114,9 @@ pub fn launch_rows(game: &GameEntry) -> Vec<LaunchRow> {
     if launch_tab_shows_fps(game) {
         rows.extend([
             LaunchRow::FrameRate,
-            LaunchRow::Graphics,
-            LaunchRow::Upscaler,
             LaunchRow::Display,
+            LaunchRow::RenderScale,
+            LaunchRow::Upscaler,
             LaunchRow::ImportSave,
         ]);
     }
@@ -136,11 +136,11 @@ pub struct GamePageHits {
     pub rows: Vec<(usize, Rect)>,
 }
 
-fn upscaler_row_display(preset: GameGraphicsPreset, upscaler: GameUpscaler) -> (&'static str, &'static str, RowTone) {
-    if preset.bypasses_upscaler() {
-        ("Bypassed in Quality (Native 4K) · renders at 2× resolution", "Bypassed (2× Native)", RowTone::Inactive)
+fn upscaler_row_display(scale: GameRenderScale, upscaler: GameUpscaler) -> (&'static str, &'static str, RowTone) {
+    if scale.bypasses_upscaler() {
+        ("Bypassed in 2× (Native 4K) · renders internally at 2×", "Bypassed (2× Native)", RowTone::Inactive)
     } else {
-        ("Choose Tensor AI (3D / 2D), AMD FSR 1, Pixel-Sharp, or Off", upscaler.label(), RowTone::Normal)
+        ("Hardware Tensor AI (3D / 2D) · AMD FSR 1 · Pixel-Sharp · Off", upscaler.label(), RowTone::Normal)
     }
 }
 
@@ -156,9 +156,10 @@ pub fn draw_game_page(
     game_fps_mode: GameFpsMode,
     game_fps_caps: GameFpsCaps,
     game_display_mode: GameDisplayMode,
-    game_graphics_preset: GameGraphicsPreset,
+    game_render_scale: GameRenderScale,
     game_upscaler: GameUpscaler,
     switch2_launch_mode: Switch2LaunchMode,
+    disabled_mods: &[String],
 ) -> GamePageHits {
     let w = dl.width;
     let h = dl.height;
@@ -322,7 +323,19 @@ pub fn draw_game_page(
                 ("Play Game", "Direct homebrew / package action")
             };
             let mod_summary = match &game.mods {
-                Some(m) => format!("{} installed", m.items.len()),
+                Some(m) => {
+                    let total = m.items.len();
+                    let enabled = m
+                        .items
+                        .iter()
+                        .filter(|item| !crate::game_settings::is_mod_disabled(disabled_mods, &item.id))
+                        .count();
+                    if enabled == total {
+                        format!("{total} installed")
+                    } else {
+                        format!("{enabled}/{total} active")
+                    }
+                }
                 None => String::from("None detected"),
             };
             for (row_idx, row) in overview_rows(game).iter().enumerate() {
@@ -373,11 +386,21 @@ pub fn draw_game_page(
                     let r = Rect::new(right_x, cy, right_w, console::ROW_HEIGHT);
                     if row_idx == 0 {
                         let total = mods.items.len();
-                        let status_val = format!("{total}");
-                        let sub = format!("{}  ·  {} installed", mods.mod_dir, total);
+                        let enabled_cnt = mods
+                            .items
+                            .iter()
+                            .filter(|item| !crate::game_settings::is_mod_disabled(disabled_mods, &item.id))
+                            .count();
+                        let status_val = if enabled_cnt == 0 {
+                            String::from("All OFF")
+                        } else {
+                            format!("{enabled_cnt}/{total} ON")
+                        };
+                        let sub = format!("A: Toggle all  ·  {}  ·  {} installed", mods.mod_dir, total);
+                        let tone = if enabled_cnt == 0 { RowTone::Inactive } else { RowTone::Normal };
                         row_hits.push((
                             0,
-                            draw_grouped_row(
+                            draw_grouped_row_with_tone(
                                 dl,
                                 fonts,
                                 r,
@@ -385,21 +408,23 @@ pub fn draw_game_page(
                                 &sub,
                                 Some(&status_val),
                                 focused_row == 0,
-                                false,
+                                tone,
                             ),
                         ));
                     } else if let Some(item) = mods.items.get(row_idx - 1) {
+                        let enabled = !crate::game_settings::is_mod_disabled(disabled_mods, &item.id);
+                        let tone = if enabled { RowTone::Normal } else { RowTone::Inactive };
                         row_hits.push((
                             row_idx,
-                            draw_grouped_row(
+                            draw_grouped_row_with_tone(
                                 dl,
                                 fonts,
                                 r,
                                 &item.name,
                                 &item.subtitle,
-                                None,
+                                Some(if enabled { "ON" } else { "OFF" }),
                                 focused_row == row_idx,
-                                false,
+                                tone,
                             ),
                         ));
                     }
@@ -449,22 +474,24 @@ pub fn draw_game_page(
                         val: String::from(game_fps_caps.label_for(game_fps_mode)),
                         tone: RowTone::Normal,
                     },
-                    LaunchRow::Graphics => RowView {
-                        title: "Graphics",
-                        sub: String::from("Auto: Tensor AI · Quality: 4K · Performance · Pixel-Art · Off"),
-                        val: String::from(game_graphics_preset.label()),
-                        tone: RowTone::Normal,
-                    },
-                    LaunchRow::Upscaler => {
-                        let (sub, val, tone) = upscaler_row_display(game_graphics_preset, game_upscaler);
-                        RowView { title: "Upscaler", sub: String::from(sub), val: String::from(val), tone }
-                    }
                     LaunchRow::Display => RowView {
                         title: "Display Profile",
-                        sub: String::from("Simulate Docked for native 1080p · Switch to Handheld if Touch is needed"),
+                        sub: String::from(
+                            "Docked: force 1080p · Auto: follow Switch (upscale) · Handheld: 720p + Touch",
+                        ),
                         val: String::from(game_display_mode.label()),
                         tone: RowTone::Normal,
                     },
+                    LaunchRow::RenderScale => RowView {
+                        title: "Render Scale",
+                        sub: String::from("1×: native + upscaler · 2×: internal 4K supersampling (bypasses upscaler)"),
+                        val: String::from(game_render_scale.label()),
+                        tone: RowTone::Normal,
+                    },
+                    LaunchRow::Upscaler => {
+                        let (sub, val, tone) = upscaler_row_display(game_render_scale, game_upscaler);
+                        RowView { title: "Upscaler", sub: String::from(sub), val: String::from(val), tone }
+                    }
                     LaunchRow::ImportSave => RowView {
                         title: "Import Save",
                         sub: String::from("Pick a save folder on the SD card: nx2-flow, JKSV, Checkpoint …"),
@@ -538,7 +565,7 @@ mod tests {
     use super::*;
     use crate::library::preview_sample_library;
 
-    fn render_launch_tab(preset: GameGraphicsPreset, upscaler: GameUpscaler) -> DrawList {
+    fn render_launch_tab(scale: GameRenderScale, upscaler: GameUpscaler) -> DrawList {
         let games = preview_sample_library();
         let game = games.iter().find(|g| launch_tab_shows_fps(g)).expect("sample library has Switch 1 title");
         let mut dl = DrawList::default();
@@ -550,14 +577,15 @@ mod tests {
             game,
             None,
             GameTab::Launch,
-            2,
+            3,
             RomEmulator::default(),
             GameFpsMode::Fps60,
             GameFpsCaps::default(),
             GameDisplayMode::Docked,
-            preset,
+            scale,
             upscaler,
             Switch2LaunchMode::Direct,
+            &[],
         );
         dl
     }
@@ -594,9 +622,10 @@ mod tests {
                         GameFpsMode::Fps60,
                         GameFpsCaps::default(),
                         GameDisplayMode::Docked,
-                        GameGraphicsPreset::Auto,
-                        GameUpscaler::Auto,
+                        GameRenderScale::Native1x,
+                        GameUpscaler::Tensor3D,
                         Switch2LaunchMode::LayeredFs,
+                        &[],
                     );
                     for cmd in &dl.cmds {
                         if let DrawCmd::Text { text, .. } = cmd {
@@ -618,25 +647,18 @@ mod tests {
     }
 
     #[test]
-    fn quality_preset_displays_bypassed_dimmed_upscaler_row() {
-        let dl = render_launch_tab(GameGraphicsPreset::Quality, GameUpscaler::Fsr1);
+    fn native_2x_displays_bypassed_dimmed_upscaler_row() {
+        let dl = render_launch_tab(GameRenderScale::Native2x, GameUpscaler::Fsr1);
         assert_eq!(find_text_color(&dl, "Bypassed (2× Native)"), Some(color::TEXT_TERTIARY));
         assert_eq!(find_text_color(&dl, GameUpscaler::Fsr1.label()), None);
         assert_eq!(find_text_color(&dl, "Upscaler"), Some(color::TEXT_SECONDARY));
     }
 
     #[test]
-    fn non_quality_presets_display_active_upscaler_row() {
-        for preset in [
-            GameGraphicsPreset::Auto,
-            GameGraphicsPreset::Performance,
-            GameGraphicsPreset::PixelArt,
-            GameGraphicsPreset::Off,
-        ] {
-            let dl = render_launch_tab(preset, GameUpscaler::Fsr1);
-            assert_eq!(find_text_color(&dl, "Bypassed (2× Native)"), None);
-            assert_eq!(find_text_color(&dl, GameUpscaler::Fsr1.label()), Some(color::ACCENT));
-            assert_eq!(find_text_color(&dl, "Upscaler"), Some(color::TEXT_PRIMARY));
-        }
+    fn native_1x_displays_active_upscaler_row() {
+        let dl = render_launch_tab(GameRenderScale::Native1x, GameUpscaler::Fsr1);
+        assert_eq!(find_text_color(&dl, "Bypassed (2× Native)"), None);
+        assert_eq!(find_text_color(&dl, GameUpscaler::Fsr1.label()), Some(color::ACCENT));
+        assert_eq!(find_text_color(&dl, "Upscaler"), Some(color::TEXT_PRIMARY));
     }
 }

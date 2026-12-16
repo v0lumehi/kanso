@@ -180,8 +180,8 @@ pub(crate) unsafe fn init(tid_hex: &str) -> bool {
                 }
             }
             log_rust_locked(format_args!(
-                "[ouncevk] title settings from {path}: preset={:?} upscaler={:?} handheld={}",
-                vk.cfg.gfx_preset, vk.cfg.custom_upscaler, vk.cfg.force_handheld as u8
+                "[ouncevk] title settings from {path}: preset={:?} upscaler={:?} display={:?}",
+                vk.cfg.gfx_preset, vk.cfg.custom_upscaler, vk.cfg.display_mode
             ));
         }
         None => log_rust_locked(format_args!("[ouncevk] no runtime.ini for this title: default settings")),
@@ -474,6 +474,18 @@ pub(crate) unsafe fn create_swapchain_and_sync(req_w: u32, req_h: u32) -> bool {
     if vkCreateSwapchainKHR(dev, &swci, null(), &mut new_sw) != VK_SUCCESS {
         return false;
     }
+    // Destroy old swapchain image views BEFORE destroying the old swapchain.
+    let old_views = {
+        let mut vk = OVK_VK.lock();
+        let prev = vk.sw_views;
+        vk.sw_views = [VK_NULL_HANDLE; OVK_MAX_SW_IMAGES];
+        prev
+    };
+    for v in old_views {
+        if v != VK_NULL_HANDLE {
+            vkDestroyImageView(dev, v, null());
+        }
+    }
     if old_sw != VK_NULL_HANDLE {
         vkDestroySwapchainKHR(dev, old_sw, null());
     }
@@ -510,9 +522,6 @@ pub(crate) unsafe fn create_swapchain_and_sync(req_w: u32, req_h: u32) -> bool {
     {
         let mut vk = OVK_VK.lock();
         for i in 0..OVK_MAX_SW_IMAGES {
-            if vk.sw_views[i] != VK_NULL_HANDLE {
-                vkDestroyImageView(dev, vk.sw_views[i], null());
-            }
             vk.sw_imgs[i] = imgs[i];
             vk.sw_views[i] = views[i];
             vk.sw_layouts[i] = 0; // VK_IMAGE_LAYOUT_UNDEFINED
@@ -1444,8 +1453,11 @@ pub(crate) unsafe fn ensure_nvn_device() -> bool {
     crate::ovk_vk::xfb::init(dev, xfb_ok);
 
     let op = appletGetOperationMode();
-    let (sw_w, sw_h) =
-        if op == APPLET_OP_MODE_CONSOLE { (dims.docked_w, dims.docked_h) } else { (dims.handheld_w, dims.handheld_h) };
+    let (sw_w, sw_h) = if op == APPLET_OP_MODE_CONSOLE {
+        (if dims.docked_w > 0 { dims.docked_w } else { 3840 }, if dims.docked_h > 0 { dims.docked_h } else { 2160 })
+    } else {
+        (dims.handheld_w, dims.handheld_h)
+    };
     let ok = create_swapchain_and_sync(sw_w, sw_h);
     OVK_VK.lock().active = ok;
     if ok {

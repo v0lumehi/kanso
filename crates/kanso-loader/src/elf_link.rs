@@ -33,10 +33,35 @@ enum Pass {
 pub struct LinkReport {
     pub modules_linked: usize,
     pub relocs_applied: usize,
+    pub cross_mod_relocs: usize,
     pub shims_bound: usize,
     pub tls_relocs: usize,
     pub unresolved_count: usize,
     pub unresolved_sample: Vec<String>,
+}
+
+/// Contiguous virtual placement an NSO module would occupy under HOS (`ldr:ro` mod0 layout).
+#[derive(Clone, Debug)]
+pub struct HosModSpan {
+    pub name: &'static str,
+    pub hos_off: u64,
+    pub hos_span: u64,
+}
+
+/// Indirect jump table stored in a module's RW `.bss` for out-of-range cross-module branches.
+#[derive(Clone, Debug)]
+pub struct CrossModTable {
+    pub table_voff: usize,
+    pub targets_hos_addr: Vec<u64>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct CrossModPatchReport {
+    pub sites_patched: usize,
+    pub veneers_emitted: usize,
+    pub skipped_sites: usize,
+    pub extra_bss_bytes: usize,
+    pub table: Option<CrossModTable>,
 }
 
 #[derive(Clone, Debug)]
@@ -44,6 +69,9 @@ pub struct ElfModule {
     pub name: String,
     pub game_base: usize,
     pub mem_span: usize,
+    pub hos_off: u64,
+    pub hos_span: u64,
+    pub cross_mod_table: Option<CrossModTable>,
     pub symtab: usize,
     pub strtab: usize,
     pub strsz: usize,
@@ -90,6 +118,9 @@ impl ElfModule {
             name: String::from(name),
             game_base,
             mem_span,
+            hos_off: 0,
+            hos_span: 0,
+            cross_mod_table: None,
             symtab: 0,
             strtab: 0,
             strsz: 0,
@@ -399,6 +430,7 @@ fn gnu_hash(name: &[u8]) -> u32 {
 pub struct InlineHookReport {
     pub patched_count: usize,
     pub skipped_count: usize,
+    pub next_header_off: usize,
     pub sample: Vec<String>,
 }
 
@@ -626,6 +658,17 @@ impl Linker {
         &self.modules
     }
 
+    /// Translates a HOS-contiguous module offset (`hos_addr`) into the runtime mapped address
+    /// inside whichever loaded `ElfModule` owns that HOS span.
+    pub fn resolve_hos_addr(&self, hos_addr: u64) -> Option<u64> {
+        for m in &self.modules {
+            if m.hos_span > 0 && hos_addr >= m.hos_off && hos_addr < m.hos_off + m.hos_span {
+                return Some(m.game_base as u64 + (hos_addr - m.hos_off));
+            }
+        }
+        None
+    }
+
     /// Resolves a symbol checking the Shim Override Table first, then all loaded modules.
     pub fn resolve_symbol(&self, name: &str) -> (Option<usize>, bool) {
         if let Some(&addr) = self.shims.get(name) {
@@ -728,6 +771,7 @@ impl Linker {
         let mut report = LinkReport {
             modules_linked: self.modules.len(),
             relocs_applied: 0,
+            cross_mod_relocs: 0,
             shims_bound: 0,
             tls_relocs: 0,
             unresolved_count: 0,
@@ -804,7 +848,23 @@ impl Linker {
                         R_AARCH64_NONE => {}
                         R_AARCH64_RELATIVE => {
                             if full && r_offset + 8 <= m.mem_span {
-                                let val = (m.game_base as i64).wrapping_add(r_addend) as u64;
+                                let cross_target = if m.hos_span > 0 && (r_addend < 0 || (r_addend as u64) > m.hos_span)
+                                {
+                                    let hos_target = (m.hos_off as i64).wrapping_add(r_addend);
+                                    if hos_target >= 0 {
+                                        self.resolve_hos_addr(hos_target as u64)
+                                    } else {
+                                        None
+                                    }
+                                } else {
+                                    None
+                                };
+                                let val = if let Some(addr) = cross_target {
+                                    report.cross_mod_relocs += 1;
+                                    addr
+                                } else {
+                                    (m.game_base as i64).wrapping_add(r_addend) as u64
+                                };
                                 core::ptr::write_unaligned((m.game_base + r_offset) as *mut u64, val);
                                 report.relocs_applied += 1;
                             }
@@ -900,6 +960,19 @@ impl Linker {
                     }
                 }
             }
+
+            if full {
+                if let Some(ref tbl) = m.cross_mod_table {
+                    for (i, &hos_addr) in tbl.targets_hos_addr.iter().enumerate() {
+                        if let Some(addr) = self.resolve_hos_addr(hos_addr) {
+                            let off = tbl.table_voff + i * 8;
+                            if off + 8 <= m.mem_span {
+                                core::ptr::write_unaligned((m.game_base + off) as *mut u64, addr);
+                            }
+                        }
+                    }
+                }
+            }
         }
 
         report
@@ -980,7 +1053,12 @@ impl Linker {
         start_slot_off: usize,
         fallback_abort_addr: usize,
     ) -> InlineHookReport {
-        let mut report = InlineHookReport { patched_count: 0, skipped_count: 0, sample: Vec::new() };
+        let mut report = InlineHookReport {
+            patched_count: 0,
+            skipped_count: 0,
+            next_header_off: align_up(start_slot_off.max(0x200), 16),
+            sample: Vec::new(),
+        };
         if nro_buf.len() <= 0x1000 || ro_start > nro_buf.len() - 0x1000 {
             return report;
         }
@@ -1047,9 +1125,136 @@ impl Linker {
                 report.sample.push(name);
             }
         }
+        report.next_header_off = slot_off;
 
         report
     }
+}
+
+fn find_hos_module(all_mods: &[HosModSpan], this_name: &str, hos_addr: u64) -> Option<u64> {
+    for other in all_mods {
+        if other.name != this_name && hos_addr >= other.hos_off && hos_addr < other.hos_off + other.hos_span {
+            return Some(hos_addr);
+        }
+    }
+    None
+}
+
+/// Scans `scan_ranges` in `nro_buf` for AArch64 `B`/`BL` instructions that cross module
+/// boundaries under HOS contiguous placement (`all_mods`), rewriting them to 12-byte
+/// `ADRP X16; LDR X16, [X16, #off]; BR X16` veneers backed by an appended `.bss` jump table.
+pub fn patch_nro_cross_module_branches(
+    nro_buf: &mut [u8],
+    text_size_raw: usize,
+    ro_start: usize,
+    orig_bss_size: usize,
+    hdr_start_off: usize,
+    tail_reserved_bytes: usize,
+    this_mod: &HosModSpan,
+    all_mods: &[HosModSpan],
+    scan_ranges: &[(usize, usize)],
+) -> CrossModPatchReport {
+    let mut report = CrossModPatchReport::default();
+    if nro_buf.len() <= 0x1000 || this_mod.hos_span == 0 || scan_ranges.is_empty() {
+        return report;
+    }
+
+    let max_text = text_size_raw.min(ro_start).min(nro_buf.len() - 0x1000) & !3usize;
+    let ro_limit = 0x1000usize.saturating_add(ro_start).min(nro_buf.len());
+    let mut hdr_cursor = align_up(hdr_start_off.max(0x80), 4);
+    let text_limit_nro = 0x1000usize.saturating_add(max_text);
+    let mut tail_cursor = align_up(text_limit_nro, 8).saturating_add(align_up(tail_reserved_bytes, 4));
+    let nro_len = nro_buf.len();
+
+    let mut veneer_by_target: BTreeMap<u64, usize> = BTreeMap::new();
+    let mut targets_hos_addr: Vec<u64> = Vec::new();
+    const BRANCH_REACH: isize = 0x0800_0000;
+
+    for &(start, end) in scan_ranges {
+        let s = start & !3usize;
+        let e = align_up(end, 4).min(max_text);
+        let mut flat_off = s;
+        while flat_off + 4 <= e {
+            let nro_off = 0x1000 + flat_off;
+            let insn = rd32(nro_buf, nro_off);
+            let op_mask = insn & 0xFC00_0000;
+            if op_mask != 0x1400_0000 && op_mask != 0x9400_0000 {
+                flat_off += 4;
+                continue;
+            }
+            let imm26_u = insn & 0x03FF_FFFF;
+            let imm26 = ((imm26_u << 6) as i32) >> 6;
+            let tgt_flat = (flat_off as i64) + (imm26 as i64) * 4;
+            if tgt_flat >= 0 && (tgt_flat as u64) < this_mod.hos_span {
+                flat_off += 4;
+                continue;
+            }
+            let hos_target = (this_mod.hos_off as i64) + tgt_flat;
+            if hos_target < 0 || find_hos_module(all_mods, this_mod.name, hos_target as u64).is_none() {
+                flat_off += 4;
+                continue;
+            }
+            let hos_u64 = hos_target as u64;
+
+            let veneer_nro_off = if let Some(&existing) = veneer_by_target.get(&hos_u64) {
+                existing
+            } else {
+                let slot = if hdr_cursor + 12 <= 0x1000 {
+                    let v = hdr_cursor;
+                    hdr_cursor += 12;
+                    Some(v)
+                } else if tail_cursor + 12 <= ro_limit {
+                    let v = tail_cursor;
+                    tail_cursor += 12;
+                    Some(v)
+                } else {
+                    None
+                };
+                let Some(v_off) = slot else {
+                    report.skipped_sites += 1;
+                    flat_off += 4;
+                    continue;
+                };
+                let idx = targets_hos_addr.len();
+                let slot_nro_off = nro_len + orig_bss_size + idx * 8;
+                let page_delta = ((slot_nro_off & !0xFFF) as isize - (v_off & !0xFFF) as isize) >> 12;
+                if page_delta < -(1 << 20) || page_delta >= (1 << 20) {
+                    report.skipped_sites += 1;
+                    flat_off += 4;
+                    continue;
+                }
+                let u = (page_delta as u32) & 0x1F_FFFF;
+                let adrp = 0x9000_0000u32 | ((u & 3) << 29) | (((u >> 2) & 0x7_FFFF) << 5) | 16;
+                let page_off = ((slot_nro_off & 0xFFF) >> 3) as u32;
+                let ldr = 0xF940_0000u32 | (page_off << 10) | (16 << 5) | 16;
+                let br = 0xD61F_0200u32;
+                wr32(nro_buf, v_off, adrp);
+                wr32(nro_buf, v_off + 4, ldr);
+                wr32(nro_buf, v_off + 8, br);
+
+                targets_hos_addr.push(hos_u64);
+                veneer_by_target.insert(hos_u64, v_off);
+                report.veneers_emitted += 1;
+                v_off
+            };
+
+            let delta = veneer_nro_off as isize - nro_off as isize;
+            if (-BRANCH_REACH..BRANCH_REACH).contains(&delta) && (delta & 3) == 0 {
+                let new_insn = (insn & 0x8000_0000) | 0x1400_0000 | (((delta >> 2) as u32) & 0x03FF_FFFF);
+                wr32(nro_buf, nro_off, new_insn);
+                report.sites_patched += 1;
+            } else {
+                report.skipped_sites += 1;
+            }
+            flat_off += 4;
+        }
+    }
+
+    if !targets_hos_addr.is_empty() {
+        report.extra_bss_bytes = align_up(targets_hos_addr.len() * 8, 0x1000);
+        report.table = Some(CrossModTable { table_voff: (nro_len - 0x1000) + orig_bss_size, targets_hos_addr });
+    }
+    report
 }
 
 #[cfg(test)]
@@ -1671,5 +1876,119 @@ mod tests {
         linker.add_module(unsafe { ElfModule::parse("mod_c", mod_c.as_ptr() as usize, mod_c.len()) }.unwrap());
         let rep = unsafe { linker.link_added_module(linker.modules().len() - 1) };
         assert_eq!(rep.modules_linked, 2);
+    }
+
+    #[test]
+    fn cross_module_branch_veneers_preserve_link_and_deduplicate() {
+        // Synthetic NRO0: header page (0x1000) + 1 page .text (0x1000) + 1 page .bss
+        let mut nro = alloc::vec![0u8; 0x2000];
+        let text_size_raw = 0x100;
+        let ro_start = 0x1000;
+        let orig_bss_size = 0x1000;
+
+        // main: hos_off=0..0x2000; subsdk1: hos_off=0x2000..0x4000
+        let all_mods = [
+            HosModSpan { name: "main", hos_off: 0x0000, hos_span: 0x2000 },
+            HosModSpan { name: "subsdk1", hos_off: 0x2000, hos_span: 0x2000 },
+        ];
+
+        // Inside subsdk1 at flat_off 0x10 (nro 0x1010): BL to target -0x1F00 (hos_off 0x100 in main)
+        let bl_off = 0x1010usize;
+        let delta1 = (-0x1F10isize) >> 2;
+        wr32(&mut nro, bl_off, 0x9400_0000 | ((delta1 as u32) & 0x03FF_FFFF));
+        // Duplicate call at flat_off 0x18 (nro 0x1018) to same hos_off 0x100 in main, using B instead of BL
+        let b_off = 0x1018usize;
+        let delta2 = (-0x1F18isize) >> 2;
+        wr32(&mut nro, b_off, 0x1400_0000 | ((delta2 as u32) & 0x03FF_FFFF));
+        // Intra-module call at flat_off 0x20 (nro 0x1020) to flat_off 0x40 (must stay untouched)
+        wr32(&mut nro, 0x1020, 0x9400_0008);
+
+        let rep = patch_nro_cross_module_branches(
+            &mut nro,
+            text_size_raw,
+            ro_start,
+            orig_bss_size,
+            0x80,
+            0,
+            &all_mods[1],
+            &all_mods,
+            &[(0, text_size_raw)],
+        );
+        assert_eq!(rep.sites_patched, 2);
+        assert_eq!(rep.veneers_emitted, 1);
+        assert_eq!(rep.skipped_sites, 0);
+        assert_eq!(rep.extra_bss_bytes, 0x1000);
+        let tbl = rep.table.expect("cross mod table");
+        assert_eq!(tbl.table_voff, 0x2000); // (nro_len 0x2000 - 0x1000) + orig_bss 0x1000
+        assert_eq!(tbl.targets_hos_addr, vec![0x100]);
+
+        // Both rewritten branches point to veneer at 0x80; BL preserves bit 31, B clears bit 31.
+        assert_eq!(rd32(&nro, 0x1020), 0x9400_0008);
+        let insn_bl = rd32(&nro, bl_off);
+        let insn_b = rd32(&nro, b_off);
+        assert_eq!(insn_bl & 0xFC00_0000, 0x9400_0000);
+        assert_eq!(insn_b & 0xFC00_0000, 0x1400_0000);
+        let disp_bl = (((insn_bl & 0x03FF_FFFF) << 6) as i32) >> 6;
+        let disp_b = (((insn_b & 0x03FF_FFFF) << 6) as i32) >> 6;
+        assert_eq!(bl_off as isize + (disp_bl as isize) * 4, 0x80);
+        assert_eq!(b_off as isize + (disp_b as isize) * 4, 0x80);
+
+        // Verify veneer at 0x80 encodes ADRP X16 (delta pages = 3 -> slot_nro_off 0x3000), LDR X16,[X16,#0], BR X16
+        assert_eq!(rd32(&nro, 0x80), 0x9000_0000 | (3 << 29) | 16);
+        assert_eq!(rd32(&nro, 0x84), 0xF940_0000 | (16 << 5) | 16);
+        assert_eq!(rd32(&nro, 0x88), 0xD61F_0200);
+    }
+
+    #[test]
+    fn cross_module_relative_relocs_and_jump_table_resolve_across_gap() {
+        // Place mod_a and mod_b with a non-contiguous gap on host heap, with HOS layout mod_a[0..0x1000] mod_b[0x1000..0x2000]
+        let mut mem_a = alloc::vec![0u8; 0x1000];
+        wr32(&mut mem_a, 4, 0x20);
+        mem_a[0x20..0x24].copy_from_slice(b"MOD0");
+        wr32(&mut mem_a, 0x24, 0xE0);
+        for (i, (t, v)) in [(0i64, 0u64)].iter().enumerate() {
+            let d = 0x100 + i * 16;
+            mem_a[d..d + 8].copy_from_slice(&t.to_le_bytes());
+            mem_a[d + 8..d + 16].copy_from_slice(&v.to_le_bytes());
+        }
+
+        let mut mem_b = alloc::vec![0u8; 0x2000];
+        wr32(&mut mem_b, 4, 0x20);
+        mem_b[0x20..0x24].copy_from_slice(b"MOD0");
+        wr32(&mut mem_b, 0x24, 0xE0);
+        // RELA at 0x200 with 2 entries (48B):
+        // [0] off=0x400, R_AARCH64_RELATIVE (1027), addend=-0x300 (points to mod_a + 0xD00)
+        // [1] off=0x408, R_AARCH64_RELATIVE (1027), addend=0x1000 (_end == hos_span -> stays in mod_b!)
+        let rela_entries: [(u64, u64, i64); 2] = [(0x400, 1027, -0x300), (0x408, 1027, 0x1000)];
+        for (i, (ro, ri, ra)) in rela_entries.iter().enumerate() {
+            let p = 0x200 + i * 24;
+            mem_b[p..p + 8].copy_from_slice(&ro.to_le_bytes());
+            mem_b[p + 8..p + 16].copy_from_slice(&ri.to_le_bytes());
+            mem_b[p + 16..p + 24].copy_from_slice(&ra.to_le_bytes());
+        }
+        for (i, (t, v)) in [(7i64, 0x200u64), (8i64, 48u64), (9i64, 24u64), (0i64, 0u64)].iter().enumerate() {
+            let d = 0x100 + i * 16;
+            mem_b[d..d + 8].copy_from_slice(&t.to_le_bytes());
+            mem_b[d + 8..d + 16].copy_from_slice(&v.to_le_bytes());
+        }
+
+        let base_a = mem_a.as_ptr() as usize;
+        let base_b = mem_b.as_ptr() as usize;
+        let mut ma = unsafe { ElfModule::parse("main", base_a, 0x1000) }.unwrap();
+        ma.hos_off = 0;
+        ma.hos_span = 0x1000;
+        let mut mb = unsafe { ElfModule::parse("subsdk1", base_b, 0x2000) }.unwrap();
+        mb.hos_off = 0x1000;
+        mb.hos_span = 0x1000;
+        mb.cross_mod_table = Some(CrossModTable { table_voff: 0x1000, targets_hos_addr: vec![0x240] });
+
+        let mut linker = Linker::new();
+        linker.add_module(ma);
+        linker.add_module(mb);
+        let rep = unsafe { linker.apply_relocations() };
+        assert_eq!(rep.cross_mod_relocs, 1);
+        assert_eq!(rd64(&mem_b, 0x400), base_a as u64 + 0xD00);
+        assert_eq!(rd64(&mem_b, 0x408), base_b as u64 + 0x1000);
+        assert_eq!(rd64(&mem_b, 0x1000), base_a as u64 + 0x240);
     }
 }

@@ -26,6 +26,15 @@ pub enum CustomUpscaler {
 
 #[repr(i32)]
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub enum DisplayMode {
+    #[default]
+    Docked = 0,
+    Auto = 1,
+    Handheld = 2,
+}
+
+#[repr(i32)]
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub enum OutputRes {
     #[default]
     Auto = 0,
@@ -65,7 +74,7 @@ impl Default for PackConfig {
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct RuntimeConfig {
     pub pack: PackConfig,
-    pub force_handheld: bool,
+    pub display_mode: DisplayMode,
     pub gfx_preset: GraphicsPreset,
     pub custom_upscaler: CustomUpscaler,
     pub custom_render_scale: f32,
@@ -77,7 +86,7 @@ impl Default for RuntimeConfig {
     fn default() -> Self {
         Self {
             pack: PackConfig::default(),
-            force_handheld: false,
+            display_mode: DisplayMode::Docked,
             gfx_preset: GraphicsPreset::Auto,
             custom_upscaler: CustomUpscaler::Auto,
             custom_render_scale: 0.0,
@@ -126,7 +135,11 @@ pub fn parse_runtime_line(cfg: &mut RuntimeConfig, line: &str) {
             cfg.pack.present_interval = 1;
         }
     } else if let Some(v) = line.strip_prefix("display_mode=") {
-        cfg.force_handheld = v == "handheld" || v == "720";
+        cfg.display_mode = match v {
+            "handheld" | "720" => DisplayMode::Handheld,
+            "auto" | "switch" | "console" => DisplayMode::Auto,
+            _ => DisplayMode::Docked,
+        };
     } else if let Some(v) = line.strip_prefix("graphics_preset=") {
         cfg.gfx_preset = match v {
             "quality" | "4k" | "2x" => GraphicsPreset::Quality,
@@ -170,13 +183,15 @@ pub fn parse_runtime_line(cfg: &mut RuntimeConfig, line: &str) {
 }
 
 /// The operation mode the game is told (0: handheld, 1: docked). `console_mode` is what the console
-/// reports. A title that the menu sets to handheld gets handheld also when the console is docked: the game
-/// then renders its 720p picture and takes touch input.
+/// reports:
+/// - `DisplayMode::Docked` (default): always tell the game docked (`1`, native 1080p).
+/// - `DisplayMode::Auto`: pass through `console_mode` (`0` handheld / `1` docked) so Switch-mode games upscale.
+/// - `DisplayMode::Handheld`: always tell the game handheld (`0`, 720p + Touch).
 pub fn operation_mode_for_game(cfg: &RuntimeConfig, console_mode: u32) -> u32 {
-    if cfg.force_handheld {
-        0
-    } else {
-        u32::from(console_mode != 0)
+    match cfg.display_mode {
+        DisplayMode::Docked => 1,
+        DisplayMode::Auto => u32::from(console_mode != 0),
+        DisplayMode::Handheld => 0,
     }
 }
 
@@ -229,14 +244,9 @@ pub fn compute_window_dims(cfg: &RuntimeConfig) -> WindowDims {
             return WindowDims { handheld_w: 1280, handheld_h: 720, docked_w: 1280, docked_h: 720 };
         }
     }
-    let sc = if cfg.pack.resolution_scale > 0.0 { cfg.pack.resolution_scale } else { 1.0 };
-    // The console's own screen shows a window that is smaller than the screen in its top left corner; it
-    // does not scale it. The window thus has the size of the screen, also for a title without a shader pack
-    // (scale 1). The game's picture keeps its own size and is scaled to the window when a frame is shown.
-    let (hh_w, hh_h) = (HANDHELD_SCREEN_W, HANDHELD_SCREEN_H);
-    let dk_w = ((cfg.pack.docked_width as f32 * sc + 0.5) as u32).min(3840);
-    let dk_h = ((cfg.pack.docked_height as f32 * sc + 0.5) as u32).min(2160);
-    WindowDims { handheld_w: hh_w, handheld_h: hh_h, docked_w: dk_w, docked_h: dk_h }
+    // 0x0 docked asks libounce `nwindowSetModeDimensions` for the console's TV output setting
+    // (3840x2160 at 4K, 2560x1440 at 1440p, 1920x1080 at 1080p) and tracks live dock/undock changes.
+    WindowDims { handheld_w: HANDHELD_SCREEN_W, handheld_h: HANDHELD_SCREEN_H, docked_w: 0, docked_h: 0 }
 }
 
 /// Updates observed game interval / stock FPS and resolves effective present interval

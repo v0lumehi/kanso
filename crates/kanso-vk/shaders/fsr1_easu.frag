@@ -30,13 +30,14 @@ void easu_tap(
 }
 
 void main() {
-    vec2 crop_min = (pc.u_src_rect.xy + 0.5) * pc.u_dims.zw;
-    vec2 crop_max = (pc.u_src_rect.xy + pc.u_src_rect.zw - 0.5) * pc.u_dims.zw;
     vec2 pp = pc.u_src_rect.xy + v_uv * pc.u_src_rect.zw - 0.5;
     vec2 fp = floor(pp);
     f16vec2 off = f16vec2(pp - fp);
 
-    #define S(ox, oy) f16vec3(texture(u_tex, clamp((fp + vec2(ox, oy) + 0.5) * pc.u_dims.zw, crop_min, crop_max)).rgb)
+    ivec2 crop_min_i = ivec2(pc.u_src_rect.xy);
+    ivec2 crop_max_i = ivec2(pc.u_src_rect.xy + pc.u_src_rect.zw) - ivec2(1);
+    ivec2 ip = ivec2(fp);
+    #define S(ox, oy) f16vec3(texelFetch(u_tex, clamp(ip + ivec2(ox, oy), crop_min_i, crop_max_i), 0).rgb)
     f16vec3 b = S( 0.0, -1.0);
     f16vec3 c = S( 1.0, -1.0);
     f16vec3 e = S(-1.0,  0.0);

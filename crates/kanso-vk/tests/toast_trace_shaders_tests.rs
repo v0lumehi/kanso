@@ -1,9 +1,8 @@
 use kanso_vk::font5x7::{glyph_columns, FONT_5X7};
 use kanso_vk::shaders::{
-    k_ovk_fsr1_easu_spv, k_ovk_fsr1_rcas_spv, k_ovk_pixel_sharp_spv, k_ovk_tensor_comp_fs_spv, k_ovk_tensor_conv0_spv,
-    k_ovk_tensor_conv56x12_spv, k_ovk_tensor_conv8x4_spv, k_ovk_upscale_vs_spv, k_websr_m_3d_fp16, k_websr_m_an_fp16,
-    WEBSR_M_B0_OFF, WEBSR_M_BLAST_OFF, WEBSR_M_MID_BASE_OFF, WEBSR_M_MID_BIAS_OFF, WEBSR_M_MID_STRIDE,
-    WEBSR_M_MODEL_BYTES, WEBSR_M_MODEL_STRIDE, WEBSR_M_W0_OFF, WEBSR_M_WLAST_OFF,
+    k_hmma_2x_3d_fp16, k_hmma_2x_an_fp16, k_ovk_fsr1_easu_spv, k_ovk_fsr1_rcas_spv, k_ovk_pixel_sharp_spv,
+    k_ovk_tensor_comp_fs_spv, k_ovk_tensor_hmma_spv, k_ovk_upscale_vs_spv, HMMA_B1_OFF, HMMA_B2_OFF, HMMA_B3_OFF,
+    HMMA_MODEL_BYTES, HMMA_MODEL_STRIDE, HMMA_W1_OFF, HMMA_W2_OFF, HMMA_W3_OFF,
 };
 use kanso_vk::spv::{SPV_EXEC_GL_COMPUTE, SPV_EXEC_VERTEX, SPV_MAGIC};
 use kanso_vk::toast::{
@@ -129,35 +128,253 @@ fn trace_collector_captures_frame_900_with_bad_float_detection() {
 }
 
 #[test]
-fn generated_shaders_and_websr_weights_invariants() {
-    assert_eq!(WEBSR_M_W0_OFF, 0);
-    assert_eq!(WEBSR_M_B0_OFF, 144);
-    assert_eq!(WEBSR_M_MID_BASE_OFF, 148);
-    assert_eq!(WEBSR_M_MID_STRIDE, 584);
-    assert_eq!(WEBSR_M_MID_BIAS_OFF, 576);
-    assert_eq!(WEBSR_M_WLAST_OFF, 3652);
-    assert_eq!(WEBSR_M_BLAST_OFF, 4676);
-    assert_eq!(WEBSR_M_MODEL_STRIDE, 4696);
-    assert_eq!(WEBSR_M_MODEL_BYTES, 9392);
-    assert_eq!(k_websr_m_3d_fp16.len(), WEBSR_M_MODEL_STRIDE);
-    assert_eq!(k_websr_m_an_fp16.len(), WEBSR_M_MODEL_STRIDE);
-    assert_eq!(k_websr_m_3d_fp16[0], 0xaf6e);
-    assert_eq!(k_websr_m_an_fp16[0], 0xac9e);
+fn generated_shaders_and_hmma_weights_invariants() {
+    assert_eq!(HMMA_W1_OFF, 0);
+    assert_eq!(HMMA_B1_OFF, 1280);
+    assert_eq!(HMMA_W2_OFF, 1296);
+    assert_eq!(HMMA_B2_OFF, 1808);
+    assert_eq!(HMMA_W3_OFF, 1824);
+    assert_eq!(HMMA_B3_OFF, 2848);
+    assert_eq!(HMMA_MODEL_STRIDE, 2864);
+    assert_eq!(HMMA_MODEL_BYTES, 5728);
+    assert_eq!(k_hmma_2x_3d_fp16.len(), HMMA_MODEL_STRIDE);
+    assert_eq!(k_hmma_2x_an_fp16.len(), HMMA_MODEL_STRIDE);
+    for &b in k_hmma_2x_3d_fp16.iter().chain(k_hmma_2x_an_fp16.iter()) {
+        assert_ne!(b & 0x7C00, 0x7C00, "unexpected Inf/NaN FP16 weight 0x{b:04x}");
+    }
 
     for spv in [
         k_ovk_upscale_vs_spv,
         k_ovk_fsr1_easu_spv,
         k_ovk_fsr1_rcas_spv,
         k_ovk_pixel_sharp_spv,
-        k_ovk_tensor_conv0_spv,
-        k_ovk_tensor_conv8x4_spv,
-        k_ovk_tensor_conv56x12_spv,
+        k_ovk_tensor_hmma_spv,
         k_ovk_tensor_comp_fs_spv,
     ] {
         assert!(spv.len() >= 5);
         assert_eq!(spv[0], SPV_MAGIC);
     }
-    assert_eq!(kanso_vk::spv::detect_spv_execution_model(k_ovk_tensor_conv0_spv), Some(SPV_EXEC_GL_COMPUTE));
+    assert_eq!(kanso_vk::spv::detect_spv_execution_model(k_ovk_tensor_hmma_spv), Some(SPV_EXEC_GL_COMPUTE));
+}
+
+#[test]
+fn hmma_sr_2x_im2col_tile_matches_direct_forward_pass() {
+    fn f16_to_f32(bits: u16) -> f32 {
+        let sign = ((bits & 0x8000) as u32) << 16;
+        let exp = (bits >> 10) & 0x1F;
+        let mant = (bits & 0x03FF) as u32;
+        if exp == 0 {
+            if mant == 0 {
+                return f32::from_bits(sign);
+            }
+            let mut m = mant;
+            let mut e = -14i32;
+            while (m & 0x0400) == 0 {
+                m <<= 1;
+                e -= 1;
+            }
+            m &= 0x03FF;
+            return f32::from_bits(sign | (((e + 127) as u32) << 23) | (m << 13));
+        }
+        if exp == 31 {
+            return f32::from_bits(sign | 0x7F80_0000 | (mant << 13));
+        }
+        f32::from_bits(sign | (((exp as u32) + 112) << 23) | (mant << 13))
+    }
+
+    let w_f32: Vec<f32> = k_hmma_2x_3d_fp16.iter().map(|&b| f16_to_f32(b)).collect();
+    let (cw, ch) = (32usize, 24usize);
+    let mut img = vec![[0.0f32; 3]; cw * ch];
+    for y in 0..ch {
+        for x in 0..cw {
+            img[y * cw + x] = [
+                ((x * 13 + y * 7) % 97) as f32 / 96.0,
+                ((x * 5 + y * 19) % 89) as f32 / 88.0,
+                ((x * 23 + y * 3) % 83) as f32 / 82.0,
+            ];
+        }
+    }
+
+    let mut direct_out = vec![[0.0f32; 3]; (cw * 2) * (ch * 2)];
+    let mut shader_out = vec![[0.0f32; 3]; (cw * 2) * (ch * 2)];
+    let get_px = |x: isize, y: isize| -> [f32; 3] {
+        img[y.clamp(0, ch as isize - 1) as usize * cw + x.clamp(0, cw as isize - 1) as usize]
+    };
+
+    // 1. Direct 5x5 -> L1 -> L2 -> L3 skip + bilinear ref
+    for y in 0..ch {
+        for x in 0..cw {
+            let mut h1 = [0.0f32; 16];
+            h1.copy_from_slice(&w_f32[HMMA_B1_OFF..HMMA_B1_OFF + 16]);
+            for dy in 0..5isize {
+                for dx in 0..5isize {
+                    let p = get_px(x as isize + dx - 2, y as isize + dy - 2);
+                    for c in 0..3 {
+                        let k = (dy as usize) * 16 + (dx as usize) * 3 + c;
+                        for n in 0..16 {
+                            h1[n] += p[c] * w_f32[HMMA_W1_OFF + k * 16 + n];
+                        }
+                    }
+                }
+            }
+            let mut l1p = [0.0f32; 16];
+            let mut l1n = [0.0f32; 16];
+            for i in 0..16 {
+                l1p[i] = h1[i].max(0.0);
+                l1n[i] = (-h1[i]).max(0.0);
+            }
+            let mut h2 = [0.0f32; 16];
+            h2.copy_from_slice(&w_f32[HMMA_B2_OFF..HMMA_B2_OFF + 16]);
+            for k in 0..16 {
+                for n in 0..16 {
+                    h2[n] += l1p[k] * w_f32[HMMA_W2_OFF + k * 16 + n];
+                    h2[n] += l1n[k] * w_f32[HMMA_W2_OFF + (16 + k) * 16 + n];
+                }
+            }
+            let mut out = [0.0f32; 12];
+            out.copy_from_slice(&w_f32[HMMA_B3_OFF..HMMA_B3_OFF + 12]);
+            for k in 0..16 {
+                let l2p = h2[k].max(0.0);
+                let l2n = (-h2[k]).max(0.0);
+                for n in 0..12 {
+                    out[n] += l1p[k] * w_f32[HMMA_W3_OFF + k * 16 + n];
+                    out[n] += l1n[k] * w_f32[HMMA_W3_OFF + (16 + k) * 16 + n];
+                    out[n] += l2p * w_f32[HMMA_W3_OFF + (32 + k) * 16 + n];
+                    out[n] += l2n * w_f32[HMMA_W3_OFF + (48 + k) * 16 + n];
+                }
+            }
+            let c00 = get_px(x as isize, y as isize);
+            for oy in 0..2isize {
+                let dy_off = if oy == 0 { -1 } else { 1 };
+                let cv = get_px(x as isize, y as isize + dy_off);
+                for ox in 0..2isize {
+                    let dx_off = if ox == 0 { -1 } else { 1 };
+                    let ch_n = get_px(x as isize + dx_off, y as isize);
+                    let cd_n = get_px(x as isize + dx_off, y as isize + dy_off);
+                    let c_idx = (oy * 2 + ox) as usize;
+                    let mut rgb = [0.0f32; 3];
+                    for ch_i in 0..3 {
+                        let base = 0.5625 * c00[ch_i] + 0.1875 * (ch_n[ch_i] + cv[ch_i]) + 0.0625 * cd_n[ch_i];
+                        rgb[ch_i] = (base + out[ch_i * 4 + c_idx]).clamp(0.0, 1.0);
+                    }
+                    direct_out[(y * 2 + oy as usize) * (cw * 2) + (x * 2 + ox as usize)] = rgb;
+                }
+            }
+        }
+    }
+
+    // 2. 16x16 tiled shader simulation using dy-chunked im2col + 20x20 s_rgb
+    for ty in 0..ch.div_ceil(16) {
+        for tx in 0..cw.div_ceil(16) {
+            let tile_x = (tx * 16) as isize;
+            let tile_y = (ty * 16) as isize;
+            let mut s_rgb = vec![[0.0f32; 3]; 20 * 20];
+            for py in 0..20usize {
+                for px in 0..20usize {
+                    s_rgb[py * 20 + px] = get_px(tile_x + px as isize - 2, tile_y + py as isize - 2);
+                }
+            }
+            for sg in 0..4usize {
+                let row0 = sg * 4;
+                let mut acc = [[[0.0f32; 16]; 16]; 4];
+                for r in 0..4 {
+                    for m in 0..16 {
+                        acc[r][m].copy_from_slice(&w_f32[HMMA_B1_OFF..HMMA_B1_OFF + 16]);
+                    }
+                }
+                for sy in 0..8usize {
+                    let mut im2col = [[0.0f32; 16]; 16];
+                    for m in 0..16usize {
+                        for dx in 0..5usize {
+                            let p = s_rgb[(row0 + sy) * 20 + m + dx];
+                            im2col[m][dx * 3] = p[0];
+                            im2col[m][dx * 3 + 1] = p[1];
+                            im2col[m][dx * 3 + 2] = p[2];
+                        }
+                    }
+                    for r in 0..4usize {
+                        let Some(dy) = sy.checked_sub(r) else { continue };
+                        if dy >= 5 {
+                            continue;
+                        }
+                        for m in 0..16 {
+                            for k in 0..16 {
+                                for n in 0..16 {
+                                    acc[r][m][n] += im2col[m][k] * w_f32[HMMA_W1_OFF + (dy * 16 + k) * 16 + n];
+                                }
+                            }
+                        }
+                    }
+                }
+                for r in 0..4usize {
+                    let gy = tile_y as usize + row0 + r;
+                    if gy >= ch {
+                        continue;
+                    }
+                    for px in 0..16usize {
+                        let gx = tile_x as usize + px;
+                        if gx >= cw {
+                            continue;
+                        }
+                        let mut l1p = [0.0f32; 16];
+                        let mut l1n = [0.0f32; 16];
+                        for k in 0..16 {
+                            l1p[k] = acc[r][px][k].max(0.0);
+                            l1n[k] = (-acc[r][px][k]).max(0.0);
+                        }
+                        let mut h2 = [0.0f32; 16];
+                        h2.copy_from_slice(&w_f32[HMMA_B2_OFF..HMMA_B2_OFF + 16]);
+                        for k in 0..16 {
+                            for n in 0..16 {
+                                h2[n] += l1p[k] * w_f32[HMMA_W2_OFF + k * 16 + n]
+                                    + l1n[k] * w_f32[HMMA_W2_OFF + (16 + k) * 16 + n];
+                            }
+                        }
+                        let mut out = [0.0f32; 12];
+                        out.copy_from_slice(&w_f32[HMMA_B3_OFF..HMMA_B3_OFF + 12]);
+                        for k in 0..16 {
+                            let l2p = h2[k].max(0.0);
+                            let l2n = (-h2[k]).max(0.0);
+                            for n in 0..12 {
+                                out[n] += l1p[k] * w_f32[HMMA_W3_OFF + k * 16 + n]
+                                    + l1n[k] * w_f32[HMMA_W3_OFF + (16 + k) * 16 + n]
+                                    + l2p * w_f32[HMMA_W3_OFF + (32 + k) * 16 + n]
+                                    + l2n * w_f32[HMMA_W3_OFF + (48 + k) * 16 + n];
+                            }
+                        }
+                        let rgb_y = (row0 + r + 2) as isize;
+                        let rgb_x = (px + 2) as isize;
+                        let c00 = s_rgb[(rgb_y * 20 + rgb_x) as usize];
+                        for oy in 0..2isize {
+                            let dy_off = if oy == 0 { -1 } else { 1 };
+                            let cv = s_rgb[((rgb_y + dy_off) * 20 + rgb_x) as usize];
+                            for ox in 0..2isize {
+                                let dx_off = if ox == 0 { -1 } else { 1 };
+                                let ch_n = s_rgb[(rgb_y * 20 + rgb_x + dx_off) as usize];
+                                let cd_n = s_rgb[((rgb_y + dy_off) * 20 + rgb_x + dx_off) as usize];
+                                let c_idx = (oy * 2 + ox) as usize;
+                                let mut rgb = [0.0f32; 3];
+                                for ch_i in 0..3 {
+                                    let base =
+                                        0.5625 * c00[ch_i] + 0.1875 * (ch_n[ch_i] + cv[ch_i]) + 0.0625 * cd_n[ch_i];
+                                    rgb[ch_i] = (base + out[ch_i * 4 + c_idx]).clamp(0.0, 1.0);
+                                }
+                                shader_out[(gy * 2 + oy as usize) * (cw * 2) + (gx * 2 + ox as usize)] = rgb;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let mut max_diff = 0.0f32;
+    for i in 0..direct_out.len() {
+        for c in 0..3 {
+            max_diff = max_diff.max((direct_out[i][c] - shader_out[i][c]).abs());
+        }
+    }
+    assert!(max_diff < 1e-5, "HMMA tile mismatch: max_diff={max_diff}");
 }
 
 #[test]

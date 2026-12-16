@@ -1,0 +1,297 @@
+#version 460
+#pragma use_vulkan_memory_model
+#extension GL_KHR_shader_subgroup_basic : enable
+#extension GL_KHR_cooperative_matrix : enable
+#extension GL_KHR_memory_scope_semantics : enable
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : enable
+
+layout(local_size_x = 128, local_size_y = 1, local_size_z = 1) in;
+
+layout(push_constant) uniform PushConstants {
+    uint cw;
+    uint ch;
+    uint cx;
+    uint cy;
+    uint mbase_v4;
+} pc;
+
+layout(set = 0, binding = 0) uniform sampler2D u_src;
+
+layout(set = 0, binding = 1, std430) readonly buffer WeightsBuf {
+    f16vec4 w_v4[];
+};
+
+layout(set = 0, binding = 2, rgba8) writeonly uniform image2D u_out_img;
+
+// 20x20 RGB halo around 16x16 tile (padding 2 on every side): 3,200 B
+shared f16vec4 s_rgb[20u * 20u];
+// All FP16 weights for 1 model: 2,864 halfs = 5,728 B
+shared float16_t s_w[2864u];
+// Replicated 16x16 bias matrices for Layer 1 (0), Layer 2 (256), Layer 3 (512): 1,536 B
+shared float16_t s_b[3u * 256u];
+// Per-subgroup scratch 16x16 matrices (256 halfs per subgroup): 2,048 B each
+shared float16_t s_mat[4u * 256u];
+shared float16_t s_neg[4u * 256u];
+// Per-subgroup 4-row raw L1 pre-activation buffer (4 subgroups x 4 rows x 256 halfs): 8,192 B
+// Total shared memory = 22,752 B (22.2 KiB -> 2 workgroups/SM on 48 KiB Ampere SM)
+shared float16_t s_l1[4u * 4u * 256u];
+
+void pack_im2col_row(uint sg_base, uint sy_abs, uint px, uint half_idx) {
+    uint row_base = sy_abs * 20u + px;
+    uint dst = sg_base + px * 16u + half_idx * 8u;
+    if (half_idx == 0u) {
+        f16vec4 p0 = s_rgb[row_base + 0u];
+        f16vec4 p1 = s_rgb[row_base + 1u];
+        f16vec4 p2 = s_rgb[row_base + 2u];
+        s_mat[dst + 0u] = p0.r;
+        s_mat[dst + 1u] = p0.g;
+        s_mat[dst + 2u] = p0.b;
+        s_mat[dst + 3u] = p1.r;
+        s_mat[dst + 4u] = p1.g;
+        s_mat[dst + 5u] = p1.b;
+        s_mat[dst + 6u] = p2.r;
+        s_mat[dst + 7u] = p2.g;
+    } else {
+        f16vec4 p2 = s_rgb[row_base + 2u];
+        f16vec4 p3 = s_rgb[row_base + 3u];
+        f16vec4 p4 = s_rgb[row_base + 4u];
+        s_mat[dst + 0u] = p2.b;
+        s_mat[dst + 1u] = p3.r;
+        s_mat[dst + 2u] = p3.g;
+        s_mat[dst + 3u] = p3.b;
+        s_mat[dst + 4u] = p4.r;
+        s_mat[dst + 5u] = p4.g;
+        s_mat[dst + 6u] = p4.b;
+        s_mat[dst + 7u] = float16_t(0.0);
+    }
+    subgroupMemoryBarrierShared();
+    subgroupBarrier();
+}
+
+void main() {
+    uint tid = gl_LocalInvocationIndex;
+    int tile_x = int(gl_WorkGroupID.x * 16u);
+    int tile_y = int(gl_WorkGroupID.y * 16u);
+    ivec2 crop_origin = ivec2(pc.cx, pc.cy);
+    ivec2 crop_max = ivec2(int(pc.cw) - 1, int(pc.ch) - 1);
+
+    // Stage 0: Load 20x20 RGB halo + full model weights + bias matrices
+    for (uint idx = tid; idx < 400u; idx += 128u) {
+        uint py = idx / 20u;
+        uint px = idx - py * 20u;
+        ivec2 c = crop_origin + clamp(ivec2(tile_x + int(px) - 2, tile_y + int(py) - 2), ivec2(0), crop_max);
+        s_rgb[idx] = f16vec4(texelFetch(u_src, c, 0));
+    }
+    for (uint idx = tid; idx < 716u; idx += 128u) {
+        f16vec4 v = w_v4[pc.mbase_v4 + idx];
+        uint dst = idx * 4u;
+        s_w[dst + 0u] = v.x;
+        s_w[dst + 1u] = v.y;
+        s_w[dst + 2u] = v.z;
+        s_w[dst + 3u] = v.w;
+    }
+    if (tid < 64u) {
+        uint b_off = tid & 3u;
+        f16vec4 b1 = w_v4[pc.mbase_v4 + 320u + b_off];
+        f16vec4 b2 = w_v4[pc.mbase_v4 + 452u + b_off];
+        f16vec4 b3 = w_v4[pc.mbase_v4 + 712u + b_off];
+        uint dst = tid * 4u;
+        s_b[0u + dst + 0u] = b1.x;
+        s_b[0u + dst + 1u] = b1.y;
+        s_b[0u + dst + 2u] = b1.z;
+        s_b[0u + dst + 3u] = b1.w;
+        s_b[256u + dst + 0u] = b2.x;
+        s_b[256u + dst + 1u] = b2.y;
+        s_b[256u + dst + 2u] = b2.z;
+        s_b[256u + dst + 3u] = b2.w;
+        s_b[512u + dst + 0u] = b3.x;
+        s_b[512u + dst + 1u] = b3.y;
+        s_b[512u + dst + 2u] = b3.z;
+        s_b[512u + dst + 3u] = b3.w;
+    }
+    memoryBarrierShared();
+    barrier();
+
+    uint sg = gl_SubgroupID;
+    uint lane = gl_SubgroupInvocationID;
+    uint px = lane & 15u;
+    uint half_idx = lane >> 4u;
+    uint row0 = sg * 4u;
+    uint sg_base = sg * 256u;
+    uint sg_rows_base = sg * 1024u;
+
+    // Stage 1: Layer 1 (5x5 RGB -> 16 ch) with sliding-window im2col reuse across 4 rows
+    coopmat<float16_t, gl_ScopeSubgroup, 16, 16, gl_MatrixUseAccumulator> acc0;
+    coopmat<float16_t, gl_ScopeSubgroup, 16, 16, gl_MatrixUseAccumulator> acc1;
+    coopmat<float16_t, gl_ScopeSubgroup, 16, 16, gl_MatrixUseAccumulator> acc2;
+    coopmat<float16_t, gl_ScopeSubgroup, 16, 16, gl_MatrixUseAccumulator> acc3;
+
+    coopMatLoad(acc0, s_b, 0u, 16u, gl_CooperativeMatrixLayoutRowMajor);
+    acc1 = acc0;
+    acc2 = acc0;
+    acc3 = acc0;
+
+    coopmat<float16_t, gl_ScopeSubgroup, 16, 16, gl_MatrixUseB> matB0;
+    coopmat<float16_t, gl_ScopeSubgroup, 16, 16, gl_MatrixUseB> matB1;
+    coopmat<float16_t, gl_ScopeSubgroup, 16, 16, gl_MatrixUseB> matB2;
+    coopmat<float16_t, gl_ScopeSubgroup, 16, 16, gl_MatrixUseB> matB3;
+    coopmat<float16_t, gl_ScopeSubgroup, 16, 16, gl_MatrixUseB> matB4;
+    coopMatLoad(matB0, s_w, 0u * 256u, 16u, gl_CooperativeMatrixLayoutRowMajor);
+    coopMatLoad(matB1, s_w, 1u * 256u, 16u, gl_CooperativeMatrixLayoutRowMajor);
+    coopMatLoad(matB2, s_w, 2u * 256u, 16u, gl_CooperativeMatrixLayoutRowMajor);
+    coopMatLoad(matB3, s_w, 3u * 256u, 16u, gl_CooperativeMatrixLayoutRowMajor);
+    coopMatLoad(matB4, s_w, 4u * 256u, 16u, gl_CooperativeMatrixLayoutRowMajor);
+
+    coopmat<float16_t, gl_ScopeSubgroup, 16, 16, gl_MatrixUseA> matA;
+
+    pack_im2col_row(sg_base, row0 + 0u, px, half_idx);
+    coopMatLoad(matA, s_mat, sg_base, 16u, gl_CooperativeMatrixLayoutRowMajor);
+    acc0 = coopMatMulAdd(matA, matB0, acc0);
+    subgroupBarrier();
+
+    pack_im2col_row(sg_base, row0 + 1u, px, half_idx);
+    coopMatLoad(matA, s_mat, sg_base, 16u, gl_CooperativeMatrixLayoutRowMajor);
+    acc0 = coopMatMulAdd(matA, matB1, acc0);
+    acc1 = coopMatMulAdd(matA, matB0, acc1);
+    subgroupBarrier();
+
+    pack_im2col_row(sg_base, row0 + 2u, px, half_idx);
+    coopMatLoad(matA, s_mat, sg_base, 16u, gl_CooperativeMatrixLayoutRowMajor);
+    acc0 = coopMatMulAdd(matA, matB2, acc0);
+    acc1 = coopMatMulAdd(matA, matB1, acc1);
+    acc2 = coopMatMulAdd(matA, matB0, acc2);
+    subgroupBarrier();
+
+    pack_im2col_row(sg_base, row0 + 3u, px, half_idx);
+    coopMatLoad(matA, s_mat, sg_base, 16u, gl_CooperativeMatrixLayoutRowMajor);
+    acc0 = coopMatMulAdd(matA, matB3, acc0);
+    acc1 = coopMatMulAdd(matA, matB2, acc1);
+    acc2 = coopMatMulAdd(matA, matB1, acc2);
+    acc3 = coopMatMulAdd(matA, matB0, acc3);
+    subgroupBarrier();
+
+    pack_im2col_row(sg_base, row0 + 4u, px, half_idx);
+    coopMatLoad(matA, s_mat, sg_base, 16u, gl_CooperativeMatrixLayoutRowMajor);
+    acc0 = coopMatMulAdd(matA, matB4, acc0);
+    acc1 = coopMatMulAdd(matA, matB3, acc1);
+    acc2 = coopMatMulAdd(matA, matB2, acc2);
+    acc3 = coopMatMulAdd(matA, matB1, acc3);
+    subgroupBarrier();
+
+    pack_im2col_row(sg_base, row0 + 5u, px, half_idx);
+    coopMatLoad(matA, s_mat, sg_base, 16u, gl_CooperativeMatrixLayoutRowMajor);
+    acc1 = coopMatMulAdd(matA, matB4, acc1);
+    acc2 = coopMatMulAdd(matA, matB3, acc2);
+    acc3 = coopMatMulAdd(matA, matB2, acc3);
+    subgroupBarrier();
+
+    pack_im2col_row(sg_base, row0 + 6u, px, half_idx);
+    coopMatLoad(matA, s_mat, sg_base, 16u, gl_CooperativeMatrixLayoutRowMajor);
+    acc2 = coopMatMulAdd(matA, matB4, acc2);
+    acc3 = coopMatMulAdd(matA, matB3, acc3);
+    subgroupBarrier();
+
+    pack_im2col_row(sg_base, row0 + 7u, px, half_idx);
+    coopMatLoad(matA, s_mat, sg_base, 16u, gl_CooperativeMatrixLayoutRowMajor);
+    acc3 = coopMatMulAdd(matA, matB4, acc3);
+    subgroupBarrier();
+
+    // Store raw L1 pre-activations for all 4 rows of this subgroup
+    coopMatStore(acc0, s_l1, sg_rows_base + 0u * 256u, 16u, gl_CooperativeMatrixLayoutRowMajor);
+    coopMatStore(acc1, s_l1, sg_rows_base + 1u * 256u, 16u, gl_CooperativeMatrixLayoutRowMajor);
+    coopMatStore(acc2, s_l1, sg_rows_base + 2u * 256u, 16u, gl_CooperativeMatrixLayoutRowMajor);
+    coopMatStore(acc3, s_l1, sg_rows_base + 3u * 256u, 16u, gl_CooperativeMatrixLayoutRowMajor);
+    subgroupMemoryBarrierShared();
+    subgroupBarrier();
+
+    // Stage 2 & 3: Layer 2 (32 -> 16 CReLU) + Layer 3 skip (64 -> 12) + bilinear base
+    coopmat<float16_t, gl_ScopeSubgroup, 16, 16, gl_MatrixUseB> matB_w2p;
+    coopmat<float16_t, gl_ScopeSubgroup, 16, 16, gl_MatrixUseB> matB_w2n;
+    coopMatLoad(matB_w2p, s_w, 1296u, 16u, gl_CooperativeMatrixLayoutRowMajor);
+    coopMatLoad(matB_w2n, s_w, 1552u, 16u, gl_CooperativeMatrixLayoutRowMajor);
+
+    for (uint r = 0u; r < 4u; r++) {
+        uint row_off = sg_rows_base + r * 256u;
+        uint gy = uint(tile_y) + row0 + r;
+
+        // Compute L1 CReLU for row r into per-subgroup s_mat (pos) and s_neg (neg)
+        uint lane_off = lane * 8u;
+        for (uint k = 0u; k < 8u; k++) {
+            float16_t v = s_l1[row_off + lane_off + k];
+            s_mat[sg_base + lane_off + k] = max(v, float16_t(0.0));
+            s_neg[sg_base + lane_off + k] = max(-v, float16_t(0.0));
+        }
+        subgroupMemoryBarrierShared();
+        subgroupBarrier();
+
+        coopmat<float16_t, gl_ScopeSubgroup, 16, 16, gl_MatrixUseA> mA_p;
+        coopmat<float16_t, gl_ScopeSubgroup, 16, 16, gl_MatrixUseA> mA_n;
+        coopMatLoad(mA_p, s_mat, sg_base, 16u, gl_CooperativeMatrixLayoutRowMajor);
+        coopMatLoad(mA_n, s_neg, sg_base, 16u, gl_CooperativeMatrixLayoutRowMajor);
+        subgroupBarrier();
+
+        // Layer 2: L1 CReLU -> 16 ch
+        coopmat<float16_t, gl_ScopeSubgroup, 16, 16, gl_MatrixUseAccumulator> accL2;
+        coopMatLoad(accL2, s_b, 256u, 16u, gl_CooperativeMatrixLayoutRowMajor);
+        accL2 = coopMatMulAdd(mA_p, matB_w2p, accL2);
+        accL2 = coopMatMulAdd(mA_n, matB_w2n, accL2);
+        coopMatStore(accL2, s_mat, sg_base, 16u, gl_CooperativeMatrixLayoutRowMajor);
+        subgroupMemoryBarrierShared();
+        subgroupBarrier();
+
+        // Layer 3 skip: reuse L1 mA_p / mA_n from registers first
+        coopmat<float16_t, gl_ScopeSubgroup, 16, 16, gl_MatrixUseAccumulator> accL3;
+        coopMatLoad(accL3, s_b, 512u, 16u, gl_CooperativeMatrixLayoutRowMajor);
+        coopmat<float16_t, gl_ScopeSubgroup, 16, 16, gl_MatrixUseB> matB_w3;
+        coopMatLoad(matB_w3, s_w, 1824u, 16u, gl_CooperativeMatrixLayoutRowMajor);
+        accL3 = coopMatMulAdd(mA_p, matB_w3, accL3);
+        coopMatLoad(matB_w3, s_w, 2080u, 16u, gl_CooperativeMatrixLayoutRowMajor);
+        accL3 = coopMatMulAdd(mA_n, matB_w3, accL3);
+
+        // Compute L2 CReLU in-place over s_mat (pos) and s_neg (neg)
+        for (uint k = 0u; k < 8u; k++) {
+            float16_t v = s_mat[sg_base + lane_off + k];
+            s_mat[sg_base + lane_off + k] = max(v, float16_t(0.0));
+            s_neg[sg_base + lane_off + k] = max(-v, float16_t(0.0));
+        }
+        subgroupMemoryBarrierShared();
+        subgroupBarrier();
+
+        coopMatLoad(mA_p, s_mat, sg_base, 16u, gl_CooperativeMatrixLayoutRowMajor);
+        coopMatLoad(mA_n, s_neg, sg_base, 16u, gl_CooperativeMatrixLayoutRowMajor);
+        coopMatLoad(matB_w3, s_w, 2336u, 16u, gl_CooperativeMatrixLayoutRowMajor);
+        accL3 = coopMatMulAdd(mA_p, matB_w3, accL3);
+        coopMatLoad(matB_w3, s_w, 2592u, 16u, gl_CooperativeMatrixLayoutRowMajor);
+        accL3 = coopMatMulAdd(mA_n, matB_w3, accL3);
+        subgroupBarrier();
+
+        coopMatStore(accL3, s_mat, sg_base, 16u, gl_CooperativeMatrixLayoutRowMajor);
+        subgroupMemoryBarrierShared();
+        subgroupBarrier();
+
+        uint gx = uint(tile_x) + px;
+        if (gx < pc.cw && gy < pc.ch) {
+            uint pbase = sg_base + px * 16u;
+            int rgb_y = int(row0 + r + 2u);
+            int rgb_x = int(px + 2u);
+            vec3 c00 = vec3(s_rgb[rgb_y * 20 + rgb_x].rgb);
+            uint oy = half_idx;
+            int dy_off = (oy == 0u) ? -1 : 1;
+            vec3 cv = vec3(s_rgb[(rgb_y + dy_off) * 20 + rgb_x].rgb);
+            for (uint ox = 0u; ox < 2u; ox++) {
+                uint c_idx = oy * 2u + ox;
+                int dx_off = (ox == 0u) ? -1 : 1;
+                vec3 ch_nbr = vec3(s_rgb[rgb_y * 20 + (rgb_x + dx_off)].rgb);
+                vec3 cd_nbr = vec3(s_rgb[(rgb_y + dy_off) * 20 + (rgb_x + dx_off)].rgb);
+                vec3 base_rgb = 0.5625 * c00 + 0.1875 * (ch_nbr + cv) + 0.0625 * cd_nbr;
+                vec3 res = vec3(
+                    float(s_mat[pbase + c_idx]),
+                    float(s_mat[pbase + 4u + c_idx]),
+                    float(s_mat[pbase + 8u + c_idx])
+                );
+                imageStore(u_out_img, ivec2(int(gx * 2u + ox), int(gy * 2u + oy)), vec4(clamp(base_rgb + res, 0.0, 1.0), 1.0));
+            }
+        }
+        subgroupBarrier();
+    }
+}

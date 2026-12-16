@@ -17,16 +17,17 @@ pub mod sys;
 pub mod thread_tags;
 pub mod web;
 
-use ::core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
+use ::core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, AtomicUsize, Ordering};
 use alloc::alloc::{alloc, dealloc, Layout};
+use alloc::string::String;
 use alloc::vec::Vec;
 
 use crate::elf_link::Linker;
 use crate::ffi_switch::{
-    accountExit, accountInitialize, accountListAllUsers, appletGetAppletResourceUserId, appletGetOperationMode,
-    envGetUserIdStorage, heapGetFreeSize, heapGetTotalSize, r_succeeded, setExit, setGetLanguageCode, setInitialize,
-    svcGetInfo, svcSetHeapSize, AccountUid, KansoGameRuntimeConfig, NnOsMemoryInfo, ACCOUNT_SERVICE_TYPE_APPLICATION,
-    ACC_USER_LIST_SIZE, RES_OK, RES_OS_OUT_OF_MEMORY,
+    accountExit, accountInitialize, accountListAllUsers, appletGetAppletResourceUserId, appletGetMessage,
+    appletGetOperationMode, appletProcessMessage, envGetUserIdStorage, heapGetFreeSize, heapGetTotalSize, r_succeeded,
+    setExit, setGetLanguageCode, setInitialize, svcGetInfo, svcSetHeapSize, AccountUid, KansoGameRuntimeConfig,
+    NnOsMemoryInfo, ACCOUNT_SERVICE_TYPE_APPLICATION, ACC_USER_LIST_SIZE, RES_OK, RES_OS_OUT_OF_MEMORY,
 };
 use crate::heap_plan::{game_view_free, query_memory_free};
 use crate::prof::SpinLock;
@@ -55,6 +56,8 @@ static SHIM_CFG: SpinLock<KansoGameRuntimeConfig> = SpinLock::new_ranked(
 static CACHED_UID: SpinLock<AccountUid> = SpinLock::new_ranked(AccountUid { uid: [0; 2] }, "CACHED_UID", 35);
 static CACHED_ARUID: AtomicU64 = AtomicU64::new(0);
 static CACHED_OP_MODE: AtomicU32 = AtomicU32::new(0);
+static CACHED_CONSOLE_OP_MODE: AtomicU32 = AtomicU32::new(0);
+static TITLE_DISPLAY_MODE: AtomicU8 = AtomicU8::new(0);
 static CACHED_LANG_CODE: AtomicU64 = AtomicU64::new(0x0000_0053_552D_6E65); // "en-US\0\0\0"
 static IS_SWITCH2_MODE: AtomicBool = AtomicBool::new(false);
 static SHIMS_INITED: AtomicBool = AtomicBool::new(false);
@@ -90,6 +93,49 @@ pub fn runtime_cfg_mod_romfs_dir() -> Option<Vec<u8>> {
     }
 }
 
+struct ModRomfsOverrides {
+    extra_dirs: Vec<Vec<u8>>,
+    disabled_files: Vec<String>,
+}
+
+static MOD_ROMFS_OVERRIDES: SpinLock<ModRomfsOverrides> =
+    SpinLock::new_ranked(ModRomfsOverrides { extra_dirs: Vec::new(), disabled_files: Vec::new() }, "MOD_ROMFS", 35);
+
+pub fn set_mod_romfs_overrides(extra_dirs: Vec<Vec<u8>>, disabled_files: Vec<String>) {
+    let mut g = MOD_ROMFS_OVERRIDES.lock();
+    g.extra_dirs = extra_dirs;
+    g.disabled_files = disabled_files;
+}
+
+pub fn runtime_mod_romfs_dirs() -> Vec<Vec<u8>> {
+    let mut out = Vec::new();
+    if let Some(primary) = runtime_cfg_mod_romfs_dir() {
+        out.push(primary);
+    }
+    let g = MOD_ROMFS_OVERRIDES.lock();
+    for d in &g.extra_dirs {
+        if !d.is_empty() {
+            out.push(d.clone());
+        }
+    }
+    out
+}
+
+pub fn is_mod_romfs_file_disabled(rel: &[u8]) -> bool {
+    let trimmed = {
+        let mut s = rel;
+        while let Some(&b'/' | &b'\\') = s.first() {
+            s = &s[1..];
+        }
+        s
+    };
+    let Ok(rel_s) = ::core::str::from_utf8(trimmed) else {
+        return false;
+    };
+    let g = MOD_ROMFS_OVERRIDES.lock();
+    g.disabled_files.iter().any(|d| d.eq_ignore_ascii_case(rel_s))
+}
+
 pub fn runtime_cfg_save_dir() -> Option<Vec<u8>> {
     let cfg = *SHIM_CFG.lock();
     let b = fixed_cstr_bytes(&cfg.save_dir);
@@ -112,6 +158,10 @@ pub fn cached_op_mode() -> u32 {
     CACHED_OP_MODE.load(Ordering::Acquire)
 }
 
+pub fn cached_console_op_mode() -> u32 {
+    CACHED_CONSOLE_OP_MODE.load(Ordering::Acquire)
+}
+
 pub fn cached_lang_code() -> u64 {
     CACHED_LANG_CODE.load(Ordering::Acquire)
 }
@@ -122,6 +172,52 @@ pub fn is_switch2_mode() -> bool {
 
 pub fn set_op_mode(op_mode: i32) {
     CACHED_OP_MODE.store(if op_mode != 0 { 1 } else { 0 }, Ordering::Release);
+}
+
+/// Syncs `CACHED_CONSOLE_OP_MODE` with live HOS state; in `DisplayMode::Auto`, also updates `CACHED_OP_MODE`
+/// and queues `nn::oe` mode-changed notifications. Returns `true` when the console mode changed.
+pub(crate) fn sync_live_console_op_mode(console_mode: u32) -> bool {
+    let live = u32::from(console_mode != 0);
+    let prev = CACHED_CONSOLE_OP_MODE.swap(live, Ordering::AcqRel);
+    if live == prev {
+        return false;
+    }
+    if TITLE_DISPLAY_MODE.load(Ordering::Acquire) == 1 {
+        CACHED_OP_MODE.store(live, Ordering::Release);
+        sys::notify_op_mode_changed();
+    }
+    true
+}
+
+/// Pumps pending HOS applet messages under libounce TLS (`kanso_shims_tls_enter`) so `appletGetOperationMode()`
+/// and `nwindowSetModeDimensions` stay current on live dock/undock.
+///
+/// # Safety
+/// Must be called while holding `kanso_shims_tls_enter()` so libounce's `applet` TLS/service session is active.
+pub(crate) unsafe fn pump_applet_messages_locked() -> bool {
+    if is_switch2_mode() {
+        return false;
+    }
+    let mut mode_msg = false;
+    for _ in 0..8 {
+        let mut msg = 0u32;
+        if !r_succeeded(appletGetMessage(&mut msg)) {
+            break;
+        }
+        let _ = appletProcessMessage(msg);
+        if msg == 30 || msg == 31 {
+            mode_msg = true;
+        }
+        if matches!(msg, 4 | 15 | 16 | 30 | 31) {
+            log_rust_locked(format_args!("[applet] msg={msg}"));
+        }
+    }
+    let live = u32::from(appletGetOperationMode() != 0);
+    let changed = sync_live_console_op_mode(live);
+    if changed {
+        log_rust_locked(format_args!("[applet] console op_mode changed -> {live} (game op_mode={})", cached_op_mode()));
+    }
+    changed || mode_msg
 }
 
 // ---------------------------------------------------------------------------
@@ -206,10 +302,16 @@ unsafe fn title_operation_mode(title_id: u64, console_mode: u32) -> u32 {
             break;
         }
     }
+    let dm_code = match rt.display_mode {
+        kanso_vk::config::DisplayMode::Docked => 0u8,
+        kanso_vk::config::DisplayMode::Auto => 1,
+        kanso_vk::config::DisplayMode::Handheld => 2,
+    };
+    TITLE_DISPLAY_MODE.store(dm_code, Ordering::Release);
     let mode = kanso_vk::config::operation_mode_for_game(&rt, console_mode);
     log_rust_locked(format_args!(
-        "operation mode: console={console_mode} game is told {mode} (0 handheld, 1 docked; title setting handheld={})",
-        rt.force_handheld as u8
+        "operation mode: console={console_mode} game is told {mode} (0 handheld, 1 docked; display_mode={:?})",
+        rt.display_mode
     ));
     mode
 }
@@ -251,6 +353,7 @@ pub unsafe fn kanso_shims_init(cfg: &KansoGameRuntimeConfig) -> bool {
     let aruid = appletGetAppletResourceUserId();
     CACHED_ARUID.store(aruid, Ordering::Release);
     let console_mode = appletGetOperationMode();
+    CACHED_CONSOLE_OP_MODE.store(u32::from(console_mode != 0), Ordering::Release);
     let op_mode = title_operation_mode(cfg.title_id, console_mode);
     CACHED_OP_MODE.store(op_mode, Ordering::Release);
 

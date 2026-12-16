@@ -129,6 +129,9 @@ pub fn upscale_select_mode_with_fallback_level(
     if crop_w >= swap_w as i32 && crop_h >= swap_h as i32 {
         return UpscaleMode::Off;
     }
+    if cfg.gfx_preset == GraphicsPreset::Quality {
+        return UpscaleMode::Off;
+    }
 
     if cfg.custom_upscaler != CustomUpscaler::Auto {
         return match cfg.custom_upscaler {

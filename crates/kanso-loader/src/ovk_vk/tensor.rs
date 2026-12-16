@@ -8,10 +8,8 @@ use core::sync::atomic::{AtomicBool, Ordering};
 
 use kanso_vk::cmd_ir::OVK_FIF;
 use kanso_vk::shaders::{
-    k_ovk_tensor_comp_fs_spv, k_ovk_tensor_conv0_spv, k_ovk_tensor_conv56x12_spv, k_ovk_tensor_conv8x4_spv,
-    k_ovk_upscale_vs_spv, k_websr_m_3d_fp16, k_websr_m_an_fp16, WEBSR_M_B0_OFF, WEBSR_M_BLAST_OFF,
-    WEBSR_M_MID_BASE_OFF, WEBSR_M_MID_BIAS_OFF, WEBSR_M_MID_STRIDE, WEBSR_M_MODEL_BYTES, WEBSR_M_MODEL_STRIDE,
-    WEBSR_M_W0_OFF, WEBSR_M_WLAST_OFF,
+    k_hmma_2x_3d_fp16, k_hmma_2x_an_fp16, k_ovk_tensor_comp_fs_spv, k_ovk_tensor_hmma_spv, k_ovk_upscale_vs_spv,
+    HMMA_MODEL_BYTES, HMMA_MODEL_STRIDE,
 };
 
 use crate::ovk_nvn::OVK_VK;
@@ -35,8 +33,8 @@ use crate::vk_ffi::{
     VkCommandPoolCreateInfo, VkComponentMapping, VkComputePipelineCreateInfo, VkDescriptorBufferInfo,
     VkDescriptorImageInfo, VkDescriptorPool, VkDescriptorPoolCreateInfo, VkDescriptorPoolSize, VkDescriptorSet,
     VkDescriptorSetAllocateInfo, VkDescriptorSetLayout, VkDescriptorSetLayoutBinding, VkDescriptorSetLayoutCreateInfo,
-    VkDevice, VkDeviceCreateInfo, VkDeviceMemory, VkDeviceSize, VkExtensionProperties, VkExtent2D, VkExtent3D,
-    VkFramebuffer, VkGraphicsPipelineCreateInfo, VkImage, VkImageCreateInfo, VkImageSubresourceRange, VkImageView,
+    VkDevice, VkDeviceCreateInfo, VkDeviceMemory, VkExtensionProperties, VkExtent2D, VkExtent3D, VkFramebuffer,
+    VkGraphicsPipelineCreateInfo, VkImage, VkImageCreateInfo, VkImageSubresourceRange, VkImageView,
     VkImageViewCreateInfo, VkMemoryAllocateInfo, VkMemoryBarrier, VkMemoryRequirements, VkOffset2D, VkPhysicalDevice,
     VkPhysicalDevice16BitStorageFeatures, VkPhysicalDeviceCooperativeMatrixFeaturesKHR, VkPhysicalDeviceFeatures2,
     VkPhysicalDeviceMemoryProperties, VkPhysicalDeviceProperties, VkPhysicalDeviceShaderFloat16Int8Features,
@@ -85,14 +83,9 @@ use crate::vk_ffi::{
 struct TenCompPush {
     cw: u32,
     ch: u32,
-    pad_w: u32,
-    pad_h: u32,
     cx: u32,
     cy: u32,
-    src_off: u32,
-    dst_off: u32,
-    w_off: u32,
-    b_off: u32,
+    mbase_v4: u32,
 }
 
 struct TensorState {
@@ -105,27 +98,23 @@ struct TensorState {
     pool: VkDescriptorPool,
     comp_ds: [VkDescriptorSet; OVK_FIF],
     disp_ds: [VkDescriptorSet; OVK_FIF],
-    pipe_c0: VkPipeline,
-    pipe_c8: VkPipeline,
-    pipe_c56: VkPipeline,
+    pipe_hmma: VkPipeline,
     pipe_disp: VkPipeline,
     w_buf: VkBuffer,
     w_mem: VkDeviceMemory,
-    f_buf: VkBuffer,
-    f_mem: VkDeviceMemory,
     hi_img: VkImage,
     hi_mem: VkDeviceMemory,
     hi_view: VkImageView,
-    f_bytes: VkDeviceSize,
-    pad_w: u32,
-    pad_h: u32,
     hi_w: u32,
     hi_h: u32,
+    last_src_view: [VkImageView; OVK_FIF],
+    last_hi_view: [VkImageView; OVK_FIF],
+    weights_bound: [bool; OVK_FIF],
     sampler: VkSampler,
     qp: VkQueryPool,
     ts_ns: f32,
     qp_valid: [bool; OVK_FIF],
-    ts_sum: [u64; 5],
+    ts_sum: [u64; 3],
     ts_frames: u32,
     ts_logged: bool,
 }
@@ -144,27 +133,23 @@ impl TensorState {
             pool: VK_NULL_HANDLE,
             comp_ds: [VK_NULL_HANDLE; OVK_FIF],
             disp_ds: [VK_NULL_HANDLE; OVK_FIF],
-            pipe_c0: VK_NULL_HANDLE,
-            pipe_c8: VK_NULL_HANDLE,
-            pipe_c56: VK_NULL_HANDLE,
+            pipe_hmma: VK_NULL_HANDLE,
             pipe_disp: VK_NULL_HANDLE,
             w_buf: VK_NULL_HANDLE,
             w_mem: VK_NULL_HANDLE,
-            f_buf: VK_NULL_HANDLE,
-            f_mem: VK_NULL_HANDLE,
             hi_img: VK_NULL_HANDLE,
             hi_mem: VK_NULL_HANDLE,
             hi_view: VK_NULL_HANDLE,
-            f_bytes: 0,
-            pad_w: 0,
-            pad_h: 0,
             hi_w: 0,
             hi_h: 0,
+            last_src_view: [VK_NULL_HANDLE; OVK_FIF],
+            last_hi_view: [VK_NULL_HANDLE; OVK_FIF],
+            weights_bound: [false; OVK_FIF],
             sampler: VK_NULL_HANDLE,
             qp: VK_NULL_HANDLE,
             ts_ns: 0.0,
             qp_valid: [false; OVK_FIF],
-            ts_sum: [0; 5],
+            ts_sum: [0; 3],
             ts_frames: 0,
             ts_logged: false,
         }
@@ -633,7 +618,7 @@ unsafe fn upload_weights_unlocked(
     mp: &VkPhysicalDeviceMemoryProperties,
     q_fam: u32,
 ) -> Option<(VkBuffer, VkDeviceMemory)> {
-    let total = (WEBSR_M_MODEL_BYTES as u64) * 2;
+    let total = (HMMA_MODEL_BYTES as u64) * 2;
     let (wb, wm) = create_buffer_with_device(
         dev,
         mp,
@@ -661,11 +646,11 @@ unsafe fn upload_weights_unlocked(
         return None;
     }
     let dst = mp as *mut u8;
-    core::ptr::copy_nonoverlapping(k_websr_m_3d_fp16.as_ptr() as *const u8, dst, WEBSR_M_MODEL_BYTES);
+    core::ptr::copy_nonoverlapping(k_hmma_2x_3d_fp16.as_ptr() as *const u8, dst, HMMA_MODEL_BYTES);
     core::ptr::copy_nonoverlapping(
-        k_websr_m_an_fp16.as_ptr() as *const u8,
-        dst.add(WEBSR_M_MODEL_BYTES),
-        WEBSR_M_MODEL_BYTES,
+        k_hmma_2x_an_fp16.as_ptr() as *const u8,
+        dst.add(HMMA_MODEL_BYTES),
+        HMMA_MODEL_BYTES,
     );
     vkUnmapMemory(dev, sm);
 
@@ -749,14 +734,8 @@ unsafe fn destroy_hi_img_locked(dev: VkDevice, st: &mut TensorState) {
 
 unsafe fn destroy_tensor_state_resources(dev: VkDevice, st: &mut TensorState) {
     if !dev.is_null() {
-        if st.pipe_c0 != VK_NULL_HANDLE {
-            vkDestroyPipeline(dev, st.pipe_c0, null());
-        }
-        if st.pipe_c8 != VK_NULL_HANDLE {
-            vkDestroyPipeline(dev, st.pipe_c8, null());
-        }
-        if st.pipe_c56 != VK_NULL_HANDLE {
-            vkDestroyPipeline(dev, st.pipe_c56, null());
+        if st.pipe_hmma != VK_NULL_HANDLE {
+            vkDestroyPipeline(dev, st.pipe_hmma, null());
         }
         if st.pipe_disp != VK_NULL_HANDLE {
             vkDestroyPipeline(dev, st.pipe_disp, null());
@@ -778,12 +757,6 @@ unsafe fn destroy_tensor_state_resources(dev: VkDevice, st: &mut TensorState) {
         }
         if st.disp_dsl != VK_NULL_HANDLE {
             vkDestroyDescriptorSetLayout(dev, st.disp_dsl, null());
-        }
-        if st.f_buf != VK_NULL_HANDLE {
-            vkDestroyBuffer(dev, st.f_buf, null());
-        }
-        if st.f_mem != VK_NULL_HANDLE {
-            vkFreeMemory(dev, st.f_mem, null());
         }
         if st.w_buf != VK_NULL_HANDLE {
             vkDestroyBuffer(dev, st.w_buf, null());
@@ -835,13 +808,6 @@ pub(crate) unsafe fn tensor_init_locked(swap_rp: VkRenderPass, sampler: VkSample
         },
         VkDescriptorSetLayoutBinding {
             binding: 2,
-            descriptorType: VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
-            descriptorCount: 1,
-            stageFlags: VK_SHADER_STAGE_COMPUTE_BIT,
-            pImmutableSamplers: null(),
-        },
-        VkDescriptorSetLayoutBinding {
-            binding: 3,
             descriptorType: VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,
             descriptorCount: 1,
             stageFlags: VK_SHADER_STAGE_COMPUTE_BIT,
@@ -852,7 +818,7 @@ pub(crate) unsafe fn tensor_init_locked(swap_rp: VkRenderPass, sampler: VkSample
         sType: VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
         pNext: null(),
         flags: 0,
-        bindingCount: 4,
+        bindingCount: 3,
         pBindings: comp_b.as_ptr(),
     };
     if vkCreateDescriptorSetLayout(dev, &dsl_c, null(), &mut st.comp_dsl) != VK_SUCCESS {
@@ -917,7 +883,7 @@ pub(crate) unsafe fn tensor_init_locked(swap_rp: VkRenderPass, sampler: VkSample
             type_: VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
             descriptorCount: 2 * (OVK_FIF as u32),
         },
-        VkDescriptorPoolSize { type_: VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, descriptorCount: 2 * (OVK_FIF as u32) },
+        VkDescriptorPoolSize { type_: VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, descriptorCount: OVK_FIF as u32 },
         VkDescriptorPoolSize { type_: VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, descriptorCount: OVK_FIF as u32 },
     ];
     let dpci = VkDescriptorPoolCreateInfo {
@@ -949,15 +915,9 @@ pub(crate) unsafe fn tensor_init_locked(swap_rp: VkRenderPass, sampler: VkSample
     st.comp_ds.copy_from_slice(&sets[..OVK_FIF]);
     st.disp_ds.copy_from_slice(&sets[OVK_FIF..]);
 
-    st.pipe_c0 = create_comp_pipe_locked(dev, pcache, st.comp_pl, k_ovk_tensor_conv0_spv);
-    st.pipe_c8 = create_comp_pipe_locked(dev, pcache, st.comp_pl, k_ovk_tensor_conv8x4_spv);
-    st.pipe_c56 = create_comp_pipe_locked(dev, pcache, st.comp_pl, k_ovk_tensor_conv56x12_spv);
+    st.pipe_hmma = create_comp_pipe_locked(dev, pcache, st.comp_pl, k_ovk_tensor_hmma_spv);
     st.pipe_disp = create_disp_pipe_locked(dev, pcache, st.disp_pl, swap_rp, sw_w, sw_h);
-    if st.pipe_c0 == VK_NULL_HANDLE
-        || st.pipe_c8 == VK_NULL_HANDLE
-        || st.pipe_c56 == VK_NULL_HANDLE
-        || st.pipe_disp == VK_NULL_HANDLE
-    {
+    if st.pipe_hmma == VK_NULL_HANDLE || st.pipe_disp == VK_NULL_HANDLE {
         destroy_tensor_state_resources(dev, &mut st);
         return;
     }
@@ -978,7 +938,7 @@ pub(crate) unsafe fn tensor_init_locked(swap_rp: VkRenderPass, sampler: VkSample
                 pNext: null(),
                 flags: 0,
                 queryType: VK_QUERY_TYPE_TIMESTAMP,
-                queryCount: (OVK_FIF as u32) * 5,
+                queryCount: (OVK_FIF as u32) * 3,
                 pipelineStatistics: 0,
             };
             if vkCreateQueryPool(dev, &qpci, null(), &mut st.qp) != VK_SUCCESS {
@@ -998,18 +958,13 @@ pub(crate) unsafe fn tensor_init_locked(swap_rp: VkRenderPass, sampler: VkSample
         *g = st;
         TEN_READY.store(true, Ordering::Release);
     }
-    log_rust_locked(format_args!("[ouncevk] tensor upscaler ready (WebSR cnn-2x-m 3D+2D HMMA)"));
+    log_rust_locked(format_args!("[ouncevk] tensor upscaler ready (HMMA-SR-2x 3D+2D 100% Tensor Core)"));
 }
 
 struct WorkBufAlloc {
-    f_buf: VkBuffer,
-    f_mem: VkDeviceMemory,
     hi_img: VkImage,
     hi_mem: VkDeviceMemory,
     hi_view: VkImageView,
-    pad_w: u32,
-    pad_h: u32,
-    f_bytes: VkDeviceSize,
     hi_w: u32,
     hi_h: u32,
 }
@@ -1025,51 +980,24 @@ unsafe fn destroy_work_buf_alloc(dev: VkDevice, alloc: &mut WorkBufAlloc) {
         if alloc.hi_mem != VK_NULL_HANDLE {
             vkFreeMemory(dev, alloc.hi_mem, null());
         }
-        if alloc.f_buf != VK_NULL_HANDLE {
-            vkDestroyBuffer(dev, alloc.f_buf, null());
-        }
-        if alloc.f_mem != VK_NULL_HANDLE {
-            vkFreeMemory(dev, alloc.f_mem, null());
-        }
     }
     alloc.hi_view = VK_NULL_HANDLE;
     alloc.hi_img = VK_NULL_HANDLE;
     alloc.hi_mem = VK_NULL_HANDLE;
-    alloc.f_buf = VK_NULL_HANDLE;
-    alloc.f_mem = VK_NULL_HANDLE;
+    alloc.hi_w = 0;
+    alloc.hi_h = 0;
 }
 
 unsafe fn alloc_work_buffers_unlocked(
     dev: VkDevice,
     mp: &VkPhysicalDeviceMemoryProperties,
-    pad_w: u32,
-    pad_h: u32,
     cw: u32,
     ch: u32,
 ) -> Option<WorkBufAlloc> {
     let hi_w = cw * 2;
     let hi_h = ch * 2;
-    let fb = 7u64 * (pad_w as u64) * (pad_h as u64) * 8;
-    let (f_buf, f_mem) = create_buffer_with_device(
-        dev,
-        mp,
-        fb,
-        VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
-        VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,
-    )?;
-
-    let mut alloc = WorkBufAlloc {
-        f_buf,
-        f_mem,
-        hi_img: VK_NULL_HANDLE,
-        hi_mem: VK_NULL_HANDLE,
-        hi_view: VK_NULL_HANDLE,
-        pad_w,
-        pad_h,
-        f_bytes: fb,
-        hi_w,
-        hi_h,
-    };
+    let mut alloc =
+        WorkBufAlloc { hi_img: VK_NULL_HANDLE, hi_mem: VK_NULL_HANDLE, hi_view: VK_NULL_HANDLE, hi_w, hi_h };
 
     let ici = VkImageCreateInfo {
         sType: VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
@@ -1135,39 +1063,17 @@ unsafe fn alloc_work_buffers_unlocked(
 }
 
 unsafe fn take_work_buffers_from_state(st: &mut TensorState) -> WorkBufAlloc {
-    let old = WorkBufAlloc {
-        f_buf: st.f_buf,
-        f_mem: st.f_mem,
-        hi_img: st.hi_img,
-        hi_mem: st.hi_mem,
-        hi_view: st.hi_view,
-        pad_w: st.pad_w,
-        pad_h: st.pad_h,
-        f_bytes: st.f_bytes,
-        hi_w: st.hi_w,
-        hi_h: st.hi_h,
-    };
-    st.f_buf = VK_NULL_HANDLE;
-    st.f_mem = VK_NULL_HANDLE;
+    let old = WorkBufAlloc { hi_img: st.hi_img, hi_mem: st.hi_mem, hi_view: st.hi_view, hi_w: st.hi_w, hi_h: st.hi_h };
     st.hi_img = VK_NULL_HANDLE;
     st.hi_mem = VK_NULL_HANDLE;
     st.hi_view = VK_NULL_HANDLE;
-    st.pad_w = 0;
-    st.pad_h = 0;
-    st.f_bytes = 0;
     st.hi_w = 0;
     st.hi_h = 0;
     old
 }
 
-fn work_buffers_match(st: &TensorState, pad_w: u32, pad_h: u32, hi_w: u32, hi_h: u32) -> bool {
-    pad_w == st.pad_w
-        && pad_h == st.pad_h
-        && hi_w == st.hi_w
-        && hi_h == st.hi_h
-        && st.f_buf != VK_NULL_HANDLE
-        && st.hi_img != VK_NULL_HANDLE
-        && st.hi_view != VK_NULL_HANDLE
+fn work_buffers_match(st: &TensorState, hi_w: u32, hi_h: u32) -> bool {
+    hi_w == st.hi_w && hi_h == st.hi_h && st.hi_img != VK_NULL_HANDLE && st.hi_view != VK_NULL_HANDLE
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1203,8 +1109,6 @@ pub(crate) unsafe fn tensor_record_locked(
     if dev.is_null() {
         return false;
     }
-    let pad_w = ((cw as u32) + 15) & !15;
-    let pad_h = ((ch as u32) + 15) & !15;
     let hi_w = (cw as u32) * 2;
     let hi_h = (ch as u32) * 2;
 
@@ -1212,15 +1116,14 @@ pub(crate) unsafe fn tensor_record_locked(
     if !st.ready {
         return false;
     }
-    if !work_buffers_match(&st, pad_w, pad_h, hi_w, hi_h) {
+    if !work_buffers_match(&st, hi_w, hi_h) {
         let mut old = take_work_buffers_from_state(&mut st);
         drop(st);
 
         vkDeviceWaitIdle(dev);
         destroy_work_buf_alloc(dev, &mut old);
 
-        let Some(mut new_alloc) = alloc_work_buffers_unlocked(dev, &mem_props, pad_w, pad_h, cw as u32, ch as u32)
-        else {
+        let Some(mut new_alloc) = alloc_work_buffers_unlocked(dev, &mem_props, cw as u32, ch as u32) else {
             return false;
         };
 
@@ -1230,28 +1133,19 @@ pub(crate) unsafe fn tensor_record_locked(
             destroy_work_buf_alloc(dev, &mut new_alloc);
             return false;
         }
-        if !work_buffers_match(&st, pad_w, pad_h, hi_w, hi_h) {
+        if !work_buffers_match(&st, hi_w, hi_h) {
             let mut stale = take_work_buffers_from_state(&mut st);
-            st.f_buf = new_alloc.f_buf;
-            st.f_mem = new_alloc.f_mem;
             st.hi_img = new_alloc.hi_img;
             st.hi_mem = new_alloc.hi_mem;
             st.hi_view = new_alloc.hi_view;
-            st.pad_w = new_alloc.pad_w;
-            st.pad_h = new_alloc.pad_h;
-            st.f_bytes = new_alloc.f_bytes;
             st.hi_w = new_alloc.hi_w;
             st.hi_h = new_alloc.hi_h;
-            if stale.f_buf != VK_NULL_HANDLE
-                || stale.f_mem != VK_NULL_HANDLE
-                || stale.hi_img != VK_NULL_HANDLE
-                || stale.hi_mem != VK_NULL_HANDLE
-                || stale.hi_view != VK_NULL_HANDLE
-            {
+            st.last_hi_view = [VK_NULL_HANDLE; OVK_FIF];
+            if stale.hi_img != VK_NULL_HANDLE || stale.hi_mem != VK_NULL_HANDLE || stale.hi_view != VK_NULL_HANDLE {
                 drop(st);
                 destroy_work_buf_alloc(dev, &mut stale);
                 st = TEN.lock();
-                if !st.ready || !work_buffers_match(&st, pad_w, pad_h, hi_w, hi_h) {
+                if !st.ready || !work_buffers_match(&st, hi_w, hi_h) {
                     return false;
                 }
             }
@@ -1259,21 +1153,21 @@ pub(crate) unsafe fn tensor_record_locked(
             drop(st);
             destroy_work_buf_alloc(dev, &mut new_alloc);
             st = TEN.lock();
-            if !st.ready || !work_buffers_match(&st, pad_w, pad_h, hi_w, hi_h) {
+            if !st.ready || !work_buffers_match(&st, hi_w, hi_h) {
                 return false;
             }
         }
     }
 
     let slot = pres_slot % OVK_FIF;
-    let qbase = (slot as u32) * 5;
+    let qbase = (slot as u32) * 3;
     if st.qp != VK_NULL_HANDLE && st.qp_valid[slot] {
-        let mut ts = [0u64; 5];
+        let mut ts = [0u64; 3];
         if vkGetQueryPoolResults(
             dev,
             st.qp,
             qbase,
-            5,
+            3,
             core::mem::size_of_val(&ts),
             ts.as_mut_ptr() as *mut c_void,
             8,
@@ -1282,34 +1176,28 @@ pub(crate) unsafe fn tensor_record_locked(
             && st.ts_ns > 0.0
             && ts[1] >= ts[0]
             && ts[2] >= ts[1]
-            && ts[3] >= ts[2]
-            && ts[4] >= ts[3]
         {
-            st.ts_sum[0] += ts[4] - ts[0];
+            st.ts_sum[0] += ts[2] - ts[0];
             st.ts_sum[1] += ts[1] - ts[0];
             st.ts_sum[2] += ts[2] - ts[1];
-            st.ts_sum[3] += ts[3] - ts[2];
-            st.ts_sum[4] += ts[4] - ts[3];
             st.ts_frames += 1;
             if (!st.ts_logged && st.ts_frames >= 60) || st.ts_frames >= 300 {
                 let scale = (st.ts_ns as f64) / (1_000_000.0 * (st.ts_frames as f64));
                 log_rust_locked(format_args!(
-                    "[ouncevk] tensor gpu: total={:.2}ms (c0={:.2} mid={:.2} last={:.2} disp={:.2}) n={}",
+                    "[ouncevk] tensor gpu: total={:.2}ms (hmma={:.2} disp={:.2}) n={}",
                     (st.ts_sum[0] as f64) * scale,
                     (st.ts_sum[1] as f64) * scale,
                     (st.ts_sum[2] as f64) * scale,
-                    (st.ts_sum[3] as f64) * scale,
-                    (st.ts_sum[4] as f64) * scale,
                     st.ts_frames,
                 ));
-                st.ts_sum = [0; 5];
+                st.ts_sum = [0; 3];
                 st.ts_frames = 0;
                 st.ts_logged = true;
             }
         }
     }
     if st.qp != VK_NULL_HANDLE {
-        vkCmdResetQueryPool(cmd, st.qp, qbase, 5);
+        vkCmdResetQueryPool(cmd, st.qp, qbase, 3);
     }
 
     let dii = VkDescriptorImageInfo {
@@ -1317,8 +1205,7 @@ pub(crate) unsafe fn tensor_record_locked(
         imageView: src_view,
         imageLayout: VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
     };
-    let db_w = VkDescriptorBufferInfo { buffer: st.w_buf, offset: 0, range: (WEBSR_M_MODEL_BYTES as u64) * 2 };
-    let db_f = VkDescriptorBufferInfo { buffer: st.f_buf, offset: 0, range: st.f_bytes };
+    let db_w = VkDescriptorBufferInfo { buffer: st.w_buf, offset: 0, range: (HMMA_MODEL_BYTES as u64) * 2 };
     let di_hi_w =
         VkDescriptorImageInfo { sampler: VK_NULL_HANDLE, imageView: st.hi_view, imageLayout: VK_IMAGE_LAYOUT_GENERAL };
     let di_hi_r = VkDescriptorImageInfo {
@@ -1326,8 +1213,10 @@ pub(crate) unsafe fn tensor_record_locked(
         imageView: st.hi_view,
         imageLayout: VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
     };
-    let writes = [
-        VkWriteDescriptorSet {
+    let mut writes = [VkWriteDescriptorSet::default(); 4];
+    let mut write_cnt = 0u32;
+    if st.last_src_view[slot] != src_view {
+        writes[write_cnt as usize] = VkWriteDescriptorSet {
             sType: VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
             dstSet: st.comp_ds[slot],
             dstBinding: 0,
@@ -1335,8 +1224,12 @@ pub(crate) unsafe fn tensor_record_locked(
             descriptorType: VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
             pImageInfo: &dii,
             ..Default::default()
-        },
-        VkWriteDescriptorSet {
+        };
+        write_cnt += 1;
+        st.last_src_view[slot] = src_view;
+    }
+    if !st.weights_bound[slot] {
+        writes[write_cnt as usize] = VkWriteDescriptorSet {
             sType: VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
             dstSet: st.comp_ds[slot],
             dstBinding: 1,
@@ -1344,26 +1237,22 @@ pub(crate) unsafe fn tensor_record_locked(
             descriptorType: VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
             pBufferInfo: &db_w,
             ..Default::default()
-        },
-        VkWriteDescriptorSet {
+        };
+        write_cnt += 1;
+        st.weights_bound[slot] = true;
+    }
+    if st.last_hi_view[slot] != st.hi_view {
+        writes[write_cnt as usize] = VkWriteDescriptorSet {
             sType: VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
             dstSet: st.comp_ds[slot],
             dstBinding: 2,
             descriptorCount: 1,
-            descriptorType: VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
-            pBufferInfo: &db_f,
-            ..Default::default()
-        },
-        VkWriteDescriptorSet {
-            sType: VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
-            dstSet: st.comp_ds[slot],
-            dstBinding: 3,
-            descriptorCount: 1,
             descriptorType: VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,
             pImageInfo: &di_hi_w,
             ..Default::default()
-        },
-        VkWriteDescriptorSet {
+        };
+        write_cnt += 1;
+        writes[write_cnt as usize] = VkWriteDescriptorSet {
             sType: VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
             dstSet: st.disp_ds[slot],
             dstBinding: 0,
@@ -1371,9 +1260,13 @@ pub(crate) unsafe fn tensor_record_locked(
             descriptorType: VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
             pImageInfo: &di_hi_r,
             ..Default::default()
-        },
-    ];
-    vkUpdateDescriptorSets(dev, 5, writes.as_ptr(), 0, null());
+        };
+        write_cnt += 1;
+        st.last_hi_view[slot] = st.hi_view;
+    }
+    if write_cnt > 0 {
+        vkUpdateDescriptorSets(dev, write_cnt, writes.as_ptr(), 0, null());
+    }
 
     let war = VkMemoryBarrier {
         sType: VK_STRUCTURE_TYPE_MEMORY_BARRIER,
@@ -1393,95 +1286,6 @@ pub(crate) unsafe fn tensor_record_locked(
         0,
         null(),
     );
-    if st.qp != VK_NULL_HANDLE {
-        vkCmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, st.qp, qbase);
-    }
-
-    let mbase = if use_2d_model { WEBSR_M_MODEL_STRIDE as u32 } else { 0 };
-    let layer_stride = pad_w * pad_h;
-    let gx16 = pad_w / 16;
-    let gy16 = pad_h / 16;
-    let gy4 = pad_h / 4;
-
-    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, st.comp_pl, 0, 1, &st.comp_ds[slot], 0, null());
-    let mut pc = TenCompPush {
-        cw: cw as u32,
-        ch: ch as u32,
-        pad_w,
-        pad_h,
-        cx: cx.max(0) as u32,
-        cy: cy.max(0) as u32,
-        src_off: 0,
-        dst_off: 0,
-        w_off: mbase + (WEBSR_M_W0_OFF as u32),
-        b_off: mbase + (WEBSR_M_B0_OFF as u32),
-    };
-    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, st.pipe_c0);
-    vkCmdPushConstants(
-        cmd,
-        st.comp_pl,
-        VK_SHADER_STAGE_COMPUTE_BIT,
-        0,
-        core::mem::size_of::<TenCompPush>() as u32,
-        &pc as *const _ as *const c_void,
-    );
-    vkCmdDispatch(cmd, gx16, gy16, 1);
-    if st.qp != VK_NULL_HANDLE {
-        vkCmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, st.qp, qbase + 1);
-    }
-
-    let c2c = VkMemoryBarrier {
-        sType: VK_STRUCTURE_TYPE_MEMORY_BARRIER,
-        pNext: null(),
-        srcAccessMask: VK_ACCESS_SHADER_WRITE_BIT,
-        dstAccessMask: VK_ACCESS_SHADER_READ_BIT,
-    };
-    vkCmdPipelineBarrier(
-        cmd,
-        VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-        VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-        0,
-        1,
-        &c2c,
-        0,
-        null(),
-        0,
-        null(),
-    );
-
-    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, st.pipe_c8);
-    for l in 1u32..=6u32 {
-        let wb = mbase + (WEBSR_M_MID_BASE_OFF as u32) + (l - 1) * (WEBSR_M_MID_STRIDE as u32);
-        pc.src_off = (l - 1) * layer_stride;
-        pc.dst_off = l * layer_stride;
-        pc.w_off = wb;
-        pc.b_off = wb + (WEBSR_M_MID_BIAS_OFF as u32);
-        vkCmdPushConstants(
-            cmd,
-            st.comp_pl,
-            VK_SHADER_STAGE_COMPUTE_BIT,
-            0,
-            core::mem::size_of::<TenCompPush>() as u32,
-            &pc as *const _ as *const c_void,
-        );
-        vkCmdDispatch(cmd, gx16, gy16, 1);
-        vkCmdPipelineBarrier(
-            cmd,
-            VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-            VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-            0,
-            1,
-            &c2c,
-            0,
-            null(),
-            0,
-            null(),
-        );
-    }
-    if st.qp != VK_NULL_HANDLE {
-        vkCmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, st.qp, qbase + 2);
-    }
-
     cmd_barrier_image(
         cmd,
         st.hi_img,
@@ -1491,11 +1295,14 @@ pub(crate) unsafe fn tensor_record_locked(
         VK_IMAGE_LAYOUT_UNDEFINED,
         VK_IMAGE_LAYOUT_GENERAL,
     );
-    pc.src_off = 0;
-    pc.dst_off = 0;
-    pc.w_off = mbase + (WEBSR_M_WLAST_OFF as u32);
-    pc.b_off = mbase + (WEBSR_M_BLAST_OFF as u32);
-    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, st.pipe_c56);
+    if st.qp != VK_NULL_HANDLE {
+        vkCmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, st.qp, qbase);
+    }
+
+    let mbase_v4 = if use_2d_model { (HMMA_MODEL_STRIDE / 4) as u32 } else { 0 };
+    let pc = TenCompPush { cw: cw as u32, ch: ch as u32, cx: cx.max(0) as u32, cy: cy.max(0) as u32, mbase_v4 };
+    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, st.comp_pl, 0, 1, &st.comp_ds[slot], 0, null());
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, st.pipe_hmma);
     vkCmdPushConstants(
         cmd,
         st.comp_pl,
@@ -1504,9 +1311,9 @@ pub(crate) unsafe fn tensor_record_locked(
         core::mem::size_of::<TenCompPush>() as u32,
         &pc as *const _ as *const c_void,
     );
-    vkCmdDispatch(cmd, gx16, gy4, 1);
+    vkCmdDispatch(cmd, (cw as u32).div_ceil(16), (ch as u32).div_ceil(16), 1);
     if st.qp != VK_NULL_HANDLE {
-        vkCmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, st.qp, qbase + 3);
+        vkCmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, st.qp, qbase + 1);
     }
 
     cmd_barrier_image(
@@ -1534,21 +1341,19 @@ pub(crate) unsafe fn tensor_record_locked(
     vkCmdDraw(cmd, 3, 1, 0, 0);
     vkCmdEndRenderPass(cmd);
     if st.qp != VK_NULL_HANDLE {
-        vkCmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, st.qp, qbase + 4);
+        vkCmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, st.qp, qbase + 2);
         st.qp_valid[slot] = true;
     }
 
     if !st.logged_active {
         st.logged_active = true;
         log_rust_locked(format_args!(
-            "[ouncevk] tensor upscaler active ({}, {}x{} -> {}x{}, pad={}x{})",
-            if use_2d_model { "WebSR 2D" } else { "WebSR 3D" },
+            "[ouncevk] tensor upscaler active (HMMA-SR-2x {}, {}x{} -> {}x{}, 1-pass 16x16x16 HMMA)",
+            if use_2d_model { "2D" } else { "3D" },
             cw,
             ch,
             sw_w,
             sw_h,
-            pad_w,
-            pad_h
         ));
     }
     true
@@ -1597,12 +1402,8 @@ mod tests {
                 let mut st = TEN.lock();
                 st.ready = true;
                 st.logged_active = false;
-                st.pad_w = 1280;
-                st.pad_h = 720;
                 st.hi_w = 2560;
                 st.hi_h = 1440;
-                st.f_bytes = 7 * 1280 * 720 * 8;
-                st.f_buf = 0x666;
                 st.hi_img = 0x777;
                 st.hi_view = 0x888;
                 st.w_buf = 0x333;

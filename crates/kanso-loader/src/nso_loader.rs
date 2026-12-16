@@ -7,12 +7,14 @@ use alloc::vec::Vec;
 use core::ffi::{c_char, c_void};
 use core::fmt::Write as _;
 
-use crate::elf_link::{patch_nro_svc_thunks, ElfModule, Linker};
+use crate::elf_link::{
+    patch_nro_cross_module_branches, patch_nro_svc_thunks, CrossModPatchReport, ElfModule, HosModSpan, Linker,
+};
 use crate::entry::{alloc_nso_mem, free_nso_mem, reset_nso_arena};
 use crate::ffi_switch::{
     appletMainLoop, armDCacheFlush, armICacheInvalidate, close, closedir, consoleExit, consoleInit, consoleUpdate,
     fstat, ldrRoLoadNro, ldrRoUnloadNro, lseek, open, opendir, padConfigureInput, padUpdate, pad_get_buttons_down,
-    pad_initialize_default, printf, r_description, r_failed, r_module, read, readdir, s_isdir, CStat, PadState,
+    pad_initialize_default, printf, r_description, r_failed, r_module, read, readdir, s_isdir, stat, CStat, PadState,
     ZSTD_decompress, ZSTD_isError, HID_NPAD_BUTTON_B, HID_NPAD_BUTTON_PLUS, HID_NPAD_STYLE_SET_STANDARD, O_RDONLY,
     SEEK_END, SEEK_SET,
 };
@@ -51,6 +53,7 @@ pub struct NsoPeek {
     pub file_sz: u64,
     pub flat_len: u64,
     pub bss_sz: u64,
+    pub hos_span: u64,
     pub segs: [u32; 3],
 }
 
@@ -167,7 +170,61 @@ pub(crate) unsafe fn file_exists_non_dir(path: &str) -> bool {
     z.extend_from_slice(path.as_bytes());
     z.push(0);
     let mut st = CStat::default();
-    crate::ffi_switch::stat(z.as_ptr() as *const c_char, &mut st) == 0 && !s_isdir(st.st_mode)
+    stat(z.as_ptr() as *const c_char, &mut st) == 0 && !s_isdir(st.st_mode)
+}
+
+pub(crate) unsafe fn dir_exists(path: &str) -> bool {
+    let mut z = Vec::with_capacity(path.len() + 1);
+    z.extend_from_slice(path.as_bytes());
+    z.push(0);
+    let mut st = CStat::default();
+    stat(z.as_ptr() as *const c_char, &mut st) == 0 && s_isdir(st.st_mode)
+}
+
+pub(crate) unsafe fn list_subdirs(dir: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut zd = Vec::with_capacity(dir.len() + 1);
+    zd.extend_from_slice(dir.as_bytes());
+    zd.push(0);
+    let dp = opendir(zd.as_ptr() as *const c_char);
+    if dp.is_null() {
+        return out;
+    }
+    loop {
+        let ent = readdir(dp);
+        if ent.is_null() {
+            break;
+        }
+        let nb = cstr_bytes((*ent).d_name.as_ptr() as *const c_char, 255);
+        if nb.is_empty() || nb[0] == b'.' {
+            continue;
+        }
+        let Ok(name_s) = core::str::from_utf8(nb) else {
+            continue;
+        };
+        let full = format!("{dir}/{name_s}");
+        if dir_exists(&full) {
+            out.push(String::from(name_s));
+        }
+    }
+    let _ = closedir(dp);
+    out
+}
+
+pub(crate) fn is_mod_disabled(disabled: &[String], id: &str) -> bool {
+    disabled.iter().any(|d| d.eq_ignore_ascii_case(id))
+}
+
+pub(crate) struct PatchSource {
+    pub(crate) dir: String,
+    pub(crate) id_prefix: &'static str,
+    pub(crate) top_dir_prefix: Option<&'static str>,
+    pub(crate) recursive: bool,
+}
+
+pub(crate) struct NsoModPatchConfig {
+    pub(crate) sources: Vec<PatchSource>,
+    pub(crate) disabled_mods: Vec<String>,
 }
 
 pub(crate) unsafe fn peek_nso_header(path: &str) -> Option<NsoPeek> {
@@ -197,7 +254,11 @@ pub(crate) unsafe fn peek_nso_header(path: &str) -> Option<NsoPeek> {
         }
     }
     let bss_sz = align_page_u64(rd32(&hdr, 0x3C) as u64);
-    Some(NsoPeek { file_sz: fsz as u64, flat_len, bss_sz, segs })
+    let data_mem_off = rd32(&hdr, 0x34) as u64;
+    let data_decomp_sz = rd32(&hdr, 0x38) as u64;
+    let raw_bss_sz = rd32(&hdr, 0x3C) as u64;
+    let hos_span = align_page_u64((data_mem_off + data_decomp_sz + raw_bss_sz).max(flat_len));
+    Some(NsoPeek { file_sz: fsz as u64, flat_len, bss_sz, hos_span, segs })
 }
 
 pub(crate) unsafe fn show_fatal_error(title: &str, detail: &str) {
@@ -241,16 +302,16 @@ pub(crate) unsafe fn show_fatal_error(title: &str, detail: &str) {
     consoleExit(core::ptr::null_mut());
 }
 
-unsafe fn collect_patches_for_nso(patch_dir: &str, build_id: &[u8; 32]) -> Vec<Vec<u8>> {
-    let mut out = Vec::new();
-    if patch_dir.is_empty() {
-        return out;
+unsafe fn collect_patches_recursive(dir: &str, build_id: &[u8; 32], depth: u32, out: &mut Vec<(String, Vec<u8>)>) {
+    if depth > 6 {
+        return;
     }
-    let mut zd = Vec::from(patch_dir.as_bytes());
+    let mut zd = Vec::with_capacity(dir.len() + 1);
+    zd.extend_from_slice(dir.as_bytes());
     zd.push(0);
     let dp = opendir(zd.as_ptr() as *const c_char);
     if dp.is_null() {
-        return out;
+        return;
     }
     loop {
         let ent = readdir(dp);
@@ -264,15 +325,68 @@ unsafe fn collect_patches_for_nso(patch_dir: &str, build_id: &[u8; 32]) -> Vec<V
         let Ok(name_s) = core::str::from_utf8(nb) else {
             continue;
         };
-        if !kanso_core::nso_patch::ips_name_matches_build_id(name_s, build_id) {
-            continue;
-        }
-        let full = format!("{}/{}", patch_dir, name_s);
-        if let Some(raw) = read_file_bytes(&full) {
-            out.push(raw);
+        let full = format!("{dir}/{name_s}");
+        if dir_exists(&full) {
+            collect_patches_recursive(&full, build_id, depth + 1, out);
+        } else if kanso_core::nso_patch::ips_name_matches_build_id(name_s, build_id) {
+            if let Some(raw) = read_file_bytes(&full) {
+                out.push((full, raw));
+            }
         }
     }
     let _ = closedir(dp);
+}
+
+unsafe fn collect_patches_for_nso(cfg: &NsoModPatchConfig, build_id: &[u8; 32]) -> Vec<(String, Vec<u8>)> {
+    let mut out = Vec::new();
+    for src in &cfg.sources {
+        if src.dir.is_empty() {
+            continue;
+        }
+        let mut zd = Vec::with_capacity(src.dir.len() + 1);
+        zd.extend_from_slice(src.dir.as_bytes());
+        zd.push(0);
+        let dp = opendir(zd.as_ptr() as *const c_char);
+        if dp.is_null() {
+            continue;
+        }
+        loop {
+            let ent = readdir(dp);
+            if ent.is_null() {
+                break;
+            }
+            let nb = cstr_bytes((*ent).d_name.as_ptr() as *const c_char, 255);
+            if nb.is_empty() || nb[0] == b'.' {
+                continue;
+            }
+            let Ok(name_s) = core::str::from_utf8(nb) else {
+                continue;
+            };
+            let full = format!("{}/{name_s}", src.dir);
+            if dir_exists(&full) {
+                if !src.recursive {
+                    continue;
+                }
+                if let Some(prefix) = src.top_dir_prefix {
+                    if is_mod_disabled(&cfg.disabled_mods, &format!("{prefix}{name_s}")) {
+                        continue;
+                    }
+                }
+                collect_patches_recursive(&full, build_id, 1, &mut out);
+                continue;
+            }
+            if !kanso_core::nso_patch::ips_name_matches_build_id(name_s, build_id) {
+                continue;
+            }
+            if !src.id_prefix.is_empty() && is_mod_disabled(&cfg.disabled_mods, &format!("{}{name_s}", src.id_prefix)) {
+                continue;
+            }
+            if let Some(raw) = read_file_bytes(&full) {
+                out.push((full, raw));
+            }
+        }
+        let _ = closedir(dp);
+    }
     out
 }
 
@@ -280,7 +394,10 @@ pub(crate) unsafe fn load_single_nso(
     linker: &mut Linker,
     mod_name: &str,
     nso_path: &str,
-    patch_dir: &str,
+    patch_cfg: &NsoModPatchConfig,
+    is_mod: bool,
+    hos_mod: Option<&HosModSpan>,
+    all_hos_mods: &[HosModSpan],
 ) -> Result<(), String> {
     let mut path_z = Vec::with_capacity(nso_path.len() + 1);
     path_z.extend_from_slice(nso_path.as_bytes());
@@ -302,11 +419,18 @@ pub(crate) unsafe fn load_single_nso(
     let file_len = end as usize;
 
     let build_id = kanso_core::nso_patch::read_nso_build_id(&hdr).unwrap_or([0u8; 32]);
-    let patch_vecs = collect_patches_for_nso(patch_dir, &build_id);
-    let patch_count = patch_vecs.len();
+    let patch_entries = collect_patches_for_nso(patch_cfg, &build_id);
+    let patch_count = patch_entries.len();
+    let patch_names: Vec<String> = patch_entries.iter().map(|(p, _)| p.clone()).collect();
+    let ips_ranges: Vec<(usize, usize)> = if !patch_entries.is_empty() {
+        let patch_refs: Vec<&[u8]> = patch_entries.iter().map(|(_, v)| v.as_slice()).collect();
+        kanso_core::nso_patch::ips_patched_ranges(&patch_refs)
+    } else {
+        Vec::new()
+    };
 
     let (nro_len, nro_buf, nro): (usize, *mut u8, crate::nso::Nro0Layout);
-    if patch_vecs.is_empty() {
+    if patch_entries.is_empty() {
         nro_len = match nro0_size_from_header(&hdr, file_len) {
             Ok(len) => len,
             Err(e) => {
@@ -333,11 +457,11 @@ pub(crate) unsafe fn load_single_nso(
         };
     } else {
         let _ = close(fd);
-        let patch_refs: Vec<&[u8]> = patch_vecs.iter().map(|v| v.as_slice()).collect();
+        let patch_refs: Vec<&[u8]> = patch_entries.iter().map(|(_, v)| v.as_slice()).collect();
         let nso_raw = read_file_bytes(nso_path).ok_or_else(|| format!("Failed reading {}", nso_path))?;
         let nso = kanso_core::nso_patch::patch_nso_bytes(nso_raw, &patch_refs)?;
         drop(patch_refs);
-        drop(patch_vecs);
+        drop(patch_entries);
         nro_len = nro0_size(&nso)?;
         nro_buf = alloc_nso_mem(nro_len);
         if nro_buf.is_null() {
@@ -354,20 +478,8 @@ pub(crate) unsafe fn load_single_nso(
     }
     let nro_slice = core::slice::from_raw_parts_mut(nro_buf, nro_len);
 
-    let bss_alloc = if nro.bss_size > 0 { nro.bss_size } else { 0x1000 };
-    let bss_buf = alloc_nso_mem(bss_alloc);
-    if bss_buf.is_null() {
-        free_nso_mem(nro_buf, nro_len);
-        return Err(format!(
-            "Out of memory mapping {} (nro={} bss={} total={} bytes)",
-            mod_name,
-            nro_len,
-            bss_alloc,
-            nro_len + bss_alloc
-        ));
-    }
-    core::ptr::write_bytes(bss_buf, 0, bss_alloc);
-    let bss_size = nro.bss_size;
+    let orig_bss_size = nro.bss_size;
+    let mut bss_size = orig_bss_size;
     let text_size_raw = nro.text_size_raw;
     let ro_start = nro.ro_start;
     let data_start = nro.data_start;
@@ -380,6 +492,59 @@ pub(crate) unsafe fn load_single_nso(
         svc_rep.next_header_off,
         kanso_shims_generic_abort_addr(),
     );
+
+    let mut cross_rep = CrossModPatchReport::default();
+    if let Some(hm) = hos_mod {
+        if is_mod || !ips_ranges.is_empty() {
+            let mod_range = [(0usize, text_size_raw)];
+            let scan_ranges: &[(usize, usize)] = if is_mod { &mod_range } else { &ips_ranges };
+            let hdr_start_off = if svc_rep.patched_count == 0 && inline_rep.patched_count == 0 {
+                0x80
+            } else {
+                (inline_rep.next_header_off + 15) & !15
+            };
+            let tail_reserved = if svc_rep.far_count > 0 { svc_rep.far_count * 24 + 8 } else { 0 };
+            cross_rep = patch_nro_cross_module_branches(
+                nro_slice,
+                text_size_raw,
+                ro_start,
+                orig_bss_size,
+                hdr_start_off,
+                tail_reserved,
+                hm,
+                all_hos_mods,
+                scan_ranges,
+            );
+            if cross_rep.extra_bss_bytes > 0 {
+                bss_size += cross_rep.extra_bss_bytes;
+                nro_slice[0x38..0x3C].copy_from_slice(&(bss_size as u32).to_le_bytes());
+            }
+            if cross_rep.sites_patched > 0 || cross_rep.skipped_sites > 0 {
+                log_rust(format_args!(
+                    "[nso] cross-mod {}: sites={} veneers={} skipped={} extra_bss=0x{:x}",
+                    mod_name,
+                    cross_rep.sites_patched,
+                    cross_rep.veneers_emitted,
+                    cross_rep.skipped_sites,
+                    cross_rep.extra_bss_bytes
+                ));
+            }
+        }
+    }
+
+    let bss_alloc = if bss_size > 0 { bss_size } else { 0x1000 };
+    let bss_buf = alloc_nso_mem(bss_alloc);
+    if bss_buf.is_null() {
+        free_nso_mem(nro_buf, nro_len);
+        return Err(format!(
+            "Out of memory mapping {} (nro={} bss={} total={} bytes)",
+            mod_name,
+            nro_len,
+            bss_alloc,
+            nro_len + bss_alloc
+        ));
+    }
+    core::ptr::write_bytes(bss_buf, 0, bss_alloc);
 
     armDCacheFlush(nro_buf as *mut c_void, nro_len);
 
@@ -403,7 +568,7 @@ pub(crate) unsafe fn load_single_nso(
 
     let map_span = (nro_len - 0x1000) + bss_size;
     let game_base = (nro_base + 0x1000) as usize;
-    let elf_mod = match ElfModule::parse(mod_name, game_base, map_span) {
+    let mut elf_mod = match ElfModule::parse(mod_name, game_base, map_span) {
         Ok(m) => m,
         Err(e) => {
             let _ = ldrRoUnloadNro(nro_base);
@@ -412,6 +577,11 @@ pub(crate) unsafe fn load_single_nso(
             return Err(e);
         }
     };
+    if let Some(hm) = hos_mod {
+        elf_mod.hos_off = hm.hos_off;
+        elf_mod.hos_span = hm.hos_span;
+    }
+    elf_mod.cross_mod_table = cross_rep.table;
     linker.add_module(elf_mod);
 
     let mut mname_z = Vec::from(mod_name.as_bytes());
@@ -423,6 +593,9 @@ pub(crate) unsafe fn load_single_nso(
     LOADED_MODS.lock().push(loaded);
 
     crate::bootwd::dense::note_game_code(nro_base as u64, nro_len as u64);
+    for ppath in &patch_names {
+        log_rust(format_args!("[nso] applied IPS patch {} to {}", ppath, mod_name));
+    }
     let hooks = inline_rep.sample.join(", ");
     log_rust(format_args!(
         "mapped {}: nro_base=0x{:x} game_base=0x{:x} size=0x{:x} bss=0x{:x} ro=0x{:x} data=0x{:x} patches={} svc_hooks={} inline_hooks={} hooks=[{}]",

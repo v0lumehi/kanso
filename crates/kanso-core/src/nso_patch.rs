@@ -183,6 +183,22 @@ fn parse_ips_records(bytes: &[u8]) -> Option<Vec<IpsRecord>> {
     None
 }
 
+/// Returns `(start, end)` flat byte ranges (relative to `.text` / `game_base`) touched by `patches`.
+pub fn ips_patched_ranges(patches: &[&[u8]]) -> Vec<(usize, usize)> {
+    let mut ranges = Vec::new();
+    for blob in patches {
+        if let Some(records) = parse_ips_records(blob) {
+            for rec in records {
+                let len = rec.len();
+                if len > 0 {
+                    ranges.push((rec.address, rec.address.saturating_add(len)));
+                }
+            }
+        }
+    }
+    ranges
+}
+
 /// Decompresses a raw LZ4 block (`src`) directly into `out`, returning `true` iff `out` was filled exactly.
 pub fn lz4_decompress_block_into(src: &[u8], out: &mut [u8]) -> bool {
     if out.is_empty() {
@@ -625,5 +641,21 @@ mod tests {
         assert_eq!(data_len, 20);
         assert_eq!(&patched[data_off + 8..data_off + 20], &[0x42u8; 12]);
         assert_eq!(rd32(&patched, 0x3C), 0x40 - 4); // bss shrunk by 4 bytes of growth
+    }
+
+    #[test]
+    fn ips_patched_ranges_parses_normal_and_rle_records() {
+        let mut ips32 = Vec::new();
+        ips32.extend_from_slice(b"IPS32");
+        ips32.extend_from_slice(&(0x104u32).to_be_bytes());
+        ips32.extend_from_slice(&(4u16).to_be_bytes());
+        ips32.extend_from_slice(&[0x01, 0x02, 0x03, 0x04]);
+        ips32.extend_from_slice(&(0x2100u32).to_be_bytes());
+        ips32.extend_from_slice(&0u16.to_be_bytes());
+        ips32.extend_from_slice(&12u16.to_be_bytes());
+        ips32.push(0x99);
+        ips32.extend_from_slice(b"EEOF");
+
+        assert_eq!(ips_patched_ranges(&[&ips32]), vec![(0x04, 0x08), (0x2000, 0x200C)]);
     }
 }
