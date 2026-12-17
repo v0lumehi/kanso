@@ -138,6 +138,22 @@ pub type PFN_vkVoidFunction = Option<unsafe extern "C" fn()>;
 /// `vkCmdSetDepthBoundsTestEnableEXT` (VK_EXT_extended_dynamic_state), found with `vkGetDeviceProcAddr`.
 pub type PFN_vkCmdSetDepthBoundsTestEnable =
     unsafe extern "C" fn(commandBuffer: VkCommandBuffer, depthBoundsTestEnable: VkBool32);
+pub type PFN_vkCmdSetCullMode = unsafe extern "C" fn(commandBuffer: VkCommandBuffer, cullMode: u32);
+pub type PFN_vkCmdSetFrontFace = unsafe extern "C" fn(commandBuffer: VkCommandBuffer, frontFace: u32);
+pub type PFN_vkCmdSetDepthTestEnable = unsafe extern "C" fn(commandBuffer: VkCommandBuffer, depthTestEnable: VkBool32);
+pub type PFN_vkCmdSetDepthWriteEnable =
+    unsafe extern "C" fn(commandBuffer: VkCommandBuffer, depthWriteEnable: VkBool32);
+pub type PFN_vkCmdSetDepthCompareOp = unsafe extern "C" fn(commandBuffer: VkCommandBuffer, depthCompareOp: u32);
+pub type PFN_vkCmdSetStencilTestEnable =
+    unsafe extern "C" fn(commandBuffer: VkCommandBuffer, stencilTestEnable: VkBool32);
+pub type PFN_vkCmdSetStencilOp = unsafe extern "C" fn(
+    commandBuffer: VkCommandBuffer,
+    faceMask: u32,
+    failOp: u32,
+    passOp: u32,
+    depthFailOp: u32,
+    compareOp: u32,
+);
 pub type PFN_vkCmdBindTransformFeedbackBuffersEXT = unsafe extern "C" fn(
     commandBuffer: VkCommandBuffer,
     firstBinding: u32,
@@ -200,6 +216,8 @@ pub const VK_ERROR_INITIALIZATION_FAILED: VkResult = -3;
 pub const VK_ERROR_DEVICE_LOST: VkResult = -4;
 pub const VK_SUBOPTIMAL_KHR: VkResult = 1000001003;
 pub const VK_ERROR_OUT_OF_DATE_KHR: VkResult = -1000001004;
+pub const VK_PIPELINE_COMPILE_REQUIRED: VkResult = 1000297000;
+pub const VK_PIPELINE_CREATE_FAIL_ON_PIPELINE_COMPILE_REQUIRED_BIT: u32 = 0x0000_0100;
 
 // VkStructureType
 pub const VK_STRUCTURE_TYPE_APPLICATION_INFO: VkStructureType = 0;
@@ -256,6 +274,7 @@ pub const VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DEPTH_CLIP_CONTROL_FEATURES_EXT: VkS
 pub const VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_DEPTH_CLIP_CONTROL_CREATE_INFO_EXT: VkStructureType = 1000355001;
 pub const VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTENDED_DYNAMIC_STATE_FEATURES_EXT: VkStructureType = 1000267000;
 pub const VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ROBUSTNESS_2_FEATURES_EXT: VkStructureType = 1000286000;
+pub const VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PIPELINE_CREATION_CACHE_CONTROL_FEATURES: VkStructureType = 1000297000;
 pub const VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DEPTH_CLAMP_ZERO_ONE_FEATURES_EXT: VkStructureType = 1000421000;
 pub const VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COOPERATIVE_MATRIX_FEATURES_KHR: VkStructureType = 1000506000;
 pub const VK_STRUCTURE_TYPE_COOPERATIVE_MATRIX_PROPERTIES_KHR: VkStructureType = 1000506001;
@@ -390,9 +409,16 @@ pub const VK_DYNAMIC_STATE_DEPTH_BOUNDS: VkDynamicState = 5;
 pub const VK_DYNAMIC_STATE_STENCIL_COMPARE_MASK: VkDynamicState = 6;
 pub const VK_DYNAMIC_STATE_STENCIL_WRITE_MASK: VkDynamicState = 7;
 pub const VK_DYNAMIC_STATE_STENCIL_REFERENCE: VkDynamicState = 8;
+pub const VK_DYNAMIC_STATE_CULL_MODE: VkDynamicState = 1000267000;
+pub const VK_DYNAMIC_STATE_FRONT_FACE: VkDynamicState = 1000267001;
+pub const VK_DYNAMIC_STATE_DEPTH_TEST_ENABLE: VkDynamicState = 1000267006;
+pub const VK_DYNAMIC_STATE_DEPTH_WRITE_ENABLE: VkDynamicState = 1000267007;
+pub const VK_DYNAMIC_STATE_DEPTH_COMPARE_OP: VkDynamicState = 1000267008;
 /// Vulkan 1.3 core value; the same value as `VK_DYNAMIC_STATE_DEPTH_BOUNDS_TEST_ENABLE_EXT`
 /// of VK_EXT_extended_dynamic_state, which is how Kanso uses it (the instance asks for 1.2).
 pub const VK_DYNAMIC_STATE_DEPTH_BOUNDS_TEST_ENABLE: VkDynamicState = 1000267009;
+pub const VK_DYNAMIC_STATE_STENCIL_TEST_ENABLE: VkDynamicState = 1000267010;
+pub const VK_DYNAMIC_STATE_STENCIL_OP: VkDynamicState = 1000267011;
 
 pub const VK_PRIMITIVE_TOPOLOGY_POINT_LIST: VkPrimitiveTopology = 0;
 pub const VK_PRIMITIVE_TOPOLOGY_LINE_LIST: VkPrimitiveTopology = 1;
@@ -952,6 +978,14 @@ impl Default for VkPhysicalDeviceVulkan12Features {
     fn default() -> Self {
         unsafe { core::mem::zeroed() }
     }
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct VkPhysicalDevicePipelineCreationCacheControlFeatures {
+    pub sType: VkStructureType,
+    pub pNext: *mut c_void,
+    pub pipelineCreationCacheControl: VkBool32,
 }
 
 #[repr(C)]

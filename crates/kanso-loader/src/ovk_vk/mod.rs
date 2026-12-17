@@ -1,5 +1,6 @@
 #![allow(dead_code)]
 
+pub mod async_pipe;
 pub mod clip_probe;
 pub mod cmd_capture;
 pub mod core;
@@ -7,6 +8,7 @@ pub mod cpu_linear;
 pub mod depth_bounds;
 pub mod diag_frame;
 pub mod draw;
+pub mod eds_state;
 pub mod gl_pass;
 pub mod gpu_prof;
 pub mod guard_thunk;

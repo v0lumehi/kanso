@@ -59,16 +59,16 @@ use crate::vk_ffi::{
     vkAllocateDescriptorSets, vkCmdBeginRenderPass, vkCmdBindDescriptorSets, vkCmdBindIndexBuffer, vkCmdBindPipeline,
     vkCmdBindVertexBuffers, vkCmdBlitImage, vkCmdDispatch, vkCmdDispatchIndirect, vkCmdDraw, vkCmdDrawIndexed,
     vkCmdDrawIndexedIndirect, vkCmdDrawIndirect, vkCmdEndRenderPass, vkCmdPipelineBarrier, vkCmdSetBlendConstants,
-    vkCmdSetScissor, vkCmdSetStencilCompareMask, vkCmdSetStencilReference, vkCmdSetStencilWriteMask, vkCmdSetViewport,
-    vkUpdateDescriptorSets, VkBuffer, VkBufferView, VkClearValue, VkDescriptorBufferInfo, VkDescriptorImageInfo,
-    VkDescriptorSet, VkDescriptorSetAllocateInfo, VkExtent2D, VkImageBlit, VkImageLayout, VkImageSubresourceLayers,
-    VkMemoryBarrier, VkOffset2D, VkOffset3D, VkPipeline, VkPipelineLayout, VkRect2D, VkRenderPassBeginInfo, VkSampler,
-    VkViewport, VkWriteDescriptorSet, VK_ACCESS_HOST_READ_BIT, VK_ACCESS_INDEX_READ_BIT,
-    VK_ACCESS_INDIRECT_COMMAND_READ_BIT, VK_ACCESS_SHADER_READ_BIT, VK_ACCESS_SHADER_WRITE_BIT,
-    VK_ACCESS_TRANSFER_READ_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_VERTEX_ATTRIBUTE_READ_BIT,
-    VK_ATTACHMENT_LOAD_OP_LOAD, VK_FILTER_LINEAR, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-    VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_GENERAL,
-    VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+    vkCmdSetDepthBias, vkCmdSetScissor, vkCmdSetStencilCompareMask, vkCmdSetStencilReference, vkCmdSetStencilWriteMask,
+    vkCmdSetViewport, vkUpdateDescriptorSets, VkBuffer, VkBufferView, VkClearValue, VkDescriptorBufferInfo,
+    VkDescriptorImageInfo, VkDescriptorSet, VkDescriptorSetAllocateInfo, VkExtent2D, VkImageBlit, VkImageLayout,
+    VkImageSubresourceLayers, VkMemoryBarrier, VkOffset2D, VkOffset3D, VkPipeline, VkPipelineLayout, VkRect2D,
+    VkRenderPassBeginInfo, VkSampler, VkViewport, VkWriteDescriptorSet, VK_ACCESS_HOST_READ_BIT,
+    VK_ACCESS_INDEX_READ_BIT, VK_ACCESS_INDIRECT_COMMAND_READ_BIT, VK_ACCESS_SHADER_READ_BIT,
+    VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
+    VK_ACCESS_VERTEX_ATTRIBUTE_READ_BIT, VK_ATTACHMENT_LOAD_OP_LOAD, VK_FILTER_LINEAR, VK_IMAGE_ASPECT_COLOR_BIT,
+    VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
+    VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
     VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_VIEW_TYPE_CUBE,
     VK_IMAGE_VIEW_TYPE_CUBE_ARRAY, VK_INDEX_TYPE_UINT16, VK_INDEX_TYPE_UINT32, VK_NULL_HANDLE,
     VK_PIPELINE_BIND_POINT_COMPUTE, VK_PIPELINE_BIND_POINT_GRAPHICS, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
@@ -569,6 +569,8 @@ pub(crate) unsafe fn end_rp_locked(sc: &mut OvkSubmitCtx) {
         sc.dyn_sc_set = false;
         sc.dyn_blend_set = false;
         sc.dyn_stencil_set = false;
+        sc.dyn_depth_bias_set = false;
+        sc.dyn_eds_set = false;
         sc.last_vp_sc_ver = 0;
         if sc.gfx_ssbo_write_stages != 0 {
             emit_full_gfx_storage_barrier_locked(sc);
@@ -3324,6 +3326,14 @@ unsafe fn bind_and_draw_one_locked(
             sc.cur_stencil_ref = st.stencil_ref;
         }
     }
+    let db_bits = [st.depth_bias_units.to_bits(), st.depth_bias_clamp.to_bits(), st.depth_bias_factor.to_bits()];
+    if !sc.dyn_depth_bias_set || sc.cur_depth_bias != db_bits {
+        vkCmdSetDepthBias(sc.cmd, st.depth_bias_units, st.depth_bias_clamp, st.depth_bias_factor);
+        sc.dyn_depth_bias_set = true;
+        sc.cur_depth_bias = db_bits;
+    }
+    let flip_wind = sc.flip_y ^ target_console_rows(sc);
+    crate::ovk_vk::eds_state::apply_for_draw(sc, st, flip_wind);
 
     if sc.prof_sample {
         sc.prof_dyn_state += crate::ffi_switch::arm_get_system_tick().saturating_sub(dyn_t0);

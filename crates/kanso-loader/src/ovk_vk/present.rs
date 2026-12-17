@@ -914,6 +914,15 @@ pub(crate) unsafe fn present_frame(win: *mut OunceWindow, tex_idx: i32) {
             ));
             crate::ovk_vk::upload_stats::STATS
                 .report_and_reset(crate::ovk_vk::progress::now_ms(), &mut |a| log_rust_nosync(a));
+            let ap = crate::ovk_vk::async_pipe::stats();
+            if ap.compiled > 0 || ap.cache_hits > 0 || ap.pending > 0 || ap.skipped > 0 || ap.failed > 0 {
+                let avg_ms =
+                    if ap.compiled > 0 { (ap.compile_us as f64) / (1000.0 * (ap.compiled as f64)) } else { 0.0 };
+                log_rust_nosync(format_args!(
+                    "[ouncevk] async-pipes: compiled={} cache_hits={} pending={} skipped={} failed={} avg_ms={:.1}",
+                    ap.compiled, ap.cache_hits, ap.pending, ap.skipped, ap.failed, avg_ms
+                ));
+            }
             crate::ovk_vk::progress::log_memory(&mut |a| log_rust_nosync(a));
         }
     }

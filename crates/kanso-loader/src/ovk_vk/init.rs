@@ -78,6 +78,12 @@ static MIN_TEXEL_BUF_ALIGN: AtomicUsize = AtomicUsize::new(16);
 static MAX_TEXEL_BUF_ELEMS: AtomicU64 = AtomicU64::new(65536);
 
 #[inline]
+pub(crate) fn note_pipeline_created_async() {
+    PIPES_CREATED_COUNT.fetch_add(1, Ordering::Relaxed);
+    LAST_PIPE_CREATE_FRAME.store(crate::ovk_vk::present::present_count(), Ordering::Relaxed);
+}
+
+#[inline]
 pub(crate) fn min_texel_buf_align() -> usize {
     MIN_TEXEL_BUF_ALIGN.load(Ordering::Relaxed)
 }
@@ -374,6 +380,24 @@ unsafe fn query_transform_feedback_locked(phys: VkPhysicalDevice) -> (bool, bool
     };
     vkGetPhysicalDeviceFeatures2(phys, &mut f2);
     (xfb.transformFeedback == VK_TRUE, xfb.geometryStreams == VK_TRUE)
+}
+
+unsafe fn query_pipeline_cache_control_locked(phys: VkPhysicalDevice) -> bool {
+    if !query_device_extension_locked(phys, b"VK_EXT_pipeline_creation_cache_control") {
+        return false;
+    }
+    let mut pcc = crate::vk_ffi::VkPhysicalDevicePipelineCreationCacheControlFeatures {
+        sType: crate::vk_ffi::VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PIPELINE_CREATION_CACHE_CONTROL_FEATURES,
+        pNext: null_mut(),
+        pipelineCreationCacheControl: 0,
+    };
+    let mut f2 = VkPhysicalDeviceFeatures2 {
+        sType: VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2,
+        pNext: &mut pcc as *mut _ as *mut c_void,
+        features: VkPhysicalDeviceFeatures::default(),
+    };
+    vkGetPhysicalDeviceFeatures2(phys, &mut f2);
+    pcc.pipelineCreationCacheControl == VK_TRUE
 }
 
 pub(crate) unsafe fn create_swapchain_and_sync(req_w: u32, req_h: u32) -> bool {
@@ -1310,9 +1334,7 @@ pub(crate) unsafe fn ensure_nvn_device() -> bool {
     let mut dev_feats = VkPhysicalDeviceFeatures::default();
     vkGetPhysicalDeviceFeatures(pdev, &mut dev_feats);
     let depth_bounds_feature = dev_feats.depthBounds == VK_TRUE;
-    // VK_EXT_extended_dynamic_state gives the dynamic on/off switch of the depth bounds test. It is
-    // enabled only when the depth bounds feature is there too, as nothing else uses it.
-    let eds_ok = depth_bounds_feature && query_extended_dynamic_state_locked(pdev);
+    let eds_ok = query_extended_dynamic_state_locked(pdev);
     let mut eds_f = crate::vk_ffi::VkPhysicalDeviceExtendedDynamicStateFeaturesEXT {
         sType: crate::vk_ffi::VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTENDED_DYNAMIC_STATE_FEATURES_EXT,
         pNext: if dcc_ok { &mut dcc_f as *mut _ as *mut c_void } else { null_mut() },
@@ -1344,6 +1366,11 @@ pub(crate) unsafe fn ensure_nvn_device() -> bool {
         "[ouncevk] VK_EXT_transform_feedback supported: {} (geom_streams={})",
         xfb_ok as u8, xfb_gs as u8
     ));
+    let pcc_ok = query_pipeline_cache_control_locked(pdev);
+    log_rust_locked(format_args!(
+        "[ouncevk] pipeline cache control (VK_EXT_pipeline_creation_cache_control): {}",
+        pcc_ok as u8
+    ));
     let r2_next = if dczo_ok { &mut dczo_f as *mut _ as *mut c_void } else { &mut sdp_f as *mut _ as *mut c_void };
     let mut r2_f = crate::vk_ffi::VkPhysicalDeviceRobustness2FeaturesEXT {
         sType: crate::vk_ffi::VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ROBUSTNESS_2_FEATURES_EXT,
@@ -1362,6 +1389,14 @@ pub(crate) unsafe fn ensure_nvn_device() -> bool {
     if xfb_ok {
         dev_pnext = &mut xfb_f as *mut _ as *mut c_void;
     }
+    let mut pcc_f = crate::vk_ffi::VkPhysicalDevicePipelineCreationCacheControlFeatures {
+        sType: crate::vk_ffi::VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PIPELINE_CREATION_CACHE_CONTROL_FEATURES,
+        pNext: dev_pnext,
+        pipelineCreationCacheControl: VK_TRUE,
+    };
+    if pcc_ok {
+        dev_pnext = &mut pcc_f as *mut _ as *mut c_void;
+    }
     let mut dev_exts: Vec<*const c_char> = Vec::new();
     dev_exts.push(c"VK_KHR_swapchain".as_ptr());
     if dcc_ok {
@@ -1378,6 +1413,9 @@ pub(crate) unsafe fn ensure_nvn_device() -> bool {
     }
     if xfb_ok {
         dev_exts.push(c"VK_EXT_transform_feedback".as_ptr());
+    }
+    if pcc_ok {
+        dev_exts.push(c"VK_EXT_pipeline_creation_cache_control".as_ptr());
     }
 
     let dci = VkDeviceCreateInfo {
@@ -1428,6 +1466,7 @@ pub(crate) unsafe fn ensure_nvn_device() -> bool {
         MAX_TEXEL_BUF_ELEMS.store(u64::from(props.limits.maxTexelBufferElements).max(65536), Ordering::Relaxed);
         vk.has_depth_clip_control = dcc_ok;
         vk.has_robust_buffer_access2 = r2_ok;
+        vk.has_pipeline_cache_control = pcc_ok;
         vk.fp16_enabled = fp16_ok;
         vk.coop_matrix_enabled = coop_ok;
         vk.surface = surface;
@@ -1450,6 +1489,8 @@ pub(crate) unsafe fn ensure_nvn_device() -> bool {
             missing.reason()
         )),
     }
+    let eds_dyn_ok = crate::ovk_vk::eds_state::init_for_device(dev, eds_ok);
+    log_rust_locked(format_args!("[ouncevk] extended dynamic state (cull/front/depth/stencil): {}", eds_dyn_ok as u8));
     crate::ovk_vk::xfb::init(dev, xfb_ok);
 
     let op = appletGetOperationMode();
@@ -1467,6 +1508,11 @@ pub(crate) unsafe fn ensure_nvn_device() -> bool {
 
     if ok {
         let _ = crate::ovk_vk::core::init_resources();
+        {
+            let g = kanso_shims_tls_enter();
+            crate::ovk_vk::async_pipe::start_workers_locked();
+            kanso_shims_tls_exit(g);
+        }
         log_vi2_state("init");
         let name_len = props.deviceName.iter().position(|&b| b == 0).unwrap_or(0);
         let dname = core::str::from_utf8(&props.deviceName[..name_len]).unwrap_or("GPU");

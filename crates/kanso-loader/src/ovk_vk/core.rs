@@ -3338,6 +3338,8 @@ pub(crate) unsafe fn flush_work_cmd_locked(sc: &mut OvkSubmitCtx, reset_desc_poo
     sc.last_vp_sc_ver = 0;
     sc.dyn_blend_set = false;
     sc.dyn_stencil_set = false;
+    sc.dyn_depth_bias_set = false;
+    sc.dyn_eds_set = false;
     sc.flush_count += 1;
     sc.unaligned_tb_views.clear();
     sc.synced_cpu_gaps.clear();
@@ -4229,6 +4231,7 @@ pub(crate) unsafe fn shutdown_resources() {
         return;
     }
     let dev = OVK_VK.lock().dev;
+    crate::ovk_vk::async_pipe::stop_workers();
     if !dev.is_null() {
         let _ = vkDeviceWaitIdle(dev);
         crate::ovk_vk::pipe::destroy_pipe_caches_locked();
