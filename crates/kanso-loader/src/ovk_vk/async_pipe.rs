@@ -289,7 +289,11 @@ unsafe extern "C" fn big_stack_create_trampoline(arg: *mut c_void) {
 /// Must be called with `SHIM_LOCK` held (per `kanso_call_on_big_stack`) and valid handles in `job`.
 pub(crate) unsafe fn create_pipeline_on_big_stack(job: &AsyncGfxPipeJob, flags: u32) -> (VkResult, VkPipeline) {
     let mut ctx = BigStackCreateCtx { job, flags, rc: -13, pipe: VK_NULL_HANDLE };
-    kanso_call_on_big_stack(big_stack_create_trampoline, &mut ctx as *mut _ as *mut c_void);
+    if crate::ovk_vk::async_queue::on_async_queue_thread() {
+        big_stack_create_trampoline(&mut ctx as *mut _ as *mut c_void);
+    } else {
+        kanso_call_on_big_stack(big_stack_create_trampoline, &mut ctx as *mut _ as *mut c_void);
+    }
     (ctx.rc, ctx.pipe)
 }
 

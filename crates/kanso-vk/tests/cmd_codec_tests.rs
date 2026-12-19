@@ -22,7 +22,7 @@ fn samples_cover_every_tag_once() {
     let mut all = ALL_TAGS.to_vec();
     all.sort_unstable();
     assert_eq!(seen, all, "one_of_each must hold exactly one value per variant");
-    assert_eq!(all, (1..=61).collect::<Vec<u16>>());
+    assert_eq!(all, (1..=62).collect::<Vec<u16>>());
 }
 
 #[test]
@@ -59,7 +59,7 @@ fn stream_round_trips_and_has_header() {
     let bytes = encode_stream(&cmds);
     assert_eq!(&bytes[0..4], b"OVKC");
     assert_eq!(u16::from_le_bytes([bytes[4], bytes[5]]), 1);
-    assert_eq!(u32::from_le_bytes([bytes[8], bytes[9], bytes[10], bytes[11]]), 61);
+    assert_eq!(u32::from_le_bytes([bytes[8], bytes[9], bytes[10], bytes[11]]), 62);
     assert_eq!(decode_stream(&bytes), Ok(cmds));
     assert_eq!(decode_stream(&encode_stream(&[])), Ok(Vec::new()));
 }
@@ -202,17 +202,25 @@ fn replay_state_carries_depth_bounds_and_tf_and_reads_older_versions() {
     st.depth_bounds_min = 0.3;
     st.depth_bounds_max = 0.6;
     st.tf_control = 0x1000;
-    let v5 = encode_replay_state(&st);
-    assert_eq!(u16::from_le_bytes([v5[4], v5[5]]), 5);
-    assert_eq!(decode_replay_state(&v5), Ok(st.clone()));
+    let v6 = encode_replay_state(&st);
+    assert_eq!(u16::from_le_bytes([v6[4], v6[5]]), 6);
+    assert_eq!(decode_replay_state(&v6), Ok(st.clone()));
 
-    // Version 4 drops the 8 tf_control bytes at the end of v5; v3 drops pool-base (8B);
-    // v2 drops TF (65B); v1 drops depth bounds (9B).
+    // Version 5 drops the 16 color_formats bytes at the end of v6; version 4 drops the 8 tf_control bytes
+    // at the end of v5; v3 drops pool-base (8B); v2 drops TF (65B); v1 drops depth bounds (9B).
+    let mut v5 = v6[..v6.len() - 16].to_vec();
+    v5[4..6].copy_from_slice(&5u16.to_le_bytes());
+    let v5_body = (v5.len() - 12) as u32;
+    v5[8..12].copy_from_slice(&v5_body.to_le_bytes());
+    let mut want_v5 = st.clone();
+    want_v5.color_formats = [0; 8];
+    assert_eq!(decode_replay_state(&v5), Ok(want_v5.clone()));
+
     let mut v4 = v5[..v5.len() - 8].to_vec();
     v4[4..6].copy_from_slice(&4u16.to_le_bytes());
     let v4_body = (v4.len() - 12) as u32;
     v4[8..12].copy_from_slice(&v4_body.to_le_bytes());
-    let mut want_v4 = st.clone();
+    let mut want_v4 = want_v5;
     want_v4.tf_control = 0;
     assert_eq!(decode_replay_state(&v4), Ok(want_v4.clone()));
 
@@ -250,7 +258,7 @@ fn replay_state_carries_depth_bounds_and_tf_and_reads_older_versions() {
     v1_long[4..6].copy_from_slice(&1u16.to_le_bytes());
     assert_eq!(decode_replay_state(&v1_long), Err(DecodeError::TrailingBytes(90)));
 
-    let mut v6 = v5.clone();
-    v6[4..6].copy_from_slice(&6u16.to_le_bytes());
-    assert_eq!(decode_replay_state(&v6), Err(DecodeError::UnsupportedVersion(6)));
+    let mut v7 = v6.clone();
+    v7[4..6].copy_from_slice(&7u16.to_le_bytes());
+    assert_eq!(decode_replay_state(&v7), Err(DecodeError::UnsupportedVersion(7)));
 }

@@ -23,9 +23,12 @@ use crate::vk_ffi::{
 
 const DEFAULT_TARGET_FRAME: u32 = 300;
 const MAX_EVENTS: usize = 1536;
-const MAX_SAMPLES: usize = 96;
+const MAX_SAMPLES: usize = 256;
+const MAX_FRAME_COUNT: u32 = 4;
 const SAMPLE_BOX_MAX: u32 = 16;
 const VK_FORMAT_B10G11R11_UFLOAT_PACK32: u32 = 122;
+const RT_TAGS: [&str; 8] =
+    ["end_rp_c0", "end_rp_c1", "end_rp_c2", "end_rp_c3", "end_rp_c4", "end_rp_c5", "end_rp_c6", "end_rp_c7"];
 
 static DIAG_CHECKED_ARM: AtomicBool = AtomicBool::new(false);
 static DIAG_ARMED: AtomicBool = AtomicBool::new(false);
@@ -82,7 +85,10 @@ enum DiagEvent {
 struct DiagSample {
     ev_idx: u32,
     tag: String,
+    tex_key: u64,
     vk_format: u32,
+    eff_fmt: u32,
+    slot: u8,
     tex_w: u32,
     tex_h: u32,
     sw: u32,
@@ -92,24 +98,34 @@ struct DiagSample {
 
 struct DiagFrameState {
     target_frame: u32,
+    cur_frame: u32,
+    frame_count: u32,
+    frames_captured: u32,
+    combined_report: String,
     active: bool,
     done: bool,
     total_draws: u32,
     total_dispatches: u32,
     events: Vec<DiagEvent>,
     samples: Vec<DiagSample>,
+    dummy_notes: Vec<String>,
 }
 
 impl DiagFrameState {
-    fn new(target_frame: u32) -> Self {
+    fn new(target_frame: u32, frame_count: u32) -> Self {
         Self {
             target_frame,
+            cur_frame: target_frame,
+            frame_count: frame_count.clamp(1, MAX_FRAME_COUNT),
+            frames_captured: 0,
+            combined_report: String::new(),
             active: false,
             done: false,
             total_draws: 0,
             total_dispatches: 0,
             events: Vec::new(),
             samples: Vec::new(),
+            dummy_notes: Vec::new(),
         }
     }
 
@@ -117,12 +133,28 @@ impl DiagFrameState {
         self.total_draws.saturating_add(self.total_dispatches)
     }
 
-    fn push_sample(&mut self, tag: &str, vk_format: u32, tex_w: u32, tex_h: u32, sw: u32, sh: u32, stats: PixelStats) {
+    #[allow(clippy::too_many_arguments)]
+    fn push_sample(
+        &mut self,
+        tag: &str,
+        tex_key: u64,
+        vk_format: u32,
+        eff_fmt: u32,
+        slot: u8,
+        tex_w: u32,
+        tex_h: u32,
+        sw: u32,
+        sh: u32,
+        stats: PixelStats,
+    ) {
         if self.samples.len() < MAX_SAMPLES {
             self.samples.push(DiagSample {
                 ev_idx: self.next_idx(),
                 tag: String::from(tag),
+                tex_key,
                 vk_format,
+                eff_fmt,
+                slot,
                 tex_w,
                 tex_h,
                 sw,
@@ -137,7 +169,8 @@ impl DiagFrameState {
         let total = self.total_draws.saturating_add(self.total_dispatches);
         let _ = writeln!(
             out,
-            "diag_frame target={} events={}/{} (draws={} disp={}) samples={}/{}",
+            "diag_frame frame={} target={} events={}/{} (draws={} disp={}) samples={}/{}",
+            self.cur_frame,
             self.target_frame,
             self.events.len(),
             total,
@@ -150,9 +183,27 @@ impl DiagFrameState {
         for (i, s) in self.samples.iter().enumerate() {
             let st = &s.stats;
             let _ = writeln!(
-                out, "#{i} ev={} tag={} fmt={} tex={}x{} box={}x{} px={} nz={} nan={} inf={} lum=[{:.4}..{:.4}] avg=({:.4},{:.4},{:.4})",
-                s.ev_idx, s.tag, s.vk_format, s.tex_w, s.tex_h, s.sw, s.sh,
-                st.pixels, st.nonzero_cnt, st.nan_cnt, st.inf_cnt, st.min_lum, st.max_lum, st.avg_r, st.avg_g, st.avg_b
+                out,
+                "#{i} ev={} tag={} key=0x{:x} fmt={}/{} slot={} tex={}x{} box={}x{} px={} nz={} nan={} inf={} lum=[{:.4}..{:.4}] avg=({:.4},{:.4},{:.4})",
+                s.ev_idx,
+                s.tag,
+                s.tex_key,
+                s.vk_format,
+                s.eff_fmt,
+                s.slot,
+                s.tex_w,
+                s.tex_h,
+                s.sw,
+                s.sh,
+                st.pixels,
+                st.nonzero_cnt,
+                st.nan_cnt,
+                st.inf_cnt,
+                st.min_lum,
+                st.max_lum,
+                st.avg_r,
+                st.avg_g,
+                st.avg_b
             );
         }
         let _ = writeln!(out, "\n[events]");
@@ -191,6 +242,12 @@ impl DiagFrameState {
                 }
             }
         }
+        if !self.dummy_notes.is_empty() {
+            let _ = writeln!(out, "\n[dummy_tex]");
+            for note in &self.dummy_notes {
+                let _ = writeln!(out, "{note}");
+            }
+        }
         out
     }
 }
@@ -211,8 +268,20 @@ pub(crate) fn is_capturing() -> bool {
     DIAG_CAPTURING.load(Ordering::Relaxed)
 }
 
-/// Parses an optional trimmed ASCII decimal target frame `>= 1` from `.arm` contents, defaulting to `300`.
-pub(crate) fn parse_arm_target_frame(bytes: &[u8]) -> u32 {
+fn parse_pos_u32(slice: &[u8]) -> Option<u32> {
+    if slice.is_empty() || !slice.iter().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let mut val = 0u32;
+    for &b in slice {
+        val = val.checked_mul(10)?.checked_add((b - b'0') as u32)?;
+    }
+    (val >= 1).then_some(val)
+}
+
+/// Parses `"<target_frame>"` or `"<target_frame> <count>"` (ASCII decimal, `>= 1`; count clamped to `1..=4`).
+/// Returns `(DEFAULT_TARGET_FRAME, 1)` on invalid or empty input.
+pub(crate) fn parse_arm_spec(bytes: &[u8]) -> (u32, u32) {
     let mut s = 0;
     while s < bytes.len() && (bytes[s].is_ascii_whitespace() || bytes[s] == 0) {
         s += 1;
@@ -221,25 +290,34 @@ pub(crate) fn parse_arm_target_frame(bytes: &[u8]) -> u32 {
     while e > s && (bytes[e - 1].is_ascii_whitespace() || bytes[e - 1] == 0) {
         e -= 1;
     }
-    let slice = &bytes[s..e];
-    if slice.is_empty() || !slice.iter().all(|b| b.is_ascii_digit()) {
-        return DEFAULT_TARGET_FRAME;
-    }
-    let mut val = 0u32;
-    for &b in slice {
-        let Some(next) = val.checked_mul(10).and_then(|v| v.checked_add((b - b'0') as u32)) else {
-            return DEFAULT_TARGET_FRAME;
-        };
-        val = next;
-    }
-    if val >= 1 {
-        val
-    } else {
-        DEFAULT_TARGET_FRAME
-    }
+    let mut parts = bytes[s..e].split(|b| b.is_ascii_whitespace()).filter(|p| !p.is_empty());
+    let Some(first) = parts.next() else {
+        return (DEFAULT_TARGET_FRAME, 1);
+    };
+    let Some(target) = parse_pos_u32(first) else {
+        return (DEFAULT_TARGET_FRAME, 1);
+    };
+    let count = match parts.next() {
+        None => 1,
+        Some(second) => {
+            if parts.next().is_some() {
+                return (DEFAULT_TARGET_FRAME, 1);
+            }
+            let Some(c) = parse_pos_u32(second) else {
+                return (DEFAULT_TARGET_FRAME, 1);
+            };
+            c.clamp(1, MAX_FRAME_COUNT)
+        }
+    };
+    (target, count)
 }
 
-unsafe fn check_and_consume_arm_file() -> Option<u32> {
+/// Parses an optional trimmed ASCII decimal target frame `>= 1` from `.arm` contents, defaulting to `300`.
+pub(crate) fn parse_arm_target_frame(bytes: &[u8]) -> u32 {
+    parse_arm_spec(bytes).0
+}
+
+unsafe fn check_and_consume_arm_file() -> Option<(u32, u32)> {
     let guard = kanso_shims_tls_enter();
     let mut st = CStat::default();
     let path = c"sdmc:/kanso/diag_frame.arm".as_ptr().cast::<c_char>();
@@ -257,7 +335,7 @@ unsafe fn check_and_consume_arm_file() -> Option<u32> {
             let _ = close(fd);
         }
         let _ = unlink(path);
-        Some(parse_arm_target_frame(&buf[..len]))
+        Some(parse_arm_spec(&buf[..len]))
     } else {
         None
     };
@@ -312,23 +390,34 @@ unsafe fn sample_present_tex(present_tex: *mut OunceTexture) {
     if let Some((sw, sh, st)) = stats {
         let mut g = DIAG_STATE.lock();
         if let Some(ref mut ds) = *g {
-            ds.push_sample("present", tex.vk_format, tex.width as u32, tex.height as u32, sw, sh, st);
+            ds.push_sample(
+                "present",
+                tex.key_obj,
+                tex.vk_format,
+                tex.vk_format,
+                255,
+                tex.width as u32,
+                tex.height as u32,
+                sw,
+                sh,
+                st,
+            );
         }
     }
 }
 
 /// Advances diagnostic capture state on each present: checks arming once, starts on `target_frame`,
-/// and samples `present_tex` + saves `sdmc:/kanso/diag_frame.txt` after `target_frame`.
+/// and samples `present_tex` + saves `sdmc:/kanso/diag_frame.txt` after `frame_count` frames.
 ///
 /// # Safety
 /// Must be called outside `OVK_VK`, `WORK_LOCK`, `SHIM_LOCK`, and `DIAG_STATE`; `present_tex` must
 /// be null or a valid `OunceTexture`.
 pub(crate) unsafe fn on_present(frame_num: u32, present_tex: *mut OunceTexture) {
     if !DIAG_CHECKED_ARM.swap(true, Ordering::AcqRel) {
-        if let Some(target) = check_and_consume_arm_file() {
-            *DIAG_STATE.lock() = Some(DiagFrameState::new(target));
+        if let Some((target, count)) = check_and_consume_arm_file() {
+            *DIAG_STATE.lock() = Some(DiagFrameState::new(target, count));
             DIAG_ARMED.store(true, Ordering::Release);
-            log_rust(format_args!("[diag_frame] ARMED target_frame={}", target));
+            log_rust(format_args!("[diag_frame] ARMED target_frame={} count={}", target, count));
         }
     }
     if !DIAG_ARMED.load(Ordering::Acquire) && !is_capturing() {
@@ -341,13 +430,15 @@ pub(crate) unsafe fn on_present(frame_num: u32, present_tex: *mut OunceTexture) 
             Some(ds) if !ds.done && !ds.active && frame_num == ds.target_frame => {
                 ds.events.clear();
                 ds.samples.clear();
+                ds.dummy_notes.clear();
                 ds.total_draws = 0;
                 ds.total_dispatches = 0;
+                ds.cur_frame = frame_num;
                 ds.active = true;
                 DIAG_CAPTURING.store(true, Ordering::Release);
                 1u8
             }
-            Some(ds) if ds.active && frame_num > ds.target_frame => 2u8,
+            Some(ds) if ds.active && frame_num > ds.cur_frame => 2u8,
             _ => 0u8,
         }
     };
@@ -356,28 +447,94 @@ pub(crate) unsafe fn on_present(frame_num: u32, present_tex: *mut OunceTexture) 
         log_rust(format_args!("[diag_frame] CAPTURE START frame={}", frame_num));
     } else if action == 2 {
         sample_present_tex(present_tex);
-        DIAG_CAPTURING.store(false, Ordering::Release);
-        DIAG_ARMED.store(false, Ordering::Release);
-        let saved = {
+        enum Finish {
+            NextFrame(u32),
+            Done(String, u32),
+        }
+        let outcome = {
             let mut g = DIAG_STATE.lock();
             g.as_mut().map(|ds| {
-                ds.active = false;
-                ds.done = true;
-                let report = ds.format_report();
-                let counts = (ds.events.len(), ds.samples.len());
-                ds.events = Vec::new();
-                ds.samples = Vec::new();
-                (report, counts.0, counts.1)
+                let _ = writeln!(ds.combined_report, "\n=== FRAME {} ===", ds.cur_frame);
+                ds.combined_report.push_str(&ds.format_report());
+                ds.frames_captured = ds.frames_captured.saturating_add(1);
+                if ds.frames_captured < ds.frame_count {
+                    ds.events.clear();
+                    ds.samples.clear();
+                    ds.dummy_notes.clear();
+                    ds.total_draws = 0;
+                    ds.total_dispatches = 0;
+                    ds.cur_frame = frame_num;
+                    Finish::NextFrame(frame_num)
+                } else {
+                    ds.active = false;
+                    ds.done = true;
+                    let report = core::mem::take(&mut ds.combined_report);
+                    ds.events = Vec::new();
+                    ds.samples = Vec::new();
+                    ds.dummy_notes = Vec::new();
+                    Finish::Done(report, ds.frames_captured)
+                }
             })
         };
-        if let Some((report, ev_cnt, smp_cnt)) = saved {
-            write_report_file(&report);
-            log_rust(format_args!(
-                "[diag_frame] SAVED sdmc:/kanso/diag_frame.txt (events={}, samples={})",
-                ev_cnt, smp_cnt
-            ));
+        match outcome {
+            Some(Finish::NextFrame(next)) => {
+                log_rust(format_args!("[diag_frame] CAPTURE NEXT frame={}", next));
+            }
+            Some(Finish::Done(report, frames)) => {
+                DIAG_CAPTURING.store(false, Ordering::Release);
+                DIAG_ARMED.store(false, Ordering::Release);
+                write_report_file(&report);
+                log_rust(format_args!(
+                    "[diag_frame] SAVED sdmc:/kanso/diag_frame.txt (frames={}, bytes={})",
+                    frames,
+                    report.len()
+                ));
+            }
+            None => {}
         }
     }
+}
+
+const MAX_DUMMY_NOTES: usize = 24;
+
+/// Records why a sampled texture binding fell back to `dummy_view` during active diagnostic capture.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn note_dummy_tex(
+    stage: u8,
+    binding: u32,
+    nvn_slot: i32,
+    kind: u8,
+    handle: u64,
+    tex_key: u64,
+    vk_img: u64,
+    layout: u32,
+    vk_fmt: u32,
+    w: i32,
+    h: i32,
+    rt0_key: u64,
+    rt0_img: u64,
+    active_rt: bool,
+    has_view: bool,
+    why: &str,
+) {
+    if !is_capturing() {
+        return;
+    }
+    let mut g = DIAG_STATE.lock();
+    let Some(ref mut ds) = *g else {
+        return;
+    };
+    if !ds.active || ds.dummy_notes.len() >= MAX_DUMMY_NOTES {
+        return;
+    }
+    let ev_idx = ds.next_idx();
+    let mut line = String::new();
+    let _ = write!(
+        line,
+        "ev={ev_idx} st={stage} b={binding} slot={nvn_slot} k={kind} h=0x{handle:x} tex=0x{tex_key:x} img=0x{vk_img:x} lay={layout} fmt={vk_fmt} {w}x{h} rt0=0x{rt0_key:x}/0x{rt0_img:x} act_rt={} hv={} why=\"{why}\"",
+        active_rt as u8, has_view as u8
+    );
+    ds.dummy_notes.push(line);
 }
 
 fn push_event(is_draw: bool, build: impl FnOnce(u32) -> DiagEvent) {
@@ -481,12 +638,18 @@ unsafe fn record_sample_copy_locked(
 }
 
 /// Synchronously reads back a centered up-to-16x16 region of `tex` during active capture and records
-/// its `PixelStats` under `tag`.
+/// its `PixelStats` under `end_rp_c<color_idx>`.
 ///
 /// # Safety
 /// Caller must hold `WORK_LOCK` and `SHIM_LOCK`, with no `DIAG_FRAME` or `OVK_VK`/`WORK_STATE` locks
 /// held. `tex` must be null or a valid `OunceTexture`.
-pub(crate) unsafe fn sample_color_target_locked(sc: &mut OvkSubmitCtx, tex: *mut OunceTexture, tag: &str) {
+pub(crate) unsafe fn sample_color_target_locked(
+    sc: &mut OvkSubmitCtx,
+    tex: *mut OunceTexture,
+    eff_fmt: u32,
+    slot: u8,
+    color_idx: usize,
+) {
     if !is_capturing() || tex.is_null() || sc.cmd.is_null() || DEVICE_LOST.load(Ordering::Acquire) {
         return;
     }
@@ -502,7 +665,8 @@ pub(crate) unsafe fn sample_color_target_locked(sc: &mut OvkSubmitCtx, tex: *mut
     let Some(bpp) = format_bpp(t.vk_format) else {
         return;
     };
-    let (tex_w, tex_h, vk_format) = (t.width as u32, t.height as u32, t.vk_format);
+    let (tex_key, tex_w, tex_h, vk_format) = (t.key_obj, t.width as u32, t.height as u32, t.vk_format);
+    let tag = RT_TAGS.get(color_idx).copied().unwrap_or("end_rp_c?");
     {
         let g = DIAG_STATE.lock();
         let Some(ref ds) = *g else {
@@ -523,7 +687,7 @@ pub(crate) unsafe fn sample_color_target_locked(sc: &mut OvkSubmitCtx, tex: *mut
         let mut g = DIAG_STATE.lock();
         if let Some(ref mut ds) = *g {
             if ds.active {
-                ds.push_sample(tag, vk_format, tex_w, tex_h, sw, sh, stats);
+                ds.push_sample(tag, tex_key, vk_format, eff_fmt, slot, tex_w, tex_h, sw, sh, stats);
             }
         }
     }
@@ -531,7 +695,9 @@ pub(crate) unsafe fn sample_color_target_locked(sc: &mut OvkSubmitCtx, tex: *mut
 
 fn format_bpp(vk_format: u32) -> Option<usize> {
     match vk_format {
-        37 | 43 | 44 | 50 | VK_FORMAT_B10G11R11_UFLOAT_PACK32 => Some(4),
+        9 => Some(1),
+        16 | 76 => Some(2),
+        37 | 43 | 44 | 50 | 64 | 83 | VK_FORMAT_B10G11R11_UFLOAT_PACK32 => Some(4),
         97 => Some(8),
         _ => None,
     }
@@ -576,7 +742,7 @@ pub(crate) fn r11g11b10f_to_rgb(packed: u32) -> (f32, f32, f32) {
     )
 }
 
-/// Computes pixel statistics for supported color formats (`37`, `43`, `44`, `50`, `97`, `122`).
+/// Computes pixel statistics for supported color formats (`9`, `16`, `37`, `43`, `44`, `50`, `64`, `76`, `83`, `97`, `122`).
 pub(crate) fn compute_pixel_stats(vk_format: u32, bytes: &[u8]) -> Option<PixelStats> {
     let bpp = format_bpp(vk_format)?;
     let count = bytes.len() / bpp;
@@ -589,8 +755,34 @@ pub(crate) fn compute_pixel_stats(vk_format: u32, bytes: &[u8]) -> Option<PixelS
 
     for px in bytes.chunks_exact(bpp) {
         let (r, g, b, has_nan, has_inf) = match vk_format {
+            9 => {
+                let r = px[0] as f32 / 255.0;
+                (r, r, r, false, false)
+            }
+            16 => (px[0] as f32 / 255.0, px[1] as f32 / 255.0, 0.0, false, false),
             37 | 43 => (px[0] as f32 / 255.0, px[1] as f32 / 255.0, px[2] as f32 / 255.0, false, false),
             44 | 50 => (px[2] as f32 / 255.0, px[1] as f32 / 255.0, px[0] as f32 / 255.0, false, false),
+            64 => {
+                let w = u32::from_le_bytes([px[0], px[1], px[2], px[3]]);
+                (
+                    (w & 0x3FF) as f32 / 1023.0,
+                    ((w >> 10) & 0x3FF) as f32 / 1023.0,
+                    ((w >> 20) & 0x3FF) as f32 / 1023.0,
+                    false,
+                    false,
+                )
+            }
+            76 => {
+                let r = f16_to_f32(u16::from_le_bytes([px[0], px[1]]));
+                let nan = r.is_nan();
+                (r, 0.0, 0.0, nan, !nan && r.is_infinite())
+            }
+            83 => {
+                let r = f16_to_f32(u16::from_le_bytes([px[0], px[1]]));
+                let g = f16_to_f32(u16::from_le_bytes([px[2], px[3]]));
+                let nan = r.is_nan() || g.is_nan();
+                (r, g, 0.0, nan, !nan && (r.is_infinite() || g.is_infinite()))
+            }
             97 => {
                 let (r, g, b, a) = (
                     f16_to_f32(u16::from_le_bytes([px[0], px[1]])),
@@ -696,6 +888,61 @@ mod tests {
         assert!((st.avg_r - 0.5).abs() < 1e-5 && (st.avg_g - 0.25).abs() < 1e-5 && (st.avg_b - 0.125).abs() < 1e-5);
         assert!(st.min_lum.abs() < 1e-6);
         assert!((st.max_lum - (0.2126 + 0.7152 * 0.5 + 0.0722 * 0.25)).abs() < 1e-5);
+    }
+
+    #[test]
+    fn parse_arm_spec_handles_single_multi_and_invalid() {
+        assert_eq!(parse_arm_spec(b""), (300, 1));
+        assert_eq!(parse_arm_spec(b"42"), (42, 1));
+        assert_eq!(parse_arm_spec(b"  3400 2 \n\0"), (3400, 2));
+        assert_eq!(parse_arm_spec(b"3400 9"), (3400, 4));
+        assert_eq!(parse_arm_spec(b"3400 0"), (300, 1));
+        assert_eq!(parse_arm_spec(b"120 abc"), (300, 1));
+        assert_eq!(parse_arm_spec(b"3400 2 3"), (300, 1));
+    }
+
+    #[test]
+    fn compute_pixel_stats_extended_formats() {
+        // Format 9: R8_UNORM
+        let r8 = [0u8, 255u8];
+        let st9 = compute_pixel_stats(9, &r8).unwrap();
+        assert_eq!((st9.pixels, st9.nonzero_cnt), (2, 1));
+        assert!((st9.avg_r - 0.5).abs() < 1e-5 && (st9.avg_g - 0.5).abs() < 1e-5 && (st9.avg_b - 0.5).abs() < 1e-5);
+
+        // Format 16: R8G8_UNORM
+        let rg8 = [255u8, 0, 0, 255];
+        let st16 = compute_pixel_stats(16, &rg8).unwrap();
+        assert_eq!((st16.pixels, st16.nonzero_cnt), (2, 2));
+        assert!((st16.avg_r - 0.5).abs() < 1e-5 && (st16.avg_g - 0.5).abs() < 1e-5 && st16.avg_b.abs() < 1e-5);
+
+        // Format 64: A2B10G10R10_UNORM_PACK32
+        let p0: u32 = 1023 | (512 << 20); // R=1.0, G=0, B=512/1023
+        let p1: u32 = 1023 << 10; // R=0, G=1.0, B=0
+        let mut b64 = Vec::new();
+        b64.extend_from_slice(&p0.to_le_bytes());
+        b64.extend_from_slice(&p1.to_le_bytes());
+        let st64 = compute_pixel_stats(64, &b64).unwrap();
+        assert_eq!((st64.pixels, st64.nonzero_cnt), (2, 2));
+        assert!((st64.avg_r - 0.5).abs() < 1e-4 && (st64.avg_g - 0.5).abs() < 1e-4);
+        assert!((st64.avg_b - (512.0 / 1023.0 / 2.0)).abs() < 1e-4);
+
+        // Format 76: R16_SFLOAT
+        let mut b76 = Vec::new();
+        for w in [0x3C00u16, 0x0000, 0x7E00, 0x7C00] {
+            b76.extend_from_slice(&w.to_le_bytes());
+        }
+        let st76 = compute_pixel_stats(76, &b76).unwrap();
+        assert_eq!((st76.pixels, st76.nan_cnt, st76.inf_cnt, st76.nonzero_cnt), (4, 1, 1, 1));
+        assert!((st76.avg_r - 0.5).abs() < 1e-5 && st76.avg_g.abs() < 1e-5 && st76.avg_b.abs() < 1e-5);
+
+        // Format 83: R16G16_SFLOAT
+        let mut b83 = Vec::new();
+        for w in [0x3C00u16, 0x3800, 0x0000, 0x7C00] {
+            b83.extend_from_slice(&w.to_le_bytes());
+        }
+        let st83 = compute_pixel_stats(83, &b83).unwrap();
+        assert_eq!((st83.pixels, st83.nan_cnt, st83.inf_cnt, st83.nonzero_cnt), (2, 0, 1, 1));
+        assert!((st83.avg_r - 1.0).abs() < 1e-5 && (st83.avg_g - 0.5).abs() < 1e-5 && st83.avg_b.abs() < 1e-5);
     }
 
     #[test]

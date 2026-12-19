@@ -9,7 +9,9 @@ use kanso_vk::cmd_ir::{make_counter_report_for_kind, OVK_FIF, OVK_MAX_VTX_STREAM
 
 use crate::ffi_switch::{arm_get_system_tick, svcSleepThread};
 use crate::ovk_nvn::{ovk_cpu_ptr_range, NVN_TABLES, OVK_VK};
-use crate::ovk_types::{OuncePool, OvkSubmitCtx, PendingBufferReadback, PendingCounterReport, OVK_MAX_SW_IMAGES};
+use crate::ovk_types::{
+    OuncePool, OvkSubmitCtx, PendingBufferReadback, PendingCounterReport, OVK_MAX_KICK_CMDS, OVK_MAX_SW_IMAGES,
+};
 use crate::ovk_vk::mem::{find_mem_type, find_mem_type_from_props};
 use crate::prof::SpinLock;
 use crate::shims::core::{kanso_shims_tls_enter, kanso_shims_tls_exit, log_rust_locked};
@@ -78,6 +80,7 @@ static REP_IMM_COUNT: AtomicU32 = AtomicU32::new(0);
 static UBO_SHADOW_HAS_DIRTY: AtomicBool = AtomicBool::new(false);
 static DESC_EPOCH: AtomicU32 = AtomicU32::new(1);
 static PERSISTENT_BUF_EPOCH: AtomicU32 = AtomicU32::new(1);
+static CACHED_POOL_EPOCH: AtomicU32 = AtomicU32::new(1);
 static SLICE_EPOCH: AtomicU32 = AtomicU32::new(1);
 static SLICE_CACHE_LIVE: AtomicU32 = AtomicU32::new(0);
 static BATCH_GEN: AtomicU32 = AtomicU32::new(1);
@@ -97,7 +100,7 @@ pub(crate) fn bump_desc_epoch() {
     DESC_EPOCH.fetch_add(1, Ordering::Release);
 }
 
-pub(crate) const DESC_HANDLE_LOG_CAP: usize = 256;
+pub(crate) const DESC_HANDLE_LOG_CAP: usize = 1024;
 
 struct DescHandleLog {
     ring: [u64; DESC_HANDLE_LOG_CAP],
@@ -154,6 +157,16 @@ pub(crate) fn current_persistent_buf_epoch() -> u32 {
 #[inline]
 pub(crate) fn bump_persistent_buf_epoch() {
     PERSISTENT_BUF_EPOCH.fetch_add(1, Ordering::Release);
+}
+
+#[inline]
+pub(crate) fn current_cached_pool_epoch() -> u32 {
+    CACHED_POOL_EPOCH.load(Ordering::Acquire)
+}
+
+#[inline]
+pub(crate) fn bump_cached_pool_epoch() {
+    CACHED_POOL_EPOCH.fetch_add(1, Ordering::Release);
 }
 
 #[inline]
@@ -291,7 +304,9 @@ struct SliceCache {
     // Upload offset and bytes reserved, including any zero tail (not guest memory).
     allocations: Vec<(u32, u32)>,
     buckets: Vec<u32>,
+    used_buckets: Vec<u16>,
     block_heads: Vec<u32>,
+    used_blocks: Vec<u8>,
     next_in_block: Vec<u32>,
     link_state: Vec<u8>,
     cross_block_slices: Vec<u32>,
@@ -310,7 +325,9 @@ impl SliceCache {
             ranges: Vec::new(),
             allocations: Vec::new(),
             buckets: Vec::new(),
+            used_buckets: Vec::new(),
             block_heads: Vec::new(),
+            used_blocks: Vec::new(),
             next_in_block: Vec::new(),
             link_state: Vec::new(),
             cross_block_slices: Vec::new(),
@@ -329,7 +346,9 @@ impl SliceCache {
             ranges: Vec::with_capacity(SLICE_CACHE_CAP),
             allocations: Vec::with_capacity(SLICE_CACHE_CAP),
             buckets: vec![SLICE_EMPTY; SLICE_BUCKETS],
+            used_buckets: Vec::with_capacity(SLICE_CACHE_CAP),
             block_heads: vec![SLICE_EMPTY; SLICE_BLOCK_BUCKETS],
+            used_blocks: Vec::with_capacity(SLICE_BLOCK_BUCKETS),
             next_in_block: Vec::with_capacity(SLICE_CACHE_CAP),
             link_state: Vec::with_capacity(SLICE_CACHE_CAP),
             cross_block_slices: Vec::new(),
@@ -349,6 +368,8 @@ impl SliceCache {
             self.allocations.reserve(SLICE_CACHE_CAP);
             self.next_in_block.reserve(SLICE_CACHE_CAP);
             self.link_state.reserve(SLICE_CACHE_CAP);
+            self.used_buckets.reserve(SLICE_CACHE_CAP);
+            self.used_blocks.reserve(SLICE_BLOCK_BUCKETS);
             self.buckets = vec![SLICE_EMPTY; SLICE_BUCKETS];
             self.block_heads = vec![SLICE_EMPTY; SLICE_BLOCK_BUCKETS];
         }
@@ -368,6 +389,9 @@ impl SliceCache {
         if end > addr && (addr >> 16) == ((end - 1) >> 16) {
             if (self.link_state[idx] & SLICE_LINK_BLOCK) == 0 {
                 let b = Self::hash_block(addr >> 16);
+                if self.block_heads[b] == SLICE_EMPTY {
+                    self.used_blocks.push(b as u8);
+                }
                 self.next_in_block[idx] = self.block_heads[b];
                 self.block_heads[b] = idx as u32;
                 self.link_state[idx] |= SLICE_LINK_BLOCK;
@@ -470,6 +494,7 @@ impl SliceCache {
                 self.next_in_block.push(SLICE_EMPTY);
                 self.link_state.push(if is_non_ubo { SLICE_NON_UBO } else { 0 });
                 self.buckets[pos] = idx;
+                self.used_buckets.push(pos as u16);
                 self.live_count += 1;
                 SLICE_CACHE_LIVE.store(self.live_count as u32, Ordering::Relaxed);
                 self.min_addr = self.min_addr.min(addr);
@@ -488,8 +513,10 @@ impl SliceCache {
                 if !was_live {
                     self.live_count += 1;
                     SLICE_CACHE_LIVE.store(self.live_count as u32, Ordering::Relaxed);
-                } else if (self.link_state[idx] & SLICE_NON_UBO) != 0 {
-                    bump_slice_epoch();
+                } else {
+                    if (self.link_state[idx] & SLICE_NON_UBO) != 0 {
+                        bump_slice_epoch();
+                    }
                 }
                 if is_non_ubo {
                     self.link_state[idx] |= SLICE_NON_UBO;
@@ -522,6 +549,8 @@ impl SliceCache {
         if end <= self.min_addr || addr >= self.max_end {
             return;
         }
+        let prev_live = self.live_count;
+        let _ = prev_live;
         let mut hit_non_ubo = false;
         let b0 = addr >> 16;
         let b1 = end.saturating_sub(1) >> 16;
@@ -601,6 +630,9 @@ impl SliceCache {
     }
 
     fn clear(&mut self) {
+        if self.keys.is_empty() && self.live_count == 0 {
+            return;
+        }
         self.keys.clear();
         self.ranges.clear();
         self.allocations.clear();
@@ -611,11 +643,25 @@ impl SliceCache {
         self.large_min_addr = u64::MAX;
         self.large_max_end = 0;
         if !self.buckets.is_empty() {
-            self.buckets.fill(SLICE_EMPTY);
+            if self.used_buckets.len() < SLICE_BUCKETS / 4 {
+                for &pos in &self.used_buckets {
+                    self.buckets[pos as usize] = SLICE_EMPTY;
+                }
+            } else {
+                self.buckets.fill(SLICE_EMPTY);
+            }
         }
+        self.used_buckets.clear();
         if !self.block_heads.is_empty() {
-            self.block_heads.fill(SLICE_EMPTY);
+            if self.used_blocks.len() < SLICE_BLOCK_BUCKETS / 2 {
+                for &b in &self.used_blocks {
+                    self.block_heads[b as usize] = SLICE_EMPTY;
+                }
+            } else {
+                self.block_heads.fill(SLICE_EMPTY);
+            }
         }
+        self.used_blocks.clear();
         self.live_count = 0;
         SLICE_CACHE_LIVE.store(0, Ordering::Relaxed);
         self.min_addr = u64::MAX;
@@ -625,14 +671,14 @@ impl SliceCache {
 }
 
 const POOL_FLAG_CPU_UNCACHED: i32 = 0x2;
-const STATIC_BUF_MIN_BYTES: usize = 1024;
-const STATIC_BUF_CAP: usize = 16384;
+pub(crate) const STATIC_BUF_MIN_BYTES: usize = 64;
+const STATIC_BUF_CAP: usize = 32768;
 const STATIC_PROBE_THRESHOLD: u32 = 8;
 const STATIC_PROBE_STRIDE_THRESHOLD: u32 = 32;
-const STATIC_PROBE_STRIDE: u32 = 4;
-const STATIC_FULL_RECHECK_PERIOD: u32 = 64;
+const STATIC_PROBE_STRIDE: u32 = 64;
+const STATIC_FULL_RECHECK_PERIOD: u32 = 256;
 const STATIC_DYNAMIC_CHURN_LIMIT: u8 = 2;
-const STATIC_BUCKETS: usize = 32768;
+const STATIC_BUCKETS: usize = 65536;
 const STATIC_EMPTY: u32 = u32::MAX;
 const CONST_SLAB_MIN_BYTES: usize = 4 * 1024 * 1024;
 
@@ -760,7 +806,7 @@ impl StaticBufCache {
 
     #[inline(always)]
     fn hash_key(addr: u64) -> usize {
-        ((addr.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 49) as usize) & (STATIC_BUCKETS - 1)
+        ((addr.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 48) as usize) & (STATIC_BUCKETS - 1)
     }
 
     fn find_slot(&self, addr: u64) -> Option<usize> {
@@ -843,7 +889,6 @@ impl StaticBufCache {
         self.ensure_allocated();
         self.buckets.fill(STATIC_EMPTY);
         self.live_count = 0;
-        SLICE_CACHE_LIVE.store(0, Ordering::Relaxed);
         self.min_addr = u64::MAX;
         self.max_end = 0;
         self.block_bloom = [0; 64];
@@ -884,7 +929,6 @@ impl StaticBufCache {
                 self.entries.push(entry);
                 self.buckets[pos] = idx;
                 self.live_count += 1;
-                SLICE_CACHE_LIVE.store(self.live_count as u32, Ordering::Relaxed);
                 self.track_range(addr, end);
                 return;
             }
@@ -945,7 +989,13 @@ impl StaticBufCache {
         }
     }
 
-    fn find_containing_in_batch(&self, batch: u32, gpu_addr: u64, len: usize, align: usize) -> Option<(VkBuffer, u64)> {
+    fn find_containing_in_batch(
+        &self,
+        batch: u32,
+        gpu_addr: u64,
+        len: usize,
+        align: usize,
+    ) -> Option<(VkBuffer, u64, usize, Option<u32>)> {
         if self.batch_synced_gen != batch || self.batch_synced_large.is_empty() || len == 0 {
             return None;
         }
@@ -961,7 +1011,8 @@ impl StaticBufCache {
             {
                 let cand_off = e.poff + (gpu_addr - e.gpu_addr);
                 if align <= 1 || (cand_off as usize).is_multiple_of(align) {
-                    return Some((e.vk_buf, cand_off));
+                    let rem_len = (e.end - gpu_addr) as usize;
+                    return Some((e.vk_buf, cand_off, rem_len, static_valid_until(batch, idx as usize, e.stable_hits)));
                 }
             }
         }
@@ -976,7 +1027,6 @@ impl StaticBufCache {
         self.batch_synced_large.clear();
         self.batch_synced_gen = 0;
         self.live_count = 0;
-        SLICE_CACHE_LIVE.store(0, Ordering::Relaxed);
         self.min_addr = u64::MAX;
         self.max_end = 0;
         self.block_bloom = [0; 64];
@@ -1028,6 +1078,8 @@ struct UboShadowCache {
     upd_pages: [u64; UBO_UPD_PAGE_CAP],
     upd_page_len: usize,
     upd_page_next: usize,
+    upd_page_bloom: u64,
+    shadow_page_bloom: u64,
 }
 
 impl UboShadowCache {
@@ -1040,7 +1092,14 @@ impl UboShadowCache {
             upd_pages: [0; UBO_UPD_PAGE_CAP],
             upd_page_len: 0,
             upd_page_next: 0,
+            upd_page_bloom: 0,
+            shadow_page_bloom: 0,
         }
+    }
+
+    #[inline(always)]
+    fn page_bit(addr: u64) -> u64 {
+        1u64 << (((addr >> 16).wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 58) & 63)
     }
 
     /// Record the 64 KiB page of an address updated via `UpdateUbo` so transient CPU-ring UBOs do not thrash the shadow cache.
@@ -1049,6 +1108,7 @@ impl UboShadowCache {
             return;
         }
         let page = addr >> 16;
+        self.upd_page_bloom |= Self::page_bit(addr);
         if self.upd_pages[..self.upd_page_len].contains(&page) {
             return;
         }
@@ -1063,7 +1123,9 @@ impl UboShadowCache {
 
     #[inline]
     fn is_ubo_upd_addr(&self, addr: u64) -> bool {
-        addr != 0 && self.upd_pages[..self.upd_page_len].contains(&(addr >> 16))
+        addr != 0
+            && (self.upd_page_bloom & Self::page_bit(addr)) != 0
+            && self.upd_pages[..self.upd_page_len].contains(&(addr >> 16))
     }
 
     unsafe fn flush_all(&mut self) {
@@ -1105,6 +1167,7 @@ impl UboShadowCache {
         }
         self.valid_count = 0;
         self.last_hits = [usize::MAX; 2];
+        self.shadow_page_bloom = 0;
     }
 
     unsafe fn invalidate_range(&mut self, addr: u64, size: usize) {
@@ -1124,7 +1187,7 @@ impl UboShadowCache {
     }
 
     fn find_covering_mut(&mut self, addr: u64, size: usize) -> Option<&mut UboShadowEntry> {
-        if self.valid_count == 0 || addr == 0 || size == 0 {
+        if self.valid_count == 0 || addr == 0 || size == 0 || (self.shadow_page_bloom & Self::page_bit(addr)) == 0 {
             return None;
         }
         let end = addr.checked_add(size as u64)?;
@@ -1215,6 +1278,7 @@ impl UboShadowCache {
             e.valid = true;
             self.valid_count += 1;
         }
+        self.shadow_page_bloom |= Self::page_bit(addr) | Self::page_bit(end.saturating_sub(1));
         e.data.clear();
         e.data.reserve(size);
         e
@@ -1785,7 +1849,7 @@ pub(crate) unsafe fn pool_mark_dirty_pages(pool: *mut OuncePool, off: usize, len
         cleared
     };
     if cleared_any {
-        bump_persistent_buf_epoch();
+        bump_cached_pool_epoch();
     }
 }
 
@@ -2014,9 +2078,22 @@ pub(crate) unsafe fn range_overlaps_gpu_writes(sc: &OvkSubmitCtx, addr: u64, len
 }
 
 pub(crate) enum PersistentBufResult {
-    Hit(VkBuffer, u64, usize, bool),
+    Hit(VkBuffer, u64, usize, Option<u32>, bool),
     Dynamic,
     Miss,
+}
+
+#[inline]
+fn static_valid_until(batch: u32, idx: usize, stable_hits: u32) -> Option<u32> {
+    if stable_hits < STATIC_PROBE_STRIDE_THRESHOLD {
+        return None;
+    }
+    let rem = (STATIC_PROBE_STRIDE - 1) - (batch.wrapping_add(idx as u32) & (STATIC_PROBE_STRIDE - 1));
+    if rem > 0 {
+        Some(batch.wrapping_add(rem))
+    } else {
+        None
+    }
 }
 
 pub(crate) unsafe fn try_bind_persistent_buf_locked(
@@ -2045,13 +2122,16 @@ pub(crate) unsafe fn try_bind_persistent_buf_locked(
         let Some((buf, off)) = pool_sync_pages_locked(pool, poff, len) else {
             return PersistentBufResult::Miss;
         };
-        return PersistentBufResult::Hit(buf, off, len, true);
+        return PersistentBufResult::Hit(buf, off, len, Some(u32::MAX), true);
     }
 
-    if len < STATIC_BUF_MIN_BYTES || crate::ovk_vk::draw::range_overlaps_gpu_writes_cached(sc, gpu_addr, len as u64) {
+    if len < STATIC_BUF_MIN_BYTES {
         return PersistentBufResult::Miss;
     }
-    let (batch, probe_candidate, known_probe) = {
+    if crate::ovk_vk::draw::range_overlaps_gpu_writes_cached(sc, gpu_addr, len as u64) {
+        return PersistentBufResult::Miss;
+    }
+    let (batch, probe_candidate, known_probe, entry_len) = {
         let mut ws = WORK_STATE.lock();
         if UBO_SHADOW_HAS_DIRTY.load(Ordering::Relaxed) {
             ws.ubo_shadows.flush_overlapping(gpu_addr, len);
@@ -2059,15 +2139,22 @@ pub(crate) unsafe fn try_bind_persistent_buf_locked(
         let batch = ws.batch_gen;
         let mut cand = None;
         let mut known_ph = None;
+        let mut elen = None;
         if let Some(idx) = ws.static_bufs.find_slot(gpu_addr) {
             let e = &mut ws.static_bufs.entries[idx];
             if e.dynamic {
                 return PersistentBufResult::Dynamic;
             }
-            if e.last_batch == batch && e.len >= len && e.synced && e.vk_buf != VK_NULL_HANDLE {
-                return PersistentBufResult::Hit(e.vk_buf, e.poff, len, false);
+            if e.last_batch == batch && e.len >= len {
+                if e.synced && e.vk_buf != VK_NULL_HANDLE {
+                    let valid_until = static_valid_until(batch, idx, e.stable_hits);
+                    let synced_len = e.len;
+                    return PersistentBufResult::Hit(e.vk_buf, e.poff, synced_len, valid_until, false);
+                }
+                return PersistentBufResult::Miss;
             }
-            if e.len == len {
+            if e.len >= len && e.len <= pavail {
+                elen = Some(e.len);
                 known_ph = Some(e.probe_hash);
                 if e.synced && e.vk_buf != VK_NULL_HANDLE {
                     if e.stable_hits >= STATIC_PROBE_STRIDE_THRESHOLD
@@ -2077,8 +2164,10 @@ pub(crate) unsafe fn try_bind_persistent_buf_locked(
                         e.stable_hits = e.stable_hits.saturating_add(1);
                         let hit_buf = e.vk_buf;
                         let hit_off = e.poff;
+                        let synced_len = e.len;
+                        let valid_until = static_valid_until(batch, idx, e.stable_hits);
                         ws.static_bufs.note_batch_synced(batch, idx as u32);
-                        return PersistentBufResult::Hit(hit_buf, hit_off, len, false);
+                        return PersistentBufResult::Hit(hit_buf, hit_off, synced_len, valid_until, false);
                     }
                     if e.stable_hits >= STATIC_PROBE_THRESHOLD
                         && (batch.wrapping_add(idx as u32) & (STATIC_FULL_RECHECK_PERIOD - 1)) != 0
@@ -2088,13 +2177,16 @@ pub(crate) unsafe fn try_bind_persistent_buf_locked(
                 }
             }
         }
-        if let Some((buf, off)) = ws.static_bufs.find_containing_in_batch(batch, gpu_addr, len, align) {
-            return PersistentBufResult::Hit(buf, off, len, false);
+        if let Some((buf, off, rem_len, valid_until)) =
+            ws.static_bufs.find_containing_in_batch(batch, gpu_addr, len, align)
+        {
+            return PersistentBufResult::Hit(buf, off, rem_len, valid_until, false);
         }
-        (batch, cand, known_ph)
+        (batch, cand, known_ph, elen)
     };
 
-    let slice = core::slice::from_raw_parts((*pool).cpu.add(poff), len);
+    let check_len = entry_len.unwrap_or(len);
+    let slice = core::slice::from_raw_parts((*pool).cpu.add(poff), check_len);
     let ph = probe_hash_bytes(slice);
     if let Some((expected_probe, hit_buf, hit_off)) = probe_candidate {
         if ph == expected_probe {
@@ -2102,17 +2194,17 @@ pub(crate) unsafe fn try_bind_persistent_buf_locked(
             if let Some(idx) = ws.static_bufs.find_slot(gpu_addr) {
                 let matched = {
                     let e = &mut ws.static_bufs.entries[idx];
-                    if e.synced && e.vk_buf == hit_buf && e.len == len && e.probe_hash == expected_probe {
+                    if e.synced && e.vk_buf == hit_buf && e.len == check_len && e.probe_hash == expected_probe {
                         e.last_batch = batch;
                         e.stable_hits = e.stable_hits.saturating_add(1);
-                        true
+                        Some(static_valid_until(batch, idx, e.stable_hits))
                     } else {
-                        false
+                        None
                     }
                 };
-                if matched {
+                if let Some(valid_until) = matched {
                     ws.static_bufs.note_batch_synced(batch, idx as u32);
-                    return PersistentBufResult::Hit(hit_buf, hit_off, len, false);
+                    return PersistentBufResult::Hit(hit_buf, hit_off, check_len, valid_until, false);
                 }
             }
         }
@@ -2122,9 +2214,9 @@ pub(crate) unsafe fn try_bind_persistent_buf_locked(
             let mut ws = WORK_STATE.lock();
             let mut is_dyn = false;
             if let Some(e) = ws.static_bufs.get_mut_live(gpu_addr) {
-                let new_end = gpu_addr.saturating_add(len as u64);
+                let new_end = gpu_addr.saturating_add(check_len as u64);
                 e.end = new_end;
-                e.len = len;
+                e.len = check_len;
                 e.probe_hash = ph;
                 e.churn_count = e.churn_count.saturating_add(1);
                 e.dynamic = e.churn_count >= STATIC_DYNAMIC_CHURN_LIMIT;
@@ -2136,33 +2228,54 @@ pub(crate) unsafe fn try_bind_persistent_buf_locked(
                 e.poff = poff as u64;
                 ws.static_bufs.track_range(gpu_addr, new_end);
             }
-            return if is_dyn { PersistentBufResult::Dynamic } else { PersistentBufResult::Miss };
+            if is_dyn {
+                return PersistentBufResult::Dynamic;
+            }
+            return PersistentBufResult::Miss;
         }
     }
 
     let h = fast_hash_bytes(slice);
-    let (need_sync, hit_buf, hit_off) = {
+    let (need_sync, hit_buf, hit_off, hit_valid_until) = {
         let mut ws = WORK_STATE.lock();
         if let Some(idx) = ws.static_bufs.find_slot(gpu_addr) {
             let e = &mut ws.static_bufs.entries[idx];
             if e.dynamic {
                 return PersistentBufResult::Dynamic;
             }
-            if e.stable_hits >= 1 && e.len == len && e.hash == h {
+            if e.stable_hits >= 1 && e.len == check_len && e.hash == h {
                 e.probe_hash = ph;
                 e.last_batch = batch;
                 e.stable_hits = e.stable_hits.saturating_add(1);
                 if e.stable_hits >= 2 {
                     if e.synced && e.vk_buf != VK_NULL_HANDLE {
-                        let res = (false, e.vk_buf, e.poff);
+                        let res = (false, e.vk_buf, e.poff, static_valid_until(batch, idx, e.stable_hits));
                         ws.static_bufs.note_batch_synced(batch, idx as u32);
                         res
                     } else {
-                        (true, VK_NULL_HANDLE, 0)
+                        (true, VK_NULL_HANDLE, 0, None)
                     }
                 } else {
                     return PersistentBufResult::Miss;
                 }
+            } else if len > e.len
+                && e.stable_hits >= 1
+                && e.len > 0
+                && e.len <= slice.len()
+                && fast_hash_bytes(&slice[..e.len]) == e.hash
+            {
+                let new_end = gpu_addr.saturating_add(len as u64);
+                e.end = new_end;
+                e.len = len;
+                e.hash = h;
+                e.probe_hash = ph;
+                e.stable_hits = e.stable_hits.saturating_add(1).max(2);
+                e.last_batch = batch;
+                e.synced = false;
+                e.vk_buf = VK_NULL_HANDLE;
+                e.poff = poff as u64;
+                ws.static_bufs.track_range(gpu_addr, new_end);
+                (true, VK_NULL_HANDLE, 0, None)
             } else {
                 let mutated = e.stable_hits >= 1;
                 if mutated {
@@ -2172,9 +2285,9 @@ pub(crate) unsafe fn try_bind_persistent_buf_locked(
                     }
                 }
                 let is_dyn = e.dynamic;
-                let new_end = gpu_addr.saturating_add(len as u64);
+                let new_end = gpu_addr.saturating_add(check_len as u64);
                 e.end = new_end;
-                e.len = len;
+                e.len = check_len;
                 e.hash = h;
                 e.probe_hash = ph;
                 e.stable_hits = if is_dyn { 0 } else { 1 };
@@ -2188,8 +2301,8 @@ pub(crate) unsafe fn try_bind_persistent_buf_locked(
         } else {
             ws.static_bufs.upsert(StaticBufEntry {
                 gpu_addr,
-                end: gpu_addr.saturating_add(len as u64),
-                len,
+                end: gpu_addr.saturating_add(check_len as u64),
+                len: check_len,
                 hash: h,
                 probe_hash: ph,
                 stable_hits: 1,
@@ -2205,7 +2318,7 @@ pub(crate) unsafe fn try_bind_persistent_buf_locked(
         }
     };
     if !need_sync {
-        return PersistentBufResult::Hit(hit_buf, hit_off, len, false);
+        return PersistentBufResult::Hit(hit_buf, hit_off, check_len, hit_valid_until, false);
     }
 
     ensure_pool_vk_buffer(pool);
@@ -2213,14 +2326,14 @@ pub(crate) unsafe fn try_bind_persistent_buf_locked(
     if vk_buf == VK_NULL_HANDLE || (*pool).mapped.is_null() {
         return PersistentBufResult::Miss;
     }
-    core::ptr::copy_nonoverlapping((*pool).cpu.add(poff), ((*pool).mapped as *mut u8).add(poff), len);
+    core::ptr::copy_nonoverlapping((*pool).cpu.add(poff), ((*pool).mapped as *mut u8).add(poff), check_len);
 
     let mut ws = WORK_STATE.lock();
-    ws.static_bufs.note_mirror_write(gpu_addr, len);
+    ws.static_bufs.note_mirror_write(gpu_addr, check_len);
     if let Some(idx) = ws.static_bufs.find_slot(gpu_addr) {
         let updated = {
             let e = &mut ws.static_bufs.entries[idx];
-            if e.len == len && e.hash == h && e.last_batch == batch {
+            if e.len == check_len && e.hash == h && e.last_batch == batch {
                 e.vk_buf = vk_buf;
                 e.poff = poff as u64;
                 e.synced = true;
@@ -2231,7 +2344,7 @@ pub(crate) unsafe fn try_bind_persistent_buf_locked(
         };
         if updated {
             ws.static_bufs.note_batch_synced(batch, idx as u32);
-            return PersistentBufResult::Hit(vk_buf, poff as u64, len, false);
+            return PersistentBufResult::Hit(vk_buf, poff as u64, check_len, None, false);
         }
     }
     PersistentBufResult::Miss
@@ -2289,6 +2402,7 @@ pub(crate) unsafe fn destroy_pool_vk_buffer(pool: *mut OuncePool) {
     if had_buf {
         note_destroyed_desc_handle(old_buf);
         bump_persistent_buf_epoch();
+        bump_cached_pool_epoch();
     }
     (*pool).vk_buf = VK_NULL_HANDLE;
     (*pool).vk_mem = VK_NULL_HANDLE;
@@ -2676,6 +2790,7 @@ pub(crate) unsafe fn finish_completed_slot_locked(slot_idx: usize) {
                 }
             }
             bump_persistent_buf_epoch();
+            bump_cached_pool_epoch();
         }
         for m in mems {
             if m != VK_NULL_HANDLE {
@@ -2696,13 +2811,16 @@ pub(crate) unsafe fn wait_fence_fast_unlocked(slot_idx: usize) {
         return;
     }
 
+    let on_worker = crate::ovk_vk::async_queue::on_async_queue_thread();
     for tries in 0..10_000u32 {
-        let guard = kanso_shims_tls_enter();
+        let guard = if on_worker { None } else { Some(kanso_shims_tls_enter()) };
         let fst = vkGetFenceStatus(dev, fence);
         if fst == VK_SUCCESS {
             vkResetFences(dev, 1, &fence);
             finish_completed_slot_locked(slot_idx);
-            kanso_shims_tls_exit(guard);
+            if let Some(g) = guard {
+                kanso_shims_tls_exit(g);
+            }
             return;
         }
         if fst != 1 {
@@ -2714,10 +2832,14 @@ pub(crate) unsafe fn wait_fence_fast_unlocked(slot_idx: usize) {
                 log_rust_locked(format_args!("[ouncevk] work fence ERROR st={}", fst));
             }
             finish_completed_slot_locked(slot_idx);
-            kanso_shims_tls_exit(guard);
+            if let Some(g) = guard {
+                kanso_shims_tls_exit(g);
+            }
             return;
         }
-        kanso_shims_tls_exit(guard);
+        if let Some(g) = guard {
+            kanso_shims_tls_exit(g);
+        }
         let sleep_ns = if tries < 2 {
             0
         } else if tries < 10 {
@@ -2730,7 +2852,7 @@ pub(crate) unsafe fn wait_fence_fast_unlocked(slot_idx: usize) {
     if WORK_ERR_LOGS.fetch_add(1, Ordering::Relaxed) < 16 {
         crate::shims::core::log_rust(format_args!("[ouncevk] work fence TIMEOUT"));
     }
-    let guard = kanso_shims_tls_enter();
+    let guard = if on_worker { None } else { Some(kanso_shims_tls_enter()) };
     let mut w_rc = vkWaitForFences(dev, 1, &fence, VK_TRUE, 2_000_000_000);
     if w_rc != VK_SUCCESS {
         if w_rc == VK_ERROR_DEVICE_LOST {
@@ -2746,7 +2868,9 @@ pub(crate) unsafe fn wait_fence_fast_unlocked(slot_idx: usize) {
         let _ = vkResetFences(dev, 1, &fence);
     }
     finish_completed_slot_locked(slot_idx);
-    kanso_shims_tls_exit(guard);
+    if let Some(g) = guard {
+        kanso_shims_tls_exit(g);
+    }
 }
 
 pub(crate) unsafe fn work_acquire_slot_unlocked() -> usize {
@@ -2807,7 +2931,11 @@ pub(crate) unsafe fn drain_work_all() {
 }
 
 unsafe fn poll_slot_fence_try_unlocked(slot_idx: usize, dev: VkDevice, fence: VkFence) -> Option<bool> {
-    let guard = crate::shims::core::kanso_shims_tls_try_enter()?;
+    let guard = if crate::ovk_vk::async_queue::on_async_queue_thread() {
+        None
+    } else {
+        Some(crate::shims::core::kanso_shims_tls_try_enter()?)
+    };
     let fst = vkGetFenceStatus(dev, fence);
     let done = if fst == VK_SUCCESS {
         vkResetFences(dev, 1, &fence);
@@ -2822,12 +2950,14 @@ unsafe fn poll_slot_fence_try_unlocked(slot_idx: usize, dev: VkDevice, fence: Vk
     } else {
         false
     };
-    kanso_shims_tls_exit(guard);
+    if let Some(g) = guard {
+        kanso_shims_tls_exit(g);
+    }
     Some(done)
 }
 
 unsafe fn poll_slot_fence_unlocked(slot_idx: usize, dev: VkDevice, fence: VkFence) -> bool {
-    let guard = kanso_shims_tls_enter();
+    let guard = if crate::ovk_vk::async_queue::on_async_queue_thread() { None } else { Some(kanso_shims_tls_enter()) };
     let fst = vkGetFenceStatus(dev, fence);
     let done = if fst == VK_SUCCESS {
         vkResetFences(dev, 1, &fence);
@@ -2842,7 +2972,9 @@ unsafe fn poll_slot_fence_unlocked(slot_idx: usize, dev: VkDevice, fence: VkFenc
     } else {
         false
     };
-    kanso_shims_tls_exit(guard);
+    if let Some(g) = guard {
+        kanso_shims_tls_exit(g);
+    }
     done
 }
 
@@ -3051,8 +3183,15 @@ pub(crate) unsafe fn poll_seq_nonblocking(target_seq: u64) -> bool {
     satisfied
 }
 
+pub(crate) const KICK_DRAW_THRESHOLD: u32 = 150;
+pub(crate) const KICK_RP_THRESHOLD: u32 = 20;
+
 pub(crate) unsafe fn begin_work_cmd_locked(slot: usize) -> VkCommandBuffer {
-    let cmd = OVK_VK.lock().slots[slot].cmd;
+    let cmd = {
+        let mut vk = OVK_VK.lock();
+        vk.slots[slot].active_cmd_idx = 0;
+        vk.slots[slot].cmd
+    };
     let bi = VkCommandBufferBeginInfo {
         sType: VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
         pNext: null(),
@@ -3068,7 +3207,7 @@ pub(crate) unsafe fn begin_work_cmd_locked(slot: usize) -> VkCommandBuffer {
 pub(crate) unsafe fn submit_work_cmd_sync_locked(slot: usize) {
     let (dev, q, cmd, fence) = {
         let vk = OVK_VK.lock();
-        (vk.dev, vk.q, vk.slots[slot].cmd, vk.slots[slot].fence)
+        (vk.dev, vk.q, vk.slots[slot].active_cmd(), vk.slots[slot].fence)
     };
     vkEndCommandBuffer(cmd);
     let si = VkSubmitInfo {
@@ -3150,7 +3289,7 @@ pub(crate) unsafe fn submit_work_slot_async_locked(sc: &mut OvkSubmitCtx) -> i32
         vk.slots[s].pending_readbacks = core::mem::take(&mut sc.pending_readbacks);
         vk.slots[s].cleanup_bufs = core::mem::take(&mut sc.cleanup_bufs);
         vk.slots[s].cleanup_mems = core::mem::take(&mut sc.cleanup_mems);
-        (vk.q, vk.slots[s].cmd, vk.slots[s].fence, next_seq)
+        (vk.q, vk.slots[s].active_cmd(), vk.slots[s].fence, next_seq)
     };
     let _ = seq;
     crate::ovk_vk::gpu_prof::on_batch_end(sc.slot, cmd, seq);
@@ -3280,6 +3419,107 @@ pub(crate) unsafe fn bind_syncs_without_slot_unlocked(syncs: &[u64]) {
     }
 }
 
+pub(crate) fn reset_cmd_local_state(sc: &mut OvkSubmitCtx) {
+    sc.cur_pipe = VK_NULL_HANDLE;
+    sc.cur_pipe_layout = VK_NULL_HANDLE;
+    sc.last_pipe = VK_NULL_HANDLE;
+    sc.cur_vb = [(VK_NULL_HANDLE, 0); OVK_MAX_VTX_STREAMS];
+    sc.cur_vb_guest = [(0, 0, 0, 0, 0); OVK_MAX_VTX_STREAMS];
+    sc.cur_ib = (VK_NULL_HANDLE, 0, u32::MAX);
+    sc.cur_ib_guest = (0, 0, 0, 0, 0, 0);
+    for d in &mut sc.bound_desc {
+        d.valid = false;
+        d.bound_on_cmd = false;
+    }
+    sc.cur_dsls = [VK_NULL_HANDLE; 3];
+    sc.dyn_vp_set = false;
+    sc.dyn_sc_set = false;
+    sc.last_vp_sc_ver = 0;
+    sc.dyn_blend_set = false;
+    sc.dyn_stencil_set = false;
+    sc.dyn_depth_bias_set = false;
+    sc.dyn_eds_set = false;
+}
+
+/// Ends and submits the slot's active command buffer asynchronously (no fence, no wait) and begins the
+/// next pre-allocated command buffer in the same slot. Only CB-local Vulkan state caches are reset;
+/// upload buffer, descriptor pool/cache, UBO shadows, slice cache, and shader-write tracking stay intact.
+pub(crate) unsafe fn kick_work_cmd_async_locked(sc: &mut OvkSubmitCtx) -> bool {
+    if sc.rp_active
+        || sc.tf_vk_active
+        || sc.cmd.is_null()
+        || DEVICE_LOST.load(Ordering::Acquire)
+        || GPU_SYNC.load(Ordering::Relaxed)
+        || crate::ovk_vk::gpu_prof::is_active()
+        || crate::ovk_vk::cmd_capture::pass_dump_active()
+        || crate::ovk_vk::cmd_capture::watch_active()
+    {
+        return false;
+    }
+    let (q, cur_cmd, next_cmd) = {
+        let vk = OVK_VK.lock();
+        let slot = &vk.slots[sc.slot];
+        let next_idx = slot.active_cmd_idx as usize + 1;
+        if next_idx > OVK_MAX_KICK_CMDS {
+            return false;
+        }
+        let next_cmd = slot.kick_cmds[next_idx - 1];
+        if next_cmd.is_null() {
+            return false;
+        }
+        (vk.q, slot.active_cmd(), next_cmd)
+    };
+    let sub_t0 = if sc.prof_sample { arm_get_system_tick() } else { 0 };
+    vkEndCommandBuffer(cur_cmd);
+    let si = VkSubmitInfo {
+        sType: VK_STRUCTURE_TYPE_SUBMIT_INFO,
+        pNext: null(),
+        waitSemaphoreCount: 0,
+        pWaitSemaphores: null(),
+        pWaitDstStageMask: null(),
+        commandBufferCount: 1,
+        pCommandBuffers: &cur_cmd,
+        signalSemaphoreCount: 0,
+        pSignalSemaphores: null(),
+    };
+    set_ovk_abort_ctx("vkQueueSubmit(kick)");
+    let sub_rc = vkQueueSubmit(q, 1, &si, VK_NULL_HANDLE);
+    clear_ovk_abort_ctx();
+    if sub_rc != VK_SUCCESS {
+        if sub_rc == VK_ERROR_DEVICE_LOST {
+            DEVICE_LOST.store(true, Ordering::Release);
+        }
+        if WORK_ERR_LOGS.fetch_add(1, Ordering::Relaxed) < 16 {
+            log_rust_locked(format_args!(
+                "[ouncevk] work kick submit ERROR sub={} draws={} kicks={}",
+                sub_rc, sc.draw_count, sc.kick_count
+            ));
+        }
+    }
+    if sc.prof_sample {
+        sc.prof_submit += arm_get_system_tick().saturating_sub(sub_t0);
+    }
+    {
+        let mut vk = OVK_VK.lock();
+        vk.slots[sc.slot].active_cmd_idx += 1;
+    }
+    let bi = VkCommandBufferBeginInfo {
+        sType: VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
+        pNext: null(),
+        flags: VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT,
+        pInheritanceInfo: null(),
+    };
+    vkResetCommandBuffer(next_cmd, 0);
+    vkBeginCommandBuffer(next_cmd, &bi);
+    sc.cmd = next_cmd;
+    sc.draws_at_last_kick = sc.draw_count;
+    sc.rps_at_last_kick = sc.rp_count;
+    sc.kick_count += 1;
+    reset_cmd_local_state(sc);
+    crate::ovk_vk::depth_bounds::reapply_after_begin(sc);
+    true
+}
+
 pub(crate) unsafe fn flush_work_cmd_locked(sc: &mut OvkSubmitCtx, reset_desc_pool: bool) {
     let _phase = crate::ovk_vk::progress::enter(crate::ovk_vk::progress::Phase::SyncWait);
     flush_ubo_upload_acc(sc);
@@ -3315,31 +3555,13 @@ pub(crate) unsafe fn flush_work_cmd_locked(sc: &mut OvkSubmitCtx, reset_desc_poo
         sc.desc_epoch = current_desc_epoch();
         sc.desc_handle_seq = current_desc_handle_seq();
     }
-    sc.cur_pipe = VK_NULL_HANDLE;
-    sc.cur_pipe_layout = VK_NULL_HANDLE;
-    sc.last_pipe = VK_NULL_HANDLE;
-    sc.cur_vb = [(VK_NULL_HANDLE, 0); OVK_MAX_VTX_STREAMS];
-    sc.cur_vb_guest = [(0, 0, 0, 0, 0); OVK_MAX_VTX_STREAMS];
-    sc.cur_ib = (VK_NULL_HANDLE, 0, u32::MAX);
-    sc.cur_ib_guest = (0, 0, 0, 0, 0, 0);
+    reset_cmd_local_state(sc);
     let cur_pbuf_ep = current_persistent_buf_epoch();
     if let Some(lk) = sc.lookups.as_deref_mut() {
         if lk.pbuf_epoch != cur_pbuf_ep {
             lk.reset_pbufs(cur_pbuf_ep);
         }
     }
-    for d in &mut sc.bound_desc {
-        d.valid = false;
-        d.bound_on_cmd = false;
-    }
-    sc.cur_dsls = [VK_NULL_HANDLE; 3];
-    sc.dyn_vp_set = false;
-    sc.dyn_sc_set = false;
-    sc.last_vp_sc_ver = 0;
-    sc.dyn_blend_set = false;
-    sc.dyn_stencil_set = false;
-    sc.dyn_depth_bias_set = false;
-    sc.dyn_eds_set = false;
     sc.flush_count += 1;
     sc.unaligned_tb_views.clear();
     sc.synced_cpu_gaps.clear();
@@ -3354,6 +3576,8 @@ pub(crate) unsafe fn flush_work_cmd_locked(sc: &mut OvkSubmitCtx, reset_desc_poo
     sc.gfx_ssbo_read_overflow = false;
     sc.gfx_cross_batch_war_synced = false;
     sc.cmd = begin_work_cmd_locked(sc.slot);
+    sc.draws_at_last_kick = sc.draw_count;
+    sc.rps_at_last_kick = sc.rp_count;
     sc.upload_off = WORK_STATE.lock().upload_off;
     // A draw can be in progress during this flush: give the new command buffer the depth bounds state it had.
     crate::ovk_vk::depth_bounds::reapply_after_begin(sc);
@@ -3589,6 +3813,15 @@ fn finish_slice_upload_stats(
     crate::ovk_vk::progress::uploaded_batch(site, gpu_addr, aligned as u64, copied_bytes as u64, 1);
 }
 
+/// Returns `true` if a slice readahead covering `[addr, addr + len)` could overlap GPU-written SSBOs.
+#[inline]
+pub(crate) unsafe fn readahead_blocked_by_gpu_writes(sc: Option<&mut OvkSubmitCtx>, addr: u64, len: usize) -> bool {
+    match sc {
+        Some(s) => crate::ovk_vk::draw::range_overlaps_gpu_writes_cached(s, addr, len as u64),
+        None => crate::ovk_vk::draw::GPU_WRITTEN_SSBOS_LEN.load(Ordering::Relaxed) != 0,
+    }
+}
+
 /// Copies `size` bytes at `gpu_addr` into the upload buffer, taking at least `min_alloc` bytes, or gives the offset
 /// of the copy made earlier in this slot. `cache_align` is the alignment a copy made earlier must have to be used.
 /// `site` names what the draw reads the slice as (`upload_stats`).
@@ -3685,13 +3918,14 @@ pub(crate) unsafe fn upload_slice_cached_locked(
             None
         };
         if let Some((src, avail)) = fast_cpu {
+            let max_ra = (requested + SLICE_READAHEAD_EXTRA).min(SLICE_READAHEAD_MAX_TOTAL).min(avail);
             let wants_readahead = is_readahead_site
                 && requested >= SLICE_READAHEAD_MIN_SZ
                 && requested <= SLICE_READAHEAD_MAX_SRC_SZ
                 && min_alloc <= requested
                 && avail > requested
-                && crate::ovk_vk::draw::GPU_WRITTEN_SSBOS_LEN.load(Ordering::Relaxed) == 0
-                && !UBO_SHADOW_HAS_DIRTY.load(Ordering::Relaxed);
+                && !UBO_SHADOW_HAS_DIRTY.load(Ordering::Relaxed)
+                && !readahead_blocked_by_gpu_writes(sc.as_deref_mut(), gpu_addr, max_ra);
             if !wants_readahead
                 && avail >= requested
                 && shadow_aligned <= ws.upload_limit.saturating_sub(ws.upload_base)
@@ -3753,26 +3987,34 @@ pub(crate) unsafe fn upload_slice_cached_locked(
         && copy_sz <= SLICE_READAHEAD_MAX_SRC_SZ
         && min_alloc <= copy_sz
         && avail > copy_sz
-        && crate::ovk_vk::draw::GPU_WRITTEN_SSBOS_LEN.load(Ordering::Relaxed) == 0
         && !UBO_SHADOW_HAS_DIRTY.load(Ordering::Relaxed)
     {
-        let mut cand_avail = avail;
+        let mut ra_addr = gpu_addr;
+        let mut ra_src = src;
+        let mut ra_avail = avail;
+        let mut ra_lead = 0usize;
         let lead = (gpu_addr & 15) as usize;
         if lead != 0 && (cache_align <= 1 || lead.is_multiple_of(cache_align)) {
             let mut a_avail = 0usize;
             let aligned_addr = gpu_addr - lead as u64;
             let a_src = ovk_cpu_ptr_range(aligned_addr, &mut a_avail);
             if !a_src.is_null() && a_avail >= lead + copy_sz && a_src.add(lead) == src {
-                cand_addr = aligned_addr;
-                cand_src = a_src;
-                cand_avail = a_avail;
-                cand_lead = lead;
+                ra_addr = aligned_addr;
+                ra_src = a_src;
+                ra_avail = a_avail;
+                ra_lead = lead;
             }
         }
-        cand_copy_sz = (cand_lead + copy_sz + SLICE_READAHEAD_EXTRA)
+        let ra_copy_sz = (ra_lead + copy_sz + SLICE_READAHEAD_EXTRA)
             .min(SLICE_READAHEAD_MAX_TOTAL)
-            .max(cand_lead + copy_sz)
-            .min(cand_avail);
+            .max(ra_lead + copy_sz)
+            .min(ra_avail);
+        if !readahead_blocked_by_gpu_writes(sc.as_deref_mut(), ra_addr, ra_copy_sz) {
+            cand_addr = ra_addr;
+            cand_src = ra_src;
+            cand_copy_sz = ra_copy_sz;
+            cand_lead = ra_lead;
+        }
     }
 
     let base_real_sz =
@@ -3892,8 +4134,32 @@ pub(crate) unsafe fn init_resources() -> bool {
     }
 
     let guard = kanso_shims_tls_enter();
+    let mut ctx = InitResourcesCtx { dev, phys, cmd_pool, ok: false };
+    crate::svc::kanso_call_on_big_stack(init_resources_trampoline, &mut ctx as *mut _ as *mut core::ffi::c_void);
+    kanso_shims_tls_exit(guard);
+    ctx.ok
+}
+
+#[repr(C)]
+struct InitResourcesCtx {
+    dev: VkDevice,
+    phys: crate::vk_ffi::VkPhysicalDevice,
+    cmd_pool: crate::vk_ffi::VkCommandPool,
+    ok: bool,
+}
+
+unsafe extern "C" fn init_resources_trampoline(p: *mut core::ffi::c_void) {
+    let ctx = &mut *(p as *mut InitResourcesCtx);
+    ctx.ok = init_resources_locked(ctx.dev, ctx.phys, ctx.cmd_pool);
+}
+
+#[inline(never)]
+unsafe fn init_resources_locked(
+    dev: VkDevice,
+    phys: crate::vk_ffi::VkPhysicalDevice,
+    cmd_pool: crate::vk_ffi::VkCommandPool,
+) -> bool {
     if RES_READY.load(Ordering::Acquire) {
-        kanso_shims_tls_exit(guard);
         return true;
     }
 
@@ -3903,16 +4169,16 @@ pub(crate) unsafe fn init_resources() -> bool {
         vk.mem_props
     };
 
-    let mut work_cmds = [null_mut(); OVK_FIF];
+    const CMDS_PER_SLOT: usize = 1 + OVK_MAX_KICK_CMDS;
+    let mut work_cmds = [null_mut(); OVK_FIF * CMDS_PER_SLOT];
     let cbai = VkCommandBufferAllocateInfo {
         sType: VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO,
         pNext: null(),
         commandPool: cmd_pool,
         level: VK_COMMAND_BUFFER_LEVEL_PRIMARY,
-        commandBufferCount: OVK_FIF as u32,
+        commandBufferCount: (OVK_FIF * CMDS_PER_SLOT) as u32,
     };
     if vkAllocateCommandBuffers(dev, &cbai, work_cmds.as_mut_ptr()) != VK_SUCCESS {
-        kanso_shims_tls_exit(guard);
         return false;
     }
 
@@ -3920,11 +4186,15 @@ pub(crate) unsafe fn init_resources() -> bool {
     for i in 0..OVK_FIF {
         let mut f = VK_NULL_HANDLE;
         if vkCreateFence(dev, &fci, null(), &mut f) != VK_SUCCESS {
-            kanso_shims_tls_exit(guard);
             return false;
         }
+        let base = i * CMDS_PER_SLOT;
         let mut vk = OVK_VK.lock();
-        vk.slots[i].cmd = work_cmds[i];
+        vk.slots[i].cmd = work_cmds[base];
+        for k in 0..OVK_MAX_KICK_CMDS {
+            vk.slots[i].kick_cmds[k] = work_cmds[base + 1 + k];
+        }
+        vk.slots[i].active_cmd_idx = 0;
         vk.slots[i].fence = f;
         vk.slots[i].submitted = false;
         vk.slots[i].desc_handle_seq = current_desc_handle_seq();
@@ -3940,7 +4210,6 @@ pub(crate) unsafe fn init_resources() -> bool {
         | VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT
         | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
     let Some((up_buf, up_mem, up_flags)) = create_host_buffer(OVK_UPLOAD_CAP as u64, up_usage) else {
-        kanso_shims_tls_exit(guard);
         return false;
     };
     let mut mem_types_desc = alloc::string::String::new();
@@ -3958,7 +4227,6 @@ pub(crate) unsafe fn init_resources() -> bool {
     if vkMapMemory(dev, up_mem, 0, OVK_UPLOAD_CAP as u64, 0, &mut up_ptr) != VK_SUCCESS || up_ptr.is_null() {
         vkDestroyBuffer(dev, up_buf, null());
         vkFreeMemory(dev, up_mem, null());
-        kanso_shims_tls_exit(guard);
         return false;
     }
     core::ptr::write_bytes(up_ptr as *mut u8, 0, OVK_UPLOAD_CAP);
@@ -3992,7 +4260,6 @@ pub(crate) unsafe fn init_resources() -> bool {
     let Some((dummy_buf, dummy_mem)) =
         create_buffer(65536, dummy_usage, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT)
     else {
-        kanso_shims_tls_exit(guard);
         return false;
     };
     let mut dptr = null_mut();
@@ -4008,7 +4275,6 @@ pub(crate) unsafe fn init_resources() -> bool {
     ) else {
         vkDestroyBuffer(dev, dummy_buf, null());
         vkFreeMemory(dev, dummy_mem, null());
-        kanso_shims_tls_exit(guard);
         return false;
     };
     let mut sptr = null_mut();
@@ -4050,7 +4316,6 @@ pub(crate) unsafe fn init_resources() -> bool {
     for i in 0..OVK_FIF {
         let mut dp = VK_NULL_HANDLE;
         if vkCreateDescriptorPool(dev, &dpci, null(), &mut dp) != VK_SUCCESS {
-            kanso_shims_tls_exit(guard);
             return false;
         }
         OVK_VK.lock().slots[i].desc_pool = dp;
@@ -4065,7 +4330,6 @@ pub(crate) unsafe fn init_resources() -> bool {
     };
     let mut empty_dsl = VK_NULL_HANDLE;
     if vkCreateDescriptorSetLayout(dev, &dslci, null(), &mut empty_dsl) != VK_SUCCESS {
-        kanso_shims_tls_exit(guard);
         return false;
     }
 
@@ -4214,7 +4478,6 @@ pub(crate) unsafe fn init_resources() -> bool {
     crate::ovk_vk::clip_probe::run_locked();
     crate::ovk_vk::upload_stats::STATS.start_window(crate::ovk_vk::progress::now_ms());
     RES_READY.store(true, Ordering::Release);
-    kanso_shims_tls_exit(guard);
     let _ = OVK_MAX_SW_IMAGES;
     true
 }
@@ -4223,6 +4486,7 @@ pub(crate) unsafe fn shutdown_resources() {
     if !RES_READY.load(Ordering::Acquire) {
         return;
     }
+    crate::ovk_vk::async_queue::stop_worker();
     work_lock();
     let guard = kanso_shims_tls_enter();
     if !RES_READY.load(Ordering::Acquire) {
@@ -4653,12 +4917,18 @@ mod tests {
         sbc.note_batch_synced(7, idx);
 
         // Sub-range within same batch hits with relative pool offset.
-        assert_eq!(sbc.find_containing_in_batch(7, base + 0x8c0, len - 0x8c0, 1), Some((fake_buf, 0x28c0)));
+        assert_eq!(
+            sbc.find_containing_in_batch(7, base + 0x8c0, len - 0x8c0, 1),
+            Some((fake_buf, 0x28c0, len - 0x8c0, None))
+        );
         // Wrong batch misses.
         assert_eq!(sbc.find_containing_in_batch(8, base + 0x8c0, len - 0x8c0, 1), None);
         // Alignment constraints are respected.
         assert_eq!(sbc.find_containing_in_batch(7, base + 0x8c0, len - 0x8c0, 256), None);
-        assert_eq!(sbc.find_containing_in_batch(7, base + 0x8c0, len - 0x8c0, 16), Some((fake_buf, 0x28c0)));
+        assert_eq!(
+            sbc.find_containing_in_batch(7, base + 0x8c0, len - 0x8c0, 16),
+            Some((fake_buf, 0x28c0, len - 0x8c0, None))
+        );
         // Overlapping invalidation removes eligibility.
         sbc.invalidate_range(base + 0x900, 64);
         assert_eq!(sbc.find_containing_in_batch(7, base + 0x8c0, len - 0x8c0, 1), None);
@@ -4996,16 +5266,19 @@ mod tests {
         let mut pool = OuncePool::default();
         pool.synced_pages.extend_from_slice(&words);
         pool.synced_pages_len.store(pool.synced_pages.len(), Ordering::Release);
+        let cp1 = current_cached_pool_epoch();
         unsafe {
             pool_mark_dirty_pages(&mut pool, 0, 4096);
         }
-        let pb2 = current_persistent_buf_epoch();
-        assert!(pb2 > pb1);
-        // Repeating on already-dirty page must NOT bump persistent buffer epoch.
+        // Dirtying a cached pool page bumps CACHED_POOL_EPOCH, NOT PERSISTENT_BUF_EPOCH.
+        assert_eq!(current_persistent_buf_epoch(), pb1);
+        let cp2 = current_cached_pool_epoch();
+        assert!(cp2 > cp1);
+        // Repeating on already-dirty page must NOT bump cached pool epoch.
         unsafe {
             pool_mark_dirty_pages(&mut pool, 0, 4096);
         }
-        assert_eq!(current_persistent_buf_epoch(), pb2);
+        assert_eq!(current_cached_pool_epoch(), cp2);
         let _ = &mut words;
 
         let de0 = current_desc_epoch();
@@ -5029,11 +5302,109 @@ mod tests {
         assert_eq!(collect_destroyed_desc_handles(s1, &mut out), Some((0, s1)));
         s0 = s1;
 
+        for i in 0..200 {
+            note_destroyed_desc_handle(0x20_0000 + i as u64);
+        }
+        let mut mid = [0u64; 512];
+        let (n_mid, s2) = collect_destroyed_desc_handles(s0, &mut mid).expect("200 fits in 1024 ring");
+        assert_eq!(n_mid, 200);
+        s0 = s2;
+
         for i in 0..(DESC_HANDLE_LOG_CAP + 4) {
             note_destroyed_desc_handle(0x10_0000 + i as u64);
         }
         let mut big = [0u64; DESC_HANDLE_LOG_CAP + 16];
         assert_eq!(collect_destroyed_desc_handles(s0, &mut big), None);
+    }
+
+    #[test]
+    fn static_buf_subrange_hit_and_prefix_growth_preserve_static_status() {
+        let _vk_guard = crate::ovk_nvn::TEST_OVK_VK_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
+        let mut guest = vec![0u8; 8192];
+        for (i, b) in guest.iter_mut().enumerate() {
+            *b = (i.wrapping_mul(31) ^ 0x5A) as u8;
+        }
+        let mut mirror = vec![0u8; 8192];
+        let gpu_base = 0x7_0000_0000u64;
+        let pool_key = 0x7_9999_0000u64;
+        let fake_vk_buf = 0xCAFE_BABEu64;
+        unsafe {
+            {
+                let mut tbl = NVN_TABLES.lock();
+                tbl.pools.push(alloc::boxed::Box::new(OuncePool {
+                    in_use: true,
+                    key_obj: pool_key,
+                    cpu: guest.as_mut_ptr(),
+                    size: guest.len(),
+                    gpu_base,
+                    flags: POOL_FLAG_CPU_UNCACHED,
+                    vk_buf: fake_vk_buf,
+                    vk_sz: mirror.len(),
+                    mapped: mirror.as_mut_ptr() as *mut core::ffi::c_void,
+                    ..OuncePool::default()
+                }));
+                let idx = tbl.pools.len() - 1;
+                tbl.pool_gpu_ranges.push((gpu_base, gpu_base + guest.len() as u64, idx));
+                tbl.pool_gpu_ranges.sort_by_key(|&(b, _, _)| b);
+            }
+            crate::ovk_nvn::bump_cpu_pool_epoch();
+            let mut sc = OvkSubmitCtx::default();
+            invalidate_static_buf_range(gpu_base, guest.len());
+
+            // 1) Observe 2048 B twice across batches -> promoted & synced.
+            WORK_STATE.lock().batch_gen = 100;
+            assert!(matches!(try_bind_persistent_buf_locked(&mut sc, gpu_base, 2048, 16), PersistentBufResult::Miss));
+            WORK_STATE.lock().batch_gen = 101;
+            assert!(matches!(
+                try_bind_persistent_buf_locked(&mut sc, gpu_base, 2048, 16),
+                PersistentBufResult::Hit(b, 0, 2048, None, false) if b == fake_vk_buf
+            ));
+
+            // 2) Sub-range request (1024 B < 2048 B) returns full synced len (2048 B) without marking dynamic or incrementing churn.
+            WORK_STATE.lock().batch_gen = 102;
+            assert!(matches!(
+                try_bind_persistent_buf_locked(&mut sc, gpu_base, 1024, 16),
+                PersistentBufResult::Hit(b, 0, 2048, None, false) if b == fake_vk_buf
+            ));
+            {
+                let ws = WORK_STATE.lock();
+                let idx = ws.static_bufs.find_slot(gpu_base).expect("entry");
+                assert_eq!(ws.static_bufs.entries[idx].churn_count, 0);
+                assert!(!ws.static_bufs.entries[idx].dynamic);
+                assert_eq!(ws.static_bufs.entries[idx].len, 2048);
+            }
+
+            // 3) Prefix-preserving growth (4096 B > 2048 B with identical first 2048 B) grows and syncs without churn.
+            WORK_STATE.lock().batch_gen = 103;
+            assert!(matches!(
+                try_bind_persistent_buf_locked(&mut sc, gpu_base, 4096, 16),
+                PersistentBufResult::Hit(b, 0, 4096, None, false) if b == fake_vk_buf
+            ));
+            {
+                let ws = WORK_STATE.lock();
+                let idx = ws.static_bufs.find_slot(gpu_base).expect("entry");
+                assert_eq!(ws.static_bufs.entries[idx].churn_count, 0);
+                assert!(!ws.static_bufs.entries[idx].dynamic);
+                assert_eq!(ws.static_bufs.entries[idx].len, 4096);
+            }
+            assert_eq!(&mirror[..4096], &guest[..4096]);
+
+            // 4) Mutating prefix bytes still increments churn_count and marks dynamic after limit.
+            for step in 0..STATIC_DYNAMIC_CHURN_LIMIT {
+                guest[0] ^= 0xFF;
+                WORK_STATE.lock().batch_gen = 104 + step as u32;
+                let res = try_bind_persistent_buf_locked(&mut sc, gpu_base, 4096, 16);
+                if step + 1 == STATIC_DYNAMIC_CHURN_LIMIT {
+                    assert!(matches!(res, PersistentBufResult::Dynamic));
+                }
+            }
+
+            invalidate_static_buf_range(gpu_base, guest.len());
+            let mut tbl = NVN_TABLES.lock();
+            tbl.pool_gpu_ranges.retain(|&(b, _, _)| b != gpu_base);
+            tbl.pools.retain(|p| p.key_obj != pool_key);
+            crate::ovk_nvn::bump_cpu_pool_epoch();
+        }
     }
 
     #[test]
@@ -5513,5 +5884,143 @@ mod tests {
             vk.dev = prev_dev;
             update_submitted_report_slots(&vk.slots);
         }
+    }
+
+    #[test]
+    fn readahead_checks_per_range_gpu_write_overlap() {
+        let mut sc = OvkSubmitCtx::default();
+        sc.shader_writes.push((0x2000_0000, 0x2000_1000));
+        unsafe {
+            assert!(!readahead_blocked_by_gpu_writes(Some(&mut sc), 0x1000_0000, 0x4_0000));
+            assert!(readahead_blocked_by_gpu_writes(Some(&mut sc), 0x2000_0000, 0x1000));
+            assert!(readahead_blocked_by_gpu_writes(Some(&mut sc), 0x1fff_f000, 0x2000));
+        }
+    }
+
+    #[test]
+    fn work_slot_active_cmd_tracks_kick_index() {
+        use crate::ovk_types::OvkWorkSlot;
+        let mut slot = OvkWorkSlot::default();
+        slot.cmd = 0x100usize as VkCommandBuffer;
+        for k in 0..OVK_MAX_KICK_CMDS {
+            slot.kick_cmds[k] = (0x200 + k * 0x100) as VkCommandBuffer;
+        }
+        slot.active_cmd_idx = 0;
+        assert_eq!(slot.active_cmd(), 0x100usize as VkCommandBuffer);
+        for k in 0..OVK_MAX_KICK_CMDS {
+            slot.active_cmd_idx = (k + 1) as u8;
+            assert_eq!(slot.active_cmd(), (0x200 + k * 0x100) as VkCommandBuffer);
+        }
+        slot.active_cmd_idx = (OVK_MAX_KICK_CMDS + 2) as u8;
+        assert_eq!(slot.active_cmd(), (0x200 + (OVK_MAX_KICK_CMDS - 1) * 0x100) as VkCommandBuffer);
+    }
+
+    #[test]
+    fn reset_cmd_local_state_clears_cb_caches_preserves_batch_state() {
+        let mut sc = OvkSubmitCtx::default();
+        sc.cur_pipe = 11;
+        sc.cur_pipe_layout = 12;
+        sc.last_pipe = 13;
+        sc.cur_vb[0] = (14, 16);
+        sc.cur_vb_guest[0] = (1, 2, 3, 4, 5);
+        sc.cur_ib = (15, 32, 1);
+        sc.cur_ib_guest = (1, 2, 3, 4, 5, 6);
+        sc.bound_desc[0].valid = true;
+        sc.bound_desc[0].bound_on_cmd = true;
+        sc.cur_dsls = [1, 2, 3];
+        sc.dyn_vp_set = true;
+        sc.dyn_sc_set = true;
+        sc.last_vp_sc_ver = 42;
+        sc.dyn_blend_set = true;
+        sc.dyn_stencil_set = true;
+        sc.dyn_depth_bias_set = true;
+        sc.dyn_eds_set = true;
+        sc.upload_off = 0x1234;
+        sc.desc_alloc_count = 77;
+        sc.shader_writes.push((0x3000_0000, 0x100));
+        sc.synced_cpu_gaps.push((0x4000_0000, 0x4000_1000));
+        sc.validated_gpu_reads.push((0x5000_0000, 0x5000_1000));
+
+        reset_cmd_local_state(&mut sc);
+
+        assert_eq!(sc.cur_pipe, VK_NULL_HANDLE);
+        assert_eq!(sc.cur_pipe_layout, VK_NULL_HANDLE);
+        assert_eq!(sc.last_pipe, VK_NULL_HANDLE);
+        assert_eq!(sc.cur_vb[0], (VK_NULL_HANDLE, 0));
+        assert_eq!(sc.cur_vb_guest[0], (0, 0, 0, 0, 0));
+        assert_eq!(sc.cur_ib, (VK_NULL_HANDLE, 0, u32::MAX));
+        assert_eq!(sc.cur_ib_guest, (0, 0, 0, 0, 0, 0));
+        assert!(!sc.bound_desc[0].valid);
+        assert!(!sc.bound_desc[0].bound_on_cmd);
+        assert_eq!(sc.cur_dsls, [VK_NULL_HANDLE; 3]);
+        assert!(!sc.dyn_vp_set);
+        assert!(!sc.dyn_sc_set);
+        assert_eq!(sc.last_vp_sc_ver, 0);
+        assert!(!sc.dyn_blend_set);
+        assert!(!sc.dyn_stencil_set);
+        assert!(!sc.dyn_depth_bias_set);
+        assert!(!sc.dyn_eds_set);
+
+        assert_eq!(sc.upload_off, 0x1234);
+        assert_eq!(sc.desc_alloc_count, 77);
+        assert_eq!(sc.shader_writes, vec![(0x3000_0000, 0x100)]);
+        assert_eq!(sc.synced_cpu_gaps, vec![(0x4000_0000, 0x4000_1000)]);
+        assert_eq!(sc.validated_gpu_reads, vec![(0x5000_0000, 0x5000_1000)]);
+    }
+
+    #[test]
+    fn ubo_shadow_bloom_fast_rejects_and_matches_updates() {
+        let mut sh = UboShadowCache::new();
+        assert!(!sh.is_ubo_upd_addr(0x1000_0000));
+        sh.note_ubo_upd_addr(0x1000_0000);
+        assert!(sh.is_ubo_upd_addr(0x1000_0400));
+        assert!(!sh.is_ubo_upd_addr(0x2000_0000));
+
+        let data = [0xABu8; 512];
+        unsafe {
+            assert!(sh.find_covering_mut(0x1000_ff00, 512).is_none());
+            // Insert entry crossing a 64 KiB boundary so both start and end pages must be in bloom.
+            sh.insert_from_raw(0x1000_ff00, data.len(), data.as_ptr());
+            assert!(sh.find_covering_mut(0x1000_ff00, 256).is_some());
+            assert!(sh.find_covering_mut(0x1001_0000, 256).is_some());
+            assert!(sh.find_covering_mut(0x3000_0000, 256).is_none());
+            sh.clear();
+            assert_eq!(sh.shadow_page_bloom, 0);
+            assert!(sh.find_covering_mut(0x1000_ff00, 256).is_none());
+            // `upd_pages` survives `clear()`, so `upd_page_bloom` must stay populated.
+            assert!(sh.is_ubo_upd_addr(0x1000_0400));
+        }
+    }
+
+    #[test]
+    fn slice_cache_incremental_clear_resets_all_buckets_and_skips_empty_clear() {
+        let mut sc = SliceCache::new_preallocated();
+        let e0 = current_slice_epoch();
+        sc.clear();
+        assert_eq!(current_slice_epoch(), e0);
+
+        // Insert across multiple blocks and overwrite an existing key to confirm no duplicate tracking issues.
+        sc.insert(0x1000_0000, 128, 0, 128, false);
+        sc.insert(0x1000_0000, 256, 256, 256, false);
+        sc.insert(0x1001_0000, 128, 512, 128, true);
+        sc.insert(0x2000_0000, 1024, 1024, 1024, true);
+        assert_eq!(sc.live_count, 3);
+        assert_eq!(sc.used_buckets.len(), 3);
+        assert_eq!(sc.used_blocks.len(), 3);
+
+        sc.clear();
+        assert_eq!(sc.live_count, 0);
+        assert!(sc.used_buckets.is_empty());
+        assert!(sc.used_blocks.is_empty());
+        assert!(sc.buckets.iter().all(|&b| b == SLICE_EMPTY));
+        assert!(sc.block_heads.iter().all(|&b| b == SLICE_EMPTY));
+        assert_eq!(sc.get(0x1000_0000, 256, 1, 256), None);
+        assert_eq!(sc.get(0x1001_0000, 128, 1, 128), None);
+        assert_eq!(sc.get(0x2000_0000, 1024, 1, 1024), None);
+
+        // Subsequent empty clear must stay a no-op.
+        let e1 = current_slice_epoch();
+        sc.clear();
+        assert_eq!(current_slice_epoch(), e1);
     }
 }

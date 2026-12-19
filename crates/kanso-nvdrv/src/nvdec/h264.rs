@@ -6,7 +6,8 @@
 //! picture info does not have follow Ryujinx `Ryujinx.Graphics.Nvdec.FFmpeg/H264/SpsAndPpsReconstruction.cs`
 //! (MIT). Differences from Ryujinx:
 //! - the payloads get emulation prevention bytes;
-//! - the SPS has a VUI that says "no reordering" (see [`write_sps`]);
+//! - the SPS has a VUI that sets `max_num_reorder_frames` to `0` for streams that cannot reorder (Baseline /
+//!   `pic_order_cnt_type == 2`) and to `MAX_REF_FRAMES` for Main/High streams that can carry B-frames (see [`write_sps`]);
 //! - the PPS has the id that the slices name, and scaling lists only when they are not flat (a list with a
 //!   zero in it cannot be written with one delta per entry, so such lists count as flat).
 
@@ -42,12 +43,44 @@ fn sps_level_idc(info: &H264PicInfo) -> u32 {
     }
 }
 
-/// Maximum DPB reference frame count accepted reliably by Switch 2 GSV1 (`VIDDEC_MAX_IMAGES = 8`).
-const MAX_REF_FRAMES: u32 = 4;
+/// Minimum DPB reference frame count kept for compatibility with constrained hardware decoders.
+const MIN_REF_FRAMES: u32 = 4;
 
-/// Clamps `max_num_ref_frames` / `max_dec_frame_buffering` to [`MAX_REF_FRAMES`] so GSV1 DPB allocation never overflows.
-fn sps_max_ref_frames(_info: &H264PicInfo) -> u32 {
-    MAX_REF_FRAMES
+/// Maximum DPB reference frame count accepted reliably by Switch 2 GSV1 (`VIDDEC_MAX_IMAGES = 8`:
+/// 6 DPB references + 1 active decode + 1 in-flight surface).
+const MAX_REF_FRAMES: u32 = 6;
+
+/// Picks `max_num_ref_frames` / `max_dec_frame_buffering` so active reference counts fit without overflowing
+/// GSV1's 8-surface pool. Baseline `pic_order_cnt_type == 2` streams without explicit weighted prediction or
+/// CABAC stay clamped at [`MIN_REF_FRAMES`] (matching Hollow Knight's 720p `l0=8` clamp).
+fn sps_max_ref_frames(info: &H264PicInfo) -> u32 {
+    if info.pic_order_cnt_type == 2 && !info.weighted_pred && !info.entropy_coding_mode {
+        return MIN_REF_FRAMES;
+    }
+    let active = (info.num_ref_idx_l0_active_minus1 + 1).max(info.num_ref_idx_l1_active_minus1 + 1);
+    active.clamp(MIN_REF_FRAMES, MAX_REF_FRAMES)
+}
+
+/// Picks `max_num_reorder_frames` for the SPS VUI.
+///
+/// Streams with `pic_order_cnt_type == 2` forbid B-frames and reordering in H.264, and plain Baseline CAVLC
+/// streams stay at 0-frame delay so synchronous decode-then-display callers never stall. Main/High streams
+/// that enable CABAC, `direct_8x8_inference`, weighted biprediction, or multiple L1 refs can carry B-frames
+/// (e.g. MK8D's `512x608` preview videos): advertising `0` makes strict POC-order decoders (FFmpeg and Switch 2
+/// GSV1 `viddec`) drop B-frames whose POC < last output POC.
+fn sps_max_reorder_frames(info: &H264PicInfo) -> u32 {
+    if info.pic_order_cnt_type == 2 {
+        return 0;
+    }
+    if info.entropy_coding_mode
+        || info.direct_8x8_inference
+        || info.weighted_bipred_idc != 0
+        || info.num_ref_idx_l1_active_minus1 != 0
+    {
+        sps_max_ref_frames(info).min(4)
+    } else {
+        0
+    }
 }
 
 /// The largest picture that the engine accepts, in macroblocks per side (8192 pixels).
@@ -74,14 +107,13 @@ const ZIGZAG_8X8: [u8; 64] = [
 /// Appends the SPS (id 0) of the picture to `out`, as an Annex B NAL unit.
 ///
 /// Values that the picture info does not have:
-/// - profile High, resolution-matched level (4.1 / 4.2 / 5.1) and 4 reference frames (see [`sps_level_idc`] and [`sps_max_ref_frames`]);
+/// - profile High, resolution-matched level (4.1 / 4.2 / 5.1) and 4–6 reference frames (see [`sps_level_idc`] and [`sps_max_ref_frames`]);
 /// - no cropping: the picture has the size of its macroblocks (1920x1088 for a 1080p stream). The user of
 ///   the frame (VIC) cuts it with its own source rectangle;
 /// - `pic_order_cnt_type` 1: the offsets are 0 and the cycle is empty, like Ryujinx;
-/// - a VUI with `bitstream_restriction_flag` and `max_num_reorder_frames` 0. The hardware decodes each
-///   picture at once into the surface of that picture, and the SDK puts the pictures into display order. A
-///   A bitstream decoder would hold pictures back to put them into display order itself; this value tells it
-///   not to, so each decode call gives the picture of its own data.
+/// - a VUI with `bitstream_restriction_flag` and `max_num_reorder_frames` from [`sps_max_reorder_frames`]:
+///   `0` for Baseline/`pic_order_cnt_type == 2` streams, and up to `4` for Main/High streams that can
+///   contain B-frames so decoders never drop reordered pictures.
 pub fn write_sps(info: &H264PicInfo, out: &mut Vec<u8>) -> Result<(), HeaderError> {
     let size_ok = |mbs: u32| (1..=MAX_MBS_PER_SIDE).contains(&mbs);
     if !size_ok(info.width_mbs) || !size_ok(info.height_mbs) {
@@ -89,6 +121,7 @@ pub fn write_sps(info: &H264PicInfo, out: &mut Vec<u8>) -> Result<(), HeaderErro
     }
     let level_idc = sps_level_idc(info);
     let max_refs = sps_max_ref_frames(info);
+    let max_reorder = sps_max_reorder_frames(info);
     let mut w = BitWriter::new();
     w.put_bits(PROFILE_HIGH, 8);
     w.put_bits(0, 8); // constraint_set flags and reserved bits
@@ -126,20 +159,17 @@ pub fn write_sps(info: &H264PicInfo, out: &mut Vec<u8>) -> Result<(), HeaderErro
     w.put_bit(info.direct_8x8_inference);
     w.put_bit(false); // frame_cropping_flag
     w.put_bit(true); // vui_parameters_present_flag
-    write_vui(&mut w, max_refs);
+    write_vui(&mut w, max_refs, max_reorder);
     push_nal(out, NAL_HEADER_SPS, &w.finish());
     Ok(())
 }
 
-/// The VUI: nothing but the bitstream restriction. `max_num_reorder_frames` 0 makes the decoder give each
-/// picture in the call that decodes it, as the hardware does (the game shows the surfaces in its own order).
+/// The VUI: bitstream restriction with `max_num_reorder_frames` chosen by [`sps_max_reorder_frames`].
 ///
-/// KNOWN LIMIT: a decoder that enforces strict POC display order then drops a picture whose picture order
-/// count is below that of a picture it gave already, which is so for B-frames (`tests/nvdec_h264_ffmpeg.rs`
-/// measures it). Streams
-/// without B-frames are exact. To keep B-frames, the decoder behind `EngineHost::decode` must give
-/// pictures in decode order itself; the stream cannot tell it to.
-fn write_vui(w: &mut BitWriter, max_ref_frames: u32) {
+/// Setting `max_num_reorder_frames = 0` on B-frame streams causes strict POC display-order decoders (FFmpeg
+/// and Switch 2 GSV1 `viddec`) to drop B-frames whose POC is below a picture already output. Main/High
+/// streams advertise up to `4` so all B-frames decode cleanly.
+fn write_vui(w: &mut BitWriter, max_ref_frames: u32, max_reorder_frames: u32) {
     w.put_bit(false); // aspect_ratio_info_present_flag
     w.put_bit(false); // overscan_info_present_flag
     w.put_bit(false); // video_signal_type_present_flag
@@ -154,7 +184,7 @@ fn write_vui(w: &mut BitWriter, max_ref_frames: u32) {
     w.put_ue(0); // max_bits_per_mb_denom (no limit)
     w.put_ue(15); // log2_max_mv_length_horizontal
     w.put_ue(11); // log2_max_mv_length_vertical
-    w.put_ue(0); // max_num_reorder_frames
+    w.put_ue(max_reorder_frames); // max_num_reorder_frames
     w.put_ue(max_ref_frames); // max_dec_frame_buffering
 }
 
@@ -197,8 +227,13 @@ pub fn write_pps(info: &H264PicInfo, pps_id: u32, out: &mut Vec<u8>) {
     w.put_bit(info.entropy_coding_mode);
     w.put_bit(info.pic_order_present); // bottom_field_pic_order_in_frame_present_flag
     w.put_ue(0); // num_slice_groups_minus1
-    w.put_ue(info.num_ref_idx_l0_active_minus1.min(MAX_REF_FRAMES - 1));
-    w.put_ue(info.num_ref_idx_l1_active_minus1.min(MAX_REF_FRAMES - 1));
+    let max_refs = sps_max_ref_frames(info);
+    // When explicit weighted prediction is active, every slice header's `pred_weight_table()` reads
+    // `num_ref_idx_l0/l1_active_minus1 + 1` entries; clamping those counts desynchronizes slice parsing.
+    let explicit_weights = info.weighted_pred || info.weighted_bipred_idc == 1;
+    let max_ref_idx = if explicit_weights { 31 } else { max_refs - 1 };
+    w.put_ue(info.num_ref_idx_l0_active_minus1.min(max_ref_idx));
+    w.put_ue(info.num_ref_idx_l1_active_minus1.min(max_ref_idx));
     w.put_bit(info.weighted_pred);
     w.put_bits(info.weighted_bipred_idc, 2);
     w.put_se(info.pic_init_qp_minus26);
@@ -301,5 +336,90 @@ pub(crate) fn decode(cx: &mut Cx<'_>) {
             "h264 {width}x{height}, {} bytes, frame_num {frame_num}, picture {index}, NAL types {types:#x}: {outcome}",
             unit.len()
         ));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reorder_frames_matches_stream_capabilities() {
+        let mut baseline = H264PicInfo { width_mbs: 32, height_mbs: 38, ..H264PicInfo::default() };
+        assert_eq!(sps_max_reorder_frames(&baseline), 0);
+
+        baseline.pic_order_cnt_type = 2;
+        baseline.entropy_coding_mode = true;
+        assert_eq!(sps_max_reorder_frames(&baseline), 0);
+
+        let main_cabac =
+            H264PicInfo { width_mbs: 32, height_mbs: 38, entropy_coding_mode: true, ..H264PicInfo::default() };
+        assert_eq!(sps_max_reorder_frames(&main_cabac), 4);
+
+        let direct =
+            H264PicInfo { width_mbs: 32, height_mbs: 38, direct_8x8_inference: true, ..H264PicInfo::default() };
+        assert_eq!(sps_max_reorder_frames(&direct), 4);
+
+        let bipred = H264PicInfo { width_mbs: 32, height_mbs: 38, weighted_bipred_idc: 1, ..H264PicInfo::default() };
+        assert_eq!(sps_max_reorder_frames(&bipred), 4);
+
+        let l1 =
+            H264PicInfo { width_mbs: 32, height_mbs: 38, num_ref_idx_l1_active_minus1: 1, ..H264PicInfo::default() };
+        assert_eq!(sps_max_reorder_frames(&l1), 4);
+    }
+
+    #[test]
+    fn ref_counts_preserve_weighted_pred_streams_and_clamp_poc2_baseline() {
+        let mk8d = H264PicInfo {
+            width_mbs: 32,
+            height_mbs: 38,
+            entropy_coding_mode: true,
+            weighted_pred: true,
+            weighted_bipred_idc: 2,
+            direct_8x8_inference: true,
+            num_ref_idx_l0_active_minus1: 5,
+            num_ref_idx_l1_active_minus1: 0,
+            pic_order_cnt_type: 0,
+            log2_max_pic_order_cnt_lsb_minus4: 1,
+            deblocking_filter_control_present: true,
+            pic_init_qp_minus26: -1,
+            chroma_qp_index_offset: -4,
+            second_chroma_qp_index_offset: -4,
+            ..H264PicInfo::default()
+        };
+        assert_eq!(sps_max_ref_frames(&mk8d), 6);
+        assert_eq!(sps_max_reorder_frames(&mk8d), 4);
+        let mut pps = Vec::new();
+        write_pps(&mk8d, 0, &mut pps);
+        // Header 00 00 00 01 68 + pps_id(0)=1, sps_id(0)=1, cabac=1, pic_ord=0, slice_grp(0)=1, l0(5)=00110 -> 11101001 10...
+        assert_eq!(&pps[..6], &[0, 0, 0, 1, 0x68, 0xE9]);
+        // Confirm l0=5 is encoded as 00110 (not clamped to 3 = 00100).
+        let bit = |i: usize| (pps[5 + i / 8] >> (7 - (i % 8))) & 1;
+        let l0_bits: Vec<u8> = (5..10).map(bit).collect();
+        assert_eq!(l0_bits, [0, 0, 1, 1, 0]);
+
+        let hk = H264PicInfo {
+            width_mbs: 80,
+            height_mbs: 45,
+            pic_order_cnt_type: 2,
+            direct_8x8_inference: true,
+            num_ref_idx_l0_active_minus1: 8,
+            ..H264PicInfo::default()
+        };
+        assert_eq!(sps_max_ref_frames(&hk), 4);
+        assert_eq!(sps_max_reorder_frames(&hk), 0);
+    }
+
+    #[test]
+    fn write_sps_emits_expected_vui_reorder_value() {
+        let info = H264PicInfo { width_mbs: 32, height_mbs: 38, entropy_coding_mode: true, ..H264PicInfo::default() };
+        let mut baseline = info.clone();
+        baseline.entropy_coding_mode = false;
+        let mut sps_main = Vec::new();
+        let mut sps_base = Vec::new();
+        write_sps(&info, &mut sps_main).unwrap();
+        write_sps(&baseline, &mut sps_base).unwrap();
+        // Main advertises MAX_REF_FRAMES (ue=4 -> 5 bits) while baseline advertises 0 (ue=0 -> 1 bit).
+        assert_ne!(sps_main, sps_base);
     }
 }

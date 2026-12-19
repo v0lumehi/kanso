@@ -71,6 +71,7 @@ pub mod tags {
     pub const SET_SAMP_POOL_BASE: u16 = 59;
     pub const FENCE_SYNC: u16 = 60;
     pub const DRAW_TRANSFORM_FEEDBACK: u16 = 61;
+    pub const SET_RENDER_TARGET_FORMATS: u16 = 62;
 }
 
 use tags::*;
@@ -187,4 +188,5 @@ codec_table! {
     SetSampPoolBase = SET_SAMP_POOL_BASE { base },
     FenceSync = FENCE_SYNC { sync_addr },
     DrawTransformFeedback = DRAW_TRANSFORM_FEEDBACK { mode, control_addr },
+    SetRenderTargetFormats = SET_RENDER_TARGET_FORMATS { color_formats },
 }

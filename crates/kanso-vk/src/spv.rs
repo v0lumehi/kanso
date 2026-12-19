@@ -591,4 +591,5 @@ pub fn detect_spv_execution_model(words: &[u32]) -> Option<u32> {
     None
 }
 
+pub use crate::spv_array_layer::fix_array_layer_bitcasts;
 pub use crate::spv_ubo::{analyze_ubo_read_bounds, clamp_ubo_dynamic_indices};

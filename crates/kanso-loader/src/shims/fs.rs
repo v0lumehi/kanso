@@ -516,7 +516,7 @@ fn resolve_sd_path_for_runtime(cfg: &KansoGameRuntimeConfig, path: &[u8], out: &
 
 pub fn map_writable_sd_path(path: &[u8], for_create: bool, out: &mut [u8]) -> Option<usize> {
     if let Some((mount, _)) = split_vfs_path(path) {
-        if is_rom_mount(mount) {
+        if is_rom_mount(mount) || crate::shims::sysdata_mount::is_mount(mount) {
             return None;
         }
     }
@@ -637,6 +637,7 @@ pub unsafe fn fs_shutdown_locked() {
             }
         }
     }
+    crate::shims::sysdata_mount::unmount_all_locked();
 }
 
 fn alloc_file_slot(slot: FileSlot) -> u64 {
@@ -866,6 +867,13 @@ unsafe extern "C" fn shim_fs_Unmount(name: *const c_char) {
     if crate::shims::aoc_mount::unmount(cstr_bytes(name, 64)) {
         return;
     }
+    let sd_name = cstr_bytes(name, 64);
+    if crate::shims::sysdata_mount::is_mount(sd_name) {
+        let guard = kanso_shims_tls_enter();
+        let _ = crate::shims::sysdata_mount::unmount_locked(sd_name);
+        kanso_shims_tls_exit(guard);
+        return;
+    }
     let _ = MOUNTS.lock().remove_rom_name(name_b);
 }
 unsafe extern "C" fn shim_fs_Commit(_name: *const c_char) -> u32 {
@@ -907,6 +915,33 @@ unsafe extern "C" fn shim_fs_OpenFile(out_handle: *mut u64, path: *const c_char,
             };
             kanso_shims_tls_exit(guard);
             return r;
+        }
+        if crate::shims::sysdata_mount::is_mount(mount) {
+            if (mode & 2) != 0 {
+                kanso_shims_tls_exit(guard);
+                return RES_FS_ACCESS_DENIED;
+            }
+            let mut sd_path = [0u8; 768];
+            if crate::shims::sysdata_mount::resolve_path(mount, rel, &mut sd_path).is_none() {
+                kanso_shims_tls_exit(guard);
+                return RES_FS_NOT_FOUND;
+            }
+            let fd = open(sd_path.as_ptr() as *const c_char, O_RDONLY, 0u32);
+            if fd < 0 {
+                let rc = current_errno_to_fs_res();
+                kanso_shims_tls_exit(guard);
+                return rc;
+            }
+            let mut st = CStat::default();
+            if fstat(fd, &mut st) != 0 || s_isdir(st.st_mode) {
+                let _ = close(fd);
+                kanso_shims_tls_exit(guard);
+                return RES_FS_NOT_FOUND;
+            }
+            *out_handle =
+                alloc_file_slot(FileSlot { used: true, is_romfs: false, fd, data_offset: 0, size: st.st_size, mode });
+            kanso_shims_tls_exit(guard);
+            return RES_OK;
         }
         if is_rom_mount(mount) {
             if (mode & 2) != 0 {
@@ -1399,6 +1434,32 @@ unsafe extern "C" fn shim_fs_MountAddOnContent_5(
     shim_fs_MountAddOnContent(name, idx, cache, sz)
 }
 
+unsafe extern "C" fn shim_fs_QueryMountSystemDataCacheSize(out_sz: *mut usize, _data_id: u64) -> u32 {
+    if !out_sz.is_null() {
+        *out_sz = 0;
+    }
+    RES_OK
+}
+
+unsafe extern "C" fn shim_fs_MountSystemData(
+    name: *const c_char,
+    data_id: u64,
+    _cache: *mut c_void,
+    _sz: usize,
+) -> u32 {
+    if name.is_null() {
+        return RES_FS_INVALID_ARG;
+    }
+    let guard = kanso_shims_tls_enter();
+    let rc = crate::shims::sysdata_mount::mount_locked(cstr_bytes(name, 64), data_id);
+    kanso_shims_tls_exit(guard);
+    rc
+}
+
+unsafe extern "C" fn shim_fs_MountSystemData_2(name: *const c_char, data_id: u64) -> u32 {
+    shim_fs_MountSystemData(name, data_id, core::ptr::null_mut(), 0)
+}
+
 unsafe extern "C" fn shim_fs_MountTemporaryStorage(name: *const c_char) -> u32 {
     let guard = kanso_shims_tls_enter();
     let cfg = runtime_cfg_copy();
@@ -1553,6 +1614,18 @@ pub fn register_fs(linker: &mut Linker) {
         "_ZN2nn2fs17MountAddOnContentEPKcNS_3ncm13ApplicationIdEiPvm",
         shim_fs_MountAddOnContent_5 as *const () as usize,
     );
+    reg(
+        "_ZN2nn2fs29QueryMountSystemDataCacheSizeEPmNS_3ncm12SystemDataIdE",
+        shim_fs_QueryMountSystemDataCacheSize as *const () as usize,
+    );
+    reg(
+        "_ZN2nn2fs29QueryMountSystemDataCacheSizeEPmNS_12SystemDataIdE",
+        shim_fs_QueryMountSystemDataCacheSize as *const () as usize,
+    );
+    reg("_ZN2nn2fs15MountSystemDataEPKcNS_3ncm12SystemDataIdEPvm", shim_fs_MountSystemData as *const () as usize);
+    reg("_ZN2nn2fs15MountSystemDataEPKcNS_12SystemDataIdEPvm", shim_fs_MountSystemData as *const () as usize);
+    reg("_ZN2nn2fs15MountSystemDataEPKcNS_3ncm12SystemDataIdE", shim_fs_MountSystemData_2 as *const () as usize);
+    reg("_ZN2nn2fs15MountSystemDataEPKcNS_12SystemDataIdE", shim_fs_MountSystemData_2 as *const () as usize);
     reg("_ZN2nn2fs21MountTemporaryStorageEPKc", shim_fs_MountTemporaryStorage as *const () as usize);
     reg("_ZN2nn2fs22CreateTemporaryStorageEll", shim_fs_CreateTemporaryStorage as *const () as usize);
     reg("_ZN2nn2fs22CreateTemporaryStorageEmm", shim_fs_CreateTemporaryStorage as *const () as usize);
@@ -1688,8 +1761,19 @@ mod tests {
             "_ZN2nn2fs22CreateTemporaryStorageEmm",
             "_ZN2nn2fs27QueryMountTemporaryStorageSizeEPm",
             "_ZN2nn2fs30QueryMountTemporaryStorageSizeEPm",
+            "_ZN2nn2fs29QueryMountSystemDataCacheSizeEPmNS_3ncm12SystemDataIdE",
+            "_ZN2nn2fs29QueryMountSystemDataCacheSizeEPmNS_12SystemDataIdE",
+            "_ZN2nn2fs15MountSystemDataEPKcNS_3ncm12SystemDataIdEPvm",
+            "_ZN2nn2fs15MountSystemDataEPKcNS_12SystemDataIdEPvm",
+            "_ZN2nn2fs15MountSystemDataEPKcNS_3ncm12SystemDataIdE",
+            "_ZN2nn2fs15MountSystemDataEPKcNS_12SystemDataIdE",
         ] {
             assert_eq!(linker.resolve_symbol(sym).1, true, "missing fs shim {sym}");
+        }
+        unsafe {
+            let mut sd_sz = 99usize;
+            assert_eq!(shim_fs_QueryMountSystemDataCacheSize(&mut sd_sz, 0x0100_0000_0000_0809), RES_OK);
+            assert_eq!(sd_sz, 0);
         }
     }
 

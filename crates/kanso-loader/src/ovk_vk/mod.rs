@@ -1,6 +1,7 @@
 #![allow(dead_code)]
 
 pub mod async_pipe;
+pub(crate) mod async_queue;
 pub mod clip_probe;
 pub mod cmd_capture;
 pub mod core;

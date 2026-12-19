@@ -766,6 +766,7 @@ unsafe extern "C" {
     pub fn ldrRoUnloadNro(nro_address: u64) -> ResultCode;
 
     pub fn romfsMountSelf(name: *const c_char) -> ResultCode;
+    pub fn romfsMountFromDataArchive(data_id: u64, storage_id: u32, name: *const c_char) -> ResultCode;
     pub fn romfsUnmount(name: *const c_char) -> ResultCode;
 
     pub fn fsdevMountSdmc() -> ResultCode;
@@ -1163,6 +1164,9 @@ mod host_stubs {
     }
     pub unsafe fn romfsMountSelf(_name: *const c_char) -> ResultCode {
         1
+    }
+    pub unsafe fn romfsMountFromDataArchive(_data_id: u64, _storage_id: u32, _name: *const c_char) -> ResultCode {
+        RES_FS_NOT_FOUND
     }
     pub unsafe fn romfsUnmount(_name: *const c_char) -> ResultCode {
         0

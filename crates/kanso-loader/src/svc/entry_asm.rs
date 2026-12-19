@@ -202,14 +202,24 @@ kanso_call_on_big_stack:
     stp x27, x28, [sp, #64]
     mov x9, x0
     mov x0, x1
+    adrp x12, kanso_nvk_stack
+    add x12, x12, :lo12:kanso_nvk_stack
     adrp x10, kanso_nvk_stack_top
     add x10, x10, :lo12:kanso_nvk_stack_top
     mov x11, sp
+    cmp x11, x12
+    b.lo 1f
+    cmp x11, x10
+    b.hs 1f
+    blr x9
+    b 2f
+1:
     mov sp, x10
     str x11, [sp, #-16]!
     blr x9
     ldr x11, [sp], #16
     mov sp, x11
+2:
     add sp, sp, #80
     ldp x29, x30, [sp], #16
     ret
@@ -255,3 +265,42 @@ mod host_asm_stubs {
 
 #[cfg(not(all(target_arch = "aarch64", target_os = "none")))]
 pub use host_asm_stubs::*;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn big_stack_helper_allows_nested_calls() {
+        struct State {
+            outer: bool,
+            inner: bool,
+        }
+        unsafe extern "C" fn inner(p: *mut c_void) {
+            let st = &mut *(p as *mut State);
+            st.inner = true;
+        }
+        unsafe extern "C" fn outer(p: *mut c_void) {
+            let st = &mut *(p as *mut State);
+            st.outer = true;
+            kanso_call_on_big_stack(inner, p);
+        }
+
+        let mut st = State { outer: false, inner: false };
+        unsafe {
+            kanso_call_on_big_stack(outer, (&mut st as *mut State).cast());
+        }
+        assert!(st.outer);
+        assert!(st.inner);
+    }
+
+    #[test]
+    fn big_stack_asm_checks_reentrancy_bounds() {
+        let src = include_str!("entry_asm.rs");
+        assert!(src.contains("adrp x12, kanso_nvk_stack"));
+        assert!(src.contains("cmp x11, x12"));
+        assert!(src.contains("b.lo 1f"));
+        assert!(src.contains("cmp x11, x10"));
+        assert!(src.contains("b.hs 1f"));
+    }
+}

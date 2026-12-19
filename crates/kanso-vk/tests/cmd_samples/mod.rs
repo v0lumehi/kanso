@@ -72,6 +72,7 @@ pub fn expected_tag(cmd: &OvkCmd) -> u16 {
         OvkCmd::SetSampPoolBase { .. } => 59,
         OvkCmd::FenceSync { .. } => 60,
         OvkCmd::DrawTransformFeedback { .. } => 61,
+        OvkCmd::SetRenderTargetFormats { .. } => 62,
     }
 }
 
@@ -223,5 +224,6 @@ pub fn one_of_each() -> Vec<OvkCmd> {
         OvkCmd::SetSampPoolBase { base: 64 },
         OvkCmd::FenceSync { sync_addr: 0x80_0000_8000 },
         OvkCmd::DrawTransformFeedback { mode: 4, control_addr: 0xF_0000_5000 },
+        OvkCmd::SetRenderTargetFormats { color_formats: [0x2f, 0, 0, 0, 0, 0, 0, 0] },
     ]
 }

@@ -12,6 +12,7 @@ pub struct OvkReplayState {
     pub colors: [u64; OVK_MAX_COLOR_TARGETS],
     pub color_mips: [u8; OVK_MAX_COLOR_TARGETS],
     pub color_layers: [u16; OVK_MAX_COLOR_TARGETS],
+    pub color_formats: [u16; OVK_MAX_COLOR_TARGETS],
     pub depth: u64,
     pub depth_mip: u8,
     pub depth_layer: u16,
@@ -100,6 +101,7 @@ impl OvkReplayState {
             colors: [0; OVK_MAX_COLOR_TARGETS],
             color_mips: [0; OVK_MAX_COLOR_TARGETS],
             color_layers: [0; OVK_MAX_COLOR_TARGETS],
+            color_formats: [0; OVK_MAX_COLOR_TARGETS],
             depth: 0,
             depth_mip: 0,
             depth_layer: 0,
@@ -200,6 +202,10 @@ impl OvkReplayState {
                 self.depth = depth;
                 self.depth_mip = depth_mip;
                 self.depth_layer = depth_layer;
+                self.color_formats = [0; OVK_MAX_COLOR_TARGETS];
+            }
+            OvkCmd::SetRenderTargetFormats { color_formats } => {
+                self.color_formats = color_formats;
             }
             OvkCmd::SetViewport { x, y, w, h } => {
                 self.has_vp = true;

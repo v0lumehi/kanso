@@ -7,6 +7,7 @@ use core::ptr::null;
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
 use kanso_vk::cmd_ir::OVK_FIF;
+use kanso_vk::nvn_shadow::NvnTexViewShadow;
 use kanso_vk::retire::RetireList;
 
 use kanso_abi::OvkLevelGeom;
@@ -582,6 +583,174 @@ pub(crate) unsafe fn ensure_texture_locked(t: *mut OunceTexture) -> bool {
     true
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct CompressedRtProxyPlan {
+    pub proxy_vk_fmt: u32,
+    pub blk_w: u32,
+    pub blk_h: u32,
+}
+
+/// Computes an uncompressed block-texel render-target proxy format and block extent when a game
+/// renders into a block-compressed texture (e.g. `BC3_UNORM` via an `RGBA32UI` `NVNtextureView`).
+pub(crate) fn plan_compressed_rt_proxy(
+    dst_nvn_fmt: i32,
+    view_nvn_fmt: u16,
+    dst_w: i32,
+    dst_h: i32,
+    mip: u32,
+) -> Option<CompressedRtProxyPlan> {
+    let dst_fi = nvn_format_info(dst_nvn_fmt);
+    if !dst_fi.is_compressed {
+        return None;
+    }
+    let mip_w = ((dst_w.max(1) as u32).checked_shr(mip).unwrap_or(0)).max(1);
+    let mip_h = ((dst_h.max(1) as u32).checked_shr(mip).unwrap_or(0)).max(1);
+    let blk_w = mip_w.div_ceil(u32::from(dst_fi.block_w).max(1)).max(1);
+    let blk_h = mip_h.div_ceil(u32::from(dst_fi.block_h).max(1)).max(1);
+    let view_fmt = (view_nvn_fmt != 0).then(|| nvn_format_info(i32::from(view_nvn_fmt))).filter(|vfi| {
+        vfi.valid
+            && !vfi.is_compressed
+            && !vfi.is_depth
+            && !vfi.is_stencil
+            && vfi.bytes_per_block == dst_fi.bytes_per_block
+    });
+    let proxy_vk_fmt = if let Some(vfi) = view_fmt {
+        vfi.vk_fmt
+    } else {
+        match dst_fi.bytes_per_block {
+            16 => kanso_nvn::format::VK_FORMAT_R32G32B32A32_UINT,
+            8 => kanso_nvn::format::VK_FORMAT_R32G32_UINT,
+            _ => return None,
+        }
+    };
+    Some(CompressedRtProxyPlan { proxy_vk_fmt, blk_w, blk_h })
+}
+
+pub(crate) unsafe fn get_or_create_compressed_rt_proxy_locked(
+    vk_fmt: u32,
+    w: u32,
+    h: u32,
+    layers: u32,
+    used: &[Option<crate::ovk_types::PendingCompressedRtCopy>],
+) -> Option<(usize, VkImage, VkImageView, VkImageLayout)> {
+    let layers = layers.max(1);
+    let dev = {
+        let vk = OVK_VK.lock();
+        if vk.dev.is_null() {
+            return None;
+        }
+        if let Some((idx, p)) = vk.compressed_rt_proxies.iter().enumerate().find(|(idx, p)| {
+            p.vk_fmt == vk_fmt
+                && p.width == w
+                && p.height == h
+                && p.layers == layers
+                && !used.iter().any(|u| u.is_some_and(|x| x.proxy_idx == *idx))
+        }) {
+            return Some((idx, p.img, p.view, p.layout));
+        }
+        vk.dev
+    };
+
+    let ici = VkImageCreateInfo {
+        sType: VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
+        pNext: null(),
+        flags: 0,
+        imageType: VK_IMAGE_TYPE_2D,
+        format: vk_fmt,
+        extent: VkExtent3D { width: w, height: h, depth: 1 },
+        mipLevels: 1,
+        arrayLayers: layers,
+        samples: VK_SAMPLE_COUNT_1_BIT,
+        tiling: VK_IMAGE_TILING_OPTIMAL,
+        usage: VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
+        sharingMode: VK_SHARING_MODE_EXCLUSIVE,
+        queueFamilyIndexCount: 0,
+        pQueueFamilyIndices: null(),
+        initialLayout: VK_IMAGE_LAYOUT_UNDEFINED,
+    };
+    let mut img = VK_NULL_HANDLE;
+    set_ovk_abort_ctx_fmt(format_args!("vkCreateImage(comp_rt_proxy) {w}x{h}x{layers} fmt={vk_fmt}"));
+    let rc = vkCreateImage(dev, &ici, null(), &mut img);
+    clear_ovk_abort_ctx();
+    if rc != VK_SUCCESS || img == VK_NULL_HANDLE {
+        return None;
+    }
+
+    let mut mr = VkMemoryRequirements::default();
+    vkGetImageMemoryRequirements(dev, img, &mut mr);
+    let (mut mem, mut slab_off, mut slab_idx, mut slab_size) = (VK_NULL_HANDLE, 0u64, -1i32, 0u64);
+    if !mem_alloc_image_locked(&mr, &mut mem, &mut slab_off, &mut slab_idx, &mut slab_size) {
+        vkDestroyImage(dev, img, null());
+        return None;
+    }
+    if vkBindImageMemory(dev, img, mem, slab_off) != VK_SUCCESS {
+        mem_free_image_locked(slab_idx, mem, slab_off, slab_size);
+        vkDestroyImage(dev, img, null());
+        return None;
+    }
+
+    let ivci = VkImageViewCreateInfo {
+        sType: VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
+        pNext: null(),
+        flags: 0,
+        image: img,
+        viewType: if layers > 1 { VK_IMAGE_VIEW_TYPE_2D_ARRAY } else { VK_IMAGE_VIEW_TYPE_2D },
+        format: vk_fmt,
+        components: VkComponentMapping::default(),
+        subresourceRange: VkImageSubresourceRange {
+            aspectMask: VK_IMAGE_ASPECT_COLOR_BIT,
+            baseMipLevel: 0,
+            levelCount: 1,
+            baseArrayLayer: 0,
+            layerCount: layers,
+        },
+    };
+    let mut view = VK_NULL_HANDLE;
+    if vkCreateImageView(dev, &ivci, null(), &mut view) != VK_SUCCESS || view == VK_NULL_HANDLE {
+        mem_free_image_locked(slab_idx, mem, slab_off, slab_size);
+        vkDestroyImage(dev, img, null());
+        return None;
+    }
+
+    let mut vk = OVK_VK.lock();
+    let idx = vk.compressed_rt_proxies.len();
+    vk.compressed_rt_proxies.push(crate::ovk_types::CompressedRtProxy {
+        vk_fmt,
+        width: w,
+        height: h,
+        layers,
+        img,
+        mem,
+        slab_idx,
+        slab_off,
+        slab_size,
+        view,
+        layout: VK_IMAGE_LAYOUT_UNDEFINED,
+    });
+    Some((idx, img, view, VK_IMAGE_LAYOUT_UNDEFINED))
+}
+
+pub(crate) unsafe fn set_compressed_rt_proxy_layout_locked(idx: usize, lay: VkImageLayout) {
+    if let Some(p) = OVK_VK.lock().compressed_rt_proxies.get_mut(idx) {
+        p.layout = lay;
+    }
+}
+
+pub(crate) unsafe fn destroy_compressed_rt_proxies(proxies: alloc::vec::Vec<crate::ovk_types::CompressedRtProxy>) {
+    let dev = OVK_VK.lock().dev;
+    for p in proxies {
+        if !dev.is_null() && p.view != VK_NULL_HANDLE {
+            vkDestroyImageView(dev, p.view, null());
+        }
+        if p.img != VK_NULL_HANDLE {
+            mem_free_image_locked(p.slab_idx, p.mem, p.slab_off, p.slab_size);
+            if !dev.is_null() {
+                vkDestroyImage(dev, p.img, null());
+            }
+        }
+    }
+}
+
 /// Returns or creates a single-mip, single-layer 1D/2D RT view for `SetRenderTargets` view subsets.
 pub(crate) unsafe fn get_or_create_rt_view_locked(t: *mut OunceTexture, mip: u32, layer: u32) -> VkImageView {
     if t.is_null() {
@@ -641,6 +810,158 @@ pub(crate) unsafe fn get_or_create_rt_view_locked(t: *mut OunceTexture, mip: u32
         view
     } else {
         default_rt
+    }
+}
+
+/// Resolves the effective Vulkan render-target format for an uncompressed color texture
+/// when an `NVNtextureView` overrides its format (e.g. `RGBA8_SRGB` over `RGBA8_UNORM`).
+pub(crate) fn resolve_uncompressed_rt_vk_format(tex_nvn_fmt: i32, tex_vk_fmt: u32, view_nvn_fmt: u16) -> u32 {
+    if view_nvn_fmt == 0 {
+        return tex_vk_fmt;
+    }
+    let tfi = nvn_format_info(tex_nvn_fmt);
+    if tfi.is_compressed || tfi.is_depth || tfi.is_stencil {
+        return tex_vk_fmt;
+    }
+    let vfi = nvn_format_info(i32::from(view_nvn_fmt));
+    if vfi.valid
+        && !vfi.is_compressed
+        && !vfi.is_depth
+        && !vfi.is_stencil
+        && vfi.vk_fmt != 0
+        && vfi.bytes_per_block == tfi.bytes_per_block
+    {
+        vfi.vk_fmt
+    } else {
+        tex_vk_fmt
+    }
+}
+
+pub(crate) unsafe fn get_or_create_rt_view_fmt_locked(
+    t: *mut OunceTexture,
+    mip: u32,
+    layer: u32,
+    vk_fmt: u32,
+) -> VkImageView {
+    if t.is_null() {
+        return VK_NULL_HANDLE;
+    }
+    if vk_fmt == 0 || vk_fmt == (*t).vk_format {
+        return get_or_create_rt_view_locked(t, mip, layer);
+    }
+    let tex = &mut *t;
+    if !tex.vk_created || tex.is_compressed || tex.samples > 1 {
+        return get_or_create_rt_view_locked(t, mip, layer);
+    }
+    let (_, _, vk_d, layers, vk_mips) = vk_tex_dims(tex);
+    let m = mip.min(vk_mips.saturating_sub(1));
+    let max_ly = if tex.target == 2 { vk_d } else { layers };
+    let l = layer.min(max_ly.saturating_sub(1));
+    for &(cmip, clay, cfmt, is_lay, v) in tex.format_rt_views.iter() {
+        if cmip == m && clay == l && cfmt == vk_fmt && !is_lay && v != VK_NULL_HANDLE {
+            return v;
+        }
+    }
+    let dev = OVK_VK.lock().dev;
+    if dev.is_null() {
+        return get_or_create_rt_view_locked(t, mip, layer);
+    }
+    let (img_type, _) = nvn_target_to_vk_image_type(tex.target);
+    let rt_usage = if tex.is_depth || tex.has_stencil {
+        VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT
+    } else {
+        VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT
+    };
+    let vuci = VkImageViewUsageCreateInfo {
+        sType: VK_STRUCTURE_TYPE_IMAGE_VIEW_USAGE_CREATE_INFO,
+        pNext: null(),
+        usage: rt_usage,
+    };
+    let ivci = VkImageViewCreateInfo {
+        sType: VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
+        pNext: &vuci as *const _ as *const c_void,
+        flags: 0,
+        image: tex.vk_img,
+        viewType: if img_type == VK_IMAGE_TYPE_1D { VK_IMAGE_VIEW_TYPE_1D } else { VK_IMAGE_VIEW_TYPE_2D },
+        format: vk_fmt,
+        components: VkComponentMapping::default(),
+        subresourceRange: VkImageSubresourceRange {
+            aspectMask: image_aspect_for_tex(tex),
+            baseMipLevel: m,
+            levelCount: 1,
+            baseArrayLayer: l,
+            layerCount: 1,
+        },
+    };
+    let mut view = VK_NULL_HANDLE;
+    if vkCreateImageView(dev, &ivci, null(), &mut view) == VK_SUCCESS && view != VK_NULL_HANDLE {
+        tex.format_rt_views.push((m, l, vk_fmt, false, view));
+        view
+    } else {
+        get_or_create_rt_view_locked(t, mip, layer)
+    }
+}
+
+pub(crate) unsafe fn get_or_create_layered_rt_view_fmt_locked(
+    t: *mut OunceTexture,
+    mip: u32,
+    vk_fmt: u32,
+) -> VkImageView {
+    if t.is_null() {
+        return VK_NULL_HANDLE;
+    }
+    if vk_fmt == 0 || vk_fmt == (*t).vk_format {
+        return get_or_create_layered_rt_view_locked(t, mip);
+    }
+    let tex = &mut *t;
+    let (_, _, _, layers, vk_mips) = vk_tex_dims(tex);
+    if !tex.vk_created || tex.target == 2 || layers <= 1 || tex.is_compressed || tex.samples > 1 {
+        return get_or_create_layered_rt_view_locked(t, mip);
+    }
+    let m = mip.min(vk_mips.saturating_sub(1));
+    let all_layers = u32::MAX;
+    for &(cmip, clay, cfmt, is_lay, v) in tex.format_rt_views.iter() {
+        if cmip == m && clay == all_layers && cfmt == vk_fmt && is_lay && v != VK_NULL_HANDLE {
+            return v;
+        }
+    }
+    let dev = OVK_VK.lock().dev;
+    if dev.is_null() {
+        return get_or_create_layered_rt_view_locked(t, mip);
+    }
+    let attachment = if tex.is_depth || tex.has_stencil {
+        VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT
+    } else {
+        VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT
+    };
+    let vuci = VkImageViewUsageCreateInfo {
+        sType: VK_STRUCTURE_TYPE_IMAGE_VIEW_USAGE_CREATE_INFO,
+        pNext: null(),
+        usage: attachment | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
+    };
+    let (img_type, _) = nvn_target_to_vk_image_type(tex.target);
+    let ivci = VkImageViewCreateInfo {
+        sType: VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
+        pNext: &vuci as *const _ as *const c_void,
+        flags: 0,
+        image: tex.vk_img,
+        viewType: if img_type == VK_IMAGE_TYPE_1D { VK_IMAGE_VIEW_TYPE_1D_ARRAY } else { VK_IMAGE_VIEW_TYPE_2D_ARRAY },
+        format: vk_fmt,
+        components: VkComponentMapping::default(),
+        subresourceRange: VkImageSubresourceRange {
+            aspectMask: image_aspect_for_tex(tex),
+            baseMipLevel: m,
+            levelCount: 1,
+            baseArrayLayer: 0,
+            layerCount: layers,
+        },
+    };
+    let mut view = VK_NULL_HANDLE;
+    if vkCreateImageView(dev, &ivci, null(), &mut view) == VK_SUCCESS && view != VK_NULL_HANDLE {
+        tex.format_rt_views.push((m, all_layers, vk_fmt, true, view));
+        view
+    } else {
+        get_or_create_layered_rt_view_locked(t, mip)
     }
 }
 
@@ -1237,6 +1558,14 @@ pub(crate) fn unviewed_slot_storage_ok(tex: &OunceTexture) -> bool {
     tex.vk_storage_ok && tex.swizzle == [2, 3, 4, 5]
 }
 
+#[inline]
+pub(crate) fn find_cached_slot_view(
+    views: &[(NvnTexViewShadow, VkImageView, bool)],
+    shadow: &NvnTexViewShadow,
+) -> Option<(VkImageView, bool)> {
+    views.iter().find_map(|&(ref v, view, ok)| (v == shadow && view != VK_NULL_HANDLE).then_some((view, ok)))
+}
+
 pub(crate) unsafe fn get_slot_view_locked(slot_idx: usize) -> (VkImageView, bool) {
     let (tex_ptr, has_view, view_shadow, existing_view, existing_ok) = {
         let tbl = NVN_TABLES.lock();
@@ -1254,6 +1583,16 @@ pub(crate) unsafe fn get_slot_view_locked(slot_idx: usize) -> (VkImageView, bool
     }
     if existing_view != VK_NULL_HANDLE {
         return (existing_view, existing_ok);
+    }
+    if let Some((cached_view, cached_ok)) = find_cached_slot_view(&tex.slot_views, &view_shadow) {
+        let mut tbl = NVN_TABLES.lock();
+        if let Some(s) = tbl.tex_slots.get_mut(slot_idx) {
+            if s.tex == tex_ptr && s.has_view && s.view == view_shadow {
+                s.vk_view = cached_view;
+                s.vk_storage_ok = cached_ok;
+            }
+        }
+        return (cached_view, cached_ok);
     }
 
     let dev = OVK_VK.lock().dev;
@@ -1330,10 +1669,13 @@ pub(crate) unsafe fn get_slot_view_locked(slot_idx: usize) -> (VkImageView, bool
     let rc_slotv = vkCreateImageView(dev, &ivci, null(), &mut vk_view);
     clear_ovk_abort_ctx();
     if rc_slotv == VK_SUCCESS && vk_view != VK_NULL_HANDLE {
+        (*tex_ptr).slot_views.push((view_shadow, vk_view, plan.storage_ok));
         let mut tbl = NVN_TABLES.lock();
         if let Some(s) = tbl.tex_slots.get_mut(slot_idx) {
-            s.vk_view = vk_view;
-            s.vk_storage_ok = plan.storage_ok;
+            if s.tex == tex_ptr && s.has_view && s.view == view_shadow {
+                s.vk_view = vk_view;
+                s.vk_storage_ok = plan.storage_ok;
+            }
         }
         (vk_view, plan.storage_ok)
     } else {
@@ -1361,22 +1703,10 @@ pub(crate) unsafe fn get_slot_view_locked(slot_idx: usize) -> (VkImageView, bool
 }
 
 pub(crate) unsafe fn destroy_slot_view_locked(slot_idx: usize) {
-    let dev = OVK_VK.lock().dev;
-    let old_view = {
-        let mut tbl = NVN_TABLES.lock();
-        let Some(s) = tbl.tex_slots.get_mut(slot_idx) else {
-            return;
-        };
-        let v = s.vk_view;
+    let mut tbl = NVN_TABLES.lock();
+    if let Some(s) = tbl.tex_slots.get_mut(slot_idx) {
         s.vk_view = VK_NULL_HANDLE;
         s.vk_storage_ok = false;
-        v
-    };
-    if old_view != VK_NULL_HANDLE && !dev.is_null() {
-        invalidate_fbs_for_view_locked(old_view);
-        vkDestroyImageView(dev, old_view, null());
-        crate::ovk_vk::core::bump_desc_epoch();
-        crate::ovk_nvn::bump_tex_slot_epoch();
     }
 }
 
@@ -1408,6 +1738,22 @@ pub(crate) unsafe fn destroy_texture_work_locked(t: *mut OunceTexture) {
             }
         }
         tex.slice_views.clear();
+        for &(_, _, _, _, fv) in &tex.format_rt_views {
+            if fv != VK_NULL_HANDLE {
+                invalidate_fbs_for_view_locked(fv);
+                vkDestroyImageView(dev, fv, null());
+                crate::ovk_vk::core::note_destroyed_desc_handle(fv);
+            }
+        }
+        tex.format_rt_views.clear();
+        for &(_, sv, _) in &tex.slot_views {
+            if sv != VK_NULL_HANDLE {
+                invalidate_fbs_for_view_locked(sv);
+                vkDestroyImageView(dev, sv, null());
+                crate::ovk_vk::core::note_destroyed_desc_handle(sv);
+            }
+        }
+        tex.slot_views.clear();
         if tex.vk_rt_view != VK_NULL_HANDLE && tex.vk_rt_view != tex.vk_sample_view {
             invalidate_fbs_for_view_locked(tex.vk_rt_view);
             vkDestroyImageView(dev, tex.vk_rt_view, null());
@@ -1613,7 +1959,9 @@ unsafe fn try_retire_texture_work_locked(t: *mut OunceTexture) -> bool {
     {
         return false;
     }
-    let need_slice = tex.slice_views.iter().filter(|&&(_, _, sv)| sv != VK_NULL_HANDLE).count();
+    let need_slice = tex.slice_views.iter().filter(|&&(_, _, sv)| sv != VK_NULL_HANDLE).count()
+        + tex.format_rt_views.iter().filter(|&&(_, _, _, _, fv)| fv != VK_NULL_HANDLE).count()
+        + tex.slot_views.iter().filter(|&&(_, sv, _)| sv != VK_NULL_HANDLE).count();
     if need_slice > 0 && RETIRED_VIEWS.lock().len().saturating_add(need_slice) > RETIRED_VIEWS_MAX {
         return false;
     }
@@ -1639,9 +1987,23 @@ unsafe fn try_retire_texture_work_locked(t: *mut OunceTexture) -> bool {
                 let _ = rv.retire(sv, all_view);
             }
         }
+        for &(_, _, _, _, fv) in &tex.format_rt_views {
+            if fv != VK_NULL_HANDLE {
+                let _ = rv.retire(fv, all_view);
+            }
+        }
+        for &(_, sv, _) in &tex.slot_views {
+            if sv != VK_NULL_HANDLE {
+                let _ = rv.retire(sv, all_view);
+            }
+        }
         tex.slice_views.clear();
+        tex.format_rt_views.clear();
+        tex.slot_views.clear();
     } else {
         tex.slice_views.clear();
+        tex.format_rt_views.clear();
+        tex.slot_views.clear();
     }
     RETIRED_IMAGE_BYTES.fetch_add(rec.slab_size, Ordering::Relaxed);
     drop(tex.shared_img.take());
@@ -3258,5 +3620,86 @@ mod tests {
         assert!(!first_owns);
         let second_owns = stencil_tex.shared_img.take().is_none_or(|arc| Arc::try_unwrap(arc).is_ok());
         assert!(second_owns);
+    }
+
+    #[test]
+    fn plan_compressed_rt_proxy_handles_bc3_bc1_fallback_and_uncompressed() {
+        // BC3_UNORM (0x44, 16 B/4x4 block) overridden with RGBA32UI (0x2f) at 128x128 across mips.
+        assert_eq!(
+            plan_compressed_rt_proxy(0x44, 0x2f, 128, 128, 0),
+            Some(CompressedRtProxyPlan {
+                proxy_vk_fmt: kanso_nvn::format::VK_FORMAT_R32G32B32A32_UINT,
+                blk_w: 32,
+                blk_h: 32,
+            })
+        );
+        assert_eq!(
+            plan_compressed_rt_proxy(0x44, 0x2f, 128, 128, 1),
+            Some(CompressedRtProxyPlan {
+                proxy_vk_fmt: kanso_nvn::format::VK_FORMAT_R32G32B32A32_UINT,
+                blk_w: 16,
+                blk_h: 16,
+            })
+        );
+        for mip in [5u32, 6, 7] {
+            assert_eq!(
+                plan_compressed_rt_proxy(0x44, 0x2f, 128, 128, mip),
+                Some(CompressedRtProxyPlan {
+                    proxy_vk_fmt: kanso_nvn::format::VK_FORMAT_R32G32B32A32_UINT,
+                    blk_w: 1,
+                    blk_h: 1,
+                })
+            );
+        }
+        // BC1 (0x42, 8 B/4x4 block) with RG32UI (0x17) -> R32G32_UINT.
+        assert_eq!(
+            plan_compressed_rt_proxy(0x42, 0x17, 64, 32, 0),
+            Some(CompressedRtProxyPlan { proxy_vk_fmt: kanso_nvn::format::VK_FORMAT_R32G32_UINT, blk_w: 16, blk_h: 8 })
+        );
+        // Mismatched byte-size view format (RGBA8 = 4 B vs BC3 = 16 B) falls back to R32G32B32A32_UINT.
+        assert_eq!(
+            plan_compressed_rt_proxy(0x44, 0x25, 128, 128, 0),
+            Some(CompressedRtProxyPlan {
+                proxy_vk_fmt: kanso_nvn::format::VK_FORMAT_R32G32B32A32_UINT,
+                blk_w: 32,
+                blk_h: 32,
+            })
+        );
+        // Uncompressed RGBA8 (0x25) returns None.
+        assert_eq!(plan_compressed_rt_proxy(0x25, 0x25, 128, 128, 0), None);
+    }
+
+    #[test]
+    fn resolve_uncompressed_rt_vk_format_handles_srgb_and_rejects_mismatched_bpp() {
+        assert_eq!(resolve_uncompressed_rt_vk_format(0x25, 37, 0x38), 43);
+        assert_eq!(resolve_uncompressed_rt_vk_format(0x38, 43, 0x25), 37);
+        assert_eq!(resolve_uncompressed_rt_vk_format(0x25, 37, 0), 37);
+        assert_eq!(resolve_uncompressed_rt_vk_format(0x25, 37, 0x2f), 37);
+        assert_eq!(resolve_uncompressed_rt_vk_format(0x44, 137, 0x2f), 137);
+    }
+
+    #[test]
+    fn find_cached_slot_view_matches_exact_view_shadow() {
+        let v1 = NvnTexViewShadow {
+            flags: kanso_vk::nvn_shadow::OVK_VIEW_HAS_FORMAT,
+            format: 0x38,
+            ..NvnTexViewShadow::default()
+        };
+        let v2 = NvnTexViewShadow {
+            flags: kanso_vk::nvn_shadow::OVK_VIEW_HAS_FORMAT,
+            format: 0x25,
+            ..NvnTexViewShadow::default()
+        };
+        let v3 = NvnTexViewShadow {
+            flags: kanso_vk::nvn_shadow::OVK_VIEW_HAS_LEVELS,
+            min_level: 1,
+            num_levels: 1,
+            ..NvnTexViewShadow::default()
+        };
+        let cache = [(v1, 0x1111, false), (v2, VK_NULL_HANDLE, true), (v3, 0x2222, true)];
+        assert_eq!(find_cached_slot_view(&cache, &v1), Some((0x1111, false)));
+        assert_eq!(find_cached_slot_view(&cache, &v2), None);
+        assert_eq!(find_cached_slot_view(&cache, &v3), Some((0x2222, true)));
+        assert_eq!(find_cached_slot_view(&cache, &NvnTexViewShadow::default()), None);
     }
 }

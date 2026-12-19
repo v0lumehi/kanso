@@ -51,6 +51,25 @@ pub fn slice_pps_id(nal: &[u8]) -> Option<u32> {
     (id <= 255).then_some(id)
 }
 
+/// `true` when `nal` is a B-slice (`slice_type % 5 == 1`, H.264 table 7-6).
+pub fn slice_is_b(nal: &[u8]) -> bool {
+    let Some((&header, payload)) = nal.split_first() else {
+        return false;
+    };
+    if !matches!(header & 0x1F, 1 | 2 | 5) {
+        return false;
+    }
+    let mut reader = BitReader::new(payload);
+    let Some(_) = reader.ue() else { return false }; // first_mb_in_slice
+    let Some(slice_type) = reader.ue() else { return false };
+    (slice_type % 5) == 1
+}
+
+/// `true` when any slice NAL unit in an Annex B stream is a B-slice.
+pub fn has_b_slice(annexb: &[u8]) -> bool {
+    nal_units(annexb).any(slice_is_b)
+}
+
 /// The ids of the PPS that the slices of an Annex B stream name, each once, at most `MAX_PPS_IDS`.
 pub fn pps_ids(annexb: &[u8]) -> Vec<u32> {
     let mut ids = Vec::new();

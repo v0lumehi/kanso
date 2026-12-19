@@ -12,13 +12,13 @@ use kanso_vk::cmd_ir::{
     OVK_MAX_IMG_BINDS, OVK_MAX_SEP_SAMP, OVK_MAX_SEP_TEX, OVK_MAX_SSBOS, OVK_MAX_TEX_BINDS, OVK_MAX_UBOS,
     OVK_MAX_VTX_ATTRIBS, OVK_MAX_VTX_STREAMS,
 };
-use kanso_vk::nvn_shadow::{NvnCopyRegion, NvnTexViewShadow, OVK_VIEW_HAS_LAYERS, OVK_VIEW_HAS_LEVELS};
+use kanso_vk::nvn_shadow::{
+    NvnCopyRegion, NvnTexViewShadow, OVK_VIEW_HAS_FORMAT, OVK_VIEW_HAS_LAYERS, OVK_VIEW_HAS_LEVELS,
+};
 use kanso_vk::origin::align_cmd_block_4_to_8;
 use kanso_vk::target_layers::recorded_target_layer;
 
-use crate::ovk_nvn::{
-    cb_from_index, cb_to_index, ovk_find_cb, ovk_find_samp_pool, ovk_find_tex_pool, ovk_find_texture, NVN_TABLES,
-};
+use crate::ovk_nvn::{cb_from_index, cb_to_index, ovk_find_cb, ovk_find_samp_pool, ovk_find_tex_pool, NVN_TABLES};
 use crate::ovk_types::{CmdMemChunk, OunceCmdBuf, RecordedCmdBatch};
 use crate::shims::core::log_rust;
 
@@ -161,7 +161,7 @@ unsafe extern "C" fn ovk_nvnCbFinalize(cb: *mut c_void) {
             c.key_obj = 0;
             core::mem::take(&mut c.cmds)
         }) {
-            if old.capacity() >= 1024 && tbl.recycled_cmd_vecs.len() < 4 {
+            if old.capacity() >= 1024 && tbl.recycled_cmd_vecs.len() < 8 {
                 old.clear();
                 tbl.recycled_cmd_vecs.push(old);
             }
@@ -258,7 +258,7 @@ unsafe extern "C" fn ovk_nvnCbEnd(cb: *mut c_void) -> u64 {
             let exact = (*c).cmds.clone();
             let mut big = core::mem::take(&mut (*c).cmds);
             big.clear();
-            if tbl.recycled_cmd_vecs.len() < 4 {
+            if tbl.recycled_cmd_vecs.len() < 8 {
                 tbl.recycled_cmd_vecs.push(big);
             }
             exact
@@ -298,7 +298,7 @@ unsafe extern "C" fn ovk_nvnCbIsRecording(cb: *const c_void) -> i32 {
 
 static RECORDED_CALL_MISS: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
 
-fn log_recorded_cmd_miss(op: &str, handle: u64) {
+pub(crate) fn log_recorded_cmd_miss(op: &str, handle: u64) {
     let miss_n = RECORDED_CALL_MISS.fetch_add(1, core::sync::atomic::Ordering::Relaxed) + 1;
     if miss_n > 16 {
         return;
@@ -338,6 +338,46 @@ unsafe fn charge_ctrl_call(c: *mut OunceCmdBuf) {
     (*c).ctrl_mem_free = (*c).ctrl_mem_free.saturating_sub(add);
 }
 
+/// Appends a recorded command batch directly into `(*c).cmds` without taking `SHIM_LOCK` or cloning `Arc`.
+/// Drops `NVN_TABLES` (rank 35) before calling `Vec::reserve` so any allocator `SHIM_LOCK` (rank 20) obeys lock order.
+unsafe fn append_recorded_handle_fast(c: *mut OunceCmdBuf, h: u64, cur_present: u32, op: &str) -> Option<usize> {
+    if let Some(slot) = decode_rec_handle(h) {
+        if slot == EMPTY_REC_SLOT {
+            return Some(0);
+        }
+        loop {
+            let tbl = NVN_TABLES.lock();
+            let Some(b) = tbl.recorded_batches.get(&slot) else {
+                drop(tbl);
+                log_recorded_cmd_miss(op, h);
+                return None;
+            };
+            b.last_used_present.store(cur_present, core::sync::atomic::Ordering::Relaxed);
+            let src = b.cmds.as_slice();
+            let need = src.len();
+            let dst = &mut (*c).cmds;
+            if dst.capacity() - dst.len() >= need {
+                let old_len = dst.len();
+                core::ptr::copy_nonoverlapping(src.as_ptr(), dst.as_mut_ptr().add(old_len), need);
+                dst.set_len(old_len + need);
+                drop(tbl);
+                return Some(need);
+            }
+            drop(tbl);
+            dst.reserve(need.max(4096));
+        }
+    }
+    if let Some(src) = resolve_recorded_cmds(h) {
+        (*c).cmds.extend_from_slice(&src);
+        Some(src.len())
+    } else {
+        if h != 0 {
+            log_recorded_cmd_miss(op, h);
+        }
+        None
+    }
+}
+
 unsafe extern "C" fn ovk_nvnCbCallCommands(cb: *mut c_void, n_handles: i32, handles: *const u64) {
     if handles.is_null() || n_handles <= 0 {
         return;
@@ -346,19 +386,13 @@ unsafe extern "C" fn ovk_nvnCbCallCommands(cb: *mut c_void, n_handles: i32, hand
     if c.is_null() {
         return;
     }
-    let guard = crate::shims::core::kanso_shims_tls_enter();
+    let cur_present = crate::ovk_vk::present::present_count();
     for i in 0..(n_handles as usize) {
         let h = *handles.add(i);
-        if decode_rec_handle(h) == Some(EMPTY_REC_SLOT) {
+        if append_recorded_handle_fast(c, h, cur_present, "CallCommands").is_some() {
             charge_ctrl_call(c);
-        } else if let Some(src) = resolve_recorded_cmds(h) {
-            (*c).cmds.extend_from_slice(&src);
-            charge_ctrl_call(c);
-        } else if h != 0 {
-            log_recorded_cmd_miss("CallCommands", h);
         }
     }
-    crate::shims::core::kanso_shims_tls_exit(guard);
 }
 
 unsafe extern "C" fn ovk_nvnCbCopyCommands(cb: *mut c_void, n_handles: i32, handles: *const u64) {
@@ -369,28 +403,23 @@ unsafe extern "C" fn ovk_nvnCbCopyCommands(cb: *mut c_void, n_handles: i32, hand
     if c.is_null() {
         return;
     }
-    let guard = crate::shims::core::kanso_shims_tls_enter();
+    let cur_present = crate::ovk_vk::present::present_count();
     for i in 0..(n_handles as usize) {
         let h = *handles.add(i);
-        if decode_rec_handle(h) == Some(EMPTY_REC_SLOT) {
-            continue;
-        }
-        if let Some(src) = resolve_recorded_cmds(h) {
-            (*c).cmds.extend_from_slice(&src);
-            let cmd_add = src.len().saturating_mul(CMD_MEM_PER_CMD);
-            (*c).cmd_mem_used = (*c).cmd_mem_used.saturating_add(cmd_add);
-            (*c).cmd_used_in_cur_chunk = (*c).cmd_used_in_cur_chunk.saturating_add(cmd_add);
-            (*c).cmd_mem_free = (*c).cmd_mem_free.saturating_sub(cmd_add);
-            if cmd_add > 0 && (*c).ctrl_mem_used == 0 {
-                (*c).ctrl_mem_used = CTRL_MEM_SEGMENT;
-                (*c).ctrl_used_in_cur_chunk = (*c).ctrl_used_in_cur_chunk.saturating_add(CTRL_MEM_SEGMENT);
-                (*c).ctrl_mem_free = (*c).ctrl_mem_free.saturating_sub(CTRL_MEM_SEGMENT);
+        if let Some(n) = append_recorded_handle_fast(c, h, cur_present, "CopyCommands") {
+            if n > 0 {
+                let cmd_add = n.saturating_mul(CMD_MEM_PER_CMD);
+                (*c).cmd_mem_used = (*c).cmd_mem_used.saturating_add(cmd_add);
+                (*c).cmd_used_in_cur_chunk = (*c).cmd_used_in_cur_chunk.saturating_add(cmd_add);
+                (*c).cmd_mem_free = (*c).cmd_mem_free.saturating_sub(cmd_add);
+                if (*c).ctrl_mem_used == 0 {
+                    (*c).ctrl_mem_used = CTRL_MEM_SEGMENT;
+                    (*c).ctrl_used_in_cur_chunk = (*c).ctrl_used_in_cur_chunk.saturating_add(CTRL_MEM_SEGMENT);
+                    (*c).ctrl_mem_free = (*c).ctrl_mem_free.saturating_sub(CTRL_MEM_SEGMENT);
+                }
             }
-        } else if h != 0 {
-            log_recorded_cmd_miss("CopyCommands", h);
         }
     }
-    crate::shims::core::kanso_shims_tls_exit(guard);
 }
 
 unsafe extern "C" fn ovk_nvnCbSetTexturePool(cb: *mut c_void, tp: *const c_void) {
@@ -413,21 +442,58 @@ unsafe extern "C" fn ovk_nvnCbSetSamplerPool(cb: *mut c_void, sp: *const c_void)
     cb_push_cmd(cb, OvkCmd::SetSampPoolBase { base });
 }
 
-unsafe extern "C" fn ovk_nvnCbSetRenderTargets(
+static UNRESOLVED_RT_TEX_LOGS: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+
+#[cold]
+#[inline(never)]
+unsafe fn log_unresolved_rt_tex(tex: *const c_void) {
+    #[cfg(not(test))]
+    {
+        if UNRESOLVED_RT_TEX_LOGS.fetch_add(1, core::sync::atomic::Ordering::Relaxed) < 8 {
+            let mark = super::read_tex_mark(tex);
+            crate::shims::core::log_rust(format_args!(
+                "[ouncevk] SetRenderTargets unresolved tex=0x{:x} mark=[0x{:x}, 0x{:x}]",
+                tex as usize as u64, mark[0], mark[1]
+            ));
+        }
+    }
+    #[cfg(test)]
+    {
+        let _ = (tex, &UNRESOLVED_RT_TEX_LOGS);
+    }
+}
+
+unsafe fn resolve_rt_tex_key(tex: *const c_void) -> u64 {
+    if tex.is_null() {
+        return 0;
+    }
+    match super::ovk_resolve_texture_key_with_mark(tex, || super::read_tex_mark(tex)) {
+        Some(k) => k,
+        None => {
+            log_unresolved_rt_tex(tex);
+            tex as usize as u64
+        }
+    }
+}
+
+unsafe fn record_set_render_targets(
     cb: *mut c_void,
     n: i32,
     colors: *const *mut c_void,
     views: *const *const NvnTexViewShadow,
     depth: *mut c_void,
     dview: *const NvnTexViewShadow,
+    resolve_tex: impl Fn(*const c_void) -> u64,
 ) {
     let num_colors = n.clamp(0, OVK_MAX_COLOR_TARGETS as i32) as usize;
     let mut cols = [0u64; OVK_MAX_COLOR_TARGETS];
     let mut color_mips = [0u8; OVK_MAX_COLOR_TARGETS];
     let mut color_layers = [0u16; OVK_MAX_COLOR_TARGETS];
+    let mut color_formats = [0u16; OVK_MAX_COLOR_TARGETS];
+    let mut any_format = false;
     if !colors.is_null() {
         for (c, &src) in core::slice::from_raw_parts(colors, num_colors).iter().enumerate() {
-            cols[c] = src as usize as u64;
+            cols[c] = resolve_tex(src as *const c_void);
             // A target without a view, or with a view that selects no layers, has all layers of its texture.
             color_layers[c] = recorded_target_layer(None);
             if !views.is_null() {
@@ -440,10 +506,15 @@ unsafe extern "C" fn ovk_nvnCbSetRenderTargets(
                     if (v.flags & OVK_VIEW_HAS_LAYERS) != 0 {
                         color_layers[c] = recorded_target_layer(Some((v.min_layer, v.num_layers)));
                     }
+                    if (v.flags & OVK_VIEW_HAS_FORMAT) != 0 && v.format != 0 {
+                        color_formats[c] = v.format;
+                        any_format = true;
+                    }
                 }
             }
         }
     }
+    let depth_key = resolve_tex(depth as *const c_void);
     let (depth_mip, depth_layer) = if !dview.is_null() {
         let dv = &*dview;
         (
@@ -465,12 +536,26 @@ unsafe extern "C" fn ovk_nvnCbSetRenderTargets(
             colors: cols,
             color_mips,
             color_layers,
-            depth: depth as usize as u64,
+            depth: depth_key,
             depth_mip,
             depth_layer,
             num_colors,
         },
     );
+    if any_format {
+        cb_push_cmd(cb, OvkCmd::SetRenderTargetFormats { color_formats });
+    }
+}
+
+unsafe extern "C" fn ovk_nvnCbSetRenderTargets(
+    cb: *mut c_void,
+    n: i32,
+    colors: *const *mut c_void,
+    views: *const *const NvnTexViewShadow,
+    depth: *mut c_void,
+    dview: *const NvnTexViewShadow,
+) {
+    record_set_render_targets(cb, n, colors, views, depth, dview, |p| resolve_rt_tex_key(p));
 }
 
 unsafe extern "C" fn ovk_nvnCbSetViewport(cb: *mut c_void, x: i32, y: i32, w: i32, h: i32) {
@@ -618,15 +703,6 @@ pub(crate) fn apply_view_layers_to_region(
     r
 }
 
-unsafe fn tex_target_of(tex: *const c_void) -> i32 {
-    let t = ovk_find_texture(tex);
-    if t.is_null() {
-        1
-    } else {
-        (*t).target
-    }
-}
-
 unsafe extern "C" fn ovk_nvnCbClearTex(
     cb: *mut c_void,
     tex: *const c_void,
@@ -639,21 +715,15 @@ unsafe extern "C" fn ovk_nvnCbClearTex(
         return;
     }
     let mip = if !view.is_null() && ((*view).flags & OVK_VIEW_HAS_LEVELS) != 0 { (*view).min_level as i32 } else { 0 };
+    let (tex_key, tex_target) = super::ovk_resolve_texture_key_and_target(tex);
     let adj_reg = apply_view_layers_to_region(
-        tex_target_of(tex),
+        tex_target,
         if view.is_null() { None } else { Some(&*view) },
         if reg.is_null() { None } else { Some(*reg) },
     );
     cb_push_cmd(
         cb,
-        OvkCmd::ClearTex {
-            tex: tex as usize as u64,
-            reg: adj_reg,
-            mip_level: mip,
-            is_int: false,
-            rgba: *rgba,
-            u32_val: [0; 4],
-        },
+        OvkCmd::ClearTex { tex: tex_key, reg: adj_reg, mip_level: mip, is_int: false, rgba: *rgba, u32_val: [0; 4] },
     );
 }
 
@@ -669,21 +739,15 @@ unsafe extern "C" fn ovk_nvnCbClearTexi(
         return;
     }
     let mip = if !view.is_null() && ((*view).flags & OVK_VIEW_HAS_LEVELS) != 0 { (*view).min_level as i32 } else { 0 };
+    let (tex_key, tex_target) = super::ovk_resolve_texture_key_and_target(tex);
     let adj_reg = apply_view_layers_to_region(
-        tex_target_of(tex),
+        tex_target,
         if view.is_null() { None } else { Some(&*view) },
         if reg.is_null() { None } else { Some(*reg) },
     );
     cb_push_cmd(
         cb,
-        OvkCmd::ClearTex {
-            tex: tex as usize as u64,
-            reg: adj_reg,
-            mip_level: mip,
-            is_int: true,
-            rgba: [0.0; 4],
-            u32_val: *val,
-        },
+        OvkCmd::ClearTex { tex: tex_key, reg: adj_reg, mip_level: mip, is_int: true, rgba: [0.0; 4], u32_val: *val },
     );
 }
 
@@ -964,8 +1028,9 @@ unsafe extern "C" fn ovk_nvnCbCopyBufToTex(
 ) {
     let c = find_or_alloc_cb(cb);
     let mip = if !view.is_null() && ((*view).flags & OVK_VIEW_HAS_LEVELS) != 0 { (*view).min_level as i32 } else { 0 };
+    let (dst_key, dst_target) = super::ovk_resolve_texture_key_and_target(dst_tex);
     let adj_reg = apply_view_layers_to_region(
-        tex_target_of(dst_tex),
+        dst_target,
         if view.is_null() { None } else { Some(&*view) },
         if reg.is_null() { None } else { Some(*reg) },
     );
@@ -973,7 +1038,7 @@ unsafe extern "C" fn ovk_nvnCbCopyBufToTex(
         cb,
         OvkCmd::CopyBufToTex {
             src_addr: src,
-            dst_tex: dst_tex as usize as u64,
+            dst_tex: dst_key,
             reg: adj_reg,
             mip_level: mip,
             row_stride: if c.is_null() { 0 } else { (*c).copy_row_stride },
@@ -997,21 +1062,23 @@ unsafe extern "C" fn ovk_nvnCbCopyTexToTex(
         if !sview.is_null() && ((*sview).flags & OVK_VIEW_HAS_LEVELS) != 0 { (*sview).min_level as i32 } else { 0 };
     let dst_mip =
         if !dview.is_null() && ((*dview).flags & OVK_VIEW_HAS_LEVELS) != 0 { (*dview).min_level as i32 } else { 0 };
+    let (src_key, src_target) = super::ovk_resolve_texture_key_and_target(stex);
+    let (dst_key, dst_target) = super::ovk_resolve_texture_key_and_target(dtex);
     let adj_sreg = apply_view_layers_to_region(
-        tex_target_of(stex),
+        src_target,
         if sview.is_null() { None } else { Some(&*sview) },
         if sreg.is_null() { None } else { Some(*sreg) },
     );
     let adj_dreg = apply_view_layers_to_region(
-        tex_target_of(dtex),
+        dst_target,
         if dview.is_null() { None } else { Some(&*dview) },
         if dreg.is_null() { None } else { Some(*dreg) },
     );
     cb_push_cmd(
         cb,
         OvkCmd::CopyTexToTex {
-            src_tex: stex as usize as u64,
-            dst_tex: dtex as usize as u64,
+            src_tex: src_key,
+            dst_tex: dst_key,
             src_reg: adj_sreg,
             dst_reg: adj_dreg,
             src_mip,
@@ -1031,15 +1098,16 @@ unsafe extern "C" fn ovk_nvnCbCopyTexToBuf(
 ) {
     let c = find_or_alloc_cb(cb);
     let mip = if !view.is_null() && ((*view).flags & OVK_VIEW_HAS_LEVELS) != 0 { (*view).min_level as i32 } else { 0 };
+    let (src_key, src_target) = super::ovk_resolve_texture_key_and_target(src_tex);
     let adj_reg = apply_view_layers_to_region(
-        tex_target_of(src_tex),
+        src_target,
         if view.is_null() { None } else { Some(&*view) },
         if reg.is_null() { None } else { Some(*reg) },
     );
     cb_push_cmd(
         cb,
         OvkCmd::CopyTexToBuf {
-            src_tex: src_tex as usize as u64,
+            src_tex: src_key,
             dst_addr: dst,
             reg: adj_reg,
             mip_level: mip,
@@ -1226,7 +1294,10 @@ unsafe extern "C" fn ovk_nvnCbDownsample(cb: *mut c_void, src: *const c_void, ds
     if src.is_null() || dst.is_null() {
         return;
     }
-    cb_push_cmd(cb, OvkCmd::Downsample { src: src as usize as u64, dst: dst as usize as u64 });
+    cb_push_cmd(
+        cb,
+        OvkCmd::Downsample { src: super::ovk_resolve_texture_key(src), dst: super::ovk_resolve_texture_key(dst) },
+    );
 }
 
 unsafe extern "C" fn ovk_nvnCbGetCmdSize(cb: *const c_void) -> usize {
@@ -1755,9 +1826,15 @@ mod tests {
                 min_layer: 4,
                 ..NvnTexViewShadow::default()
             };
-            let cols = [0x1000usize as *mut c_void, 0x2000usize as *mut c_void];
+            let mut t0 = [0u64; 2];
+            let mut t1 = [0u64; 2];
+            let mut td = [0u64; 2];
+            let t0_addr = t0.as_ptr() as usize as u64;
+            let t1_addr = t1.as_ptr() as usize as u64;
+            let td_addr = td.as_ptr() as usize as u64;
+            let cols = [t0.as_mut_ptr() as *mut c_void, t1.as_mut_ptr() as *mut c_void];
             let views = [&v0 as *const NvnTexViewShadow, core::ptr::null()];
-            ovk_nvnCbSetRenderTargets(cb, 2, cols.as_ptr(), views.as_ptr(), 0x3000usize as *mut c_void, &dv);
+            ovk_nvnCbSetRenderTargets(cb, 2, cols.as_ptr(), views.as_ptr(), td.as_mut_ptr() as *mut c_void, &dv);
 
             let ranges = [0.25f32, 0.75f32];
             ovk_nvnCbSetDepthRanges(cb, 0, 1, ranges.as_ptr());
@@ -1777,15 +1854,15 @@ mod tests {
                     num_colors,
                 } => {
                     assert_eq!(num_colors, 2);
-                    assert_eq!(colors[0], 0x1000);
-                    assert_eq!(colors[1], 0x2000);
+                    assert_eq!(colors[0], t0_addr);
+                    assert_eq!(colors[1], t1_addr);
                     assert_eq!(color_mips[0], 3);
                     assert_eq!(color_layers[0], 2);
                     assert_eq!(color_mips[1], 0);
                     // The second colour target has no view: all layers of its texture.
                     assert_eq!(color_layers[1], kanso_vk::target_layers::ALL_LAYERS);
                     assert_eq!(color_layers[2], 0);
-                    assert_eq!(depth, 0x3000);
+                    assert_eq!(depth, td_addr);
                     assert_eq!(depth_mip, 1);
                     assert_eq!(depth_layer, 4);
                 }
@@ -1795,6 +1872,42 @@ mod tests {
                 matches!(cmds[1], OvkCmd::SetDepthRange { near_val, far_val } if near_val == 0.25 && far_val == 0.75)
             );
             assert!(matches!(cmds[2], OvkCmd::ClearBuf { addr: 0x1_0000_0000, size: 256, val: 0xDEAD_BEEF }));
+
+            ovk_nvnCbFinalize(cb);
+        }
+    }
+
+    #[test]
+    fn set_render_targets_emits_formats_only_when_view_has_format() {
+        let _vk_guard = crate::ovk_nvn::TEST_OVK_VK_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
+        let mut cb_obj = [0u8; 64];
+        let cb = cb_obj.as_mut_ptr() as *mut c_void;
+        let mut t0 = [0u64; 2];
+        let v_no_fmt = NvnTexViewShadow { flags: OVK_VIEW_HAS_LEVELS, min_level: 1, ..NvnTexViewShadow::default() };
+        let v_fmt = NvnTexViewShadow {
+            flags: OVK_VIEW_HAS_LEVELS | OVK_VIEW_HAS_FORMAT,
+            min_level: 0,
+            format: 0x2f,
+            ..NvnTexViewShadow::default()
+        };
+        unsafe {
+            assert_eq!(ovk_nvnCbInit(cb, null_mut()), 1);
+            let cols = [t0.as_mut_ptr() as *mut c_void];
+
+            ovk_nvnCbBegin(cb);
+            let views_no = [&v_no_fmt as *const NvnTexViewShadow];
+            ovk_nvnCbSetRenderTargets(cb, 1, cols.as_ptr(), views_no.as_ptr(), null_mut(), core::ptr::null());
+            let cmds_no = resolve_recorded_cmds(ovk_nvnCbEnd(cb)).expect("cmds_no");
+            assert_eq!(cmds_no.len(), 1);
+            assert!(matches!(cmds_no[0], OvkCmd::SetRenderTargets { .. }));
+
+            ovk_nvnCbBegin(cb);
+            let views_yes = [&v_fmt as *const NvnTexViewShadow];
+            ovk_nvnCbSetRenderTargets(cb, 1, cols.as_ptr(), views_yes.as_ptr(), null_mut(), core::ptr::null());
+            let cmds_yes = resolve_recorded_cmds(ovk_nvnCbEnd(cb)).expect("cmds_yes");
+            assert_eq!(cmds_yes.len(), 2);
+            assert!(matches!(cmds_yes[0], OvkCmd::SetRenderTargets { .. }));
+            assert_eq!(cmds_yes[1], OvkCmd::SetRenderTargetFormats { color_formats: [0x2f, 0, 0, 0, 0, 0, 0, 0] });
 
             ovk_nvnCbFinalize(cb);
         }
@@ -1824,7 +1937,11 @@ mod tests {
             ovk_nvnCbSetDepthClamp(cb, 1);
             ovk_nvnCbSetPolygonOffsetClamp(cb, 1.25, -2.5, 0.5);
             ovk_nvnCbSetPrimitiveRestart(cb, 1, -1);
-            ovk_nvnCbDownsample(cb, 0x2000usize as *const c_void, 0x3000usize as *const c_void);
+            let ds_src = [0u64; 2];
+            let ds_dst = [0u64; 2];
+            let ds_src_addr = ds_src.as_ptr() as usize as u64;
+            let ds_dst_addr = ds_dst.as_ptr() as usize as u64;
+            ovk_nvnCbDownsample(cb, ds_src.as_ptr() as *const c_void, ds_dst.as_ptr() as *const c_void);
 
             let rec_h = ovk_nvnCbEnd(cb);
             let cmds = resolve_recorded_cmds(rec_h).expect("recorded cmds");
@@ -1849,7 +1966,7 @@ mod tests {
             assert!(matches!(cmds[9], OvkCmd::SetDepthClamp { enable: true }));
             assert!(matches!(cmds[10], OvkCmd::SetPolygonOffsetClamp { factor: 1.25, units: -2.5, clamp: 0.5 }));
             assert!(matches!(cmds[11], OvkCmd::SetPrimitiveRestart { enable: true, index: -1 }));
-            assert!(matches!(cmds[12], OvkCmd::Downsample { src: 0x2000, dst: 0x3000 }));
+            assert!(matches!(cmds[12], OvkCmd::Downsample { src, dst } if src == ds_src_addr && dst == ds_dst_addr));
 
             ovk_nvnCbFinalize(cb);
 
@@ -2384,5 +2501,153 @@ mod tests {
         let mut table = alloc::collections::BTreeMap::new();
         register_cmdbuf_procs(&mut table);
         assert_ne!(table.get("nvnCommandBufferWaitEvent").copied().unwrap_or(0), 0);
+    }
+
+    #[test]
+    fn set_render_targets_resolves_reused_copied_texture_slot_at_record_time() {
+        let _vk_guard = crate::ovk_nvn::TEST_OVK_VK_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
+        let mut procs = alloc::collections::BTreeMap::new();
+        crate::ovk_nvn::tex::register_tex_procs(&mut procs);
+        let tb_defaults: unsafe extern "C" fn(*mut c_void) =
+            unsafe { core::mem::transmute(procs["nvnTextureBuilderSetDefaults"]) };
+        let tb_size2d: unsafe extern "C" fn(*mut c_void, i32, i32) =
+            unsafe { core::mem::transmute(procs["nvnTextureBuilderSetSize2D"]) };
+        let tb_fmt: unsafe extern "C" fn(*mut c_void, i32) =
+            unsafe { core::mem::transmute(procs["nvnTextureBuilderSetFormat"]) };
+        let tex_init: unsafe extern "C" fn(*mut c_void, *const c_void) -> i32 =
+            unsafe { core::mem::transmute(procs["nvnTextureInitialize"]) };
+        let tex_fin: unsafe extern "C" fn(*mut c_void) = unsafe { core::mem::transmute(procs["nvnTextureFinalize"]) };
+
+        let mut tb = [0u8; 256];
+        let mut tex_a = [0u64; 24];
+        let mut tex_b = [0u64; 24];
+        let mut tex_d = [0u64; 24];
+        let mut color_slot = [0u64; 24];
+        let mut depth_slot = [0u64; 24];
+        let mut cb_obj = [0u8; 64];
+        let cb = cb_obj.as_mut_ptr() as *mut c_void;
+
+        unsafe {
+            let tbp = tb.as_mut_ptr() as *mut c_void;
+            tb_defaults(tbp);
+            tb_size2d(tbp, 128, 128);
+            tb_fmt(tbp, 0x25);
+            assert_eq!(tex_init(tex_a.as_mut_ptr() as *mut c_void, tbp), 1);
+            assert_eq!(tex_init(tex_b.as_mut_ptr() as *mut c_void, tbp), 1);
+            tb_fmt(tbp, 0x32);
+            assert_eq!(tex_init(tex_d.as_mut_ptr() as *mut c_void, tbp), 1);
+
+            let key_a = tex_a[1];
+            let key_b = tex_b[1];
+            let key_d = tex_d[1];
+            assert!(crate::ovk_nvn::is_synthetic_tex_key(key_a));
+            assert!(crate::ovk_nvn::is_synthetic_tex_key(key_b));
+            assert!(crate::ovk_nvn::is_synthetic_tex_key(key_d));
+            let slot_c_addr = color_slot.as_ptr() as usize as u64;
+            let slot_d_addr = depth_slot.as_ptr() as usize as u64;
+            let resolve = |p: *const c_void| {
+                if p.is_null() {
+                    0
+                } else {
+                    crate::ovk_nvn::ovk_resolve_texture_key_with_mark(p, || {
+                        core::ptr::read_unaligned(p as *const [u64; 2])
+                    })
+                    .unwrap_or(p as usize as u64)
+                }
+            };
+
+            assert_eq!(ovk_nvnCbInit(cb, null_mut()), 1);
+            ovk_nvnCbBegin(cb);
+
+            color_slot.copy_from_slice(&tex_a);
+            depth_slot.copy_from_slice(&tex_d);
+            let cols = [color_slot.as_mut_ptr() as *mut c_void];
+            record_set_render_targets(
+                cb,
+                1,
+                cols.as_ptr(),
+                core::ptr::null(),
+                depth_slot.as_mut_ptr() as *mut c_void,
+                core::ptr::null(),
+                resolve,
+            );
+
+            color_slot.copy_from_slice(&tex_b);
+            record_set_render_targets(cb, 1, cols.as_ptr(), core::ptr::null(), null_mut(), core::ptr::null(), resolve);
+
+            color_slot.fill(0);
+            depth_slot.fill(0);
+
+            let rec_h = ovk_nvnCbEnd(cb);
+            let cmds = resolve_recorded_cmds(rec_h).expect("recorded cmds");
+            assert_eq!(cmds.len(), 2);
+            match cmds[0] {
+                OvkCmd::SetRenderTargets { colors, depth, num_colors, .. } => {
+                    assert_eq!(num_colors, 1);
+                    assert_eq!(colors[0], key_a);
+                    assert_ne!(colors[0], slot_c_addr);
+                    assert_eq!(depth, key_d);
+                    assert_ne!(depth, slot_d_addr);
+                }
+                _ => panic!("expected SetRenderTargets for cmd 0"),
+            }
+            match cmds[1] {
+                OvkCmd::SetRenderTargets { colors, depth, num_colors, .. } => {
+                    assert_eq!(num_colors, 1);
+                    assert_eq!(colors[0], key_b);
+                    assert_ne!(colors[0], slot_c_addr);
+                    assert_eq!(depth, 0);
+                }
+                _ => panic!("expected SetRenderTargets for cmd 1"),
+            }
+
+            ovk_nvnCbFinalize(cb);
+            tex_fin(tex_a.as_mut_ptr() as *mut c_void);
+            tex_fin(tex_b.as_mut_ptr() as *mut c_void);
+            tex_fin(tex_d.as_mut_ptr() as *mut c_void);
+        }
+    }
+
+    #[test]
+    fn call_and_copy_commands_fast_path_grows_and_reuses_capacity() {
+        let mut src_cb = [0u8; 64];
+        let mut dst_cb = [0u8; 64];
+        let src = src_cb.as_mut_ptr() as *mut c_void;
+        let dst = dst_cb.as_mut_ptr() as *mut c_void;
+        unsafe {
+            assert_eq!(ovk_nvnCbInit(src, null_mut()), 1);
+            assert_eq!(ovk_nvnCbInit(dst, null_mut()), 1);
+            ovk_nvnCbBegin(src);
+            cb_push_cmd(src, OvkCmd::BindColor { val: 11 });
+            cb_push_cmd(src, OvkCmd::BindPoly { val: 22 });
+            let rec_h = ovk_nvnCbEnd(src);
+
+            let empty_h = make_rec_handle(EMPTY_REC_SLOT);
+            let handles = [rec_h, empty_h, rec_h];
+
+            // First call grows dst from capacity 0 (drops NVN_TABLES before reserve), then reuses capacity.
+            ovk_nvnCbBegin(dst);
+            ovk_nvnCbCallCommands(dst, handles.len() as i32, handles.as_ptr());
+            let dst_rec_1 = ovk_nvnCbEnd(dst);
+            let out1 = resolve_recorded_cmds(dst_rec_1).expect("call cmds");
+            assert_eq!(out1.len(), 4);
+            assert_eq!(out1[0], OvkCmd::BindColor { val: 11 });
+            assert_eq!(out1[1], OvkCmd::BindPoly { val: 22 });
+            assert_eq!(out1[2], OvkCmd::BindColor { val: 11 });
+            assert_eq!(out1[3], OvkCmd::BindPoly { val: 22 });
+
+            // CopyCommands on a fresh CB exercises both growth and spare-capacity memcpy fast path.
+            ovk_nvnCbBegin(dst);
+            ovk_nvnCbCopyCommands(dst, 1, &rec_h);
+            ovk_nvnCbCopyCommands(dst, 1, &rec_h);
+            let dst_rec_2 = ovk_nvnCbEnd(dst);
+            let out2 = resolve_recorded_cmds(dst_rec_2).expect("copy cmds");
+            assert_eq!(out2.len(), 4);
+            assert_eq!(out2[0], OvkCmd::BindColor { val: 11 });
+            assert_eq!(out2[3], OvkCmd::BindPoly { val: 22 });
+
+            ovk_nvnCbFinalize(src);
+            ovk_nvnCbFinalize(dst);
+        }
     }
 }

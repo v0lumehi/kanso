@@ -30,25 +30,25 @@ use crate::svc::kanso_call_on_big_stack;
 use crate::vk_ffi::{
     vkCreateComputePipelines, vkCreateFramebuffer, vkCreatePipelineLayout, vkCreateRenderPass, vkCreateSampler,
     vkDestroyFramebuffer, vkDestroyPipeline, vkDestroyPipelineLayout, vkDestroyRenderPass, vkDestroySampler,
-    vkEnumerateDeviceExtensionProperties, vkGetPhysicalDeviceFeatures2, VkAttachmentDescription, VkAttachmentReference,
-    VkComputePipelineCreateInfo, VkDynamicState, VkExtensionProperties, VkFramebuffer, VkFramebufferCreateInfo,
-    VkPhysicalDevice, VkPhysicalDeviceDepthClipControlFeaturesEXT, VkPhysicalDeviceFeatures2, VkPipeline,
-    VkPipelineCache, VkPipelineColorBlendAttachmentState, VkPipelineDepthStencilStateCreateInfo, VkPipelineLayout,
-    VkPipelineLayoutCreateInfo, VkPipelineShaderStageCreateInfo, VkRenderPass, VkRenderPassCreateInfo, VkResult,
-    VkSampler, VkSamplerCreateInfo, VkStencilOpState, VkSubpassDependency, VkSubpassDescription,
-    VkVertexInputAttributeDescription, VkVertexInputBindingDescription, VK_ACCESS_COLOR_ATTACHMENT_READ_BIT,
-    VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT,
-    VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT, VK_ACCESS_SHADER_WRITE_BIT,
-    VK_ATTACHMENT_LOAD_OP_DONT_CARE, VK_ATTACHMENT_LOAD_OP_LOAD, VK_ATTACHMENT_STORE_OP_DONT_CARE,
-    VK_ATTACHMENT_STORE_OP_STORE, VK_ATTACHMENT_UNUSED, VK_DYNAMIC_STATE_BLEND_CONSTANTS, VK_DYNAMIC_STATE_DEPTH_BIAS,
-    VK_DYNAMIC_STATE_SCISSOR, VK_DYNAMIC_STATE_STENCIL_COMPARE_MASK, VK_DYNAMIC_STATE_STENCIL_REFERENCE,
-    VK_DYNAMIC_STATE_STENCIL_WRITE_MASK, VK_DYNAMIC_STATE_VIEWPORT, VK_FALSE, VK_FILTER_LINEAR, VK_FILTER_NEAREST,
-    VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
-    VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_UNDEFINED, VK_NULL_HANDLE, VK_PIPELINE_BIND_POINT_GRAPHICS,
-    VK_PIPELINE_COMPILE_REQUIRED, VK_PIPELINE_CREATE_FAIL_ON_PIPELINE_COMPILE_REQUIRED_BIT,
-    VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT,
-    VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT,
-    VK_PIPELINE_STAGE_VERTEX_SHADER_BIT, VK_PRIMITIVE_TOPOLOGY_LINE_STRIP,
+    vkDestroyShaderModule, vkEnumerateDeviceExtensionProperties, vkGetPhysicalDeviceFeatures2, VkAttachmentDescription,
+    VkAttachmentReference, VkComputePipelineCreateInfo, VkDynamicState, VkExtensionProperties, VkFramebuffer,
+    VkFramebufferCreateInfo, VkPhysicalDevice, VkPhysicalDeviceDepthClipControlFeaturesEXT, VkPhysicalDeviceFeatures2,
+    VkPipeline, VkPipelineCache, VkPipelineColorBlendAttachmentState, VkPipelineDepthStencilStateCreateInfo,
+    VkPipelineLayout, VkPipelineLayoutCreateInfo, VkPipelineShaderStageCreateInfo, VkRenderPass,
+    VkRenderPassCreateInfo, VkResult, VkSampler, VkSamplerCreateInfo, VkStencilOpState, VkSubpassDependency,
+    VkSubpassDescription, VkVertexInputAttributeDescription, VkVertexInputBindingDescription,
+    VK_ACCESS_COLOR_ATTACHMENT_READ_BIT, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+    VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT, VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
+    VK_ACCESS_SHADER_READ_BIT, VK_ACCESS_SHADER_WRITE_BIT, VK_ATTACHMENT_LOAD_OP_DONT_CARE, VK_ATTACHMENT_LOAD_OP_LOAD,
+    VK_ATTACHMENT_STORE_OP_DONT_CARE, VK_ATTACHMENT_STORE_OP_STORE, VK_ATTACHMENT_UNUSED,
+    VK_DYNAMIC_STATE_BLEND_CONSTANTS, VK_DYNAMIC_STATE_DEPTH_BIAS, VK_DYNAMIC_STATE_SCISSOR,
+    VK_DYNAMIC_STATE_STENCIL_COMPARE_MASK, VK_DYNAMIC_STATE_STENCIL_REFERENCE, VK_DYNAMIC_STATE_STENCIL_WRITE_MASK,
+    VK_DYNAMIC_STATE_VIEWPORT, VK_FALSE, VK_FILTER_LINEAR, VK_FILTER_NEAREST, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+    VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_UNDEFINED,
+    VK_NULL_HANDLE, VK_PIPELINE_BIND_POINT_GRAPHICS, VK_PIPELINE_COMPILE_REQUIRED,
+    VK_PIPELINE_CREATE_FAIL_ON_PIPELINE_COMPILE_REQUIRED_BIT, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+    VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+    VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT, VK_PIPELINE_STAGE_VERTEX_SHADER_BIT, VK_PRIMITIVE_TOPOLOGY_LINE_STRIP,
     VK_PRIMITIVE_TOPOLOGY_LINE_STRIP_WITH_ADJACENCY, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_FAN,
     VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP_WITH_ADJACENCY,
     VK_SAMPLER_MIPMAP_MODE_LINEAR, VK_SAMPLER_MIPMAP_MODE_NEAREST, VK_SAMPLE_COUNT_1_BIT, VK_SHADER_STAGE_COMPUTE_BIT,
@@ -187,16 +187,124 @@ fn build_color_attachments(
     att_cnt
 }
 
+const FB_BUCKET_COUNT: usize = 512;
+const RP_BUCKET_COUNT: usize = 256;
+const BUCKET_EMPTY: u32 = u32::MAX;
+
+#[inline]
+fn fnv_mix(mut h: u64, v: u64) -> u64 {
+    h ^= v;
+    h.wrapping_mul(0x100_0000_01b3)
+}
+
+fn hash_rp_key(k: &OvkRpKey) -> u64 {
+    let mut h = 0xcbf2_9ce4_8422_2325u64;
+    let n = (k.num_colors as usize).min(OVK_MAX_COLOR_TARGETS);
+    h = fnv_mix(h, n as u64);
+    h = fnv_mix(h, k.color_sampled_mask as u64);
+    h = fnv_mix(h, k.has_depth as u64);
+    h = fnv_mix(h, k.has_stencil as u64);
+    h = fnv_mix(h, k.depth_fmt as u64);
+    h = fnv_mix(h, k.depth_load as u64);
+    h = fnv_mix(h, k.stencil_load as u64);
+    h = fnv_mix(h, k.depth_layout as u64);
+    for c in 0..n {
+        h = fnv_mix(h, k.color_fmts[c] as u64);
+        h = fnv_mix(h, k.color_load[c] as u64);
+    }
+    h
+}
+
+fn hash_fb_key(k: &OvkFbKey) -> u64 {
+    let mut h = 0xcbf2_9ce4_8422_2325u64;
+    let n = (k.num_views as usize).min(OVK_MAX_COLOR_TARGETS + 1);
+    h = fnv_mix(h, k.rp);
+    h = fnv_mix(h, n as u64);
+    h = fnv_mix(h, ((k.w as u64) << 32) | (k.h as u64));
+    h = fnv_mix(h, k.layers as u64);
+    for v in &k.views[..n] {
+        h = fnv_mix(h, *v);
+    }
+    h
+}
+
+#[inline]
+fn lookup_rp(rps: &[CachedRenderPass], buckets: &[u32], key: &OvkRpKey, kh: u64) -> Option<VkRenderPass> {
+    if buckets.is_empty() {
+        return None;
+    }
+    let mut cur = buckets[(kh as usize) & (RP_BUCKET_COUNT - 1)];
+    while cur != BUCKET_EMPTY {
+        let e = &rps[cur as usize];
+        if e.key_hash == kh && rp_key_eq(&e.key, key) {
+            return Some(e.rp);
+        }
+        cur = e.next;
+    }
+    None
+}
+
+fn insert_rp(rps: &mut Vec<CachedRenderPass>, buckets: &mut Vec<u32>, key: OvkRpKey, kh: u64, rp: VkRenderPass) {
+    if buckets.is_empty() {
+        buckets.resize(RP_BUCKET_COUNT, BUCKET_EMPTY);
+    }
+    let b = (kh as usize) & (RP_BUCKET_COUNT - 1);
+    let idx = rps.len() as u32;
+    let next = buckets[b];
+    rps.push(CachedRenderPass { key, key_hash: kh, rp, next });
+    buckets[b] = idx;
+}
+
+#[inline]
+fn lookup_fb(fbs: &[CachedFramebuffer], buckets: &[u32], key: &OvkFbKey, kh: u64) -> Option<VkFramebuffer> {
+    if buckets.is_empty() {
+        return None;
+    }
+    let mut cur = buckets[(kh as usize) & (FB_BUCKET_COUNT - 1)];
+    while cur != BUCKET_EMPTY {
+        let e = &fbs[cur as usize];
+        if e.key_hash == kh && e.key == *key {
+            return Some(e.fb);
+        }
+        cur = e.next;
+    }
+    None
+}
+
+fn insert_fb(fbs: &mut Vec<CachedFramebuffer>, buckets: &mut Vec<u32>, key: OvkFbKey, kh: u64, fb: VkFramebuffer) {
+    if buckets.is_empty() {
+        buckets.resize(FB_BUCKET_COUNT, BUCKET_EMPTY);
+    }
+    let b = (kh as usize) & (FB_BUCKET_COUNT - 1);
+    let idx = fbs.len() as u32;
+    let next = buckets[b];
+    fbs.push(CachedFramebuffer { key, key_hash: kh, fb, next });
+    buckets[b] = idx;
+}
+
+fn rebuild_fb_buckets(fbs: &mut [CachedFramebuffer], buckets: &mut Vec<u32>) {
+    if fbs.is_empty() {
+        buckets.clear();
+        return;
+    }
+    buckets.clear();
+    buckets.resize(FB_BUCKET_COUNT, BUCKET_EMPTY);
+    for (idx, e) in fbs.iter_mut().enumerate() {
+        let b = (e.key_hash as usize) & (FB_BUCKET_COUNT - 1);
+        e.next = buckets[b];
+        buckets[b] = idx as u32;
+    }
+}
+
 pub(crate) unsafe fn get_or_create_render_pass_locked(key: &OvkRpKey) -> VkRenderPass {
+    let kh = hash_rp_key(key);
     let dev = {
         let vk = OVK_VK.lock();
         if vk.dev.is_null() {
             return VK_NULL_HANDLE;
         }
-        for entry in vk.render_passes.iter() {
-            if rp_key_eq(&entry.key, key) {
-                return entry.rp;
-            }
+        if let Some(rp) = lookup_rp(&vk.render_passes, &vk.rp_buckets, key, kh) {
+            return rp;
         }
         vk.dev
     };
@@ -298,7 +406,9 @@ pub(crate) unsafe fn get_or_create_render_pass_locked(key: &OvkRpKey) -> VkRende
     if vkCreateRenderPass(dev, &rpci, null(), &mut rp) != VK_SUCCESS || rp == VK_NULL_HANDLE {
         return VK_NULL_HANDLE;
     }
-    OVK_VK.lock().render_passes.push(CachedRenderPass { key: key.clone(), rp });
+    let mut vk = OVK_VK.lock();
+    let OvkVkCore { ref mut render_passes, ref mut rp_buckets, .. } = *vk;
+    insert_rp(render_passes, rp_buckets, key.clone(), kh, rp);
     rp
 }
 
@@ -321,6 +431,10 @@ pub(crate) unsafe fn invalidate_fbs_for_view_locked(view: crate::vk_ffi::VkImage
                 i += 1;
             }
         }
+        if !rem.is_empty() {
+            let OvkVkCore { ref mut framebuffers, ref mut fb_buckets, .. } = *vk;
+            rebuild_fb_buckets(framebuffers, fb_buckets);
+        }
         (vk.dev, rem)
     };
     for fb in doomed {
@@ -331,15 +445,14 @@ pub(crate) unsafe fn invalidate_fbs_for_view_locked(view: crate::vk_ffi::VkImage
 }
 
 pub(crate) unsafe fn get_or_create_fb_locked(key: &OvkFbKey) -> VkFramebuffer {
+    let kh = hash_fb_key(key);
     let dev = {
         let vk = OVK_VK.lock();
         if vk.dev.is_null() {
             return VK_NULL_HANDLE;
         }
-        for entry in vk.framebuffers.iter() {
-            if entry.key == *key {
-                return entry.fb;
-            }
+        if let Some(fb) = lookup_fb(&vk.framebuffers, &vk.fb_buckets, key, kh) {
+            return fb;
         }
         vk.dev
     };
@@ -360,7 +473,9 @@ pub(crate) unsafe fn get_or_create_fb_locked(key: &OvkFbKey) -> VkFramebuffer {
     if vkCreateFramebuffer(dev, &fbci, null(), &mut fb) != VK_SUCCESS || fb == VK_NULL_HANDLE {
         return VK_NULL_HANDLE;
     }
-    OVK_VK.lock().framebuffers.push(CachedFramebuffer { key: key.clone(), fb });
+    let mut vk = OVK_VK.lock();
+    let OvkVkCore { ref mut framebuffers, ref mut fb_buckets, .. } = *vk;
+    insert_fb(framebuffers, fb_buckets, key.clone(), kh, fb);
     fb
 }
 
@@ -451,7 +566,11 @@ pub(crate) unsafe fn get_or_create_compute_pipe_locked(
     let t_pipe = crate::ffi_switch::arm_get_system_tick();
     {
         let _phase = crate::ovk_vk::progress::enter(crate::ovk_vk::progress::Phase::ComputePipeline);
-        kanso_call_on_big_stack(ovk_comp_pipe_trampoline, &mut cctx as *mut _ as *mut c_void);
+        if crate::ovk_vk::async_queue::on_async_queue_thread() {
+            ovk_comp_pipe_trampoline(&mut cctx as *mut _ as *mut c_void);
+        } else {
+            kanso_call_on_big_stack(ovk_comp_pipe_trampoline, &mut cctx as *mut _ as *mut c_void);
+        }
     }
     clear_ovk_abort_ctx();
     if cctx.rc == VK_SUCCESS && cctx.pipe != VK_NULL_HANDLE {
@@ -754,7 +873,19 @@ unsafe fn get_or_create_gfx_pipe_inner_locked(
     let topo = nvn_mode_to_vk_topo(mode);
     let (prim_restart_effective, depth_bias_enable, _, _) = compute_pipe_extra_state(topo, st);
 
-    let (dev, pipe_cache, empty_dsl, dcc_enabled, pcc_enabled, depth_mode, flip_y, remap_ndc_z, flip_wind, key) = {
+    let (
+        dev,
+        pipe_cache,
+        empty_dsl,
+        dcc_enabled,
+        pcc_enabled,
+        depth_mode,
+        flip_y,
+        remap_ndc_z,
+        flip_wind,
+        rp_color_fmts,
+        key,
+    ) = {
         let vk = OVK_VK.lock();
         if vk.dev.is_null() {
             return None;
@@ -773,6 +904,12 @@ unsafe fn get_or_create_gfx_pipe_inner_locked(
             }
             (k, kh)
         };
+        let rp_color_fmts = vk
+            .render_passes
+            .iter()
+            .find(|r| r.rp == rp)
+            .map(|r| r.key.color_fmts)
+            .unwrap_or([0; OVK_MAX_COLOR_TARGETS]);
         (
             vk.dev,
             vk.pipe_cache,
@@ -783,6 +920,7 @@ unsafe fn get_or_create_gfx_pipe_inner_locked(
             vk.cfg.pack.flip_y,
             vk.cfg.pack.remap_ndc_z,
             flip_wind,
+            rp_color_fmts,
             (key, key_hash),
         )
     };
@@ -790,8 +928,11 @@ unsafe fn get_or_create_gfx_pipe_inner_locked(
     let (key, key_hash) = key;
     let fs_hash = key.fs_hash;
 
-    let use_async =
-        crate::ovk_vk::async_pipe::is_active() && !st.tf_active && crate::ovk_vk::present::present_count() >= 15;
+    let (frag_out_key, frag_out_kinds) = kanso_vk::spv_frag_out::frag_out_key_for_formats(&rp_color_fmts, num_colors);
+    let use_async = frag_out_key == 0
+        && crate::ovk_vk::async_pipe::is_active()
+        && !st.tf_active
+        && crate::ovk_vk::present::present_count() >= 15;
     if use_async && crate::ovk_vk::async_pipe::is_in_flight_or_failed(key_hash, &key) {
         crate::ovk_vk::async_pipe::note_skipped_draw();
         return None;
@@ -827,8 +968,13 @@ unsafe fn get_or_create_gfx_pipe_inner_locked(
     stage_modules[0] = vs_ref.module;
     let mut stage_cnt = 1u32;
     if let Some(f) = fs_ref {
+        let fs_mod = if frag_out_key != 0 {
+            crate::ovk_vk::shader::get_or_create_int_fs_module(dev, f.hash, f.module, frag_out_key, &frag_out_kinds)
+        } else {
+            f.module
+        };
         stage_flags[stage_cnt as usize] = VK_SHADER_STAGE_FRAGMENT_BIT;
-        stage_modules[stage_cnt as usize] = f.module;
+        stage_modules[stage_cnt as usize] = fs_mod;
         stage_cnt += 1;
     }
     if let Some(g) = gs_ref {
@@ -913,7 +1059,7 @@ unsafe fn get_or_create_gfx_pipe_inner_locked(
     let n_cols = num_colors.min(OVK_MAX_COLOR_TARGETS);
     for c in 0..n_cols {
         cba[c].colorWriteMask = (st.chmask >> (c * 4)) & 0xF;
-        if (blend_mask & (1u8 << c)) != 0 {
+        if (blend_mask & (1u8 << c)) != 0 && !crate::ovk_vk::replay::vk_format_is_integer(rp_color_fmts[c]) {
             let bw = st.blend[c];
             cba[c].blendEnable = VK_TRUE;
             cba[c].srcColorBlendFactor = nvn_blend_factor_to_vk(ovk_unpack64(bw, 3, 7) as u32);
@@ -1142,6 +1288,8 @@ pub(crate) unsafe fn destroy_pipe_caches_locked() {
     }
     PIPE_CACHE_EPOCH.fetch_add(1, Ordering::Release);
     vk.pipeline_buckets.clear();
+    vk.fb_buckets.clear();
+    vk.rp_buckets.clear();
     for p in vk.pipelines.drain(..) {
         if p.pipe != VK_NULL_HANDLE {
             vkDestroyPipeline(dev, p.pipe, null());
@@ -1168,10 +1316,21 @@ pub(crate) unsafe fn destroy_pipe_caches_locked() {
             vkDestroyRenderPass(dev, rp.rp, null());
         }
     }
+    let proxies: Vec<_> = vk.compressed_rt_proxies.drain(..).collect();
+    let int_fs: Vec<_> = vk.int_fs_modules.drain(..).collect();
     for smp in vk.samplers.drain(..) {
         if smp.sampler != VK_NULL_HANDLE {
             vkDestroySampler(dev, smp.sampler, null());
             crate::ovk_vk::core::bump_desc_epoch();
+        }
+    }
+    drop(vk);
+    crate::ovk_vk::tex::destroy_compressed_rt_proxies(proxies);
+    for (_, _, mod_opt) in int_fs {
+        if let Some(m) = mod_opt {
+            if !dev.is_null() && m != VK_NULL_HANDLE {
+                vkDestroyShaderModule(dev, m, null());
+            }
         }
     }
 }
@@ -1472,5 +1631,46 @@ mod tests {
 
         let dense = OvkRpKey { color_fmts: [13, 0, 0, 0, 0, 0, 0, 0], num_colors: 1, ..sparse.clone() };
         assert!(!rp_key_eq(&sparse, &dense));
+    }
+
+    #[test]
+    fn fb_and_rp_bucket_lookup_and_rebuild() {
+        let rp_a = OvkRpKey {
+            color_fmts: [37, 0, 0, 0, 0, 0, 0, 0],
+            color_load: [VK_ATTACHMENT_LOAD_OP_LOAD; OVK_MAX_COLOR_TARGETS],
+            color_layers: [1; OVK_MAX_COLOR_TARGETS],
+            color_sampled_mask: 0,
+            num_colors: 1,
+            depth_fmt: 0,
+            has_depth: false,
+            has_stencil: false,
+            depth_load: VK_ATTACHMENT_LOAD_OP_LOAD,
+            stencil_load: VK_ATTACHMENT_LOAD_OP_LOAD,
+            depth_layout: 0,
+        };
+        let rp_b = OvkRpKey { color_fmts: [44, 0, 0, 0, 0, 0, 0, 0], ..rp_a.clone() };
+        let mut rps = Vec::new();
+        let mut rp_buckets = Vec::new();
+        insert_rp(&mut rps, &mut rp_buckets, rp_a.clone(), hash_rp_key(&rp_a), 101);
+        insert_rp(&mut rps, &mut rp_buckets, rp_b.clone(), hash_rp_key(&rp_b), 202);
+        assert_eq!(lookup_rp(&rps, &rp_buckets, &rp_a, hash_rp_key(&rp_a)), Some(101));
+        assert_eq!(lookup_rp(&rps, &rp_buckets, &rp_b, hash_rp_key(&rp_b)), Some(202));
+
+        let fb_a =
+            OvkFbKey { rp: 101, views: [0x11, 0, 0, 0, 0, 0, 0, 0, 0], num_views: 1, w: 1280, h: 720, layers: 1 };
+        let fb_b = OvkFbKey { views: [0x22, 0, 0, 0, 0, 0, 0, 0, 0], ..fb_a.clone() };
+        let fb_c = OvkFbKey { views: [0x33, 0, 0, 0, 0, 0, 0, 0, 0], ..fb_a.clone() };
+        let mut fbs = Vec::new();
+        let mut fb_buckets = Vec::new();
+        insert_fb(&mut fbs, &mut fb_buckets, fb_a.clone(), hash_fb_key(&fb_a), 1);
+        insert_fb(&mut fbs, &mut fb_buckets, fb_b.clone(), hash_fb_key(&fb_b), 2);
+        insert_fb(&mut fbs, &mut fb_buckets, fb_c.clone(), hash_fb_key(&fb_c), 3);
+        assert_eq!(lookup_fb(&fbs, &fb_buckets, &fb_b, hash_fb_key(&fb_b)), Some(2));
+        // Simulate swap_remove invalidation of index 0 and bucket rebuild.
+        fbs.swap_remove(0);
+        rebuild_fb_buckets(&mut fbs, &mut fb_buckets);
+        assert_eq!(lookup_fb(&fbs, &fb_buckets, &fb_a, hash_fb_key(&fb_a)), None);
+        assert_eq!(lookup_fb(&fbs, &fb_buckets, &fb_b, hash_fb_key(&fb_b)), Some(2));
+        assert_eq!(lookup_fb(&fbs, &fb_buckets, &fb_c, hash_fb_key(&fb_c)), Some(3));
     }
 }

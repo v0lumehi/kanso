@@ -243,6 +243,76 @@ pub(crate) unsafe fn ovk_find_pool(key: *const c_void) -> *mut OuncePool {
         .unwrap_or(null_mut())
 }
 
+/// Base for unique monotonic texture record keys assigned by `nvnTextureInitialize`.
+/// Well above Switch 1/2 39-bit and host 48-bit user virtual addresses, so synthetic keys
+/// never collide with live pointers or get dereferenced as memory.
+pub(crate) const SYNTHETIC_TEX_KEY_BASE: u64 = 0x0001_0000_0000_0000;
+
+static NEXT_TEX_KEY: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(SYNTHETIC_TEX_KEY_BASE + 1);
+
+#[inline]
+pub(crate) fn is_synthetic_tex_key(k: u64) -> bool {
+    k >= SYNTHETIC_TEX_KEY_BASE
+}
+
+#[inline]
+pub(crate) fn next_tex_key() -> u64 {
+    NEXT_TEX_KEY.fetch_add(1, core::sync::atomic::Ordering::Relaxed)
+}
+
+#[inline]
+pub(crate) unsafe fn read_tex_mark(key: *const c_void) -> [u64; 2] {
+    if key.is_null() || is_synthetic_tex_key(key as usize as u64) {
+        [0; 2]
+    } else {
+        core::ptr::read_unaligned(key as *const [u64; 2])
+    }
+}
+
+/// Resolves a texture record in already-locked `NVN_TABLES` using both direct key and `TEXTURE_MARK`.
+pub(crate) fn resolve_texture_record_in_tables(
+    tbl: &OvkNvnTables,
+    k: u64,
+    mark: impl FnOnce() -> [u64; 2],
+) -> Option<usize> {
+    if tbl.tex_index.is_synced(tbl.textures.len()) {
+        resolve_texture_record_indexed(tbl, k, mark)
+    } else {
+        resolve_texture_record(&tbl.textures, k, mark)
+    }
+}
+
+pub(crate) unsafe fn ovk_resolve_texture_key_with_mark(
+    key: *const c_void,
+    mark: impl FnOnce() -> [u64; 2],
+) -> Option<u64> {
+    if key.is_null() {
+        return None;
+    }
+    let k = key as usize as u64;
+    let tbl = NVN_TABLES.lock();
+    resolve_texture_record_in_tables(&tbl, k, mark).map(|at| tbl.textures[at].key_obj)
+}
+
+pub(crate) unsafe fn ovk_resolve_texture_key(key: *const c_void) -> u64 {
+    if key.is_null() {
+        return 0;
+    }
+    ovk_resolve_texture_key_with_mark(key, || read_tex_mark(key)).unwrap_or(key as usize as u64)
+}
+
+pub(crate) unsafe fn ovk_resolve_texture_key_and_target(key: *const c_void) -> (u64, i32) {
+    if key.is_null() {
+        return (0, 1);
+    }
+    let k = key as usize as u64;
+    let tbl = NVN_TABLES.lock();
+    match resolve_texture_record_in_tables(&tbl, k, || read_tex_mark(key)) {
+        Some(at) => (tbl.textures[at].key_obj, tbl.textures[at].target),
+        None => (k, 1),
+    }
+}
+
 pub(crate) unsafe fn ovk_find_texture(key: *const c_void) -> *mut OunceTexture {
     if key.is_null() {
         return null_mut();
@@ -250,14 +320,7 @@ pub(crate) unsafe fn ovk_find_texture(key: *const c_void) -> *mut OunceTexture {
     let k = key as usize as u64;
     let mut tbl = NVN_TABLES.lock();
     crate::ovk_vk::progress::textures(tbl.textures.len());
-    // The key is a texture object of the game. Host tests use made-up keys with no memory behind them.
-    let mark = || if cfg!(test) { [0; 2] } else { core::ptr::read_unaligned(key as *const [u64; 2]) };
-    let found = if tbl.tex_index.is_synced(tbl.textures.len()) {
-        resolve_texture_record_indexed(&tbl, k, mark)
-    } else {
-        resolve_texture_record(&tbl.textures, k, mark)
-    };
-    match found {
+    match resolve_texture_record_in_tables(&tbl, k, || read_tex_mark(key)) {
         Some(at) => &mut *tbl.textures[at] as *mut OunceTexture,
         None => null_mut(),
     }

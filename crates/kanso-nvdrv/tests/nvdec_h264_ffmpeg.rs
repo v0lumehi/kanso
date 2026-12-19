@@ -115,13 +115,12 @@ fn baseline_stream() {
     assert_eq!(sdk.profile, 66);
 }
 
-/// Main profile: CABAC, B-frames, weighted prediction, several reference frames. B-frames are a known
-/// limit (see `round_trip`): the pictures that come out are right, the reordered ones are lost.
+/// Main profile: CABAC, B-frames, weighted prediction, several reference frames.
 #[test]
 #[ignore = "needs ffmpeg with libx264"]
 fn main_stream_with_b_frames() {
     let args = ["-profile:v", "main", "-level", "3.0", "-bf", "3", "-refs", "4"];
-    let sdk = round_trip("main", Form::StartCodes, false, &args);
+    let sdk = round_trip("main", Form::StartCodes, true, &args);
     assert_eq!(sdk.profile, 77);
 }
 

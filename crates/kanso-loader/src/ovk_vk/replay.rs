@@ -57,10 +57,10 @@ use crate::ovk_vk::core::{
     collect_destroyed_desc_handles, current_batch_gen, current_desc_epoch, current_desc_handle_seq,
     current_persistent_buf_epoch, ensure_cap_buffer_locked, ensure_pool_vk_buffer, find_pool_range_for_gpu,
     flush_ubo_shadow_range, flush_ubo_shadows, flush_ubo_upload_acc, flush_work_cmd_locked, init_resources,
-    invalidate_buffer_range, invalidate_slice_cache, invalidate_static_buf_range, is_res_ready, pool_mark_dirty_pages,
-    range_overlaps_gpu_writes, submit_work_cmd_sync_locked, submit_work_slot_async_locked, take_gpu_report_stats,
-    take_ubo_shadow_stats, upload_buf_handle, upload_ptr_base, work_acquire_slot_unlocked, work_lock, work_unlock,
-    DEVICE_LOST,
+    invalidate_buffer_range, invalidate_slice_cache, invalidate_static_buf_range, is_res_ready,
+    kick_work_cmd_async_locked, pool_mark_dirty_pages, range_overlaps_gpu_writes, submit_work_cmd_sync_locked,
+    submit_work_slot_async_locked, take_gpu_report_stats, take_ubo_shadow_stats, upload_buf_handle, upload_ptr_base,
+    work_acquire_slot_unlocked, work_lock, work_unlock, DEVICE_LOST, KICK_DRAW_THRESHOLD, KICK_RP_THRESHOLD,
 };
 use crate::ovk_vk::draw::{
     collect_live_persistent_for_pool, current_scissor_rect, device_origin, dispatch_compute_indirect_locked,
@@ -77,7 +77,7 @@ use crate::ovk_vk::tex::{
     image_aspect_for_tex, nvn_target_to_vk_image_type, tex_layer_count, upload_from_pool_locked, vk_tex_dims,
 };
 use crate::ovk_vk::toast::toast_record_exec_us;
-use crate::shims::core::{kanso_shims_tls_enter, kanso_shims_tls_exit, log_rust, log_rust_locked, log_rust_nosync};
+use crate::shims::core::{kanso_shims_tls_enter, kanso_shims_tls_exit, log_rust_locked, log_rust_nosync};
 use crate::shims::diag::{clear_ovk_abort_ctx, set_ovk_abort_ctx};
 use crate::vk_ffi::{
     vkCmdBlitImage, vkCmdClearAttachments, vkCmdClearColorImage, vkCmdClearDepthStencilImage, vkCmdCopyBuffer,
@@ -660,6 +660,8 @@ unsafe fn copy_tex_to_buf_locked(
     cmd_transition_tex(sc.cmd, st, back);
     submit_work_cmd_sync_locked(sc.slot);
     sc.cmd = begin_work_cmd_locked(sc.slot);
+    sc.draws_at_last_kick = sc.draw_count;
+    sc.rps_at_last_kick = sc.rp_count;
 
     if is_buf_fold {
         let n = ((raw_w as usize).saturating_mul(bpb)).min(total).min(avail);
@@ -913,6 +915,7 @@ unsafe fn replay_one_cmd_locked(sc: &mut OvkSubmitCtx, st: &mut OvkReplayState, 
                 && st.depth == *depth
                 && st.depth_mip == *depth_mip
                 && st.depth_layer == *depth_layer
+                && st.color_formats == [0; OVK_MAX_COLOR_TARGETS]
                 && (0..new_n).all(|c| {
                     st.colors[c] == colors[c]
                         && st.color_mips[c] == color_mips[c]
@@ -941,6 +944,7 @@ unsafe fn replay_one_cmd_locked(sc: &mut OvkSubmitCtx, st: &mut OvkReplayState, 
                     st.color_mips[c] = 0;
                     st.color_layers[c] = 0;
                 }
+                st.color_formats[c] = 0;
             }
             st.depth = *depth;
             st.depth_mip = *depth_mip;
@@ -969,6 +973,17 @@ unsafe fn replay_one_cmd_locked(sc: &mut OvkSubmitCtx, st: &mut OvkReplayState, 
                 if n > 0 {
                     cmd_transition_tex_batch(sc.cmd, &batch[..n]);
                 }
+                let draws_since = sc.draw_count.saturating_sub(sc.draws_at_last_kick);
+                let rps_since = sc.rp_count.saturating_sub(sc.rps_at_last_kick);
+                if draws_since >= KICK_DRAW_THRESHOLD || (rps_since >= KICK_RP_THRESHOLD && draws_since > 0) {
+                    kick_work_cmd_async_locked(sc);
+                }
+            }
+        }
+        OvkCmd::SetRenderTargetFormats { color_formats } => {
+            if st.color_formats != *color_formats {
+                end_rp_locked(sc);
+                st.color_formats = *color_formats;
             }
         }
         OvkCmd::SetViewport { x, y, w, h } => {
@@ -1098,6 +1113,7 @@ unsafe fn replay_one_cmd_locked(sc: &mut OvkSubmitCtx, st: &mut OvkReplayState, 
                                         &rng,
                                     );
                                     (*ct).set_content_dirty(false);
+                                    (*ct).mark_gpu_written();
                                     crate::ovk_vk::cmd_capture::watch_write(ct, "ClearColor outside pass");
                                     cleared_outside_rp = true;
                                 }
@@ -1185,6 +1201,7 @@ unsafe fn replay_one_cmd_locked(sc: &mut OvkSubmitCtx, st: &mut OvkReplayState, 
                                     &rng,
                                 );
                                 (*dt).set_content_dirty(false);
+                                (*dt).mark_gpu_written();
                                 crate::ovk_vk::cmd_capture::watch_write(dt, "ClearDepth outside pass");
                                 cleared_outside_rp = true;
                             }
@@ -1983,38 +2000,22 @@ pub(crate) unsafe fn execute_cmdbufs(handles: &[u64]) {
         && !crate::ovk_vk::cmd_capture::watch_active()
         && !crate::ovk_vk::hang_batch::enabled()
         && resolved.iter().all(|cmds| cmds.iter().all(is_report_only_cmd));
+    let use_async = crate::ovk_vk::async_queue::is_running()
+        && !crate::ovk_vk::async_queue::on_async_queue_thread()
+        && !crate::ovk_vk::core::GPU_SYNC.load(Ordering::Relaxed)
+        && !crate::ovk_vk::cmd_capture::is_armed()
+        && !crate::ovk_vk::cmd_capture::pass_dump_active()
+        && !crate::ovk_vk::cmd_capture::watch_active()
+        && !crate::ovk_vk::hang_batch::enabled()
+        && !crate::ovk_vk::gpu_prof::is_active()
+        && !crate::ovk_vk::diag_frame::is_capturing();
+    if use_async {
+        let _ = crate::ovk_vk::async_queue::enqueue_submit(handles.to_vec(), resolved, can_bypass_slot);
+        return;
+    }
+    crate::ovk_vk::async_queue::drain();
     if can_bypass_slot {
-        let mut reports = alloc::vec::Vec::new();
-        let mut syncs = alloc::vec::Vec::new();
-        for cmds in &resolved {
-            for c in cmds.iter() {
-                match *c {
-                    OvkCmd::ReportValue { val, addr } => {
-                        reports.push(PendingCounterReport { kind: None, val, counter: 0, addr });
-                    }
-                    OvkCmd::ReportCounter { kind, addr } => {
-                        let counter = if kind == NVN_COUNTER_TYPE_TIMESTAMP || kind == NVN_COUNTER_TYPE_TIMESTAMP_TOP {
-                            0
-                        } else {
-                            NEXT_QUERY_COUNTER.fetch_add(1, Ordering::Relaxed).max(1)
-                        };
-                        reports.push(PendingCounterReport { kind: Some(kind), val: 0, counter, addr });
-                    }
-                    OvkCmd::FenceSync { sync_addr } => {
-                        if sync_addr != 0 {
-                            syncs.push(sync_addr);
-                        }
-                    }
-                    _ => {}
-                }
-            }
-        }
-        work_lock();
-        let guard = kanso_shims_tls_enter();
-        crate::ovk_vk::core::submit_reports_without_slot_unlocked(reports);
-        crate::ovk_vk::core::bind_syncs_without_slot_unlocked(&syncs);
-        kanso_shims_tls_exit(guard);
-        work_unlock();
+        submit_report_only_resolved(&resolved, true);
         return;
     }
 
@@ -2026,6 +2027,118 @@ pub(crate) unsafe fn execute_cmdbufs(handles: &[u64]) {
     let slot = work_acquire_slot_unlocked();
     let prof_wait = if prof_sample { arm_get_system_tick().saturating_sub(wait_t0) } else { 0 };
     let guard = kanso_shims_tls_enter();
+    let mut ctx = ExecCmdbufsCtx {
+        handles_ptr: handles.as_ptr(),
+        handles_len: handles.len(),
+        resolved_ptr: resolved.as_ptr(),
+        resolved_len: resolved.len(),
+        slot,
+        batch_idx,
+        prof_sample,
+        prof_wait,
+    };
+    crate::svc::kanso_call_on_big_stack(execute_cmdbufs_big_stack_trampoline, &mut ctx as *mut _ as *mut c_void);
+    kanso_shims_tls_exit(guard);
+    work_unlock();
+    let freq = arm_get_system_tick_freq().max(1);
+    if let Some(us) = arm_get_system_tick().saturating_sub(t0).saturating_mul(1_000_000).checked_div(freq) {
+        toast_record_exec_us(us);
+    }
+}
+
+unsafe fn submit_report_only_resolved(resolved: &[alloc::sync::Arc<alloc::vec::Vec<OvkCmd>>], need_tls: bool) {
+    let mut reports = alloc::vec::Vec::new();
+    let mut syncs = alloc::vec::Vec::new();
+    for cmds in resolved {
+        for c in cmds.iter() {
+            match *c {
+                OvkCmd::ReportValue { val, addr } => {
+                    reports.push(PendingCounterReport { kind: None, val, counter: 0, addr });
+                }
+                OvkCmd::ReportCounter { kind, addr } => {
+                    let counter = if kind == NVN_COUNTER_TYPE_TIMESTAMP || kind == NVN_COUNTER_TYPE_TIMESTAMP_TOP {
+                        0
+                    } else {
+                        NEXT_QUERY_COUNTER.fetch_add(1, Ordering::Relaxed).max(1)
+                    };
+                    reports.push(PendingCounterReport { kind: Some(kind), val: 0, counter, addr });
+                }
+                OvkCmd::FenceSync { sync_addr } => {
+                    if sync_addr != 0 {
+                        syncs.push(sync_addr);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    work_lock();
+    if need_tls {
+        let guard = kanso_shims_tls_enter();
+        crate::ovk_vk::core::submit_reports_without_slot_unlocked(reports);
+        crate::ovk_vk::core::bind_syncs_without_slot_unlocked(&syncs);
+        kanso_shims_tls_exit(guard);
+    } else {
+        crate::ovk_vk::core::submit_reports_without_slot_unlocked(reports);
+        crate::ovk_vk::core::bind_syncs_without_slot_unlocked(&syncs);
+    }
+    work_unlock();
+}
+
+/// Runs a previously resolved command-buffer batch on the dedicated async queue worker thread
+/// (native host TLS and 1 MiB stack — skips `SHIM_LOCK` and `kanso_call_on_big_stack`).
+pub(crate) unsafe fn execute_cmdbufs_on_worker(
+    handles: &[u64],
+    resolved: &[alloc::sync::Arc<alloc::vec::Vec<OvkCmd>>],
+    is_report_only: bool,
+) {
+    if is_report_only {
+        submit_report_only_resolved(resolved, false);
+        return;
+    }
+    let t0 = arm_get_system_tick();
+    let batch_idx = PROF_BATCHES.fetch_add(1, Ordering::Relaxed);
+    let prof_sample = batch_idx.is_multiple_of(17);
+    work_lock();
+    let wait_t0 = if prof_sample { arm_get_system_tick() } else { 0 };
+    let slot = work_acquire_slot_unlocked();
+    let prof_wait = if prof_sample { arm_get_system_tick().saturating_sub(wait_t0) } else { 0 };
+    execute_cmdbufs_locked(handles, resolved, slot, batch_idx, prof_sample, prof_wait);
+    work_unlock();
+    let freq = arm_get_system_tick_freq().max(1);
+    if let Some(us) = arm_get_system_tick().saturating_sub(t0).saturating_mul(1_000_000).checked_div(freq) {
+        toast_record_exec_us(us);
+    }
+}
+
+#[repr(C)]
+struct ExecCmdbufsCtx {
+    handles_ptr: *const u64,
+    handles_len: usize,
+    resolved_ptr: *const alloc::sync::Arc<alloc::vec::Vec<OvkCmd>>,
+    resolved_len: usize,
+    slot: usize,
+    batch_idx: u32,
+    prof_sample: bool,
+    prof_wait: u64,
+}
+
+unsafe extern "C" fn execute_cmdbufs_big_stack_trampoline(p: *mut c_void) {
+    let ctx = &*(p as *const ExecCmdbufsCtx);
+    let handles = core::slice::from_raw_parts(ctx.handles_ptr, ctx.handles_len);
+    let resolved = core::slice::from_raw_parts(ctx.resolved_ptr, ctx.resolved_len);
+    execute_cmdbufs_locked(handles, resolved, ctx.slot, ctx.batch_idx, ctx.prof_sample, ctx.prof_wait);
+}
+
+#[inline(never)]
+unsafe fn execute_cmdbufs_locked(
+    handles: &[u64],
+    resolved: &[alloc::sync::Arc<alloc::vec::Vec<OvkCmd>>],
+    slot: usize,
+    batch_idx: u32,
+    prof_sample: bool,
+    prof_wait: u64,
+) {
     {
         static FIRST_EXEC: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
         if !FIRST_EXEC.swap(true, core::sync::atomic::Ordering::Relaxed) {
@@ -2088,7 +2201,7 @@ pub(crate) unsafe fn execute_cmdbufs(handles: &[u64]) {
         || slot_desc_alloc_count > 12_000
         || desc_cache.pool.len() + 1024 > DESC_CACHE_POOL_CAP;
     if !need_full_reset && slot_desc_handle_seq != cur_hseq {
-        let mut dead = [0u64; 64];
+        let mut dead = [0u64; 512];
         if let Some((n, new_hseq)) = collect_destroyed_desc_handles(slot_desc_handle_seq, &mut dead) {
             if n > 0 {
                 let removed = desc_cache.invalidate_handles(&dead[..n]);
@@ -2113,7 +2226,7 @@ pub(crate) unsafe fn execute_cmdbufs(handles: &[u64]) {
         crate::ovk_nvn::current_tex_slot_epoch(),
         crate::ovk_nvn::current_prog_table_epoch(),
     );
-    invalidate_slice_cache();
+    lookups.sync_cached_pool_epoch(crate::ovk_vk::core::current_cached_pool_epoch());
     let cmd = begin_work_cmd_locked(slot);
 
     let mut sc = OvkSubmitCtx {
@@ -2154,7 +2267,7 @@ pub(crate) unsafe fn execute_cmdbufs(handles: &[u64]) {
 
     progress::batch_begin(resolved.len());
     let mut cmd_done: u32 = 0;
-    for cmds in &resolved {
+    for cmds in resolved {
         {
             progress::buffer(cmds.len());
             let mut remaining = cmds.as_slice();
@@ -2231,8 +2344,6 @@ pub(crate) unsafe fn execute_cmdbufs(handles: &[u64]) {
         (vk.submit_seq, vk.frame_count, vk.depth_mode, vk.window_origin_mode)
     };
     crate::ovk_vk::cmd_capture::after_replay_locked(cap_ctl, pres);
-    kanso_shims_tls_exit(guard);
-    work_unlock();
 
     PROF_DSET_L1_SKIP.fetch_add(sc.stat_dset_l1_skip, Ordering::Relaxed);
     PROF_DSET_L1_DYN.fetch_add(sc.stat_dset_l1_dyn, Ordering::Relaxed);
@@ -2318,11 +2429,8 @@ pub(crate) unsafe fn execute_cmdbufs(handles: &[u64]) {
             rep_v, rep_ts, rep_imm
         ));
     }
-    if let Some(us) = arm_get_system_tick().saturating_sub(t0).saturating_mul(1_000_000).checked_div(freq) {
-        toast_record_exec_us(us);
-    }
     if matches!(subs, 50 | 150 | 400 | 1500 | 4000) {
-        log_rust(format_args!(
+        log_rust_locked(format_args!(
             "[ouncevk] submit heartbeat seq={} presents={} draws={} disp={} copy={} clr={} rt={} max_binds={} max_rt={} texel_b={} ro_depth={} sup_b={} gpipe_err={} cpipe_err={} dm={} org={}",
             subs,
             pres,

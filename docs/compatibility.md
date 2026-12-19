@@ -4,7 +4,7 @@ This list shows the games that were started with Kanso on a Switch 2, and how fa
 test runs. A game that is not in the list was not tested. To add a game or change a status, open a
 [game report](https://github.com/v0lumehi/kanso/issues/new?template=game_report.yml).
 
-Last update: Kanso 0.2.32, 2026-12-17.
+Last update: Kanso 0.2.33, 2026-12-19.
 
 ## Status levels
 
@@ -40,6 +40,7 @@ Last update: Kanso 0.2.32, 2026-12-17.
 | Super Mario Party Jamboree | `0100965017338000` | Playable | 60 fps gameplay (43–44 fps during 1080p video playback). |
 | Final Fantasy Resonance | `0100606026f12000` | Playable | 30 fps. |
 | Xenoblade Chronicles 3 | `010074f013262000` | Playable | 30 fps. |
+| Mario Kart 8 Deluxe | `0100152000022000` | Playable | 60 fps. |
 
 ## Switch 2 games
 

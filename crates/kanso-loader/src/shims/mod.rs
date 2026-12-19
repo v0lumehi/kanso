@@ -8,12 +8,14 @@ pub mod err;
 pub mod fs;
 pub mod fs_dir;
 pub mod hid_applet;
+pub mod mii_applet;
 pub mod online;
 pub mod pl;
 pub mod run_logs;
 pub mod shop;
 pub mod swkbd;
 pub mod sys;
+pub mod sysdata_mount;
 pub mod thread_tags;
 pub mod web;
 
@@ -681,6 +683,7 @@ pub fn register_all(linker: &mut Linker, is_switch2: bool) {
         pl::register_pl(linker);
         web::register_web(linker);
         hid_applet::register_hid_applet(linker);
+        mii_applet::register_mii_applet(linker);
     }
 
     if !is_switch2 {

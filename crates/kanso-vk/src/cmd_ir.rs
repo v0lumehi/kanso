@@ -78,7 +78,7 @@ pub const fn make_counter_report_for_kind(kind: i32, counter: u64, system_tick: 
 }
 
 /// Recorded NVN-HLE command IR (`ovk_types.h` + Follow-up #2/#3 extensions).
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum OvkCmd {
     SetRenderTargets {
         colors: [u64; OVK_MAX_COLOR_TARGETS],
@@ -88,6 +88,9 @@ pub enum OvkCmd {
         depth_mip: u8,
         depth_layer: u16,
         num_colors: usize,
+    },
+    SetRenderTargetFormats {
+        color_formats: [u16; OVK_MAX_COLOR_TARGETS],
     },
     SetViewport {
         x: f32,
@@ -386,6 +389,7 @@ impl OvkCmd {
     pub const fn name(&self) -> &'static str {
         match self {
             OvkCmd::SetRenderTargets { .. } => "SetRenderTargets",
+            OvkCmd::SetRenderTargetFormats { .. } => "SetRenderTargetFormats",
             OvkCmd::SetViewport { .. } => "SetViewport",
             OvkCmd::SetViewportSwizzles { .. } => "SetViewportSwizzles",
             OvkCmd::SetDepthRange { .. } => "SetDepthRange",

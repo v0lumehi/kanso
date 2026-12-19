@@ -1511,6 +1511,7 @@ pub(crate) unsafe fn ensure_nvn_device() -> bool {
         {
             let g = kanso_shims_tls_enter();
             crate::ovk_vk::async_pipe::start_workers_locked();
+            crate::ovk_vk::async_queue::start_worker_locked();
             kanso_shims_tls_exit(g);
         }
         log_vi2_state("init");

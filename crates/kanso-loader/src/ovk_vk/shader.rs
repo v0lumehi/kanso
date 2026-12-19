@@ -284,6 +284,7 @@ pub(crate) unsafe fn get_or_create_shader(
     }
 
     kanso_vk::spv_ubo::clamp_ubo_dynamic_indices(&mut words);
+    kanso_vk::spv::fix_array_layer_bitcasts(&mut words);
 
     let smci = VkShaderModuleCreateInfo {
         sType: VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,
@@ -295,7 +296,11 @@ pub(crate) unsafe fn get_or_create_shader(
     let mut sctx = ShaderModBuildCtx { dev, ci: &smci, module: VK_NULL_HANDLE, rc: -13 };
     {
         let _phase = crate::ovk_vk::progress::enter(crate::ovk_vk::progress::Phase::ShaderModule);
-        kanso_call_on_big_stack(ovk_shader_mod_trampoline, &mut sctx as *mut _ as *mut c_void);
+        if crate::ovk_vk::async_queue::on_async_queue_thread() {
+            ovk_shader_mod_trampoline(&mut sctx as *mut _ as *mut c_void);
+        } else {
+            kanso_call_on_big_stack(ovk_shader_mod_trampoline, &mut sctx as *mut _ as *mut c_void);
+        }
     }
     let module = sctx.module;
     let rc_sm = sctx.rc;
@@ -389,6 +394,87 @@ pub(crate) unsafe fn resolve_program_shaders_locked(prog: *mut OunceProgram) {
         }
     }
     (*prog).shaders_resolved = true;
+}
+
+pub(crate) unsafe fn get_or_create_int_fs_module(
+    dev: VkDevice,
+    hash: [u8; 8],
+    fallback: VkShaderModule,
+    frag_out_key: u16,
+    kinds: &[kanso_vk::spv_frag_out::FragOutKind; 8],
+) -> VkShaderModule {
+    if dev.is_null() || frag_out_key == 0 {
+        return fallback;
+    }
+    let words_opt = {
+        let mut vk = OVK_VK.lock();
+        if let Some((_, _, cached)) = vk.int_fs_modules.iter().find(|&&(h, k, _)| h == hash && k == frag_out_key) {
+            return cached.unwrap_or(fallback);
+        }
+        vk.spv_pack.as_mut().and_then(|p| {
+            let code = p.lookup(hash)?.code;
+            let mut bytes = Vec::with_capacity(code.len);
+            if !p.read_spv(code, &mut bytes) {
+                return None;
+            }
+            Some(bytes.as_chunks::<4>().0.iter().map(|c| u32::from_le_bytes(*c)).collect::<Vec<u32>>())
+        })
+    };
+    let Some(mut words) = words_opt else {
+        let mut vk = OVK_VK.lock();
+        if !vk.int_fs_modules.iter().any(|&(h, k, _)| h == hash && k == frag_out_key) {
+            vk.int_fs_modules.push((hash, frag_out_key, None));
+        }
+        return fallback;
+    };
+
+    patch_spv_descriptor_set(&mut words, 1);
+    kanso_vk::spv_ubo::clamp_ubo_dynamic_indices(&mut words);
+    kanso_vk::spv::fix_array_layer_bitcasts(&mut words);
+    if !kanso_vk::spv_frag_out::patch_frag_outputs_for_int_targets(&mut words, kinds) {
+        let mut vk = OVK_VK.lock();
+        if !vk.int_fs_modules.iter().any(|&(h, k, _)| h == hash && k == frag_out_key) {
+            vk.int_fs_modules.push((hash, frag_out_key, None));
+        }
+        return fallback;
+    }
+
+    let smci = VkShaderModuleCreateInfo {
+        sType: VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,
+        pNext: null(),
+        flags: 0,
+        codeSize: words.len() * 4,
+        pCode: words.as_ptr(),
+    };
+    let mut sctx = ShaderModBuildCtx { dev, ci: &smci, module: VK_NULL_HANDLE, rc: -13 };
+    {
+        let _phase = crate::ovk_vk::progress::enter(crate::ovk_vk::progress::Phase::ShaderModule);
+        if crate::ovk_vk::async_queue::on_async_queue_thread() {
+            ovk_shader_mod_trampoline(&mut sctx as *mut _ as *mut c_void);
+        } else {
+            kanso_call_on_big_stack(ovk_shader_mod_trampoline, &mut sctx as *mut _ as *mut c_void);
+        }
+    }
+    let module = sctx.module;
+    if sctx.rc != VK_SUCCESS || module == VK_NULL_HANDLE {
+        if SHADER_ERR_LOGS.fetch_add(1, Ordering::Relaxed) < 8 {
+            log_rust_locked(format_args!(
+                "[ouncevk] int fs vkCreateShaderModule failed rc={} key={:#x} hash={:02x}{:02x}{:02x}{:02x}",
+                sctx.rc, frag_out_key, hash[0], hash[1], hash[2], hash[3]
+            ));
+        }
+        return fallback;
+    }
+
+    let mut vk = OVK_VK.lock();
+    if let Some((_, _, existing)) = vk.int_fs_modules.iter().find(|&&(h, k, _)| h == hash && k == frag_out_key) {
+        let ret = existing.unwrap_or(fallback);
+        drop(vk);
+        vkDestroyShaderModule(dev, module, null());
+        return ret;
+    }
+    vk.int_fs_modules.push((hash, frag_out_key, Some(module)));
+    module
 }
 
 pub(crate) unsafe fn destroy_shader_cache_locked() {

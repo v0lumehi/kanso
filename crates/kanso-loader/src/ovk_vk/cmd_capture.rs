@@ -2223,9 +2223,9 @@ mod tests {
 
     const GPU_BASE: u64 = 0xC_0000_0000;
     const POOL_KEY: u64 = 0xCA91_0001;
-    const TEX_GUEST: u64 = 0xCA91_0100;
-    const TEX_GPU: u64 = 0xCA91_0101;
-    const TEX_MISSING: u64 = 0xCA91_01FF;
+    const TEX_GUEST: u64 = 0x0001_0000_CA91_0100;
+    const TEX_GPU: u64 = 0x0001_0000_CA91_0101;
+    const TEX_MISSING: u64 = 0x0001_0000_CA91_01FF;
     const PROG: u64 = 0xCA91_0200;
     const HASH_VS: [u8; 8] = [0xCA, 0x91, 1, 2, 3, 4, 5, 6];
     const HASH_FS: [u8; 8] = [0xCA, 0x91, 9, 9, 9, 9, 9, 9];
@@ -2543,7 +2543,7 @@ mod tests {
             let file_notes: Vec<String> = cap.notes.iter().map(|n| n.text.clone()).collect();
             assert_eq!(file_notes, stats.notes);
             for part in [
-                "texture object 0xca9101ff: not in the texture table",
+                "texture object 0x10000ca9101ff: not in the texture table",
                 "stage 1: no shader for key",
                 "guest memory 0xdead00000000+0x10: not mapped",
                 "1 textures have their pixels in a Vulkan image",
@@ -2592,7 +2592,7 @@ mod tests {
             assert!(cap.spirv.is_empty());
 
             for part in [
-                "texture 0xca910101 4x4x1 format 0x25: contents",
+                "texture 0x10000ca910101 4x4x1 format 0x25: contents",
                 "guest memory 0xc00000040+0x30: 0x18 bytes left out, memory budget used up",
                 "guest memory 0xc00001300+0xc: 0xc bytes left out, memory budget used up",
                 "mapped memory 0xc00001800+0x40: 0x40 bytes left out, memory budget used up",

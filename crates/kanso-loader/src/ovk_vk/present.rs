@@ -153,18 +153,21 @@ pub fn present_count() -> u32 {
     PRES_COUNT.load(Ordering::Relaxed)
 }
 
-unsafe fn ensure_present_sync() -> bool {
+#[repr(C)]
+struct EnsurePresentSyncCtx {
+    dev: VkDevice,
+    cp: crate::vk_ffi::VkCommandPool,
+    ok: bool,
+}
+
+unsafe extern "C" fn ensure_present_sync_trampoline(p: *mut c_void) {
+    let ctx = &mut *(p as *mut EnsurePresentSyncCtx);
+    ctx.ok = ensure_present_sync_locked(ctx.dev, ctx.cp);
+}
+
+#[inline(never)]
+unsafe fn ensure_present_sync_locked(dev: VkDevice, cp: crate::vk_ffi::VkCommandPool) -> bool {
     if PRES.lock().ready {
-        return true;
-    }
-    let dev = OVK_VK.lock().dev;
-    let cp = get_cmd_pool();
-    if dev.is_null() || cp == VK_NULL_HANDLE {
-        return false;
-    }
-    let guard = kanso_shims_tls_enter();
-    if PRES.lock().ready {
-        kanso_shims_tls_exit(guard);
         return true;
     }
     let mut cmds = [null_mut(); OVK_FIF];
@@ -176,7 +179,6 @@ unsafe fn ensure_present_sync() -> bool {
         commandBufferCount: OVK_FIF as u32,
     };
     if vkAllocateCommandBuffers(dev, &cbai, cmds.as_mut_ptr()) != VK_SUCCESS {
-        kanso_shims_tls_exit(guard);
         return false;
     }
     let mut fences = [VK_NULL_HANDLE; OVK_FIF];
@@ -190,7 +192,6 @@ unsafe fn ensure_present_sync() -> bool {
             for &f in fences.iter().take(i) {
                 vkDestroyFence(dev, f, null());
             }
-            kanso_shims_tls_exit(guard);
             return false;
         }
     }
@@ -200,8 +201,23 @@ unsafe fn ensure_present_sync() -> bool {
         ps.fences = fences;
         ps.ready = true;
     }
-    kanso_shims_tls_exit(guard);
     true
+}
+
+unsafe fn ensure_present_sync() -> bool {
+    if PRES.lock().ready {
+        return true;
+    }
+    let dev = OVK_VK.lock().dev;
+    let cp = get_cmd_pool();
+    if dev.is_null() || cp == VK_NULL_HANDLE {
+        return false;
+    }
+    let guard = kanso_shims_tls_enter();
+    let mut ctx = EnsurePresentSyncCtx { dev, cp, ok: false };
+    crate::svc::kanso_call_on_big_stack(ensure_present_sync_trampoline, &mut ctx as *mut _ as *mut c_void);
+    kanso_shims_tls_exit(guard);
+    ctx.ok
 }
 
 // BMP rows are bottom-up and padded to four bytes. Batch them to avoid an
@@ -379,106 +395,94 @@ unsafe fn wait_present_fence_with_ops(
     w_rc
 }
 
-pub(crate) unsafe fn present_frame(win: *mut OunceWindow, tex_idx: i32) {
-    let (active, dev, q, swapchain, sw_w, sw_h, sw_cnt, show_perf, show_log, cfg) = {
-        let vk = OVK_VK.lock();
-        (
-            vk.active,
-            vk.dev,
-            vk.q,
-            vk.swapchain,
-            vk.sw_w,
-            vk.sw_h,
-            vk.sw_img_cnt as usize,
-            vk.settings.show_perf_hud,
-            vk.settings.show_debug_log,
-            vk.cfg,
-        )
-    };
-    if !active || DEVICE_LOST.load(Ordering::Acquire) || dev.is_null() || swapchain == VK_NULL_HANDLE {
-        return;
-    }
-    if !ensure_present_sync() {
-        return;
-    }
+#[repr(C)]
+struct AcquireCtx {
+    dev: VkDevice,
+    swapchain: crate::vk_ffi::VkSwapchainKHR,
+    sem_avail: crate::vk_ffi::VkSemaphore,
+    img_idx: *mut u32,
+    rc: VkResult,
+}
 
-    if !FIRST_ENTER_LOGGED.swap(true, Ordering::Relaxed) {
-        log_rust(format_args!("[ouncevk] ovk_present_frame first enter win={:p} idx={}", win, tex_idx));
-    }
+unsafe extern "C" fn acquire_trampoline(p: *mut c_void) {
+    let c = &mut *(p as *mut AcquireCtx);
+    c.rc = vkAcquireNextImageKHR(c.dev, c.swapchain, 0, c.sem_avail, VK_NULL_HANDLE, c.img_idx);
+}
 
-    let src = if !win.is_null() && (0..8).contains(&tex_idx) {
-        ovk_find_texture((*win).textures[tex_idx as usize] as usize as *const c_void)
-    } else {
-        null_mut()
-    };
+unsafe fn acquire_next_image_big_stack(
+    dev: VkDevice,
+    swapchain: crate::vk_ffi::VkSwapchainKHR,
+    sem_avail: crate::vk_ffi::VkSemaphore,
+    img_idx: &mut u32,
+) -> VkResult {
+    if crate::ovk_vk::async_queue::on_async_queue_thread() {
+        return vkAcquireNextImageKHR(dev, swapchain, 0, sem_avail, VK_NULL_HANDLE, img_idx);
+    }
+    let mut ctx = AcquireCtx { dev, swapchain, sem_avail, img_idx, rc: VK_NOT_READY };
+    crate::svc::kanso_call_on_big_stack(acquire_trampoline, &mut ctx as *mut _ as *mut c_void);
+    ctx.rc
+}
 
-    let (ps, pcmd, pfence) = {
-        let mut pr = PRES.lock();
-        let s = pr.slot % OVK_FIF;
-        pr.slot = (s + 1) % OVK_FIF;
-        (s, pr.cmds[s], pr.fences[s])
-    };
-    let (sem_avail, sem_done) = {
-        let vk = OVK_VK.lock();
-        (vk.sw_acq_sems[ps], vk.sw_pres_sems[ps])
-    };
-    let _ = ps;
+#[repr(C)]
+struct PresentFrameCtx {
+    win: *mut OunceWindow,
+    src: *mut crate::ovk_types::OunceTexture,
+    tex_idx: i32,
+    dev: VkDevice,
+    q: crate::vk_ffi::VkQueue,
+    swapchain: crate::vk_ffi::VkSwapchainKHR,
+    sw_w: u32,
+    sw_h: u32,
+    sw_cnt: usize,
+    show_perf: bool,
+    show_log: bool,
+    ps: usize,
+    pcmd: VkCommandBuffer,
+    pfence: VkFence,
+    sem_avail: crate::vk_ffi::VkSemaphore,
+    sem_done: crate::vk_ffi::VkSemaphore,
+    img_idx: u32,
+    acq: VkResult,
+    gpu_sync: bool,
+    gpu_sync_lines: bool,
+    hb_count: u32,
+    did_blit: bool,
+    cap_saved: bool,
+    src_w: i32,
+    src_h: i32,
+    render_w: i32,
+    render_h: i32,
+    up_mode: UpscaleMode,
+    pres_rc: VkResult,
+}
 
-    let t_pres0 = arm_get_system_tick();
-    unsafe fn live_status(d: VkDevice, f: VkFence) -> VkResult {
-        vkGetFenceStatus(d, f)
-    }
-    unsafe fn live_wait(d: VkDevice, n: u32, f: *const VkFence, a: VkBool32, t: u64) -> VkResult {
-        vkWaitForFences(d, n, f, a, t)
-    }
-    unsafe fn live_idle(d: VkDevice) -> VkResult {
-        vkDeviceWaitIdle(d)
-    }
-    unsafe fn live_sleep(ns: i64) {
-        svcSleepThread(ns)
-    }
-    let fence_rc = wait_present_fence_with_ops(dev, pfence, 20_000, live_status, live_wait, live_idle, live_sleep);
-    if fence_rc != VK_SUCCESS {
-        if PREFENCE_LOGS.fetch_add(1, Ordering::Relaxed) < 8 {
-            log_rust(format_args!("[ouncevk] present pre-fence rc={} count={}", fence_rc, present_count()));
-        }
-        return;
-    }
+unsafe extern "C" fn present_frame_big_stack_trampoline(p: *mut c_void) {
+    let ctx = &mut *(p as *mut PresentFrameCtx);
+    present_frame_locked(ctx);
+}
 
-    let gpu_sync = crate::ovk_vk::core::GPU_SYNC.load(Ordering::Relaxed);
-    let gpu_sync_lines = gpu_sync && !crate::ovk_vk::core::GPU_SYNC_QUIET.load(Ordering::Relaxed);
-    if gpu_sync_lines {
-        log_rust(format_args!("[gpu-sync] present enter idx={tex_idx}"));
-    }
-    let mut img_idx = 0u32;
-    let mut acq = VK_NOT_READY;
-    let t_acq0 = arm_get_system_tick();
-    let mut guard_opt = None;
-    for tries in 0..20_000u32 {
-        let g = kanso_shims_tls_enter();
-        acq = vkAcquireNextImageKHR(dev, swapchain, 0, sem_avail, VK_NULL_HANDLE, &mut img_idx);
-        if acq == VK_SUCCESS || acq == VK_SUBOPTIMAL_KHR {
-            guard_opt = Some(g);
-            break;
-        }
-        kanso_shims_tls_exit(g);
-        if acq != VK_TIMEOUT && acq != VK_NOT_READY {
-            if acq == VK_ERROR_DEVICE_LOST {
-                DEVICE_LOST.store(true, Ordering::Release);
-            } else if acq == VK_ERROR_OUT_OF_DATE_KHR {
-                let _ = maybe_hot_dock_rebuild_nvn(dev, sw_w, sw_h, true);
-                return;
-            }
-            log_rust(format_args!("[ouncevk] ovk_present_frame acquire failed rc={} fence={}", acq, fence_rc));
-            return;
-        }
-        svcSleepThread(if tries < 16 { 0 } else { 50_000 });
-    }
-    let t_acq1 = arm_get_system_tick();
-    let Some(guard) = guard_opt else {
-        log_rust(format_args!("[ouncevk] ovk_present_frame acquire timeout rc={} fence={}", acq, fence_rc));
-        return;
-    };
+#[inline(never)]
+unsafe fn present_frame_locked(ctx: &mut PresentFrameCtx) {
+    let win = ctx.win;
+    let src = ctx.src;
+    let tex_idx = ctx.tex_idx;
+    let dev = ctx.dev;
+    let q = ctx.q;
+    let swapchain = ctx.swapchain;
+    let sw_w = ctx.sw_w;
+    let sw_h = ctx.sw_h;
+    let sw_cnt = ctx.sw_cnt;
+    let show_perf = ctx.show_perf;
+    let show_log = ctx.show_log;
+    let ps = ctx.ps;
+    let pcmd = ctx.pcmd;
+    let pfence = ctx.pfence;
+    let sem_avail = ctx.sem_avail;
+    let sem_done = ctx.sem_done;
+    let img_idx = ctx.img_idx;
+    let acq = ctx.acq;
+    let gpu_sync = ctx.gpu_sync;
+    let gpu_sync_lines = ctx.gpu_sync_lines;
 
     upscale_init_locked();
 
@@ -679,7 +683,7 @@ pub(crate) unsafe fn present_frame(win: *mut OunceWindow, tex_idx: i32) {
     let sub_rc = vkQueueSubmit(q, 1, &si, pfence);
     if gpu_sync {
         if gpu_sync_lines {
-            log_rust(format_args!("[gpu-sync] present acq={acq} img={img_idx} sub={sub_rc}"));
+            log_rust_locked(format_args!("[gpu-sync] present acq={acq} img={img_idx} sub={sub_rc}"));
         }
         if sub_rc == VK_SUCCESS {
             crate::ovk_vk::core::gpu_sync_wait_log(dev, pfence, "present-blit");
@@ -697,7 +701,7 @@ pub(crate) unsafe fn present_frame(win: *mut OunceWindow, tex_idx: i32) {
     };
     let pres_rc = vkQueuePresentKHR(q, &pi);
     if gpu_sync_lines {
-        log_rust(format_args!("[gpu-sync] present pres={pres_rc}"));
+        log_rust_locked(format_args!("[gpu-sync] present pres={pres_rc}"));
     }
     if sub_rc == VK_ERROR_DEVICE_LOST || pres_rc == VK_ERROR_DEVICE_LOST {
         DEVICE_LOST.store(true, Ordering::Release);
@@ -733,13 +737,9 @@ pub(crate) unsafe fn present_frame(win: *mut OunceWindow, tex_idx: i32) {
         crate::prof::BOOT_DONE.store(true, Ordering::Release);
     }
     OVK_VK.lock().frame_count = hb_count;
-    kanso_shims_tls_exit(guard);
-    crate::ovk_vk::core::try_poll_completed_reports();
-    crate::ovk_vk::diag_frame::on_present(hb_count, src);
-    crate::ovk_vk::gpu_prof::on_present(hb_count);
 
     if cap_saved {
-        log_rust(format_args!(
+        log_rust_locked(format_args!(
             "[ouncevk] captured frame #{} -> {} ({}x{})",
             hb_count,
             cap_name.trim_end_matches('\0'),
@@ -749,7 +749,7 @@ pub(crate) unsafe fn present_frame(win: *mut OunceWindow, tex_idx: i32) {
     }
     if did_blit && !FIRST_BLIT_LOGGED.swap(true, Ordering::Relaxed) {
         let crop = if win.is_null() { [0; 4] } else { [(*win).crop_x, (*win).crop_y, (*win).crop_w, (*win).crop_h] };
-        log_rust(format_args!(
+        log_rust_locked(format_args!(
             "[ouncevk] first present BLIT src={}x{} crop={},{} {}x{} -> swap={}x{} up={:?}",
             src_w, src_h, crop[0], crop[1], crop[2], crop[3], sw_w, sw_h, up_mode
         ));
@@ -758,7 +758,7 @@ pub(crate) unsafe fn present_frame(win: *mut OunceWindow, tex_idx: i32) {
         let raw_tex = if !win.is_null() && (0..8).contains(&tex_idx) { (*win).textures[tex_idx as usize] } else { 0 };
         let (vk_img, fmt, is_d) =
             if !src.is_null() { ((*src).vk_img, (*src).vk_format, (*src).is_depth as u8) } else { (0, 0, 0) };
-        log_rust(format_args!(
+        log_rust_locked(format_args!(
             "[ouncevk] present no-blit f={} idx={} raw=0x{:x} src={:p} img=0x{:x} {}x{} fmt={:#x} d={}",
             hb_count, tex_idx, raw_tex, src, vk_img, phys_w, phys_h, fmt, is_d
         ));
@@ -770,11 +770,229 @@ pub(crate) unsafe fn present_frame(win: *mut OunceWindow, tex_idx: i32) {
         if sub_rc == VK_SUCCESS && (pres_rc == VK_SUCCESS || pres_rc == VK_SUBOPTIMAL_KHR) {
             FIRST_DONE_LOGGED.store(true, Ordering::Relaxed);
         }
-        log_rust(format_args!(
+        log_rust_locked(format_args!(
             "[ouncevk] ovk_present_frame done count={} acq={} sub={} pres={} blit={}",
             hb_count, acq, sub_rc, pres_rc, did_blit as u8
         ));
     }
+
+    ctx.hb_count = hb_count;
+    ctx.did_blit = did_blit;
+    ctx.cap_saved = cap_saved;
+    ctx.src_w = src_w;
+    ctx.src_h = src_h;
+    ctx.render_w = render_w;
+    ctx.render_h = render_h;
+    ctx.up_mode = up_mode;
+    ctx.pres_rc = pres_rc;
+}
+
+pub(crate) unsafe fn present_frame(win: *mut OunceWindow, tex_idx: i32) {
+    let (active, dev, q, swapchain, sw_w, sw_h, sw_cnt, show_perf, show_log, cfg) = {
+        let vk = OVK_VK.lock();
+        (
+            vk.active,
+            vk.dev,
+            vk.q,
+            vk.swapchain,
+            vk.sw_w,
+            vk.sw_h,
+            vk.sw_img_cnt as usize,
+            vk.settings.show_perf_hud,
+            vk.settings.show_debug_log,
+            vk.cfg,
+        )
+    };
+    if !active || DEVICE_LOST.load(Ordering::Acquire) || dev.is_null() || swapchain == VK_NULL_HANDLE {
+        return;
+    }
+    if !ensure_present_sync() {
+        return;
+    }
+
+    if !FIRST_ENTER_LOGGED.swap(true, Ordering::Relaxed) {
+        log_rust(format_args!("[ouncevk] ovk_present_frame first enter win={:p} idx={}", win, tex_idx));
+    }
+
+    let src = if !win.is_null() && (0..8).contains(&tex_idx) {
+        ovk_find_texture((*win).textures[tex_idx as usize] as usize as *const c_void)
+    } else {
+        null_mut()
+    };
+
+    let (ps, pcmd, pfence) = {
+        let mut pr = PRES.lock();
+        let s = pr.slot % OVK_FIF;
+        pr.slot = (s + 1) % OVK_FIF;
+        (s, pr.cmds[s], pr.fences[s])
+    };
+    let (sem_avail, sem_done) = {
+        let vk = OVK_VK.lock();
+        (vk.sw_acq_sems[ps], vk.sw_pres_sems[ps])
+    };
+    let _ = ps;
+
+    let on_worker = crate::ovk_vk::async_queue::on_async_queue_thread();
+    let t_pres0 = arm_get_system_tick();
+    unsafe fn live_status(d: VkDevice, f: VkFence) -> VkResult {
+        if crate::ovk_vk::async_queue::on_async_queue_thread() {
+            return vkGetFenceStatus(d, f);
+        }
+        #[repr(C)]
+        struct Ctx {
+            d: VkDevice,
+            f: VkFence,
+            rc: VkResult,
+        }
+        unsafe extern "C" fn tramp(p: *mut c_void) {
+            let c = &mut *(p as *mut Ctx);
+            c.rc = vkGetFenceStatus(c.d, c.f);
+        }
+        let mut ctx = Ctx { d, f, rc: VK_NOT_READY };
+        crate::svc::kanso_call_on_big_stack(tramp, &mut ctx as *mut _ as *mut c_void);
+        ctx.rc
+    }
+    unsafe fn live_wait(d: VkDevice, n: u32, f: *const VkFence, a: VkBool32, t: u64) -> VkResult {
+        if crate::ovk_vk::async_queue::on_async_queue_thread() {
+            return vkWaitForFences(d, n, f, a, t);
+        }
+        #[repr(C)]
+        struct Ctx {
+            d: VkDevice,
+            n: u32,
+            f: *const VkFence,
+            a: VkBool32,
+            t: u64,
+            rc: VkResult,
+        }
+        unsafe extern "C" fn tramp(p: *mut c_void) {
+            let c = &mut *(p as *mut Ctx);
+            c.rc = vkWaitForFences(c.d, c.n, c.f, c.a, c.t);
+        }
+        let mut ctx = Ctx { d, n, f, a, t, rc: VK_TIMEOUT };
+        crate::svc::kanso_call_on_big_stack(tramp, &mut ctx as *mut _ as *mut c_void);
+        ctx.rc
+    }
+    unsafe fn live_idle(d: VkDevice) -> VkResult {
+        if crate::ovk_vk::async_queue::on_async_queue_thread() {
+            return vkDeviceWaitIdle(d);
+        }
+        #[repr(C)]
+        struct Ctx {
+            d: VkDevice,
+            rc: VkResult,
+        }
+        unsafe extern "C" fn tramp(p: *mut c_void) {
+            let c = &mut *(p as *mut Ctx);
+            c.rc = vkDeviceWaitIdle(c.d);
+        }
+        let mut ctx = Ctx { d, rc: VK_NOT_READY };
+        crate::svc::kanso_call_on_big_stack(tramp, &mut ctx as *mut _ as *mut c_void);
+        ctx.rc
+    }
+    unsafe fn live_sleep(ns: i64) {
+        svcSleepThread(ns)
+    }
+    let fence_rc = wait_present_fence_with_ops(dev, pfence, 20_000, live_status, live_wait, live_idle, live_sleep);
+    if fence_rc != VK_SUCCESS {
+        if PREFENCE_LOGS.fetch_add(1, Ordering::Relaxed) < 8 {
+            log_rust(format_args!("[ouncevk] present pre-fence rc={} count={}", fence_rc, present_count()));
+        }
+        return;
+    }
+
+    let gpu_sync = crate::ovk_vk::core::GPU_SYNC.load(Ordering::Relaxed);
+    let gpu_sync_lines = gpu_sync && !crate::ovk_vk::core::GPU_SYNC_QUIET.load(Ordering::Relaxed);
+    if gpu_sync_lines {
+        log_rust(format_args!("[gpu-sync] present enter idx={tex_idx}"));
+    }
+    let mut img_idx = 0u32;
+    let mut acq = VK_NOT_READY;
+    let t_acq0 = arm_get_system_tick();
+    let mut guard_opt = None;
+    let mut acq_ok = false;
+    for tries in 0..20_000u32 {
+        let g = if on_worker { None } else { Some(kanso_shims_tls_enter()) };
+        acq = acquire_next_image_big_stack(dev, swapchain, sem_avail, &mut img_idx);
+        if acq == VK_SUCCESS || acq == VK_SUBOPTIMAL_KHR {
+            guard_opt = g;
+            acq_ok = true;
+            break;
+        }
+        if let Some(g) = g {
+            kanso_shims_tls_exit(g);
+        }
+        if acq != VK_TIMEOUT && acq != VK_NOT_READY {
+            if acq == VK_ERROR_DEVICE_LOST {
+                DEVICE_LOST.store(true, Ordering::Release);
+            } else if acq == VK_ERROR_OUT_OF_DATE_KHR {
+                let _ = maybe_hot_dock_rebuild_nvn(dev, sw_w, sw_h, true);
+                return;
+            }
+            log_rust(format_args!("[ouncevk] ovk_present_frame acquire failed rc={} fence={}", acq, fence_rc));
+            return;
+        }
+        svcSleepThread(if tries < 16 { 0 } else { 50_000 });
+    }
+    let t_acq1 = arm_get_system_tick();
+    if !acq_ok {
+        log_rust(format_args!("[ouncevk] ovk_present_frame acquire timeout rc={} fence={}", acq, fence_rc));
+        return;
+    }
+
+    let mut ctx = PresentFrameCtx {
+        win,
+        src,
+        tex_idx,
+        dev,
+        q,
+        swapchain,
+        sw_w,
+        sw_h,
+        sw_cnt,
+        show_perf,
+        show_log,
+        ps,
+        pcmd,
+        pfence,
+        sem_avail,
+        sem_done,
+        img_idx,
+        acq,
+        gpu_sync,
+        gpu_sync_lines,
+        hb_count: 0,
+        did_blit: false,
+        cap_saved: false,
+        src_w: 0,
+        src_h: 0,
+        render_w: 0,
+        render_h: 0,
+        up_mode: UpscaleMode::Off,
+        pres_rc: VK_SUCCESS,
+    };
+    if on_worker {
+        present_frame_locked(&mut ctx);
+    } else {
+        crate::svc::kanso_call_on_big_stack(present_frame_big_stack_trampoline, &mut ctx as *mut _ as *mut c_void);
+    }
+    if let Some(guard) = guard_opt {
+        kanso_shims_tls_exit(guard);
+    }
+
+    let hb_count = ctx.hb_count;
+    let did_blit = ctx.did_blit;
+    let cap_saved = ctx.cap_saved;
+    let src_w = ctx.src_w;
+    let src_h = ctx.src_h;
+    let render_w = ctx.render_w;
+    let render_h = ctx.render_h;
+    let up_mode = ctx.up_mode;
+    let pres_rc = ctx.pres_rc;
+    crate::ovk_vk::core::try_poll_completed_reports();
+    crate::ovk_vk::diag_frame::on_present(hb_count, src);
+    crate::ovk_vk::gpu_prof::on_present(hb_count);
+
     if matches!(hb_count, 10 | 15 | 20 | 25 | 30 | 60 | 120 | 300 | 600) {
         log_rust(format_args!("[ouncevk] present heartbeat count={}", hb_count));
         if hb_count == 30 {
@@ -1072,5 +1290,13 @@ mod tests {
         let t3 = next + period + 50_000;
         assert_eq!(pace_present_deadline(t3, freq, 2, &mut next), None);
         assert_eq!(next, t3 + period);
+    }
+
+    #[test]
+    fn present_frame_returns_safely_when_inactive() {
+        let _vk_guard = crate::ovk_nvn::TEST_OVK_VK_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
+        unsafe {
+            present_frame(null_mut(), 0);
+        }
     }
 }

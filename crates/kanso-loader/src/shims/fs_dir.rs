@@ -191,6 +191,22 @@ unsafe extern "C" fn shim_fs_GetEntryType(out_type: *mut c_int, path: *const c_c
             kanso_shims_tls_exit(guard);
             return r;
         }
+        if crate::shims::sysdata_mount::is_mount(mount) {
+            let mut sd = [0u8; 768];
+            let r = if crate::shims::sysdata_mount::resolve_path(mount, rel, &mut sd).is_some() {
+                let mut st = CStat::default();
+                if stat(sd.as_ptr() as *const c_char, &mut st) == 0 {
+                    *out_type = if s_isdir(st.st_mode) { 0 } else { 1 };
+                    RES_OK
+                } else {
+                    RES_FS_NOT_FOUND
+                }
+            } else {
+                RES_FS_NOT_FOUND
+            };
+            kanso_shims_tls_exit(guard);
+            return r;
+        }
         if crate::shims::fs::is_rom_mount(mount) {
             // Check mod RomFS overlay directories first
             let disabled_file = is_mod_romfs_file_disabled(rel);
@@ -297,6 +313,25 @@ unsafe extern "C" fn shim_fs_OpenDirectory(out_handle: *mut u64, path: *const c_
                 return RES_FS_NOT_FOUND;
             };
             entries = list;
+            entries.retain(|e| {
+                let show_dir = (mode & 1) != 0;
+                let show_file = (mode & 2) != 0 || mode == 0;
+                (e.is_dir && show_dir) || (!e.is_dir && show_file) || mode == 3 || mode == 0
+            });
+            *out_handle = alloc_dir_slot(entries);
+            kanso_shims_tls_exit(guard);
+            return RES_OK;
+        }
+        if crate::shims::sysdata_mount::is_mount(mount) {
+            let mut sd = [0u8; 768];
+            let Some(n) = crate::shims::sysdata_mount::resolve_path(mount, rel, &mut sd) else {
+                kanso_shims_tls_exit(guard);
+                return RES_FS_NOT_FOUND;
+            };
+            if !collect_sd_dir_entries(&sd[..n], &mut entries, false) {
+                kanso_shims_tls_exit(guard);
+                return RES_FS_NOT_FOUND;
+            }
             entries.retain(|e| {
                 let show_dir = (mode & 1) != 0;
                 let show_file = (mode & 2) != 0 || mode == 0;

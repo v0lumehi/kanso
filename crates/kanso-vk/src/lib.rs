@@ -31,6 +31,8 @@ pub mod pipe_gaps;
 pub mod retire;
 pub mod shaders;
 pub mod spv;
+pub mod spv_array_layer;
+pub mod spv_frag_out;
 pub mod spv_nonuniform;
 pub mod spv_ubo;
 pub mod spv_vs_outputs;

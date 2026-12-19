@@ -141,6 +141,10 @@ pub struct OunceTexture {
     pub is_swapchain_target: bool,
     /// Dynamic 3D slice views keyed by `(mip, z)` for per-slice 3D LUT rendering.
     pub slice_views: Vec<(u32, u32, VkImageView)>,
+    /// Format-overridden render-target views keyed by `(mip, layer, vk_fmt, is_layered)`.
+    pub format_rt_views: Vec<(u32, u32, u32, bool, VkImageView)>,
+    /// Cached texture-pool slot views owned by this texture, keyed by `NvnTexViewShadow`.
+    pub slot_views: Vec<(NvnTexViewShadow, VkImageView, bool)>,
     /// External `nvmap` handle handed out via `nvnTextureGetNvRmSurfaceNVX` (0 if none).
     pub nvx_nvmap_handle: u32,
     pub nvx_cpu_addr: u64,
@@ -149,6 +153,10 @@ pub struct OunceTexture {
     pub nvx_linear_pitch: u32,
     /// Cached index in `OvkNvnTables::textures` (`u32::MAX` when unindexed).
     pub table_idx: u32,
+    /// Last present frame in which this texture was bound, sampled, or registered in a texture pool slot.
+    pub last_active_frame: AtomicU32,
+    /// True once the GPU has rendered into or cleared this texture (suppresses blind CPU-dirty on revival).
+    pub gpu_written: AtomicBool,
 }
 
 unsafe impl Send for OunceTexture {}
@@ -199,6 +207,20 @@ impl OunceTexture {
         self.content_dirty = dirty;
         if let Some(shared) = &self.shared_img {
             shared.content_dirty.store(dirty, Ordering::Release);
+        }
+    }
+
+    #[inline]
+    pub fn touch_active_frame(&self, frame: u32) {
+        if self.last_active_frame.load(Ordering::Relaxed) != frame {
+            self.last_active_frame.store(frame, Ordering::Relaxed);
+        }
+    }
+
+    #[inline]
+    pub fn mark_gpu_written(&self) {
+        if !self.gpu_written.load(Ordering::Relaxed) {
+            self.gpu_written.store(true, Ordering::Relaxed);
         }
     }
 }
@@ -253,11 +275,15 @@ impl Default for OunceTexture {
             cpu_sum_frame: None,
             is_swapchain_target: false,
             slice_views: Vec::new(),
+            format_rt_views: Vec::new(),
+            slot_views: Vec::new(),
             nvx_nvmap_handle: 0,
             nvx_cpu_addr: 0,
             nvx_cpu_size: 0,
             nvx_linear_pitch: 0,
             table_idx: u32::MAX,
+            last_active_frame: AtomicU32::new(0),
+            gpu_written: AtomicBool::new(false),
         }
     }
 }
@@ -507,7 +533,7 @@ pub struct RecordedCmdBatch {
 
 /// Returns an uniquely owned large `Vec<OvkCmd>` capacity to the free pool for zero-alloc reuse.
 pub fn recycle_cmd_vec(pool: &mut Vec<Vec<OvkCmd>>, cmds: alloc::sync::Arc<Vec<OvkCmd>>) {
-    if pool.len() < 4 {
+    if pool.len() < 8 {
         if let Ok(mut v) = alloc::sync::Arc::try_unwrap(cmds) {
             if v.capacity() >= 1024 {
                 v.clear();
@@ -669,7 +695,9 @@ pub struct OvkRpKey {
 #[derive(Clone)]
 pub struct CachedRenderPass {
     pub key: OvkRpKey,
+    pub key_hash: u64,
     pub rp: VkRenderPass,
+    pub next: u32,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -685,7 +713,9 @@ pub struct OvkFbKey {
 #[derive(Clone)]
 pub struct CachedFramebuffer {
     pub key: OvkFbKey,
+    pub key_hash: u64,
     pub fb: VkFramebuffer,
+    pub next: u32,
 }
 
 #[derive(Clone, Eq, Default)]
@@ -906,6 +936,20 @@ impl DescSetCache {
         if handles.is_empty() || self.live_slots.is_empty() {
             return 0;
         }
+        let mut bloom = [0u64; 4];
+        for &h in handles {
+            if h != 0 {
+                let idx = (h.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 56) as usize;
+                bloom[idx >> 6] |= 1u64 << (idx & 63);
+            }
+        }
+        let may_match = |h: u64| -> bool {
+            if h == 0 {
+                return false;
+            }
+            let idx = (h.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 56) as usize;
+            (bloom[idx >> 6] & (1u64 << (idx & 63))) != 0 && handles.contains(&h)
+        };
         let mut removed = 0usize;
         let cur_gen = self.gen;
         let slots = &mut self.slots;
@@ -917,7 +961,7 @@ impl DescSetCache {
             }
             let start = s.start as usize;
             let end = start + s.len as usize;
-            if end <= pool.len() && pool[start..end].iter().any(|e| handles.contains(&e.a) || handles.contains(&e.b)) {
+            if end <= pool.len() && pool[start..end].iter().any(|e| may_match(e.a) || may_match(e.b)) {
                 s.gen = 0;
                 s.dset = VK_NULL_HANDLE;
                 removed += 1;
@@ -1030,7 +1074,7 @@ impl Default for ProgCacheEntry {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PbufLookup {
-    Hit(VkBuffer, u64),
+    Hit(VkBuffer, u64, bool),
     Dynamic,
     Miss,
 }
@@ -1039,20 +1083,34 @@ pub enum PbufLookup {
 pub struct PersistentBufCacheEntry {
     pub gen: u32,
     pub dynamic: bool,
+    pub is_cached_pool: bool,
     pub gpu_addr: u64,
     pub size: usize,
     pub align: usize,
     pub buf: VkBuffer,
     pub off: u64,
+    pub valid_until_batch: u32,
 }
 
 impl Default for PersistentBufCacheEntry {
     fn default() -> Self {
-        Self { gen: 0, dynamic: false, gpu_addr: 0, size: 0, align: 0, buf: VK_NULL_HANDLE, off: 0 }
+        Self {
+            gen: 0,
+            dynamic: false,
+            is_cached_pool: false,
+            gpu_addr: 0,
+            size: 0,
+            align: 0,
+            buf: VK_NULL_HANDLE,
+            off: 0,
+            valid_until_batch: 0,
+        }
     }
 }
 
-pub const PBUF_EPOCH_SLOTS: usize = 1024;
+pub const PBUF_EPOCH_BUCKETS: usize = 4096;
+pub const PBUF_EPOCH_WAYS: usize = 2;
+pub const PBUF_EPOCH_SLOTS: usize = PBUF_EPOCH_BUCKETS * PBUF_EPOCH_WAYS;
 pub const PBUF_BATCH_SLOTS: usize = 512;
 pub const TEX_HANDLE_SLOTS: usize = 512;
 pub const TID_TEX_SLOTS: usize = 512;
@@ -1078,6 +1136,8 @@ pub struct BatchLookups {
     pub progs: Vec<ProgCacheEntry>,
     pub pbuf_epoch_gen: u32,
     pub pbuf_epoch: u32,
+    pub cached_pool_gen: u32,
+    pub cached_pool_epoch: u32,
     pub pbufs_epoch: Vec<PersistentBufCacheEntry>,
     pub pbuf_batch_gen: u32,
     pub pbufs_batch: Vec<PersistentBufCacheEntry>,
@@ -1090,6 +1150,7 @@ pub struct BatchLookups {
     pub cpu_pool_count: u8,
     pub gpu_pool_count: u8,
     pub pipe_l1_toggle: u8,
+    pub pbuf_epoch_toggle: u8,
     pub cpu_pools: alloc::boxed::Box<[(u64, u64, *const u8); 8]>,
     pub gpu_pools: alloc::boxed::Box<[(u64, u64, *mut OuncePool); 8]>,
 }
@@ -1107,6 +1168,8 @@ impl BatchLookups {
             progs: alloc::vec![ProgCacheEntry::default(); PROG_CACHE_SLOTS],
             pbuf_epoch_gen: 1,
             pbuf_epoch: 0,
+            cached_pool_gen: 1,
+            cached_pool_epoch: 0,
             pbufs_epoch: alloc::vec![PersistentBufCacheEntry::default(); PBUF_EPOCH_SLOTS],
             pbuf_batch_gen: 1,
             pbufs_batch: alloc::vec![PersistentBufCacheEntry::default(); PBUF_BATCH_SLOTS],
@@ -1119,6 +1182,7 @@ impl BatchLookups {
             cpu_pool_count: 0,
             gpu_pool_count: 0,
             pipe_l1_toggle: 0,
+            pbuf_epoch_toggle: 0,
             cpu_pools: alloc::boxed::Box::new([(0, 0, core::ptr::null()); 8]),
             gpu_pools: alloc::boxed::Box::new([(0, 0, core::ptr::null_mut()); 8]),
         }
@@ -1186,6 +1250,20 @@ impl BatchLookups {
         }
     }
 
+    #[inline]
+    pub fn sync_cached_pool_epoch(&mut self, cur_cached_epoch: u32) {
+        if self.cached_pool_epoch != cur_cached_epoch {
+            if bump_gen(&mut self.cached_pool_gen) {
+                for e in &mut self.pbufs_epoch {
+                    if e.is_cached_pool {
+                        e.gen = 0;
+                    }
+                }
+            }
+            self.cached_pool_epoch = cur_cached_epoch;
+        }
+    }
+
     pub fn reset_pbufs(&mut self, new_epoch: u32) {
         if bump_gen(&mut self.pbuf_batch_gen) {
             for e in &mut self.pbufs_batch {
@@ -1198,7 +1276,9 @@ impl BatchLookups {
     fn reset_pbufs_epoch(&mut self, new_epoch: u32) {
         if bump_gen(&mut self.pbuf_epoch_gen) {
             for e in &mut self.pbufs_epoch {
-                e.gen = 0;
+                if !e.is_cached_pool {
+                    e.gen = 0;
+                }
             }
         }
         self.pbuf_epoch = new_epoch;
@@ -1298,8 +1378,23 @@ impl BatchLookups {
     }
 
     #[inline(always)]
-    fn pbuf_epoch_slot(gpu_addr: u64) -> usize {
-        ((gpu_addr.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 54) as usize) & (PBUF_EPOCH_SLOTS - 1)
+    fn pbuf_epoch_bucket(gpu_addr: u64) -> usize {
+        (((gpu_addr.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 52) as usize) & (PBUF_EPOCH_BUCKETS - 1)) * PBUF_EPOCH_WAYS
+    }
+
+    #[inline(always)]
+    fn pick_pbuf_epoch_slot(&mut self, gpu_addr: u64) -> usize {
+        let base = Self::pbuf_epoch_bucket(gpu_addr);
+        for way in 0..PBUF_EPOCH_WAYS {
+            let e = &self.pbufs_epoch[base + way];
+            let gen_ok = if e.is_cached_pool { e.gen == self.cached_pool_gen } else { e.gen == self.pbuf_epoch_gen };
+            if !gen_ok || e.gpu_addr == gpu_addr {
+                return base + way;
+            }
+        }
+        let way = (self.pbuf_epoch_toggle & 1) as usize;
+        self.pbuf_epoch_toggle = self.pbuf_epoch_toggle.wrapping_add(1);
+        base + way
     }
 
     #[inline(always)]
@@ -1308,10 +1403,22 @@ impl BatchLookups {
     }
 
     #[inline(always)]
-    pub fn lookup_pbuf(&self, gpu_addr: u64, size: usize, align: usize) -> PbufLookup {
-        let e = &self.pbufs_epoch[Self::pbuf_epoch_slot(gpu_addr)];
-        if e.gen == self.pbuf_epoch_gen && !e.dynamic && e.gpu_addr == gpu_addr && e.size >= size && e.align >= align {
-            return PbufLookup::Hit(e.buf, e.off);
+    pub fn lookup_pbuf(&self, gpu_addr: u64, size: usize, align: usize, cur_batch: u32) -> PbufLookup {
+        let base = Self::pbuf_epoch_bucket(gpu_addr);
+        for way in 0..PBUF_EPOCH_WAYS {
+            let e = &self.pbufs_epoch[base + way];
+            let gen_ok = if e.is_cached_pool { e.gen == self.cached_pool_gen } else { e.gen == self.pbuf_epoch_gen };
+            if gen_ok
+                && e.gpu_addr == gpu_addr
+                && (e.valid_until_batch == u32::MAX || e.valid_until_batch.wrapping_sub(cur_batch) < 0x8000_0000)
+            {
+                if e.dynamic {
+                    return PbufLookup::Dynamic;
+                }
+                if e.size >= size && e.align >= align {
+                    return PbufLookup::Hit(e.buf, e.off, e.is_cached_pool);
+                }
+            }
         }
         let b = &self.pbufs_batch[Self::pbuf_batch_slot(gpu_addr)];
         if b.gen == self.pbuf_batch_gen && b.gpu_addr == gpu_addr {
@@ -1319,12 +1426,13 @@ impl BatchLookups {
                 return PbufLookup::Dynamic;
             }
             if b.size >= size && b.align >= align {
-                return PbufLookup::Hit(b.buf, b.off);
+                return PbufLookup::Hit(b.buf, b.off, false);
             }
         }
         PbufLookup::Miss
     }
 
+    #[allow(clippy::too_many_arguments)]
     #[inline(always)]
     pub fn insert_pbuf(
         &mut self,
@@ -1333,30 +1441,64 @@ impl BatchLookups {
         align: usize,
         buf: VkBuffer,
         off: u64,
-        cross_batch: bool,
+        valid_until_batch: Option<u32>,
+        is_cached_pool: bool,
     ) {
-        if cross_batch {
-            let slot = Self::pbuf_epoch_slot(gpu_addr);
-            self.pbufs_epoch[slot] =
-                PersistentBufCacheEntry { gen: self.pbuf_epoch_gen, dynamic: false, gpu_addr, size, align, buf, off };
+        if is_cached_pool {
+            let slot = self.pick_pbuf_epoch_slot(gpu_addr);
+            self.pbufs_epoch[slot] = PersistentBufCacheEntry {
+                gen: self.cached_pool_gen,
+                dynamic: false,
+                is_cached_pool: true,
+                gpu_addr,
+                size,
+                align,
+                buf,
+                off,
+                valid_until_batch: u32::MAX,
+            };
+        } else if let Some(until) = valid_until_batch {
+            let slot = self.pick_pbuf_epoch_slot(gpu_addr);
+            self.pbufs_epoch[slot] = PersistentBufCacheEntry {
+                gen: self.pbuf_epoch_gen,
+                dynamic: false,
+                is_cached_pool: false,
+                gpu_addr,
+                size,
+                align,
+                buf,
+                off,
+                valid_until_batch: until,
+            };
         } else {
             let slot = Self::pbuf_batch_slot(gpu_addr);
-            self.pbufs_batch[slot] =
-                PersistentBufCacheEntry { gen: self.pbuf_batch_gen, dynamic: false, gpu_addr, size, align, buf, off };
+            self.pbufs_batch[slot] = PersistentBufCacheEntry {
+                gen: self.pbuf_batch_gen,
+                dynamic: false,
+                is_cached_pool: false,
+                gpu_addr,
+                size,
+                align,
+                buf,
+                off,
+                valid_until_batch: 0,
+            };
         }
     }
 
     #[inline(always)]
     pub fn insert_pbuf_dynamic(&mut self, gpu_addr: u64) {
-        let slot = Self::pbuf_batch_slot(gpu_addr);
-        self.pbufs_batch[slot] = PersistentBufCacheEntry {
-            gen: self.pbuf_batch_gen,
+        let slot = self.pick_pbuf_epoch_slot(gpu_addr);
+        self.pbufs_epoch[slot] = PersistentBufCacheEntry {
+            gen: self.pbuf_epoch_gen,
             dynamic: true,
+            is_cached_pool: false,
             gpu_addr,
             size: 0,
             align: 0,
             buf: VK_NULL_HANDLE,
             off: 0,
+            valid_until_batch: u32::MAX,
         };
     }
 
@@ -1519,6 +1661,8 @@ pub struct OvkSubmitCtx {
     pub cur_rt_layers: u32,
     pub cur_rt_colors: [*mut OunceTexture; OVK_MAX_COLOR_TARGETS],
     pub cur_rt_color_handles: [u64; OVK_MAX_COLOR_TARGETS],
+    pub cur_rt_color_fmts: [u32; OVK_MAX_COLOR_TARGETS],
+    pub pending_compressed_rt_copies: [Option<PendingCompressedRtCopy>; OVK_MAX_COLOR_TARGETS],
     pub cur_color_sampled_mask: u8,
     pub cur_rt_depth: *mut OunceTexture,
     pub cur_rt_depth_handle: u64,
@@ -1559,6 +1703,10 @@ pub struct OvkSubmitCtx {
     pub cleanup_bufs: Vec<VkBuffer>,
     pub cleanup_mems: Vec<VkDeviceMemory>,
     pub flush_count: u32,
+    pub rp_count: u32,
+    pub draws_at_last_kick: u32,
+    pub rps_at_last_kick: u32,
+    pub kick_count: u32,
     /// The depth bounds state that replay last recorded into `cmd` (test on, min, max), so that
     /// `flush_work_cmd_locked` can record it again into the next command buffer. `None` until the
     /// first draw of the submit records it.
@@ -1689,6 +1837,8 @@ impl Default for OvkSubmitCtx {
             cur_rt_layers: 1,
             cur_rt_colors: [core::ptr::null_mut(); OVK_MAX_COLOR_TARGETS],
             cur_rt_color_handles: [0; OVK_MAX_COLOR_TARGETS],
+            cur_rt_color_fmts: [0; OVK_MAX_COLOR_TARGETS],
+            pending_compressed_rt_copies: [None; OVK_MAX_COLOR_TARGETS],
             cur_color_sampled_mask: 0,
             cur_rt_depth: core::ptr::null_mut(),
             cur_rt_depth_handle: 0,
@@ -1729,6 +1879,10 @@ impl Default for OvkSubmitCtx {
             cleanup_bufs: Vec::new(),
             cleanup_mems: Vec::new(),
             flush_count: 0,
+            rp_count: 0,
+            draws_at_last_kick: 0,
+            rps_at_last_kick: 0,
+            kick_count: 0,
             depth_bounds: None,
             tf_vk_active: false,
             tf_counter_buf: VK_NULL_HANDLE,
@@ -1809,9 +1963,13 @@ impl Default for OvkSubmitCtx {
     }
 }
 
+pub const OVK_MAX_KICK_CMDS: usize = 11;
+
 pub struct OvkWorkSlot {
     pub cmd_pool: VkCommandPool,
     pub cmd: VkCommandBuffer,
+    pub kick_cmds: [VkCommandBuffer; OVK_MAX_KICK_CMDS],
+    pub active_cmd_idx: u8,
     pub fence: VkFence,
     pub desc_pool: VkDescriptorPool,
     pub desc_cache: Option<Box<DescSetCache>>,
@@ -1832,6 +1990,17 @@ pub struct OvkWorkSlot {
     pub cleanup_mems: Vec<VkDeviceMemory>,
 }
 
+impl OvkWorkSlot {
+    #[inline]
+    pub fn active_cmd(&self) -> VkCommandBuffer {
+        if self.active_cmd_idx == 0 {
+            self.cmd
+        } else {
+            self.kick_cmds[(self.active_cmd_idx as usize - 1).min(OVK_MAX_KICK_CMDS - 1)]
+        }
+    }
+}
+
 unsafe impl Send for OvkWorkSlot {}
 
 impl Default for OvkWorkSlot {
@@ -1839,6 +2008,8 @@ impl Default for OvkWorkSlot {
         Self {
             cmd_pool: VK_NULL_HANDLE,
             cmd: core::ptr::null_mut(),
+            kick_cmds: [core::ptr::null_mut(); OVK_MAX_KICK_CMDS],
+            active_cmd_idx: 0,
             fence: VK_NULL_HANDLE,
             desc_pool: VK_NULL_HANDLE,
             desc_cache: None,
@@ -1859,6 +2030,32 @@ impl Default for OvkWorkSlot {
             cleanup_mems: Vec::new(),
         }
     }
+}
+
+pub struct CompressedRtProxy {
+    pub vk_fmt: u32,
+    pub width: u32,
+    pub height: u32,
+    pub layers: u32,
+    pub img: VkImage,
+    pub mem: VkDeviceMemory,
+    pub slab_idx: i32,
+    pub slab_off: u64,
+    pub slab_size: u64,
+    pub view: VkImageView,
+    pub layout: VkImageLayout,
+}
+
+#[derive(Clone, Copy)]
+pub struct PendingCompressedRtCopy {
+    pub proxy_idx: usize,
+    pub proxy_img: VkImage,
+    pub dst_tex: *mut OunceTexture,
+    pub dst_mip: u32,
+    pub dst_base_layer: u32,
+    pub layer_count: u32,
+    pub blk_w: u32,
+    pub blk_h: u32,
 }
 
 pub struct OvkVkCore {
@@ -1920,7 +2117,11 @@ pub struct OvkVkCore {
     pub spv_pack: Option<crate::spvpack::SpvPack>,
     pub missing_keys: Vec<[u8; 8]>,
     pub render_passes: Vec<CachedRenderPass>,
+    pub rp_buckets: Vec<u32>,
     pub framebuffers: Vec<CachedFramebuffer>,
+    pub fb_buckets: Vec<u32>,
+    pub compressed_rt_proxies: Vec<CompressedRtProxy>,
+    pub int_fs_modules: Vec<([u8; 8], u16, Option<VkShaderModule>)>,
     pub pipelines: Vec<CachedPipeline>,
     pub pipeline_buckets: Vec<u32>,
     pub compute_pipelines: Vec<CachedComputePipeline>,
@@ -1994,7 +2195,11 @@ impl Default for OvkVkCore {
             spv_pack: None,
             missing_keys: Vec::new(),
             render_passes: Vec::new(),
+            rp_buckets: Vec::new(),
             framebuffers: Vec::new(),
+            fb_buckets: Vec::new(),
+            compressed_rt_proxies: Vec::new(),
+            int_fs_modules: Vec::new(),
             pipelines: Vec::new(),
             pipeline_buckets: Vec::new(),
             compute_pipelines: Vec::new(),
@@ -2008,6 +2213,143 @@ impl Default for OvkVkCore {
 }
 
 /// Global pointer-stable NVN object tables (dynamic `Vec<Box<T>>` / `BTreeMap`, zero fixed caps!).
+/// Open-addressed hash map with backward-shift deletion for O(1) recorded batch lookups.
+pub struct RecordedBatchMap {
+    slots: Vec<Option<(u32, RecordedCmdBatch)>>,
+    len: usize,
+}
+
+impl Default for RecordedBatchMap {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl RecordedBatchMap {
+    pub const fn new() -> Self {
+        Self { slots: Vec::new(), len: 0 }
+    }
+
+    #[inline(always)]
+    fn hash(id: u32, mask: usize) -> usize {
+        (((id as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15)) >> 32) as usize & mask
+    }
+
+    fn grow(&mut self) {
+        let new_cap = if self.slots.is_empty() { 1024 } else { self.slots.len() * 2 };
+        let mask = new_cap - 1;
+        let mut next: Vec<Option<(u32, RecordedCmdBatch)>> = Vec::with_capacity(new_cap);
+        next.resize_with(new_cap, || None);
+        for entry in self.slots.drain(..) {
+            if let Some((k, v)) = entry {
+                let mut idx = Self::hash(k, mask);
+                while next[idx].is_some() {
+                    idx = (idx + 1) & mask;
+                }
+                next[idx] = Some((k, v));
+            }
+        }
+        self.slots = next;
+    }
+
+    #[inline]
+    pub fn len(&self) -> usize {
+        self.len
+    }
+
+    #[inline]
+    pub fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    #[inline]
+    pub fn get(&self, id: &u32) -> Option<&RecordedCmdBatch> {
+        if self.slots.is_empty() {
+            return None;
+        }
+        let mask = self.slots.len() - 1;
+        let mut idx = Self::hash(*id, mask);
+        loop {
+            match &self.slots[idx] {
+                None => return None,
+                Some((k, v)) if k == id => return Some(v),
+                Some(_) => idx = (idx + 1) & mask,
+            }
+        }
+    }
+
+    #[inline]
+    pub fn get_mut(&mut self, id: &u32) -> Option<&mut RecordedCmdBatch> {
+        if self.slots.is_empty() {
+            return None;
+        }
+        let mask = self.slots.len() - 1;
+        let mut idx = Self::hash(*id, mask);
+        loop {
+            match &self.slots[idx] {
+                None => return None,
+                Some((k, _)) if k == id => return self.slots[idx].as_mut().map(|(_, v)| v),
+                Some(_) => idx = (idx + 1) & mask,
+            }
+        }
+    }
+
+    pub fn insert(&mut self, id: u32, val: RecordedCmdBatch) -> Option<RecordedCmdBatch> {
+        if self.slots.is_empty() || (self.len + 1) * 2 > self.slots.len() {
+            self.grow();
+        }
+        let mask = self.slots.len() - 1;
+        let mut idx = Self::hash(id, mask);
+        loop {
+            match &mut self.slots[idx] {
+                None => {
+                    self.slots[idx] = Some((id, val));
+                    self.len += 1;
+                    return None;
+                }
+                Some((k, v)) if *k == id => {
+                    return Some(core::mem::replace(v, val));
+                }
+                Some(_) => idx = (idx + 1) & mask,
+            }
+        }
+    }
+
+    pub fn remove(&mut self, id: &u32) -> Option<RecordedCmdBatch> {
+        if self.slots.is_empty() {
+            return None;
+        }
+        let mask = self.slots.len() - 1;
+        let mut idx = Self::hash(*id, mask);
+        loop {
+            match &self.slots[idx] {
+                None => return None,
+                Some((k, _)) if k == id => break,
+                Some(_) => idx = (idx + 1) & mask,
+            }
+        }
+        let removed = self.slots[idx].take().map(|(_, v)| v)?;
+        self.len -= 1;
+        let mut hole = idx;
+        let mut cur = (idx + 1) & mask;
+        while let Some((k, _)) = &self.slots[cur] {
+            let ideal = Self::hash(*k, mask);
+            let dist_cur = cur.wrapping_sub(ideal) & mask;
+            let dist_hole = hole.wrapping_sub(ideal) & mask;
+            if dist_hole < dist_cur {
+                self.slots[hole] = self.slots[cur].take();
+                hole = cur;
+            }
+            cur = (cur + 1) & mask;
+        }
+        Some(removed)
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = (&u32, &RecordedCmdBatch)> {
+        self.slots.iter().filter_map(|s| s.as_ref().map(|(k, v)| (k, v)))
+    }
+}
+
 pub struct OvkNvnTables {
     pub pools: Vec<Box<OuncePool>>,
     pub pool_gpu_ranges: Vec<(u64, u64, usize)>,
@@ -2024,7 +2366,7 @@ pub struct OvkNvnTables {
     pub next_tex_slot_base: u32,
     pub next_samp_slot_base: u32,
     pub cmdbufs: Vec<Box<OunceCmdBuf>>,
-    pub recorded_batches: BTreeMap<u32, RecordedCmdBatch>,
+    pub recorded_batches: RecordedBatchMap,
     pub chunk_index: BTreeMap<(u64, u64, u32), u64>,
     pub chunk_max_len: BTreeMap<u64, u64>,
     pub recycled_cmd_vecs: Vec<Vec<OvkCmd>>,
@@ -2057,7 +2399,7 @@ impl OvkNvnTables {
             next_tex_slot_base: 0,
             next_samp_slot_base: 0,
             cmdbufs: Vec::new(),
-            recorded_batches: BTreeMap::new(),
+            recorded_batches: RecordedBatchMap::new(),
             chunk_index: BTreeMap::new(),
             chunk_max_len: BTreeMap::new(),
             recycled_cmd_vecs: Vec::new(),
@@ -2277,34 +2619,59 @@ mod tests {
         assert_eq!(lk.lookup_pipe(0x0042, &pipe_key_a), Some((0x777, 0x888)));
         assert_eq!(lk.lookup_pipe(0x4042, &pipe_key_b), Some((0x999, 0xAAA)));
 
-        lk.insert_pbuf(0x8000_0000, 1024, 16, 0x555, 128, true);
-        lk.insert_pbuf(0x9000_0000, 2048, 32, 0x666, 256, false);
+        lk.insert_pbuf(0x8000_0000, 1024, 16, 0x555, 128, Some(u32::MAX), true);
+        lk.insert_pbuf(0x9000_0000, 2048, 32, 0x666, 256, None, false);
+        lk.insert_pbuf(0xB000_0000, 512, 16, 0x777, 64, Some(10), false);
         lk.insert_pbuf_dynamic(0xA000_0000);
-        assert_eq!(lk.lookup_pbuf(0x8000_0000, 512, 16), PbufLookup::Hit(0x555, 128));
-        assert_eq!(lk.lookup_pbuf(0x8000_0000, 2048, 16), PbufLookup::Miss);
-        assert_eq!(lk.lookup_pbuf(0x8000_0000, 512, 32), PbufLookup::Miss);
-        assert_eq!(lk.lookup_pbuf(0x9000_0000, 1024, 32), PbufLookup::Hit(0x666, 256));
-        assert_eq!(lk.lookup_pbuf(0xA000_0000, 128, 16), PbufLookup::Dynamic);
+        assert_eq!(lk.lookup_pbuf(0x8000_0000, 512, 16, 5), PbufLookup::Hit(0x555, 128, true));
+        assert_eq!(lk.lookup_pbuf(0x8000_0000, 2048, 16, 5), PbufLookup::Miss);
+        assert_eq!(lk.lookup_pbuf(0x8000_0000, 512, 32, 5), PbufLookup::Miss);
+        assert_eq!(lk.lookup_pbuf(0x9000_0000, 1024, 32, 5), PbufLookup::Hit(0x666, 256, false));
+        assert_eq!(lk.lookup_pbuf(0xA000_0000, 128, 16, 5), PbufLookup::Dynamic);
+        assert_eq!(lk.lookup_pbuf(0xB000_0000, 256, 16, 10), PbufLookup::Hit(0x777, 64, false));
+        assert_eq!(lk.lookup_pbuf(0xB000_0000, 256, 16, 11), PbufLookup::Miss);
 
-        // Unchanged epoch keeps pbufs_epoch and pipe_l1 across reset_batch while clearing pbufs_batch.
+        // Unchanged epoch keeps pbufs_epoch (including dynamic + valid_until) and pipe_l1 across reset_batch while clearing pbufs_batch.
         lk.reset_batch(10, 1, 6, 8);
-        assert_eq!(lk.lookup_pbuf(0x8000_0000, 512, 16), PbufLookup::Hit(0x555, 128));
-        assert_eq!(lk.lookup_pbuf(0x9000_0000, 1024, 32), PbufLookup::Miss);
-        assert_eq!(lk.lookup_pbuf(0xA000_0000, 128, 16), PbufLookup::Miss);
+        assert_eq!(lk.lookup_pbuf(0x8000_0000, 512, 16, 6), PbufLookup::Hit(0x555, 128, true));
+        assert_eq!(lk.lookup_pbuf(0x9000_0000, 1024, 32, 6), PbufLookup::Miss);
+        assert_eq!(lk.lookup_pbuf(0xA000_0000, 128, 16, 6), PbufLookup::Dynamic);
+        assert_eq!(lk.lookup_pbuf(0xB000_0000, 256, 16, 6), PbufLookup::Hit(0x777, 64, false));
         assert_eq!(lk.lookup_pipe(0x0042, &pipe_key_a), Some((0x777, 0x888)));
         assert_eq!(lk.lookup_pipe(0x4042, &pipe_key_b), Some((0x999, 0xAAA)));
 
-        // Changed pbuf epoch clears both pbufs; changed pipe epoch clears pipe_l1.
+        // sync_cached_pool_epoch invalidates ONLY is_cached_pool entries, keeping StaticBufCache + dynamic alive!
+        lk.sync_cached_pool_epoch(1);
+        assert_eq!(lk.lookup_pbuf(0x8000_0000, 512, 16, 6), PbufLookup::Miss);
+        assert_eq!(lk.lookup_pbuf(0xB000_0000, 256, 16, 6), PbufLookup::Hit(0x777, 64, false));
+        assert_eq!(lk.lookup_pbuf(0xA000_0000, 128, 16, 6), PbufLookup::Dynamic);
+
+        // Re-insert cached pool entry; changed pbuf epoch clears ONLY StaticBufCache + dynamic, leaving cached pool alive!
+        lk.insert_pbuf(0x8000_0000, 1024, 16, 0x555, 128, Some(u32::MAX), true);
         lk.reset_batch(11, 2, 6, 8);
         assert_eq!(lk.pbuf_epoch, 11);
-        assert_eq!(lk.lookup_pbuf(0x8000_0000, 512, 16), PbufLookup::Miss);
+        assert_eq!(lk.lookup_pbuf(0x8000_0000, 512, 16, 7), PbufLookup::Hit(0x555, 128, true));
+        assert_eq!(lk.lookup_pbuf(0xB000_0000, 256, 16, 7), PbufLookup::Miss);
+        assert_eq!(lk.lookup_pbuf(0xA000_0000, 128, 16, 7), PbufLookup::Miss);
         assert_eq!(lk.lookup_pipe(0x0042, &pipe_key_a), None);
         assert_eq!(lk.lookup_pipe(0x4042, &pipe_key_b), None);
 
-        lk.insert_pbuf(0x8000_0000, 1024, 16, 0x555, 128, true);
+        lk.insert_pbuf(0xB000_0000, 512, 16, 0x777, 64, Some(10), false);
         lk.reset_pbufs(12);
         assert_eq!(lk.pbuf_epoch, 12);
-        assert_eq!(lk.lookup_pbuf(0x8000_0000, 512, 16), PbufLookup::Miss);
+        assert_eq!(lk.lookup_pbuf(0xB000_0000, 256, 16, 8), PbufLookup::Miss);
+
+        // Two distinct addresses colliding in the same 2-way pbufs_epoch bucket both stay cached.
+        let a = 0x1_0000_0000u64;
+        let b_bucket = BatchLookups::pbuf_epoch_bucket(a);
+        let mut b = a + 0x100;
+        while BatchLookups::pbuf_epoch_bucket(b) != b_bucket {
+            b += 0x100;
+        }
+        lk.insert_pbuf(a, 512, 16, 0x111, 0, Some(u32::MAX), false);
+        lk.insert_pbuf(b, 512, 16, 0x222, 64, Some(u32::MAX), false);
+        assert_eq!(lk.lookup_pbuf(a, 256, 16, 8), PbufLookup::Hit(0x111, 0, false));
+        assert_eq!(lk.lookup_pbuf(b, 256, 16, 8), PbufLookup::Hit(0x222, 64, false));
     }
 
     #[test]
@@ -2405,5 +2772,61 @@ mod tests {
         dc.reset();
         assert!(dc.live_slots.is_empty());
         assert_eq!(dc.lookup(0x3333, dsl, &e_live), None);
+
+        // Many handles (128) via bloom filter invalidate only matching entries.
+        dc.insert(0x4444, dsl, 0xD010, &e_view);
+        dc.insert(0x5555, dsl, 0xD011, &e_live);
+        let mut many_dead = alloc::vec::Vec::with_capacity(128);
+        many_dead.push(dead_view);
+        for i in 0..127u64 {
+            many_dead.push(0x90_0000 + i);
+        }
+        assert_eq!(dc.invalidate_handles(&many_dead), 1);
+        assert_eq!(dc.lookup(0x4444, dsl, &e_view), None);
+        assert_eq!(dc.lookup(0x5555, dsl, &e_live), Some(0xD011));
+    }
+
+    #[test]
+    fn recorded_batch_map_insert_get_remove_and_resize() {
+        let make = |tag: u32| RecordedCmdBatch {
+            owner_cb: tag as u64,
+            cmds: alloc::sync::Arc::new(Vec::new()),
+            chunks: Vec::new(),
+            last_used_present: core::sync::atomic::AtomicU32::new(tag),
+            approx_bytes: tag as usize,
+        };
+        let mut m = RecordedBatchMap::new();
+        assert!(m.is_empty());
+        assert!(m.get(&1).is_none());
+        assert!(m.remove(&1).is_none());
+
+        // Insert & update in place.
+        assert!(m.insert(42, make(42)).is_none());
+        assert_eq!(m.len(), 1);
+        assert_eq!(m.get(&42).unwrap().owner_cb, 42);
+        let old = m.insert(42, make(99)).unwrap();
+        assert_eq!(old.owner_cb, 42);
+        assert_eq!(m.len(), 1);
+        assert_eq!(m.get(&42).unwrap().owner_cb, 99);
+        m.get_mut(&42).unwrap().approx_bytes = 1234;
+        assert_eq!(m.get(&42).unwrap().approx_bytes, 1234);
+
+        // Resize past initial 1024 capacity and exercise collisions + backward-shift delete.
+        for i in 1..=1500u32 {
+            m.insert(i, make(i));
+        }
+        assert_eq!(m.len(), 1500);
+        for i in (1..=1500u32).step_by(2) {
+            assert_eq!(m.remove(&i).unwrap().owner_cb, i as u64);
+        }
+        assert_eq!(m.len(), 750);
+        for i in 1..=1500u32 {
+            if i % 2 == 0 {
+                assert_eq!(m.get(&i).unwrap().owner_cb, i as u64);
+            } else {
+                assert!(m.get(&i).is_none());
+            }
+        }
+        assert_eq!(m.iter().count(), 750);
     }
 }

@@ -596,6 +596,14 @@ pub(crate) unsafe fn load_single_nso(
     for ppath in &patch_names {
         log_rust(format_args!("[nso] applied IPS patch {} to {}", ppath, mod_name));
     }
+    if mod_name == "sdk" && ro_start > 0 && data_start > ro_start && data_start <= nro_len.saturating_sub(0x1000) {
+        let text = core::slice::from_raw_parts(game_base as *const u8, ro_start);
+        let ro = core::slice::from_raw_parts((game_base + ro_start) as *const u8, data_start - ro_start);
+        if let Some((major, minor)) = kanso_nvn::device::detect_sdk_nvn_api(text, ro, ro_start) {
+            kanso_nvn::device::set_api_version(major, minor);
+            log_rust(format_args!("[nvn] detected SDK NVN API version {}.{} from sdk", major, minor));
+        }
+    }
     let hooks = inline_rep.sample.join(", ");
     log_rust(format_args!(
         "mapped {}: nro_base=0x{:x} game_base=0x{:x} size=0x{:x} bss=0x{:x} ro=0x{:x} data=0x{:x} patches={} svc_hooks={} inline_hooks={} hooks=[{}]",

@@ -145,6 +145,17 @@ fn shared_fonts_for_language(language_code: u64) -> ([PlFontData; FONT_TYPES], u
     let count = if got == 0 && total > 0 { (total as usize).min(FONT_TYPES) } else { 0 };
     if LOG_BUDGET.fetch_add(1, Ordering::Relaxed) < 8 {
         log_rust(format_args!("[pl] GetSharedFont lang=0x{language_code:x}: rc=0x{got:x} total={total} count={count}"));
+        for (idx, f) in out.iter().take(count).enumerate() {
+            let head = if !f.address.is_null() && f.size >= 8 {
+                unsafe { core::ptr::read_unaligned(f.address as *const [u8; 8]) }
+            } else {
+                [0; 8]
+            };
+            log_rust(format_args!(
+                "[pl]   font[{idx}]: type={} off=0x{:x} size=0x{:x} addr=0x{:x} head={head:02x?}",
+                f.font_type, f.offset, f.size, f.address as usize
+            ));
+        }
     }
     unsafe { kanso_shims_tls_exit(guard) };
     (out, count, if init_rc != 0 { init_rc } else { got })

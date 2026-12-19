@@ -19,9 +19,10 @@ const OFFSETS_AT: u64 = 0x30_0000;
 /// `1` log2_max_frame_num 4, `1` poc type 0, `011` log2_max_poc_lsb 6, `00101` 4 reference frames,
 /// `0` no gaps, `0000001010000` 80 macroblocks wide, `00000101101` 45 high, `1` frames only, `1` direct
 /// 8x8, `0` no cropping, `1` VUI; VUI: 8 flags `0`, `1` restriction, `1` vectors over the edge, `1` `1`
-/// no limits, `000010000` `0001100` (mv lengths 15, 11), `1` no reordering, `00101` 4 frames kept; `1` stop.
+/// no limits, `000010000` `0001100` (mv lengths 15, 11), `00101` reorder up to 4 frames (CABAC / direct 8x8),
+/// `00101` 4 frames kept; `1` stop.
 const SPS_720P: [u8; 19] =
-    [0, 0, 0, 1, 0x67, 0x64, 0x00, 0x29, 0xAC, 0xD9, 0x40, 0x50, 0x05, 0xBA, 0x01, 0xE1, 0x01, 0x92, 0xC0];
+    [0, 0, 0, 1, 0x67, 0x64, 0x00, 0x29, 0xAC, 0xD9, 0x40, 0x50, 0x05, 0xBA, 0x01, 0xE1, 0x01, 0x85, 0x2C];
 
 /// PPS for it (7.3.2.2): `1` pps id 0, `1` sps id 0, `1` CABAC, `0` no poc in slices, `1` one slice group,
 /// `1` `1` one reference per list, `0` `00` no weights, `1` `1` `1` qp 26, qs 26, chroma offset 0, `1`

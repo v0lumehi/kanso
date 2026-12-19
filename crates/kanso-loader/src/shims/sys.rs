@@ -282,6 +282,15 @@ unsafe extern "C" fn shim_oe_TryPopNotificationMessage(out_msg: *mut u32) -> boo
     }
     false
 }
+unsafe extern "C" fn shim_oe_PopNotificationMessage() -> u32 {
+    let mut msg = 0u32;
+    loop {
+        if shim_oe_TryPopNotificationMessage(&mut msg) {
+            return msg;
+        }
+        crate::ffi_switch::svcSleepThread(50_000_000);
+    }
+}
 unsafe extern "C" fn shim_oe_SetOperationModeChangedNotificationEnabled(en: bool) {
     OP_MODE_NOTIF_EN.store(en, Ordering::Release);
 }
@@ -1093,6 +1102,7 @@ pub fn register_sys(linker: &mut Linker, is_switch2: bool) {
         reg("_ZN2nn2oe17FinishStartupLogoEv", shim_oe_FinishStartupLogo as *const () as usize);
         reg("_ZN2nn2oe18GetDesiredLanguageEv", shim_oe_GetDesiredLanguage as *const () as usize);
         reg("_ZN2nn2oe25TryPopNotificationMessageEPj", shim_oe_TryPopNotificationMessage as *const () as usize);
+        reg("_ZN2nn2oe22PopNotificationMessageEv", shim_oe_PopNotificationMessage as *const () as usize);
         reg(
             "_ZN2nn2oe42SetOperationModeChangedNotificationEnabledEb",
             shim_oe_SetOperationModeChangedNotificationEnabled as *const () as usize,
@@ -1453,6 +1463,7 @@ mod tests {
             "_ZN2nn2oe34DisableAlbumImageTakenNotificationEv",
             "_ZN2nn5album21SaveCurrentScreenshotENS0_17AlbumReportOptionE",
             "_ZN2nn2oe13GetRegionCodeEv",
+            "_ZN2nn2oe22PopNotificationMessageEv",
             "_ZN2nn2oe27GetPerformanceConfigurationENS0_15PerformanceModeE",
             "_ZN2nn3apm27GetPerformanceConfigurationENS0_15PerformanceModeE",
             "_ZN2nn2oe38GetDefaultDisplayResolutionChangeEventEPNS_2os11SystemEventE",
@@ -1549,6 +1560,11 @@ mod tests {
             assert_eq!(msg, 30);
             assert!(shim_oe_TryPopNotificationMessage(&mut msg));
             assert_eq!(msg, 31);
+            assert!(!shim_oe_TryPopNotificationMessage(&mut msg));
+
+            notify_op_mode_changed();
+            assert_eq!(shim_oe_PopNotificationMessage(), 30);
+            assert_eq!(shim_oe_PopNotificationMessage(), 31);
             assert!(!shim_oe_TryPopNotificationMessage(&mut msg));
 
             OP_MODE_NOTIF_EN.store(false, Ordering::Release);

@@ -751,6 +751,7 @@ fn invalidate_gpu_written_range(addr: u64, len: u64) {
 }
 
 unsafe extern "C" fn ovk_nvnPoolFinalize(pool_obj: *mut c_void) {
+    crate::ovk_vk::async_queue::drain();
     let p = ovk_find_pool(pool_obj);
     if p.is_null() {
         return;
@@ -814,9 +815,26 @@ const NULL_MAPS_LOGGED: u32 = 32;
 /// Measurement (run 2026-12-09-ssbu07): Super Smash Bros. Ultimate ends with a data abort and no report while its
 /// main thread writes camera values into mapped buffers, right after its first frame. A map that gives the game
 /// null puts that write at a small address.
+#[cold]
+#[inline(never)]
 fn note_null_map(what: core::fmt::Arguments<'_>) {
     if NULL_MAPS.fetch_add(1, Ordering::Relaxed) < NULL_MAPS_LOGGED {
-        log_rust(format_args!("[ouncevk] map gives null: {what}"));
+        #[cfg(all(target_arch = "aarch64", target_os = "none"))]
+        let fp: u64 = unsafe {
+            let out: u64;
+            core::arch::asm!("mov {}, x29", out(reg) out, options(nostack, nomem, preserves_flags));
+            out
+        };
+        #[cfg(not(all(target_arch = "aarch64", target_os = "none")))]
+        let fp: u64 = 0;
+        let mut bt = crate::prof::StackBuf::<512>::new();
+        unsafe {
+            crate::shims::diag::walk_fp_backtrace(fp, 0, 10, &mut bt);
+        }
+        log_rust(format_args!(
+            "[ouncevk] map gives null: {what} bt=[{}]",
+            core::str::from_utf8(bt.as_bytes()).unwrap_or("")
+        ));
     }
 }
 
@@ -1092,6 +1110,14 @@ unsafe extern "C" fn ovk_nvnBufInitialize(buf: *mut NvnBufferInline, b: *const N
         return 0;
     }
     let pool_ptr = ovk_find_pool((*b).pool as usize as *const c_void);
+    if pool_ptr.is_null() {
+        note_null_map(format_args!(
+            "nvnBufferInitialize buf={buf:p} pool=0x{:x} off=0x{:x} size=0x{:x}",
+            (*b).pool,
+            (*b).offset,
+            (*b).size
+        ));
+    }
     let pool_gpu = if pool_ptr.is_null() { 0 } else { (*pool_ptr).gpu_base };
     (*buf).init((*b).pool, pool_gpu, (*b).offset, (*b).size);
     1
@@ -1115,7 +1141,12 @@ unsafe extern "C" fn ovk_nvnBufMap(buf: *const NvnBufferInline) -> *mut c_void {
     let mut avail = 0usize;
     let p = ovk_cpu_ptr_range(addr, &mut avail);
     if p.is_null() {
-        note_null_map(format_args!("nvnBufferMap buf={buf:p} gpu=0x{addr:x} size=0x{:x}", (*buf).size()));
+        note_null_map(format_args!(
+            "nvnBufferMap buf={buf:p} pool=0x{:x} off=0x{:x} gpu=0x{addr:x} size=0x{:x}",
+            (*buf).pool(),
+            (*buf).offset(),
+            (*buf).size()
+        ));
     }
     p as *mut c_void
 }
@@ -1354,6 +1385,7 @@ unsafe extern "C" fn ovk_nvnWinInitialize(win_obj: *mut c_void, b: *const NvnWin
 }
 
 unsafe extern "C" fn ovk_nvnWinFinalize(win_obj: *mut c_void) {
+    crate::ovk_vk::async_queue::drain();
     let w = ovk_find_window(win_obj);
     if !w.is_null() {
         let cnt = ((*w).num_textures.max(0) as usize).min((*w).textures.len());
@@ -1557,9 +1589,12 @@ unsafe extern "C" fn ovk_nvnQueueInit(q: *mut c_void, _b: *const NvnQueueBuilder
 unsafe extern "C" fn ovk_nvnQueueNoop() {}
 unsafe extern "C" fn ovk_nvnQueueFlush(_q: *mut c_void) {
     vwatch_step(false);
-    crate::ovk_vk::core::poll_completed_reports();
+    // `nvnQueueFlush` is non-blocking per the NVN spec: do not stall the game thread behind `work_lock()`
+    // while the async queue worker replays the previous batch.
+    crate::ovk_vk::core::try_poll_completed_reports();
 }
 unsafe extern "C" fn ovk_nvnQueueFinish(_q: *mut c_void) {
+    crate::ovk_vk::async_queue::drain();
     crate::ovk_vk::core::drain_work_all();
 }
 unsafe extern "C" fn ovk_nvnQueueGetMemUsed() -> usize {
@@ -1590,7 +1625,22 @@ unsafe extern "C" fn ovk_nvnQueuePresentTexture(_q: *mut c_void, win_obj: *mut c
         crate::shims::core::log_rust(format_args!("[trace] nvnPresent> idx={idx}"));
     }
     let w = ovk_find_window(win_obj);
-    crate::ovk_vk::present::present_frame(w, idx);
+    let multi_tex =
+        !w.is_null() && if (*w).num_active_textures > 0 { (*w).num_active_textures > 1 } else { (*w).num_textures > 1 };
+    let can_async_present = multi_tex
+        && crate::ovk_vk::async_queue::is_running()
+        && !crate::ovk_vk::async_queue::on_async_queue_thread()
+        && !crate::ovk_vk::core::GPU_SYNC.load(Ordering::Relaxed)
+        && !crate::ovk_vk::cmd_capture::is_armed()
+        && !crate::ovk_vk::cmd_capture::pass_dump_active()
+        && !crate::ovk_vk::cmd_capture::watch_active()
+        && !crate::ovk_vk::diag_frame::is_capturing();
+    if can_async_present {
+        crate::ovk_vk::async_queue::enqueue_present(w as usize, idx);
+    } else {
+        crate::ovk_vk::async_queue::drain();
+        crate::ovk_vk::present::present_frame(w, idx);
+    }
     if trace {
         crate::shims::core::log_rust(format_args!("[trace] nvnPresent< idx={idx}"));
     }
@@ -1600,7 +1650,12 @@ unsafe extern "C" fn ovk_nvnQueueFenceSync(_q: *mut c_void, sync: *mut NvnSyncIn
     if sync.is_null() {
         return;
     }
-    let seq = OVK_VK.lock().submit_seq;
+    let qseq = crate::ovk_vk::async_queue::current_enqueue_seq();
+    let seq = if crate::ovk_vk::async_queue::is_dispatched(qseq) {
+        OVK_VK.lock().submit_seq
+    } else {
+        crate::ovk_vk::async_queue::PENDING_QSEQ_FLAG | qseq
+    };
     core::ptr::write_volatile(core::ptr::addr_of_mut!((*sync).magic), NVN_SYNC_MAGIC);
     core::sync::atomic::fence(Ordering::Release);
     core::ptr::write_volatile(core::ptr::addr_of_mut!((*sync).seq), seq);
@@ -1684,6 +1739,34 @@ unsafe extern "C" fn ovk_nvnSyncWait(sync: *const NvnSyncInline, timeout_ns: u64
             }
         }
     }
+    if (target & crate::ovk_vk::async_queue::PENDING_QSEQ_FLAG) != 0 {
+        let target_qseq = target & !crate::ovk_vk::async_queue::PENDING_QSEQ_FLAG;
+        if timeout_ns == 0 {
+            let Some(vk_seq) = crate::ovk_vk::async_queue::lookup_dispatched_vk_seq(target_qseq) else {
+                return NVN_SYNC_WAIT_TIMEOUT_EXPIRED;
+            };
+            target = vk_seq;
+        } else if remaining_timeout_ns == 0 {
+            let Some(vk_seq) = crate::ovk_vk::async_queue::lookup_dispatched_vk_seq(target_qseq) else {
+                return NVN_SYNC_WAIT_TIMEOUT_EXPIRED;
+            };
+            target = vk_seq;
+        } else {
+            let qstart = arm_get_system_tick();
+            let Some(vk_seq) = crate::ovk_vk::async_queue::wait_dispatched(target_qseq, remaining_timeout_ns) else {
+                return NVN_SYNC_WAIT_TIMEOUT_EXPIRED;
+            };
+            target = vk_seq;
+            if timeout_ns < 2_000_000_000 {
+                let freq = arm_get_system_tick_freq().max(1);
+                let now = arm_get_system_tick();
+                if now > qstart {
+                    let elapsed_ns = ((now - qstart) as u128 * 1_000_000_000 / freq as u128) as u64;
+                    remaining_timeout_ns = remaining_timeout_ns.saturating_sub(elapsed_ns);
+                }
+            }
+        }
+    }
     if timeout_ns == 0 {
         return if crate::ovk_vk::core::poll_seq_nonblocking(target) {
             NVN_SYNC_WAIT_ALREADY_SIGNALED
@@ -1757,7 +1840,9 @@ unsafe extern "C" fn ovk_nvnEventGetValue(e: *const NvnEventShadow) -> u32 {
     if e.is_null() {
         0
     } else {
-        crate::ovk_vk::core::poll_completed_reports();
+        // Polling an event must stay non-blocking so the game thread does not serialize on `work_lock()`
+        // held by the async queue worker.
+        crate::ovk_vk::core::try_poll_completed_reports();
         event_value(e)
     }
 }
@@ -2220,8 +2305,10 @@ mod tests {
         let _vk_guard = crate::ovk_nvn::TEST_OVK_VK_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
         let mut win_obj = [0xAAu8; 64];
         let win = win_obj.as_mut_ptr() as *mut c_void;
-        let tex0_key = 0x5555_0001u64;
-        let tex1_key = 0x5555_0002u64;
+        let tex0_obj = [0u64; 2];
+        let tex1_obj = [0u64; 2];
+        let tex0_key = tex0_obj.as_ptr() as usize as u64;
+        let tex1_key = tex1_obj.as_ptr() as usize as u64;
         unsafe {
             {
                 let mut tbl = NVN_TABLES.lock();
@@ -2575,5 +2662,27 @@ mod tests {
         assert_eq!(crate::ovk_vk::draw::GPU_WRITTEN_SSBOS_LEN.load(Ordering::Acquire), 0);
         assert_eq!(crate::ovk_vk::draw::GPU_WRITTEN_MIN.load(Ordering::Acquire), u64::MAX);
         assert_eq!(crate::ovk_vk::draw::GPU_WRITTEN_MAX.load(Ordering::Acquire), 0);
+    }
+
+    #[test]
+    fn queue_flush_and_event_get_value_do_not_block_while_work_lock_held() {
+        let _vk_guard = crate::ovk_nvn::TEST_OVK_VK_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
+        struct WorkLockGuard;
+        impl Drop for WorkLockGuard {
+            fn drop(&mut self) {
+                crate::ovk_vk::core::work_unlock();
+            }
+        }
+        let mut word: u32 = 0x55AA_1234;
+        let ev = NvnEventShadow { cpu: &mut word as *mut u32 as u64, ..NvnEventShadow::default() };
+        crate::ovk_vk::core::work_lock();
+        let val = {
+            let _wl = WorkLockGuard;
+            unsafe {
+                ovk_nvnQueueFlush(null_mut());
+                ovk_nvnEventGetValue(&ev)
+            }
+        };
+        assert_eq!(val, 0x55AA_1234);
     }
 }

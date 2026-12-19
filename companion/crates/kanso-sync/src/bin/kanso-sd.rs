@@ -105,7 +105,12 @@ fn run(args: &[String]) -> Result<(), String> {
             const GIB: f64 = (1024 * 1024 * 1024) as f64;
             println!(
                 "total={} ({:.2} GiB) used={} ({:.2} GiB) free={} ({:.2} GiB)",
-                total, total as f64 / GIB, used, used as f64 / GIB, free, free as f64 / GIB
+                total,
+                total as f64 / GIB,
+                used,
+                used as f64 / GIB,
+                free,
+                free as f64 / GIB
             );
             Ok(())
         }
