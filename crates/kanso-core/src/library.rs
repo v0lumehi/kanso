@@ -1321,6 +1321,30 @@ fn detect_mods_cached(
                             rel_path: String::new(),
                         });
                     }
+                } else if e.name.eq_ignore_ascii_case("aoc") {
+                    // Add-on content mods: `mods/aoc/<index>/`, the index in four decimal digits. The loader takes
+                    // them from `/kanso/<title id>/mods` only.
+                    if root == "/kanso" {
+                        let aoc_root = format!("{mods_root}/{}", e.name);
+                        for a in fs.read_dir(&aoc_root) {
+                            if !a.is_dir || a.name.len() != 4 || !a.name.bytes().all(|b| b.is_ascii_digit()) {
+                                continue;
+                            }
+                            let aoc_dir = format!("{aoc_root}/{}", a.name);
+                            let files = count_files_shallow(fs, &aoc_dir);
+                            if files > 0 {
+                                romfs_files += files;
+                                items.push(ModItem {
+                                    id: format!("aoc:{}", a.name),
+                                    name: format!("Add-on {} Overlay", a.name),
+                                    subtitle: format!("Add-on Content  ·  {files} file(s)  ·  mods/aoc/{}", a.name),
+                                    kind: ModItemKind::RomFsDir,
+                                    source_path: aoc_dir,
+                                    rel_path: String::new(),
+                                });
+                            }
+                        }
+                    }
                 } else if !e.name.eq_ignore_ascii_case("exefs_patches") {
                     let pack_dir = format!("{mods_root}/{}", e.name);
                     let pack_rom = count_files_shallow(fs, &format!("{pack_dir}/romfs"));
@@ -2189,5 +2213,23 @@ mod tests {
 
         let ips_item = info.items.iter().find(|m| m.kind == ModItemKind::ExeFsPatchFile).unwrap();
         assert_eq!(ips_item.name, "Luminescent ExeFS Patch");
+    }
+
+    #[test]
+    fn detect_mods_lists_add_on_content_mods() {
+        let mut fs = MockFs::new();
+        fs.add_file("/kanso/0400ff500e34a001/mods/aoc/0001/bdat/gb/system_ms.bdat", b"BDAT");
+        fs.add_file("/kanso/0400ff500e34a001/mods/aoc/0001/menu/font/standard.wifnt", b"FONT");
+        fs.add_file("/kanso/0400ff500e34a001/mods/aoc/notes.txt", b"not an add-on folder");
+        fs.add_file("/kanso/0400ff500e34a001/mods/aoc/1/x.bin", b"index not in four digits");
+
+        let info = detect_mods(&fs, "0400ff500e34a001").expect("add-on mods detected");
+        assert_eq!(info.romfs_files, 2);
+        assert_eq!(info.items.len(), 1);
+        let aoc = &info.items[0];
+        assert_eq!(aoc.id, "aoc:0001");
+        assert_eq!(aoc.name, "Add-on 0001 Overlay");
+        assert_eq!(aoc.subtitle, "Add-on Content  ·  2 file(s)  ·  mods/aoc/0001");
+        assert_eq!(aoc.source_path, "/kanso/0400ff500e34a001/mods/aoc/0001");
     }
 }
